@@ -13,6 +13,7 @@ const AVVIO = String.raw`
 function carica(){
   var R=rotta();
   S.tasti=null;
+  chiudiPop();
   if(!(R.sez==='fatture'&&R.sub))chiudiDrawer();
   chiudiModale();
   menu();
@@ -24,7 +25,7 @@ function carica(){
   else if(R.sez==='report')f=report;
   else if(R.sez==='impostazioni')f=impostazioni;
   var p;try{p=f();}catch(e){errVista(e);return;}
-  Promise.resolve(p).catch(errVista);
+  Promise.resolve(p).then(function(){var v=$('#vista');v.classList.remove('vista-in');void v.offsetWidth;v.classList.add('vista-in');}).catch(errVista);
   window.scrollTo(0,0);
 }
 function piedePagina(){
@@ -58,7 +59,7 @@ export function paginaDashboard(nonce: string): string {
     `<!doctype html><html lang="it" data-tema="auto" data-densita="comoda"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
     `<meta name="color-scheme" content="light dark"><title>Gestione</title><style nonce="${nonce}">${CSS}</style></head><body>` +
     `<div id="app"><nav id="lato" aria-label="Menu principale"></nav><div id="corpo"><header id="barra"></header><main id="vista"><div class="vuoto">Caricamento…</div></main><footer id="sync"></footer></div></div>` +
-    `<aside id="dettaglio" hidden></aside><div id="modale" hidden></div><div id="avviso" hidden role="status"></div>` +
+    `<aside id="dettaglio" hidden></aside><div id="modale" hidden></div><div id="palette" hidden></div><div id="avviso" hidden role="status"></div>` +
     `<script nonce="${nonce}">(function(){${SCRIPT}})();</script></body></html>`
   );
 }

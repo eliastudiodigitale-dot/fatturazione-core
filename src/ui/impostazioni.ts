@@ -1,15 +1,15 @@
-// Impostazioni (solo owner, tranne Personalizza che vale per tutti): SLA, risposte rapide, aspetto.
+// Impostazioni: navigazione verticale a sinistra (SLA, Risposte rapide: solo owner; Personalizza: tutti).
 export const IMPOSTAZIONI = String.raw`
 function impostazioni(){
   var R=rotta(),sub=R.sub||(puo('impostazioni')?'sla':'personalizza');
-  var v=$('#vista');v.textContent='';
-  v.appendChild(titoloPagina('Impostazioni'));
-  var schede=(puo('impostazioni')?[['sla','SLA'],['risposte','Risposte rapide']]:[]).concat([['personalizza','Personalizza']]);
-  v.appendChild(E('div',{class:'tabs'},schede.map(function(s){return E('button',{type:'button',class:sub===s[0]?'on':'',text:s[1],on:{click:function(){vai('impostazioni/'+s[0]);}}});})));
-  var corpo=E('div',{class:'pag-c'});v.appendChild(corpo);
+  var pg=pagina('Impostazioni',null,'regole che cambiano nel tempo e preferenze personali');
+  var voci=(puo('impostazioni')?[['sla','SLA','orologio'],['risposte','Risposte rapide','messaggio']]:[]).concat([['personalizza','Personalizza','schermo']]);
+  var nav=E('div',{class:'set-nav'},voci.map(function(v){return E('button',{type:'button',class:sub===v[0]?'on':'',on:{click:function(){vai('impostazioni/'+v[0]);}}},[I(v[2],'s'),v[1]]);}));
+  var corpo=E('div',{class:'col'});
+  pg.appendChild(E('div',{class:'set'},[nav,corpo]));
   S.tasti=null;
   if(sub==='personalizza'){personalizza(corpo);return Promise.resolve();}
-  if(!puo('impostazioni')){corpo.appendChild(vuoto('Non disponibile per il tuo ruolo'));return Promise.resolve();}
+  if(!puo('impostazioni')){corpo.appendChild(vuoto('Non disponibile per il tuo ruolo','','lucchetto'));return Promise.resolve();}
   if(sub==='risposte')return risposteRapide(corpo);
   return slaImpostazioni(corpo);
 }
@@ -17,14 +17,15 @@ function impostazioni(){
 // ---------------------------------------------------------------- Personalizza
 function personalizza(corpo){
   function scelta(chiave,valore,titolo,descr,classe){
+    var anteprima=classe==='comoda'||classe==='compatta'?[E('u'),E('u'),E('u'),E('u')]:[E('i',{class:'l'}),E('i',{class:'r'},[E('u',{class:'k'}),E('u'),E('u',{class:'m'})])];
     return E('button',{type:'button',class:'sc '+classe+(pref(chiave,chiave==='tema'?'auto':'comoda')===valore?' on':''),on:{click:function(){setPref(chiave,valore);applicaTema();avviso('Preferenza salvata');carica();}}},[
-      E('div',{class:'an'},classe==='comoda'||classe==='compatta'?[E('u'),E('u'),E('u')]:[E('i',{class:'l'}),E('i',{class:'r'})]),E('b',{text:titolo}),E('div',{class:'mut',text:descr})]);
+      E('div',{class:'an'},anteprima),E('b',{text:titolo}),E('div',{class:'mut',text:descr})]);
   }
-  corpo.appendChild(E('div',{class:'pnl'},[E('div',{class:'t',text:'Tema'}),E('div',{class:'c col'},[
+  corpo.appendChild(E('div',{class:'card'},[E('div',{class:'h',text:'Tema'}),E('div',{class:'b col'},[
     E('div',{class:'mut',text:'Come appare il portale. "Automatico" segue il tema del tuo computer.'}),
-    E('div',{class:'scelte'},[scelta('tema','chiaro','Chiaro','Sfondo chiaro, adatto agli ambienti luminosi','chiaro'),scelta('tema','scuro','Scuro','Sfondo scuro, riposa gli occhi la sera','scuro'),scelta('tema','auto','Automatico','Segue il sistema operativo','auto')])
+    E('div',{class:'scelte'},[scelta('tema','chiaro','Chiaro','Sfondo chiaro','chiaro'),scelta('tema','scuro','Scuro','Sfondo scuro','scuro'),scelta('tema','auto','Automatico','Segue il sistema','auto')])
   ])]));
-  corpo.appendChild(E('div',{class:'pnl'},[E('div',{class:'t',text:'Densità'}),E('div',{class:'c col'},[
+  corpo.appendChild(E('div',{class:'card'},[E('div',{class:'h',text:'Densità'}),E('div',{class:'b col'},[
     E('div',{class:'mut',text:'Quante righe vedi nello stesso spazio.'}),
     E('div',{class:'scelte'},[scelta('densita','comoda','Comoda','Più respiro tra le righe','comoda'),scelta('densita','compatta','Compatta','Più righe a schermo','compatta')])
   ])]));
@@ -46,27 +47,27 @@ function risposteRapide(corpo){
         (x?chiama('PATCH','/risposte-rapide/'+x.id,b):chiama('POST','/risposte-rapide',b)).then(function(){chiudiModale();avviso('Salvata');S.risposte=null;carica();}).catch(fallita);
       }}]);
     }
-    var pn=E('div',{class:'pnl sp0'},[E('div',{class:'t'},['Risposte rapide',E('span',{class:'sp'}),btn('Nuova risposta',function(){modaleRisposta(null);},'pri sm','piu')])]);
-    if(!d.risposte.length)pn.appendChild(vuoto('Nessuna risposta rapida','Sono testi pronti da inserire nelle risposte ai ticket: presa in carico, richiesta di informazioni, chiusura.'));
-    d.risposte.forEach(function(x){pn.appendChild(E('div',{class:'li'},[E('div',{class:'tt'},[E('b',{text:x.nome}),E('span',{text:x.testo.slice(0,140)})]),tag(x.business||'Tutte le attività',x.business?'blu':''),btn('Modifica',function(){modaleRisposta(x);},'sm'),btn('Elimina',function(){chiedi('Eliminare la risposta?','"'+x.nome+'" non comparirà più nel menu.','Elimina',function(){chiama('DELETE','/risposte-rapide/'+x.id).then(function(){avviso('Eliminata');S.risposte=null;carica();}).catch(fallita);});},'sm rosso')]));});
-    corpo.appendChild(pn);
+    var lista=E('div',{class:'b'});
+    if(!d.risposte.length)lista.appendChild(vuoto('Nessuna risposta rapida','Sono testi pronti da inserire nelle risposte ai ticket: presa in carico, richiesta di informazioni, chiusura.','messaggio'));
+    d.risposte.forEach(function(x){lista.appendChild(E('div',{class:'li'},[E('div',{class:'tt'},[E('b',{text:x.nome}),E('span',{text:x.testo.slice(0,140)})]),tag(x.business||'Tutte le attività',x.business?'blu':''),btn('Modifica',function(){modaleRisposta(x);},'sm'),btn('Elimina',function(){chiedi('Eliminare la risposta?','"'+x.nome+'" non comparirà più nel menu.','Elimina',function(){chiama('DELETE','/risposte-rapide/'+x.id).then(function(){avviso('Eliminata');S.risposte=null;carica();}).catch(fallita);});},'sm rosso')]));});
+    corpo.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h'},['Risposte rapide',E('span',{class:'sp'}),btn('Nuova risposta',function(){modaleRisposta(null);},'pri sm','piu')]),lista]));
   });
 }
 
 // ---------------------------------------------------------------- SLA
 function rigaPiano(x){
-  var r=E('div',{class:'campi','data-piano':'1'},[
-    campo('Nome del piano (es. 48h)',inp('',x.piano,'text',{maxlength:'16','data-n':'1'})),
-    campo('Prima risposta (ore)',inp('',x.prima_risposta_ore,'number',{min:'1',max:'720','data-pr':'1'})),
-    campo('Risoluzione (ore)',inp('',x.risoluzione_ore,'number',{min:'1',max:'2160','data-ri':'1'})),
-    E('div',{class:'row'},btn('Togli',function(){var p=r.parentNode;p.removeChild(r);p.dispatchEvent(new Event('piani'));},'sm rosso'))
+  var r=E('div',{class:'piano-r','data-piano':'1'},[
+    inp('',x.piano,'text',{maxlength:'16','data-n':'1',placeholder:'es. 48h','aria-label':'Nome del piano'}),
+    inp('',x.prima_risposta_ore,'number',{min:'1',max:'720','data-pr':'1','aria-label':'Prima risposta (ore)'}),
+    inp('',x.risoluzione_ore,'number',{min:'1',max:'2160','data-ri':'1','aria-label':'Risoluzione (ore)'}),
+    btn('Togli',function(){var p=r.parentNode;p.removeChild(r);p.dispatchEvent(new Event('piani'));},'sm rosso')
   ]);
   return r;
 }
 function schedaSla(b,i){
   var p='s'+i+'-';
-  var chk=E('input',{type:'checkbox',id:p+'st',checked:Boolean(b.standard)});
-  var piani=E('div',{id:p+'piani','data-piani':'1'},b.piani.map(rigaPiano));
+  var chk=E('input',{type:'checkbox',class:'sw',id:p+'st',checked:Boolean(b.standard),role:'switch'});
+  var piani=E('div',{id:p+'piani','data-piani':'1',class:'col'},b.piani.map(rigaPiano));
   var def=E('select',{id:p+'def'});
   function riempi(corrente){
     def.textContent='';
@@ -75,11 +76,14 @@ function schedaSla(b,i){
   }
   riempi(b.piano_predefinito||'');
   piani.addEventListener('input',function(){riempi(def.value);});piani.addEventListener('piani',function(){riempi(def.value);});
-  return E('div',{class:'pnl','data-bus':b.business},[E('div',{class:'t',text:b.business}),E('div',{class:'c col'},[
+  var prima=inp(p+'pr',b.standard?b.standard.prima_risposta_ore:'','number',{min:'1',max:'720'}),ris=inp(p+'ri',b.standard?b.standard.risoluzione_ore:'','number',{min:'1',max:'2160'});
+  var sincro=function(){prima.disabled=!chk.checked;ris.disabled=!chk.checked;};
+  chk.addEventListener('change',sincro);sincro();
+  return E('div',{class:'card','data-bus':b.business},[E('div',{class:'h'},[av(b.business,'sq'),b.business]),E('div',{class:'b col'},[
     E('label',{class:'ck'},[chk,'Questa attività ha un SLA standard proprio (altrimenti vale il valore di partenza)']),
-    E('div',{class:'campi'},[campo('Prima risposta (ore)',inp(p+'pr',b.standard?b.standard.prima_risposta_ore:'','number',{min:'1',max:'720'})),campo('Risoluzione (ore)',inp(p+'ri',b.standard?b.standard.risoluzione_ore:'','number',{min:'1',max:'2160'}))]),
+    E('div',{class:'campi'},[campo('Prima risposta (ore)',prima),campo('Risoluzione (ore)',ris)]),
     E('div',{class:'mut',text:'La priorità accorcia o allunga lo SLA standard (urgente ×0,25, alta ×0,5, bassa ×2). I piani a pagamento hanno termini fissi.'}),
-    E('div',{class:'cap',text:'Piani a pagamento'}),piani,
+    E('div',{class:'cap',text:'Piani a pagamento'}),E('div',{class:'piano-h mut'},[E('span',{text:'Nome'}),E('span',{text:'Prima risposta (ore)'}),E('span',{text:'Risoluzione (ore)'}),E('span')]),piani,
     E('div',{class:'row'},btn('Aggiungi piano',function(){piani.appendChild(rigaPiano({piano:'',prima_risposta_ore:24,risoluzione_ore:72}));riempi(def.value);},'sm','piu')),
     campo('Piano dei ticket senza piano indicato',def)
   ])]);
@@ -95,15 +99,15 @@ function leggiSla(){
 }
 function slaImpostazioni(corpo){
   return api('/impostazioni/sla').then(function(d){
-    corpo.appendChild(E('div',{class:'pnl'},[E('div',{class:'t',text:'SLA: tempi di assistenza per attività'}),E('div',{class:'c col'},[
+    corpo.appendChild(E('div',{class:'card'},[E('div',{class:'h',text:'SLA: tempi di assistenza per attività'}),E('div',{class:'b col'},[
       E('div',{class:'mut',text:'Ore di calendario dall’apertura del ticket. Le modifiche valgono subito per i ticket nuovi; i ticket già aperti non cambiano (per ricalcolarne uno cambia il suo piano dal ticket). I piani tolti restano nello storico e si possono rimettere.'}),
       E('div',{class:'campi'},[campo('Valore di partenza: prima risposta (ore)',inp('s-prima',d.predefinito.prima_risposta_ore,'number',{min:'1',max:'720'})),campo('Valore di partenza: risoluzione (ore)',inp('s-ris',d.predefinito.risoluzione_ore,'number',{min:'1',max:'2160'}))])
     ])]));
     d.business.forEach(function(b,i){corpo.appendChild(schedaSla(b,i));});
-    if(!d.business.length)corpo.appendChild(vuoto('Nessuna attività','Compaiono qui le attività configurate nelle fonti ticket e in ClickUp.'));
+    if(!d.business.length)corpo.appendChild(E('div',{class:'card'},vuoto('Nessuna attività','Compaiono qui le attività configurate nelle fonti ticket e in ClickUp.','azienda')));
     corpo.appendChild(E('div',{class:'row'},btn('Salva tutte le impostazioni SLA',function(){
       chiama('PUT','/impostazioni/sla',leggiSla()).then(function(){avviso('Impostazioni SLA salvate');return api('/piani-sla');}).then(function(p){S.piani=p;carica();}).catch(fallita);
-    },'pri')));
+    },'pri','fatto')));
   });
 }
 `;

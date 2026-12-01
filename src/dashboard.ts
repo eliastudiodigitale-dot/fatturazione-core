@@ -67,7 +67,7 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
     const nonce = randomBytes(16).toString('base64');
     reply.header('Content-Type', 'text/html; charset=utf-8');
     // Script e stile inline ammessi solo con il nonce di questa risposta; il browser può chiamare solo questo stesso host.
-    reply.header('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`);
+    reply.header('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src data:; font-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`);
     reply.header('X-Frame-Options', 'DENY');
     reply.header('Referrer-Policy', 'no-referrer');
     return paginaDashboard(nonce);
