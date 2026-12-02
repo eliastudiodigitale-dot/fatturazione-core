@@ -1,6 +1,6 @@
 # STATO
 
-Aggiornato: 2026-12-02 (decisioni #54-#57 applicate, scelte di Elia). File sovrascritto a ogni chiusura (max 80 righe).
+Aggiornato: 2026-12-02 (home premium P1, P2, P4 chiusi). File sovrascritto a ogni chiusura (max 80 righe).
 
 ## Fatto
 - Specifica: SPEC.md (fb69474). Memoria di progetto installata.
@@ -11,10 +11,12 @@ Aggiornato: 2026-12-02 (decisioni #54-#57 applicate, scelte di Elia). File sovra
 - n8n: flusso "auto_pro-forma (servizio fatturazione)" importato e acceso da Elia; il vecchio "auto_pro-forma (from clickup) +subtasks" è spento; "auto_invia copia fattura" attivo. Flusso proforme con bozza e OK su Telegram (#44) nel repo (de38db7), test OK; esecuzione reale in n8n [DA VERIFICARE].
 - Portale `/dashboard`, nel servizio, NON ancora rilasciato sul VPS (solo nel repo, già su origin/main fino a 510d4d1 [DA VERIFICARE]):
   - login Keycloak, ruoli owner / amministrazione / assistenza; menu Oggi, Ticket, CRM (Clienti, Trattative, Da fare, Duplicati), Fatturazione (sola lettura, filtri, somma, dettaglio, CSV), Report, Impostazioni (SLA solo owner, Risposte rapide, Personalizza con tema chiaro/scuro/automatico).
-  - sessione 2026-12-01/02: viste ticket con conteggi, ricerca globale, risposte rapide, SLA a rischio, trattative ferme (f1fbee9); stile sobrio e tema (dd98c72, #49); Inter (OFL, nel codice oggi; da sostituire con IBM Plex Sans, #57) e icone Lucide (ISC) incorporati, note in `docs/licenze-terze-parti.md` (b0f7bbd); sidebar con selettore attività, palette comandi (⌘K o /), filtri a chip, card KPI con andamento, grafici, movimento con prefers-reduced-motion (510d4d1, #50). CSP con `font-src data:`.
+  - sessione 2026-12-01/02: viste ticket con conteggi, ricerca globale, risposte rapide, SLA a rischio, trattative ferme (f1fbee9); stile sobrio e tema (dd98c72, #49); Inter (OFL, poi sostituito da IBM Plex Sans, vedi sotto) e icone Lucide (ISC) incorporati, note in `docs/licenze-terze-parti.md` (b0f7bbd); sidebar con selettore attività, palette comandi (⌘K o /), filtri a chip, card KPI con andamento, grafici, movimento con prefers-reduced-motion (510d4d1, #50). CSP con `font-src data:`.
   - moduli in `src/ui/` (stile, font, icone, nucleo, oggi, ticket, crm, fatture, impostazioni) assemblati da `src/dashboard-ui.ts`.
   - home Oggi rifatta secondo #51: cruscotto diviso per attività (vista Tutti, pallini colorati per attività); da risolvere con azione a un clic, poi andamento in lettura. Endpoint `GET /dashboard/api/oggi` in `src/cruscotto.ts`, collegato in `src/dashboard-api.ts`; interfaccia in `src/ui/oggi.ts`, `src/ui/nucleo.ts`, `src/ui/stile.ts`; dati demo in `scripts/locale/portale-locale.ts`; test in `tests/cruscotto.test.ts`. Stile invariato rispetto a 510d4d1.
   - home compatta (#52): sta in una schermata senza scorrere a 1280x800 e 1440x900; di default tutto compatto, con pulsanti "espandi" per liste e grafici. Fatturazione spostata nel gruppo Lavoro della sidebar.
+  - P1, P2, P4 della home premium (verdetto OK del revisore, non ancora in produzione): carattere IBM Plex Sans (OFL, incorporato, rinominato PortaleSans, #57) al posto di Inter, corpo a 14 px, scala tipografica con contrasti AA; motore dei grafici interattivo in `src/ui/grafici.ts` (note in `docs/licenze-terze-parti.md`). Esiti con Node 24: typecheck OK, typecheck:test OK, 220 test su 220, build OK.
+  - [DA VERIFICARE] la ciambella dei ticket e i mesi del fatturato non sono ancora cliccabili: manca il filtro stato in `src/ui/ticket.ts`.
   - protezione CSRF (intestazione X-Richiesta + origine); nessuna risorsa esterna; nessun dato di esempio nel codice (solo nello script locale, #49).
 - Ticket (#47): vivono nel backend di ogni business, servizio li richiama via API (`docs/ticket-backend-api.md`, `src/ticket-backend.ts`, `src/ticket-ops.ts`; sync ogni TICKET_SYNC_MIN=5 min). Senza backend stanno nel DB del servizio.
 - SLA (#46, #48): regole nel DB (migrazione 005: `sla_business`, `sla_piani`; `src/sla.ts`), configurabili dal portale. Piani heyciar 48h / 3g / 5g / 7g; altre attività 24/72 di partenza. Il piano è del cliente (`crm_clienti.piano_sla`) e del ticket.
@@ -31,21 +33,22 @@ Aggiornato: 2026-12-02 (decisioni #54-#57 applicate, scelte di Elia). File sovra
   - #54 sicurezza e dati: variabili e chiavi dal portale (segreti cifrati, sola scrittura, solo owner), cifratura dei campi personali e fiscali, un DB con colonna business e Row Level Security, Impostazioni > Business (elimina = archivia), Keycloak self-hosted con MFA obbligatoria, stato pagata con migrazione, ogni migrazione approvata e applicata da Elia.
   - #55 integrazioni: 3CX via API (licenza a carico di Elia), RustDesk self-hosted, email CRM con SMTP Brevo; ordine dei moduli in "Prossimo passo".
   - #56 conflitti sciolti: tetto DB alzato (#8, valore numerico [DA DEFINIRE]), anagrafica nel portale con ClickUp come copia (#42, #45), SDI anticipata con provider esterno (#36, #24; provider: ricerca #25).
-  - #57 carattere IBM Plex Sans (OFL, incorporato) al posto di Inter, corpo almeno 14 px, numeri KPI in evidenza: da realizzare, il codice usa ancora Inter.
+  - #57 carattere IBM Plex Sans (OFL, incorporato) al posto di Inter, corpo almeno 14 px, numeri KPI in evidenza: carattere e corpo realizzati (P1, P2); numeri KPI in evidenza con P3/P6 [DA VERIFICARE].
   - Il codice attuale non rispecchia ancora #54-#57: CRM con ClickUp primaria, Fatturazione in sola lettura, nessuna cifratura di campo né RLS [DA VERIFICARE].
 - Elia ha chiesto le skill claude.ai "dashboard", "motion", "design": `design` esiste ma solo su invocazione dell'utente (la lancia Elia con /design); `dashboard` e `motion` non risultano disponibili.
-- Nessun altro lavoro di codice aperto. Non committato (non toccati): `.DS_Store`, `n8n/.DS_Store`. Configurazione orchestratore già committata (2abc331).
+- Nessun altro lavoro di codice aperto. Non committati (non toccati): `.DS_Store`, `n8n/.DS_Store`. Configurazione orchestratore già committata (2abc331).
 - Portale mai provato contro ClickUp, Keycloak o backend ticket veri [NON VERIFICATO].
 
 ## Prossimo passo
 Ordine dei moduli (#55): sicurezza e impostazioni, fatturazione completa, CRM, ticketing, telefonia e desktop remoto. Ogni migrazione nuova la approva e la applica Elia.
-1. Sicurezza e impostazioni: Impostazioni > Variabili e Business, cifratura dei campi, Row Level Security, MFA Keycloak (acr/amr), log accessi e avvisi Telegram; carattere IBM Plex Sans (#57). Piano delle migrazioni da far approvare a Elia prima di scriverle.
+1. Sicurezza e impostazioni: Impostazioni > Variabili e Business, cifratura dei campi, Row Level Security, MFA Keycloak (acr/amr), log accessi e avvisi Telegram. Piano delle migrazioni da far approvare a Elia prima di scriverle.
 2. Fatturazione completa: stato pagata (data pagamento, scadenza), poi SDI con provider esterno (ricerca provider #25 in sessione dedicata) e nota di credito (#24).
 3. CRM: anagrafica nel portale, ClickUp come copia (#42); email con SMTP Brevo. Prima: lista ClickUp Clienti (email, P.IVA, CF, telefono, attività) e ruoli e claim business su Keycloak.
 4. Ticketing: API ticket (`docs/ticket-backend-api.md`) nei backend di heyciar, serrandasu.it e reti.gazzolaelia.it; confermare la lettura dei piani SLA (termine = risoluzione, prima risposta a metà termine [ASSUNZIONE NON CONFERMATA]).
 5. Telefonia (3CX, licenza di Elia) e desktop remoto (RustDesk sul VPS).
 6. Rilascio 0.2.0 (package.json, package-lock e k8s/app.yaml ancora a 0.1.4): migrazione 005 col Job; `scripts/vps/imposta-chiavi-crm.sh` e `k8s/ingress-crm.yaml` in repo, la lista chiavi deve includere tutti i `TICKET_BACKEND_TOKEN_*` [DA VERIFICARE]. I comandi completi li prepara Claude a rilascio pronto; li esegue Elia.
-7. Altro: far approvare a Elia la grafica della home sugli screenshot; provare l'orchestratore in una nuova sessione; test reale del flusso n8n proforme (#44); flusso "fattura dalla proforma" (#31); numeri doppi storici in ClickUp.
+7. Home premium, pezzi rimasti: P3 griglia e guscio, poi P5 coda azionabile, P6 UI, P7 espansione, P8 stati e aggiornamento automatico, P9 accessibilità.
+8. Altro: far approvare a Elia la grafica della home sugli screenshot; provare l'orchestratore in una nuova sessione; test reale del flusso n8n proforme (#44); flusso "fattura dalla proforma" (#31); numeri doppi storici in ClickUp.
 
 ## Bloccanti e domande aperte
 - Push: a inizio lavoro `git log --oneline @{u}..HEAD` è vuoto (HEAD 1d9094c); riferimento locale, nessun fetch eseguito [DA VERIFICARE con `git fetch`]. Resta da pushare il commit di questa sessione (decisioni #54-#57 e STATO): vedi `git log --oneline @{u}..HEAD`.

@@ -3,6 +3,7 @@
 // entrano solo come nodi di testo (E, T); niente attributi style="" (la CSP li blocca); nessun dato di esempio: tutto arriva dall'API.
 import { CSS } from './ui/stile.js';
 import { NUCLEO } from './ui/nucleo.js';
+import { GRAFICI } from './ui/grafici.js';
 import { OGGI } from './ui/oggi.js';
 import { TICKET } from './ui/ticket.js';
 import { CRM } from './ui/crm.js';
@@ -51,7 +52,7 @@ function avvia(){
 avvia();
 `;
 
-const SCRIPT = ["'use strict';", NUCLEO, OGGI, TICKET, CRM, FATTURE, IMPOSTAZIONI, AVVIO].join('\n');
+const SCRIPT = ["'use strict';", NUCLEO, GRAFICI, OGGI, TICKET, CRM, FATTURE, IMPOSTAZIONI, AVVIO].join('\n');
 
 /** Pagina completa; `nonce` è quello della Content-Security-Policy di questa risposta. */
 export function paginaDashboard(nonce: string): string {

@@ -93,7 +93,7 @@ function hashN(s){var h=0;s=String(s||'');for(var i=0;i<s.length;i++)h=(h*31+s.c
 function contaSu(el,fine,fmt){
   fmt=fmt||num;
   if(RIDOTTO||!window.requestAnimationFrame||!(fine>0)){el.textContent=fmt(fine);return;}
-  var t0=null,d=650;
+  var t0=null,d=600;
   function passo(t){if(t0===null)t0=t;var p=Math.min((t-t0)/d,1),e=1-Math.pow(1-p,3);el.textContent=fmt(Math.round(fine*e));if(p<1)requestAnimationFrame(passo);else el.textContent=fmt(fine);}
   requestAnimationFrame(passo);
 }

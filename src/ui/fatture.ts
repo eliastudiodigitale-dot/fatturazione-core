@@ -11,7 +11,7 @@ function disegnaColonne(W,mesi){
   [0,0.5,1].forEach(function(f){var y=T0+(H-B-T0)*(1-f);svg.appendChild(S2('line',{'class':'gr',x1:L,x2:W,y1:y,y2:y}));svg.appendChild(S2('text',{x:L-8,y:y+4,'text-anchor':'end'},euro(max*f)));});
   val0.forEach(function(v,i){
     var h=(H-B-T0)*(v/max),x=L+i*bw+bw*0.2;
-    var r=S2('rect',{'class':'bar1',x:x,y:H-B-h,width:bw*0.6,height:Math.max(h,0),rx:3});r.appendChild(S2('title',{},nomi[i]+': '+euro2(v)));svg.appendChild(r);
+    var r=S2('rect',{'class':'bar1',x:x,y:H-B-h,width:bw*0.6,height:Math.max(h,0),rx:3});tipSu(r,nomi[i],'Importo',euro2(v));svg.appendChild(r);
     svg.appendChild(S2('text',{x:L+i*bw+bw/2,y:H-8,'text-anchor':'middle'},nomi[i]));
   });
   return svg;
