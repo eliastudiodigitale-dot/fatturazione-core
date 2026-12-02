@@ -1,6 +1,6 @@
 # STATO
 
-Aggiornato: 2026-12-02 (chiusura 17:46). File sovrascritto a ogni chiusura (max 80 righe).
+Aggiornato: 2026-12-02 (chiusura sessione orchestratore). File sovrascritto a ogni chiusura (max 80 righe).
 
 ## Fatto
 - Specifica: SPEC.md (fb69474). Memoria di progetto installata.
@@ -18,27 +18,29 @@ Aggiornato: 2026-12-02 (chiusura 17:46). File sovrascritto a ogni chiusura (max 
 - SLA (#46, #48): regole nel DB (migrazione 005: `sla_business`, `sla_piani`; `src/sla.ts`), configurabili dal portale. Piani heyciar 48h / 3g / 5g / 7g; altre attività 24/72 di partenza. Il piano è del cliente (`crm_clienti.piano_sla`) e del ticket.
 - CRM (#42, #45): `src/crm-ops.ts`. Scheda cliente su ClickUp, poi copia in cache; contatti, note, attività, trattative, duplicati, viste nel DB.
 - Avvio locale: `npm run locale` (Postgres Docker porta 55433, DB che si ricrea se cambiano le migrazioni; finti backend e ClickUp, dati demo; portale http://127.0.0.1:4380/dashboard senza Keycloak, servizio su 4381; 8081 evitata perché spesso occupata da Expo). `npm run locale:db` solo il database. `.nvmrc` = 24.
+- Orchestratore (2abc331, commit di Elia): agenti in `.claude/agents/` (orchestratore con solo Agent e SendMessage, ricognitore e revisore in sola lettura, implementatore, archivista); comandi /orchestra (nuovo), /decidi e /chiudi riscritti via archivista; sezione «Orchestratore» in CLAUDE.md; `.claude/settings.json` con `"agent": "orchestratore"` e deny per i comandi git di push, reset --hard e lettura file env (modificato a mano da Elia). Che una nuova sessione parta davvero come orchestratore [DA VERIFICARE].
 - Verifiche [riportate dalla sessione 2026-12-01/02]: tsc, 204 test su 204, build OK; screenshot reali con playwright-core + Brave headless (chiaro, scuro, mobile) e harness jsdom, entrambi fuori dal repo.
 
 ## In corso
 - PUNTO APERTO, grafica del portale NON definitiva: Elia sull'ultima interfaccia ha detto "molto cartino" (troppo giocosa e morbida, non abbastanza seria e professionale). Non risolto. Ipotesi sulle cause [DA VERIFICARE]: raggi e ombre grandi, avatar e chip pastello, pillole arrotondate, icone troppo amichevoli.
 - Elia ha chiesto le skill claude.ai "dashboard", "motion", "design": `design` esiste ma solo su invocazione dell'utente (la lancia Elia con /design); `dashboard` e `motion` non risultano disponibili.
-- Nessun altro lavoro di codice aperto. Non committato (non toccati): `.DS_Store`, `n8n/.DS_Store`, modifiche a `CLAUDE.md` e `.claude/` (agenti e comandi).
+- Nessun altro lavoro di codice aperto. Non committato (non toccati): `.DS_Store`, `n8n/.DS_Store`. Configurazione orchestratore già committata (2abc331).
 - Portale mai provato contro ClickUp, Keycloak o backend ticket veri [NON VERIFICATO].
 
 ## Prossimo passo
-1. Capire con Elia cosa gli sembra "cartino" (un riferimento, o /design lanciato da lui); poi interfaccia più densa e sobria, verificata con screenshot reali. Non dire la grafica definitiva prima del suo OK.
-2. Confermare la lettura dei piani SLA: termine = risoluzione; prima risposta a metà termine [ASSUNZIONE NON CONFERMATA].
-3. Implementare l'API ticket (`docs/ticket-backend-api.md`) nei backend di heyciar, serrandasu.it e reti.gazzolaelia.it.
-4. Creare la lista ClickUp Clienti (campi: email, P.IVA, CF, telefono, attività), ID in ConfigMap; creare ruoli e claim business su Keycloak.
-5. Rilascio 0.2.0 (package.json, package-lock e k8s/app.yaml ancora a 0.1.4): migrazione 005 col Job; `scripts/vps/imposta-chiavi-crm.sh` e `k8s/ingress-crm.yaml` in repo, la lista chiavi deve includere tutti i `TICKET_BACKEND_TOKEN_*` [DA VERIFICARE]. I comandi completi li prepara Claude a rilascio pronto; li esegue Elia.
-6. Ancora aperti: test reale del flusso n8n proforme (#44); flusso "fattura dalla proforma" (#31); numeri doppi storici in ClickUp.
+1. Aprire una nuova sessione e provare l'orchestratore (deve partire come agente orchestratore, delegare con Agent/SendMessage e committare tramite archivista).
+2. Capire con Elia cosa gli sembra "cartino" (un riferimento, o /design lanciato da lui); poi interfaccia più densa e sobria, verificata con screenshot reali. Non dire la grafica definitiva prima del suo OK.
+3. Confermare la lettura dei piani SLA: termine = risoluzione; prima risposta a metà termine [ASSUNZIONE NON CONFERMATA].
+4. Implementare l'API ticket (`docs/ticket-backend-api.md`) nei backend di heyciar, serrandasu.it e reti.gazzolaelia.it.
+5. Creare la lista ClickUp Clienti (campi: email, P.IVA, CF, telefono, attività), ID in ConfigMap; creare ruoli e claim business su Keycloak.
+6. Rilascio 0.2.0 (package.json, package-lock e k8s/app.yaml ancora a 0.1.4): migrazione 005 col Job; `scripts/vps/imposta-chiavi-crm.sh` e `k8s/ingress-crm.yaml` in repo, la lista chiavi deve includere tutti i `TICKET_BACKEND_TOKEN_*` [DA VERIFICARE]. I comandi completi li prepara Claude a rilascio pronto; li esegue Elia.
+7. Ancora aperti: test reale del flusso n8n proforme (#44); flusso "fattura dalla proforma" (#31); numeri doppi storici in ClickUp.
 
 ## Bloccanti e domande aperte
-- Push: al momento della chiusura `git log @{u}..HEAD` è vuoto e il reflog di origin/main registra "update by push" a 510d4d1 (HEAD prima della chiusura); il fetch non è riuscito, quindi il riferimento è quello dell'ultimo push [DA VERIFICARE con `git fetch`]. Il reflog di origin/main registra l'ultimo push a 2abc331 (d040d6b e 2abc331 sono già inviati). Resta da pushare solo il commit di correzione dei marcatori in STATO e diario (ultimo in `git log`). La riga precedente "8 commit non pushati" non è più valida.
+- Push: a inizio chiusura `git log --oneline @{u}..HEAD` è vuoto; HEAD = origin/main = d10a000 (reflog di origin/main: ultimo "update by push" a d10a000). Riferimento locale, nessun fetch eseguito [DA VERIFICARE con `git fetch`]. Dopo il commit di chiusura di questa sessione resta da pushare 1 commit (solo `docs/STATO.md` e diario).
   Comando per Elia, dal Mac:
   `cd /Users/elia/offline/REPO-locali/fatturazione-core && B=$(git branch --show-current); echo "commit da inviare:"; git log --oneline @{u}..HEAD; S=$(git diff --name-only @{u}..HEAD | grep -ciE '\.env|secret|\.key|\.pem|credential|token'); if [ "$S" = 0 ]; then git push origin "$B"; else echo "STOP: file sensibili, non pusho"; fi`
-  Cosa fa: invia a origin/main il commit di correzione docs (solo STATO e diario). Rischio: basso, nessun file di codice e nessun tocco al servizio in produzione.
+  Cosa fa: invia a origin/main il commit di chiusura (solo STATO e diario). Rischio: basso, nessun file di codice e nessun tocco al servizio in produzione.
   Nota: il filtro sui nomi fa STOP se tra i commit da inviare c'è `k8s/secret-api.example.yaml` (nome con "secret", file di esempio senza valori [DA VERIFICARE da Elia]); per il solo commit docs non scatta.
 - Migrazione 005 (CRM, ticket, SLA): NON applicata sul VPS. Schema DB: serve conferma esplicita di Elia prima del Job. I grant danno SELECT/INSERT/UPDATE a `fatturazione_app` su tabelle nuove [DA VERIFICARE prima dell'applicazione].
 - jsdom come devDependency per test dell'interfaccia: non approvata (dipendenza, decide Elia).
@@ -58,4 +60,4 @@ Aggiornato: 2026-12-02 (chiusura 17:46). File sovrascritto a ogni chiusura (max 
 - VPS: `docs/VPS.md` · Deploy: `docs/deploy.manifest.md` · Accessi proposti: `docs/accessi-da-creare.md`
 - CRM e ticket: `docs/crm-ticket.md` · Contratto ticket: `docs/ticket-backend-api.md` · Stripe heyciar: `docs/heyciar-stripe.md`
 - Wiki: `docs/wiki/indice.md` · Specifica: `SPEC.md`
-- Diario: `docs/diario/2026-12-02-1746-portale-interfaccia.md`
+- Diario: `docs/diario/2026-12-02-orchestratore.md` (precedente: `docs/diario/2026-12-02-1746-portale-interfaccia.md`)
