@@ -43,33 +43,42 @@ function orario(iso){return new Date(iso).toLocaleTimeString('it-IT',{hour:'2-di
 /** Voci "da risolvere": una per tipo di problema. g = gruppo (tk, att, fat, pag); tono red | amb | blu; chip = testo breve; corto = testo del delta. */
 function vociOggi(D){
   var F=D.fatturazione,v=[];
-  function voce(g,n,tono,chip,corto,titolo,vai0){v.push({g:g,n:n||0,tono:tono,chip:chip,corto:corto,titolo:titolo,vai:vai0});}
+  function voce(g,k,n,tono,chip,corto,titolo,vai0){v.push({id:g+':'+k,g:g,n:n||0,tono:tono,chip:chip,corto:corto,titolo:titolo,vai:vai0});}
   var apriMie=function(){S.a={stato:'aperte',solo_mie:true};vai('crm/dafare');};
-  voce('tk',D.sla_scaduti.n,'red','SLA scaduti','scaduti','Ticket con SLA scaduto',function(){S.t.vista='sla_scaduti';vai('ticket');});
-  voce('tk',D.sla_a_rischio.n,'amb','SLA a rischio','a rischio','Ticket con SLA a rischio (entro 4 ore)',function(){S.t.vista='sla_rischio';vai('ticket');});
-  voce('tk',D.ticket_da_prendere.n,'blu','da prendere','da prendere','Ticket aperti e senza assegnatario',function(){S.t.vista='da_prendere';vai('ticket');});
-  voce('att',D.attivita.scadute,'red','scadute','scadute','Mie attività scadute',apriMie);
-  voce('att',D.attivita.n-D.attivita.scadute,'amb','di oggi','di oggi','Mie attività di oggi',apriMie);
-  voce('att',D.trattative_ferme.n,'amb','trattative ferme','ferme','Trattative senza novità da più di '+D.trattative_ferme.giorni+' giorni',function(){vai('crm/trattative');});
+  voce('tk','scaduti',D.sla_scaduti.n,'red','SLA scaduti','scaduti','Ticket con SLA scaduto',function(){S.t.vista='sla_scaduti';vai('ticket');});
+  voce('tk','rischio',D.sla_a_rischio.n,'amb','SLA a rischio','a rischio','Ticket con SLA a rischio (entro 4 ore)',function(){S.t.vista='sla_rischio';vai('ticket');});
+  voce('tk','prendere',D.ticket_da_prendere.n,'blu','da prendere','da prendere','Ticket aperti e senza assegnatario',function(){S.t.vista='da_prendere';vai('ticket');});
+  voce('att','scadute',D.attivita.scadute,'red','scadute','scadute','Mie attività scadute',apriMie);
+  voce('att','oggi',D.attivita.n-D.attivita.scadute,'amb','di oggi','di oggi','Mie attività di oggi',apriMie);
+  voce('att','ferme',D.trattative_ferme.n,'amb','trattative ferme','ferme','Trattative senza novità da più di '+D.trattative_ferme.giorni+' giorni',function(){vai('crm/trattative');});
   if(F){
     var rv=F.riservati_vecchi,df=F.da_fatturare,nt=F.pagamento_non_tracciato;
-    voce('fat',rv.n,'red','bloccati','bloccati','Documenti riservati da oltre '+rv.ore+' ore e mai creati',function(){vaiFatture({stato:'riservato',ordine:'vecchi'});});
-    voce('fat',F.buchi_numerazione?F.buchi_numerazione.n:0,'red','numeri mancanti','mancanti','Numeri saltati dal servizio');
-    voce('fat',F.eventi_non_elaborati?F.eventi_non_elaborati.n:0,'amb','eventi in sospeso','in sospeso','Eventi non elaborati, fermi da oltre '+(F.eventi_non_elaborati?F.eventi_non_elaborati.ore:1)+' ora');
-    voce('fat',df.n,'amb','da fatturare','da fatturare','Proforme senza fattura da oltre '+df.giorni+' giorni',function(){vaiFatture({tipo:'proforma',stato:'creato,inviato_sdi,consegnato',da:giorniFa(365),a:giorniFa(df.giorni),ordine:'vecchi'});});
-    voce('pag',nt.n,'amb','da verificare','da verificare','Pagamento non tracciato: fatture degli ultimi '+nt.giorni+' giorni',function(){vaiFatture({tipo:'fattura',fonte:nt.fonti.join(','),da:giorniFa(nt.giorni),ordine:'recenti'});});
+    voce('fat','bloccati',rv.n,'red','bloccati','bloccati','Documenti riservati da oltre '+rv.ore+' ore e mai creati',function(){vaiFatture({stato:'riservato',ordine:'vecchi'});});
+    voce('fat','mancanti',F.buchi_numerazione?F.buchi_numerazione.n:0,'red','numeri mancanti','mancanti','Numeri saltati dal servizio');
+    voce('fat','eventi',F.eventi_non_elaborati?F.eventi_non_elaborati.n:0,'amb','eventi in sospeso','in sospeso','Eventi non elaborati, fermi da oltre '+(F.eventi_non_elaborati?F.eventi_non_elaborati.ore:1)+' ora');
+    voce('fat','fatturare',df.n,'amb','da fatturare','da fatturare','Proforme senza fattura da oltre '+df.giorni+' giorni',function(){vaiFatture({tipo:'proforma',stato:'creato,inviato_sdi,consegnato',da:giorniFa(365),a:giorniFa(df.giorni),ordine:'vecchi'});});
+    voce('pag','verificare',nt.n,'amb','da verificare','da verificare','Pagamento non tracciato: fatture degli ultimi '+nt.giorni+' giorni',function(){vaiFatture({tipo:'fattura',fonte:nt.fonti.join(','),da:giorniFa(nt.giorni),ordine:'recenti'});});
   }
   return v;
 }
 
-// ---- riquadri "Da risolvere" (riga A)
+// ---- riquadri "Da risolvere" (riga A). Il filtro della coda e' S.oggi.filtro: id di un gruppo (tk, att, fat, pag) o di una sola voce (tk:scaduti, ...).
+var GRUPPO_API={tk:'ticket',att:'attivita',fat:'fatturazione',pag:'pagamenti'};
+function gruppoDi(f){return f?String(f).split(':')[0]:null;}
+/** Imposta il filtro della coda (null lo toglie; lo stesso id due volte lo toglie) e avvisa chi ascolta con l'evento oggi:filtro. */
 function impostaFiltro(id){
-  S.oggi.filtro=S.oggi.filtro===id?null:id;
-  $$('.tl').forEach(function(el){
-    var su=el.getAttribute('data-g')===S.oggi.filtro;
-    el.classList.toggle('on',su);$('.tl-b',el).setAttribute('aria-pressed',su?'true':'false');
-  });
+  S.oggi.filtro=(!id||S.oggi.filtro===id)?null:id;
+  segnaFiltro();
   document.dispatchEvent(new CustomEvent('oggi:filtro',{detail:{filtro:S.oggi.filtro}}));
+}
+function segnaFiltro(){
+  var f=S.oggi.filtro,gr=gruppoDi(f);
+  $$('.oggi-grid .tl').forEach(function(el){
+    var g=el.getAttribute('data-g');
+    el.classList.toggle('on',g===gr);
+    var b=$('.tl-b',el);if(b)b.setAttribute('aria-pressed',f===g?'true':'false');
+    $$('.tl-mb',el).forEach(function(m){m.setAttribute('aria-pressed',m.getAttribute('data-v')===f?'true':'false');});
+  });
 }
 function tipTessera(el,nome,voci){
   function mostra(cx,cy){tipMostra({titolo:nome,righe:voci.map(function(x){return {classe:x.n>0?(x.tono==='blu'?'acc':x.tono):'gry',nome:x.titolo,valore:num(x.n)};})},cx,cy);}
@@ -79,89 +88,345 @@ function tipTessera(el,nome,voci){
   el.addEventListener('focusin',function(){var r=el.getBoundingClientRect();mostra(r.left+48,r.bottom+40);});
   el.addEventListener('focusout',tipNascondi);
 }
+/** Riquadro di un gruppo. g = {id, nome, n (totale senza doppioni, dall'API), voci}; si ridisegna con el.disegna() quando cambiano i numeri. */
 function tessera(g,i,cls){
-  var voci=g.voci.slice().sort(function(a,b){return GRAV[a.tono]-GRAV[b.tono]||b.n-a.n;});
-  var attive=voci.filter(function(x){return x.n>0;});
-  var tot=attive.reduce(function(s,x){return s+x.n;},0),peggiore=attive[0]||null;
-  var tono=peggiore&&peggiore.tono!=='blu'?peggiore.tono:'';
-  var vaiG=function(){var x=attive.concat(voci).filter(function(y){return y.vai;})[0];if(x)x.vai();};
-  var su=S.oggi.filtro===g.id;
-  var el=E('div',{class:'tl '+cls+(su?' on':''),'data-g':g.id});
-  var numEl=E('span',{class:'tl-v num '+tono});contaSu(numEl,tot);
-  // il delta accanto al numero e' la voce peggiore; l'elenco sotto parte dalla seconda (niente ripetizioni), al massimo 2 voci piu' "+n"
-  var resto=attive.slice(1),extra=resto.length-2;
-  var micro=tot?E('span',{class:'tl-mv'},resto.slice(0,2).map(function(x,i){return E('span',null,[E('b',{text:num(x.n)}),' '+x.chip,extra>0&&i===1?E('span',{class:'tl-plus',text:' +'+extra}):null]);})):E('span',{class:'tl-ok'},[I('ok','s'),'Tutto in ordine']);
-  var b=E('button',{type:'button',class:'tl-b','aria-pressed':su?'true':'false','aria-label':g.nome+': '+(tot?tot+' da risolvere. Filtra la coda (tasto '+(i+1)+')':'tutto in ordine'),title:'Doppio clic per aprire',on:{click:function(){impostaFiltro(g.id);},dblclick:vaiG}},[
-    E('span',{class:'tl-c'},[E('span',{class:'cap',text:g.nome}),E('kbd',{text:String(i+1)})]),
-    E('span',{class:'tl-n'},[numEl,tot&&peggiore?E('span',{class:'tl-d '+tono,text:peggiore.n+' '+peggiore.corto}):null]),
-    micro
-  ]);
-  el.appendChild(b);
-  el.appendChild(E('button',{type:'button',class:'btn ghost ic wg-btn tl-go','aria-label':'Apri '+g.nome,title:'Apri',on:{click:vaiG}},I('apri','s')));
-  tipTessera(el,g.nome,voci);
+  var el=E('div',{class:'tl '+cls,'data-g':g.id});
+  g.indice=i;
+  disegnaTessera(el,g,true);
+  el.disegna=function(){disegnaTessera(el,g,false);};
+  tipTessera(el,g.nome,g.voci);
   return el;
 }
+function disegnaTessera(el,g,anima){
+  var fa=document.activeElement,rif=fa&&el.contains(fa)?(fa.getAttribute('data-v')||'g'):null;
+  el.textContent='';
+  var voci=g.voci.slice().sort(function(a,b){return GRAV[a.tono]-GRAV[b.tono]||b.n-a.n;});
+  var attive=voci.filter(function(x){return x.n>0;});
+  var tot=g.n,peggiore=attive[0]||null;
+  var tono=peggiore&&peggiore.tono!=='blu'?peggiore.tono:'';
+  var vaiG=function(){var x=attive.concat(voci).filter(function(y){return y.vai;})[0];if(x)x.vai();};
+  var f=S.oggi.filtro;
+  el.classList.toggle('on',gruppoDi(f)===g.id);
+  var numEl=E('span',{class:'tl-v num '+tono});if(anima)contaSu(numEl,tot);else numEl.textContent=num(tot);
+  var b=E('button',{type:'button',class:'tl-b','data-v':'g','aria-pressed':f===g.id?'true':'false','aria-label':g.nome+': '+(tot?tot+' da risolvere. Filtra la coda (tasto '+(g.indice+1)+')':'tutto in ordine'),title:'Doppio clic per aprire',on:{click:function(){impostaFiltro(g.id);},dblclick:vaiG}},[
+    E('span',{class:'tl-c'},[E('span',{class:'cap',text:g.nome}),E('kbd',{text:String(g.indice+1)})]),
+    E('span',{class:'tl-n'},[numEl,tot&&peggiore?E('span',{class:'tl-d '+tono,text:peggiore.n+' '+peggiore.corto}):null]),
+    tot?null:E('span',{class:'tl-ok'},[I('ok','s'),'Tutto in ordine'])
+  ]);
+  el.appendChild(b);
+  // il delta accanto al numero e' la voce peggiore; sotto, al massimo 2 altre voci (pulsanti: filtrano la coda sulla sola voce) piu' "+n"
+  var resto=attive.slice(1),extra=resto.length-2;
+  if(tot&&resto.length)el.appendChild(E('div',{class:'tl-mv'},resto.slice(0,2).map(function(x,j){
+    return E('button',{type:'button',class:'tl-mb','data-v':x.id,'aria-pressed':f===x.id?'true':'false','aria-label':x.n+' '+x.chip+'. Filtra la coda solo su questa voce',title:x.titolo,on:{click:function(){impostaFiltro(x.id);}}},[E('b',{text:num(x.n)}),' '+x.chip,extra>0&&j===1?E('span',{class:'tl-plus',text:' +'+extra}):null]);
+  })));
+  el.appendChild(E('button',{type:'button',class:'btn ghost ic wg-btn tl-go','aria-label':'Apri '+g.nome,title:'Apri',on:{click:vaiG}},I('apri','s')));
+  if(rif){var t=rif==='g'?$('.tl-b',el):$('[data-v="'+rif+'"]',el);if(t)t.focus({preventScroll:true});}
+}
+function ridisegnaTessere(){$$('.oggi-grid .tl').forEach(function(el){if(el.disegna)el.disegna();});}
 
-// ---- coda "Da fare adesso" (riga B): elenco unito delle righe già restituite da /oggi, per gravità e poi per scadenza
+// ---- coda "Da fare adesso" (riga B): elenco unito delle righe gia' restituite da /oggi, per gravita' e poi per scadenza, con azioni in linea
+/** Fine della giornata di domani a Roma, come ISO con l'offset di Roma (calcolato sul client). */
+function fineDomaniRoma(){
+  var p=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Rome',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()).split('-').map(Number);
+  var d=new Date(Date.UTC(p[0],p[1]-1,p[2]+1,12));
+  var off=new Intl.DateTimeFormat('en',{timeZone:'Europe/Rome',timeZoneName:'longOffset'}).formatToParts(d).filter(function(x){return x.type==='timeZoneName';})[0].value.replace('GMT','')||'+00:00';
+  return d.toISOString().slice(0,10)+'T23:59:59'+off;
+}
+var COME_BUCO='Nella sequenza del servizio manca un numero: nessun documento lo usa. Apri Fatturazione sull’anno e sul tipo indicati e controlla se il numero è stato usato fuori dal servizio. Un numero non si riassegna mai: annota il motivo del salto per il commercialista.';
+var COME_EVENTO='Il servizio ha ricevuto questo evento ma non l’ha ancora elaborato. Di solito si risolve da solo al giro successivo; se resta qui, controlla gli avvisi sulle anomalie e i log del servizio, poi chiedi al fornitore di inviare di nuovo l’evento.';
 function codaOggi(D){
-  var righe=[],visti={},tot=0,F=D.fatturazione;
-  function lista(l,mappa){
+  var righe=[],visti={},F=D.fatturazione;
+  /** Aggiunge le righe di una lista. voce = id della voce di Da risolvere: lo stesso elemento in due liste compare una volta sola e conserva tutte le voci. */
+  function lista(l,voce,mappa){
     if(!l)return;
-    tot+=l.n||0;
     (l.righe||[]).forEach(function(x){
-      var r=mappa(x);
-      if(visti[r.k]!==undefined){if(r.grav<righe[visti[r.k]].grav)righe[visti[r.k]]=r;return;}
+      var r=mappa(x);r.voci=[voce];
+      if(visti[r.k]!==undefined){
+        var e=righe[visti[r.k]];
+        if(e.voci.indexOf(voce)<0)e.voci.push(voce);
+        if(r.grav<e.grav){r.voci=e.voci;righe[visti[r.k]]=r;}
+        return;
+      }
       visti[r.k]=righe.length;righe.push(r);
     });
   }
   function tk(grav){return function(t){
     var s=statoSla(t),nx=t.prima_risposta_il?t.scade_risoluzione:t.scade_prima_risposta;
-    return {k:'T'+t.ref,grav:grav,quando:nx?new Date(nx).getTime():null,icona:'ticket',titolo:t.oggetto,cliente:t.cliente_nome||t.cliente_email||'',scad:s?s.corto:'da assegnare',scadTono:s?s.tono:'',business:t.business,vai:function(){S.t.vista='tutti';vai('ticket/'+enc(t.ref));}};
+    return {k:'T'+t.ref,tipo:'ticket',ref:t.ref,assegnato:t.assegnato_a||'',cliente_task_id:t.cliente_task_id||'',grav:grav,quando:nx?new Date(nx).getTime():null,icona:'ticket',titolo:t.oggetto,cliente:t.cliente_nome||t.cliente_email||'',scad:s?s.corto:'da assegnare',scadTono:s?s.tono:'',business:t.business,vai:function(){S.t.vista='tutti';vai('ticket/'+enc(t.ref));}};
   };}
   function doc(grav,icona,quale){return function(d){
-    return {k:'D'+d.ref,grav:grav,quando:new Date(d.data_riserva).getTime(),icona:icona,titolo:(d.tipo==='fattura'?'Fattura ':'Proforma ')+d.numero+'/'+d.anno,cliente:d.cliente_nome||'',scad:quale(d),scadTono:'',business:d.business,vai:function(){vai('fatture/'+enc(d.ref));}};
+    return {k:'D'+d.ref,tipo:'documento',ref:d.ref,grav:grav,quando:new Date(d.data_riserva).getTime(),icona:icona,titolo:(d.tipo==='fattura'?'Fattura ':'Proforma ')+d.numero+'/'+d.anno,cliente:d.cliente_nome||'',scad:quale(d),scadTono:'',business:d.business,vai:function(){vai('fatture/'+enc(d.ref));}};
   };}
-  lista(D.sla_scaduti,tk(0));
-  lista(D.sla_a_rischio,tk(1));
-  lista(D.ticket_da_prendere,tk(2));
-  lista(D.attivita,function(x){
-    return {k:'A'+x.id,grav:x.scaduta?0:1,quando:x.scadenza?new Date(x.scadenza).getTime():null,icona:'attivita',titolo:x.titolo,cliente:x.cliente_nome||'',scad:x.scadenza?(x.scaduta?'scaduta ':'scade ')+fa(x.scadenza):'',scadTono:x.scaduta?'rosso':'',business:x.business,vai:function(){if(x.cliente_task_id)vai('crm/clienti/'+enc(x.cliente_task_id));else vai('crm/dafare');}};
+  lista(D.sla_scaduti,'tk:scaduti',tk(0));
+  lista(D.sla_a_rischio,'tk:rischio',tk(1));
+  lista(D.ticket_da_prendere,'tk:prendere',tk(2));
+  lista(D.attivita,'att:oggi',function(x){
+    return {k:'A'+x.id,tipo:'attivita',id:x.id,scadenzaIso:x.scadenza||null,cliente_task_id:x.cliente_task_id||'',grav:x.scaduta?0:1,quando:x.scadenza?new Date(x.scadenza).getTime():null,icona:'attivita',titolo:x.titolo,cliente:x.cliente_nome||'',scad:x.scadenza?(x.scaduta?'scaduta ':'scade ')+fa(x.scadenza):'',scadTono:x.scaduta?'rosso':'',business:x.business,voceFissa:x.scaduta?'att:scadute':'att:oggi',vai:function(){if(x.cliente_task_id)vai('crm/clienti/'+enc(x.cliente_task_id));else vai('crm/dafare');}};
   });
-  lista(D.trattative_ferme,function(o){
-    return {k:'O'+o.id,grav:1,quando:null,icona:'trattativa',titolo:o.titolo,cliente:o.cliente_nome||o.prospect||'',scad:(FASI[o.fase]||'')+' · ferma',scadTono:'',business:o.business,vai:function(){vai('crm/trattative');}};
+  lista(D.trattative_ferme,'att:ferme',function(o){
+    return {k:'O'+o.id,tipo:'trattativa',cliente_task_id:o.cliente_task_id||'',grav:1,quando:null,icona:'trattativa',titolo:o.titolo,cliente:o.cliente_nome||o.prospect||'',scad:(FASI[o.fase]||'')+' · ferma',scadTono:'',business:o.business,vai:function(){vai('crm/trattative');}};
   });
   if(F){
-    lista(F.riservati_vecchi,doc(0,'documento',function(d){return 'riservato '+fa(d.data_riserva);}));
-    lista(F.buchi_numerazione,function(x){return {k:'B'+x.tipo+x.anno+'-'+x.numero,grav:0,quando:null,icona:'attenzione',titolo:(x.tipo==='fattura'?'Fattura ':'Proforma ')+x.anno+', numero '+x.numero+' mancante',cliente:'',scad:'numerazione',scadTono:'rosso',business:'',vai:function(){vaiFatture({tipo:x.tipo,anno:String(x.anno)});}};});
-    lista(F.eventi_non_elaborati,function(x){return {k:'E'+x.fonte+x.evento_id,grav:1,quando:new Date(x.ricevuto_il).getTime(),icona:'attenzione',titolo:'Evento '+x.fonte+' non elaborato',cliente:'',scad:'ricevuto '+fa(x.ricevuto_il),scadTono:'',business:'',vai:null};});
-    lista(F.da_fatturare,doc(1,'documento',function(d){return 'emessa '+fa(d.data_riserva);}));
-    lista(F.pagamento_non_tracciato,doc(1,'euro',function(d){return d.fonte+' · '+giorno(d.data_riserva);}));
+    lista(F.riservati_vecchi,'fat:bloccati',doc(0,'documento',function(d){return 'riservato '+fa(d.data_riserva);}));
+    lista(F.buchi_numerazione,'fat:mancanti',function(x){return {k:'B'+x.tipo+x.anno+'-'+x.numero,tipo:'info',come:{titolo:'Numero mancante',testo:COME_BUCO},grav:0,quando:null,icona:'attenzione',titolo:(x.tipo==='fattura'?'Fattura ':'Proforma ')+x.anno+', numero '+x.numero+' mancante',cliente:'',scad:'numerazione',scadTono:'rosso',business:'',vai:function(){vaiFatture({tipo:x.tipo,anno:String(x.anno)});}};});
+    lista(F.eventi_non_elaborati,'fat:eventi',function(x){return {k:'E'+x.fonte+x.evento_id,tipo:'info',come:{titolo:'Evento non elaborato',testo:COME_EVENTO},grav:1,quando:new Date(x.ricevuto_il).getTime(),icona:'attenzione',titolo:'Evento '+x.fonte+' non elaborato',cliente:'',scad:'ricevuto '+fa(x.ricevuto_il),scadTono:'',business:'',vai:null};});
+    lista(F.da_fatturare,'fat:fatturare',doc(1,'documento',function(d){return 'emessa '+fa(d.data_riserva);}));
+    lista(F.pagamento_non_tracciato,'pag:verificare',doc(1,'euro',function(d){return d.fonte+' · '+giorno(d.data_riserva);}));
   }
+  righe.forEach(function(r){if(r.voceFissa)r.voci=[r.voceFissa];});
   righe.sort(function(a,b){return a.grav-b.grav||(a.quando==null)-(b.quando==null)||(a.quando||0)-(b.quando||0);});
-  return {righe:righe,tot:tot};
+  return righe;
 }
-function rigaCoda(r){
-  var s=[];
-  if(r.cliente)s.push(E('span',{class:'cd-c',text:r.cliente}));
-  if(r.business&&!S.business){if(s.length)s.push(E('span',{class:'sep',text:'·'}));s.push(puntoBiz(r.business));s.push(E('span',{class:'sr',text:r.business}));}
-  if(r.scad){if(s.length)s.push(E('span',{class:'sep',text:'·'}));s.push(E('span',{class:'cd-d '+(r.scadTono||''),text:r.scad}));}
-  var m=E(r.vai?'button':'div',{type:r.vai?'button':null,class:'cd-m',on:r.vai?{click:r.vai}:{}},[E('span',{class:'cd-i g'+r.grav},I(r.icona,'s')),E('span',{class:'cd-t'},[E('b',{text:r.titolo}),E('span',{class:'cd-s'},s)])]);
-  // .cd-az: slot per le azioni in linea della riga (completa, assegna, rispondi), le riempie il pezzo P5
-  return E('div',{class:'cd-r',role:'listitem'},[m,E('span',{class:'cd-az'})]);
+/**
+ * Azioni di una riga (da permessi e tipo). Con fai/annulla l'azione cambia dati (aggiornamento ottimistico + Annulla); con apri/come no.
+ * breve = etichetta corta del pulsante; tasto = scorciatoia; effetto(r) = {voci, assegnato?}: come cambia la riga (quali voci di Da risolvere restano).
+ * "Assegna a me" risolve solo la voce tk:prendere: se la riga ne ha altre (SLA scaduto o a rischio) resta, solo senza quel pulsante.
+ */
+function azioniRiga(r){
+  var a=[],sc=puo('ticketScrive'),cr=puo('crmScrive');
+  function cliente(){if(r.cliente_task_id)a.push({id:'cliente',testo:'Apri cliente',breve:'Cliente',icona:'azienda',tasto:'c',apri:function(){vai('crm/clienti/'+enc(r.cliente_task_id));}});}
+  function tutte(){return {voci:[]};}
+  if(r.tipo==='ticket'){
+    if(sc&&r.assegnato.toLowerCase()!==String(io()).toLowerCase())a.push({id:'assegna',testo:'Assegna a me',breve:'Prendi',icona:'utente',tasto:'a',msg:'Ticket assegnato a te',
+      effetto:function(x){return {voci:x.voci.filter(function(id){return id!=='tk:prendere';}),assegnato:io()};},
+      fai:function(){return chiama('PATCH','/ticket/'+enc(r.ref),{assegnato_a:io()});},
+      annulla:function(prima){return chiama('PATCH','/ticket/'+enc(r.ref),{assegnato_a:prima.assegnato});}});
+    a.push({id:'apri',testo:'Apri ticket',breve:'Apri',icona:'ticket',apri:r.vai});
+    cliente();
+  }else if(r.tipo==='attivita'){
+    if(cr){
+      a.push({id:'fatta',testo:'Segna fatta',breve:'Fatta',icona:'fatto',tasto:'x',msg:'Attività segnata come fatta',effetto:tutte,fai:function(){return chiama('PATCH','/attivita/'+r.id,{completata:true});},annulla:function(){return chiama('PATCH','/attivita/'+r.id,{completata:false});}});
+      a.push({id:'rimanda',testo:'Rimanda a domani',breve:'Rimanda',icona:'calendario',msg:'Attività rimandata a domani',effetto:tutte,fai:function(){return chiama('PATCH','/attivita/'+r.id,{scadenza:fineDomaniRoma()});},annulla:function(){return chiama('PATCH','/attivita/'+r.id,{scadenza:r.scadenzaIso});}});
+    }
+    cliente();
+  }else if(r.tipo==='trattativa'){
+    a.push({id:'apri',testo:'Apri trattativa',breve:'Apri',icona:'trattativa',apri:r.vai});
+    cliente();
+  }else if(r.tipo==='documento'){
+    a.push({id:'apri',testo:'Apri documento',breve:'Apri',icona:'documento',apri:r.vai});
+    var v0=S.oggi.q&&S.oggi.q.voci[r.voci[0]];
+    if(v0&&v0.vai)a.push({id:'elenco',testo:'Apri elenco filtrato',breve:'Elenco',icona:'filtri',apri:v0.vai});
+  }else if(r.tipo==='info'&&r.come)a.push({id:'come',testo:'Come risolvere',breve:'Come fare',icona:'aiuto',come:r.come});
+  return a;
+}
+/**
+ * Cambia le voci di una riga e aggiorna i contatori: ogni voce persa scende di 1 (ripresa, sale di 1); il gruppo scende di 1 solo se la riga non ha piu'
+ * nessuna voce di quel gruppo (e risale se ne riprende una). Q = {voci, gr}.
+ */
+function cambiaVoci(Q,r,nuove){
+  var prima=r.voci,gs={};
+  prima.concat(nuove).forEach(function(id){gs[gruppoDi(id)]=1;});
+  prima.forEach(function(id){if(nuove.indexOf(id)<0&&Q.voci[id])Q.voci[id].n=Math.max(0,Q.voci[id].n-1);});
+  nuove.forEach(function(id){if(prima.indexOf(id)<0&&Q.voci[id])Q.voci[id].n+=1;});
+  Object.keys(gs).forEach(function(k){
+    var G=Q.gr[k],inG=function(id){return gruppoDi(id)===k;},aveva=prima.some(inG),ha=nuove.some(inG);
+    if(!G)return;
+    if(aveva&&!ha)G.n=Math.max(0,G.n-1);else if(!aveva&&ha)G.n+=1;
+  });
+  r.voci=nuove.slice();
 }
 /** Altezza di una riga della coda (px): titolo da 20 + sottoriga da 20 + 4 di respiro; passa al CSS come --rcd (.cd-r) e decide quante righe entrano. */
 var RIGA_CODA=44;
-function widgetCoda(D,cls){
-  var c=codaOggi(D);
-  var lista=E('div',{class:'cd-l',role:'list','aria-label':'Da fare adesso'},c.righe.slice(0,6).map(rigaCoda));
+/** Numero da mostrare per il filtro attivo (nessun filtro: somma dei gruppi, ognuno senza doppioni). */
+function contaFiltro(Q){
+  var f=S.oggi.filtro;
+  if(!f)return Q.gruppi.reduce(function(s,g){return s+g.n;},0);
+  if(Q.voci[f])return Q.voci[f].n;
+  var g=Q.gr[f];return g?g.n:0;
+}
+function widgetCoda(Q,cls){
+  var sel=null,nomeFiltro=function(){var f=S.oggi.filtro;if(!f)return '';var v=Q.voci[f];return v?v.chip.charAt(0).toUpperCase()+v.chip.slice(1):(Q.gr[f]?Q.gr[f].corto:'');};
+  var contaEl=E('span',{class:'cd-n num'}),chipW=E('span',{class:'cd-chip-w'});
+  var lista=E('div',{class:'cd-l',role:'grid','aria-label':'Da fare adesso'});
+  var vuotoEl=E('div',{class:'cd-ok',hidden:true});
+  var live=E('div',{class:'sr',role:'status','aria-live':'polite'});
+  var tutti=E('button',{type:'button',class:'cd-all',on:{click:function(){vai('oggi/w/coda');}}});
+  var piede=E('div',{class:'cd-f'},tutti);
   lista.style.setProperty('--rcd',RIGA_CODA+'px');
-  var el=wg({nome:'coda',titolo:'Da fare adesso',classe:'g-cd '+cls});
-  if(!c.righe.length){el.corpo.appendChild(E('div',{class:'cd-ok'},[I('ok'),E('b',{text:'Niente da fare adesso'}),E('span',{class:'s13',text:'Nessuna scadenza, ticket o documento in sospeso.'})]));return el;}
-  el.corpo.appendChild(lista);
-  el.corpo.appendChild(E('div',{class:'cd-f'},E('button',{type:'button',class:'cd-all',text:'Vedi tutti ('+num(c.tot)+')',on:{click:function(){vai('oggi/w/coda');}}})));
-  // mostra solo le righe intere che stanno nell'altezza disponibile (le altre restano nascoste anche alla tastiera)
-  function adatta(){var n=Math.max(1,Math.floor(lista.clientHeight/RIGA_CODA));Array.prototype.forEach.call(lista.children,function(r,i){r.hidden=i>=n;});}
-  if(window.ResizeObserver)new ResizeObserver(adatta).observe(lista);else adatta();
+  var el=wg({nome:'coda',titolo:'Da fare adesso',classe:'g-cd '+cls,controlli:[chipW]});
+  $('.wg-t',el).appendChild(contaEl);
+  el.corpo.appendChild(lista);el.corpo.appendChild(vuotoEl);el.corpo.appendChild(piede);el.corpo.appendChild(live);
+
+  function visibili(){return Array.prototype.filter.call(lista.children,function(r){return !r.hidden&&!r.classList.contains('esce');});}
+  function rigaDi(nodo){var k=nodo&&nodo.getAttribute('data-k');return Q.righe.filter(function(r){return r.k===k;})[0]||null;}
+  function rigaSel(){return sel?Q.righe.filter(function(r){return r.k===sel&&r.el&&r.voci.length>0;})[0]||null:null;}
+  function annuncia(t){live.textContent='';setTimeout(function(){live.textContent=t;},40);}
+  /** Un solo elemento della coda e' raggiungibile con Tab (la riga selezionata, altrimenti la prima); le altre righe si raggiungono con j e k. */
+  function aggiornaTab(){
+    var v=visibili(),su=v.filter(function(n){return n.getAttribute('data-k')===sel;})[0]||v[0];
+    Array.prototype.forEach.call(lista.children,function(n){
+      var t=n===su?'0':'-1';n.setAttribute('tabindex',t);
+      $$('button',n).forEach(function(b){b.setAttribute('tabindex',t);});
+    });
+  }
+  function seleziona(r,fuoco){
+    sel=r?r.k:null;
+    Q.righe.forEach(function(x){if(x.el){x.el.classList.toggle('sel',x.k===sel);x.el.setAttribute('aria-selected',x.k===sel?'true':'false');}});
+    aggiornaTab();
+    if(r&&fuoco&&r.el)r.el.focus({preventScroll:true});
+  }
+  function adatta(){
+    var n=Math.max(1,Math.floor(lista.clientHeight/RIGA_CODA)),i=0;
+    Array.prototype.forEach.call(lista.children,function(r){
+      if(r.classList.contains('esce'))return;
+      r.hidden=i>=n;i++;
+      // spazio che le azioni occupano in hover/focus/selezione: il titolo si restringe, la scadenza no
+      var z=r.hidden?null:$('.cd-az',r);r.style.setProperty('--az-w',(z?z.offsetWidth+6:0)+'px');
+    });
+    aggiornaTab();
+  }
+  function inFiltro(r){var f=S.oggi.filtro;return !f||r.voci.some(function(id){return id===f||gruppoDi(id)===f;});}
+  function aggiornaIntestazione(){
+    var n=contaFiltro(Q),f=S.oggi.filtro;
+    contaEl.textContent=num(n);el.classList.toggle('filtrata',Boolean(f));
+    chipW.textContent='';
+    if(f){
+      var t=nomeFiltro();
+      chipW.appendChild(E('button',{type:'button',class:'cd-chip','aria-label':'Togli il filtro: '+t,title:(Q.voci[f]?Q.gr[gruppoDi(f)].nome+' · '+Q.voci[f].titolo:t)+'. Togli il filtro (0 o Esc)',on:{click:function(){impostaFiltro(null);}}},[E('span',{class:'cd-chip-t',text:t}),I('chiudi','s')]));
+    }
+    tutti.textContent='Vedi tutti ('+num(n)+')';
+    piede.hidden=!(n>0);
+  }
+  function stato(){
+    var nRighe=lista.children.length,n=contaFiltro(Q),f=S.oggi.filtro;
+    lista.hidden=nRighe===0;vuotoEl.hidden=nRighe>0;
+    if(nRighe>0)return;
+    vuotoEl.textContent='';
+    if(n>0){
+      vuotoEl.appendChild(I('ok'));vuotoEl.appendChild(E('b',{text:'Le righe qui sono finite'}));
+      vuotoEl.appendChild(E('span',{class:'s13',text:'Altri '+num(n)+' elementi si vedono con "Vedi tutti".'}));
+    }else if(f){
+      vuotoEl.appendChild(I('ok'));vuotoEl.appendChild(E('b',{text:'Tutto in ordine qui'}));
+      vuotoEl.appendChild(E('button',{type:'button',class:'cd-all',text:'Togli il filtro',on:{click:function(){impostaFiltro(null);}}}));
+    }else{
+      vuotoEl.appendChild(I('ok'));vuotoEl.appendChild(E('b',{text:'Niente da fare adesso'}));
+      vuotoEl.appendChild(E('span',{class:'s13',text:'Nessuna scadenza, ticket o documento in sospeso.'}));
+    }
+  }
+  function sparisci(nodo,fatto){
+    var fin=false;function ok(){if(fin)return;fin=true;fatto();}
+    if(!nodo||RIDOTTO||!nodo.animate){ok();return;}
+    nodo.classList.add('esce');
+    nodo.style.setProperty('overflow','hidden');nodo.style.setProperty('pointer-events','none');
+    var an=nodo.animate([{height:nodo.offsetHeight+'px',opacity:1},{height:'0px',opacity:0}],{duration:180,easing:'cubic-bezier(.2,.8,.2,1)',fill:'forwards'});
+    an.onfinish=ok;setTimeout(ok,260);
+  }
+  /**
+   * Porta la riga allo stato st = {voci, assegnato}: contatori, riquadri e titolo si aggiornano; la riga esce (si comprime e la successiva ne prende il posto),
+   * rientra o resta e si ridisegna, a seconda che abbia ancora voci e che rientri nel filtro. Mai un ricaricamento della pagina.
+   */
+  function applica(r,st,daTastiera){
+    cambiaVoci(Q,r,st.voci);r.assegnato=st.assegnato;
+    var nodo=r.el,vis=r.voci.length>0&&inFiltro(r);
+    ridisegnaTessere();aggiornaIntestazione();
+    if(nodo&&!vis){
+      var v=visibili(),i=v.indexOf(nodo),dentro=nodo.contains(document.activeElement),eraSel=sel===r.k;
+      r.el=null;
+      sparisci(nodo,function(){
+        if(nodo.parentNode)nodo.parentNode.removeChild(nodo);
+        if(r.el)return; // nel frattempo la riga e' rientrata (Annulla o errore)
+        adatta();stato();
+        // da tastiera la selezione passa alla riga che ha preso il suo posto; con il mouse non resta nessuna riga selezionata
+        if(dentro||eraSel){var w=visibili(),n=daTastiera?w[Math.min(i,w.length-1)]:null;seleziona(n?rigaDi(n):null,Boolean(n));}
+      });
+      annuncia('Elemento rimosso dalla coda');
+    }else if(!nodo&&vis){
+      disegna();
+      if(r.el&&!RIDOTTO&&r.el.animate&&!r.el.hidden)r.el.animate([{height:'0px',opacity:0},{height:RIGA_CODA+'px',opacity:1}],{duration:180,easing:'cubic-bezier(.2,.8,.2,1)'});
+    }else if(nodo&&vis){
+      var nuovo=costruisciRiga(r),dentro2=nodo.contains(document.activeElement);
+      nuovo.hidden=nodo.hidden;nodo.parentNode.replaceChild(nuovo,nodo);r.el=nuovo;
+      adatta();
+      if(dentro2){if(daTastiera)nuovo.focus({preventScroll:true});else seleziona(null,false);} // col mouse non resta nessuna riga selezionata
+    }
+  }
+  /**
+   * Esegue un'azione che cambia dati: la riga cambia subito (esce, o resta senza quella voce), la PATCH parte in background; Annulla (6 s) rimanda il valore
+   * precedente. Errore: tutto torna com'era. La riga resta "occupata" finche' la PATCH di annullo non si risolve.
+   * C'e' un solo avviso con Annulla alla volta (#avviso): una seconda azione ravvicinata sostituisce il pulsante della prima, che resta eseguita.
+   */
+  function esegui(r,a,daTastiera){
+    if(r.occupata)return;
+    r.occupata=true;
+    var prima={voci:r.voci.slice(),assegnato:r.assegnato},ef=a.effetto(r);
+    var dopo={voci:ef.voci,assegnato:ef.assegnato!==undefined?ef.assegnato:r.assegnato};
+    applica(r,dopo,daTastiera);
+    var p=a.fai();
+    p.then(function(){r.occupata=false;aggiornaBadge();},function(e){r.occupata=false;applica(r,prima,false);fallita(e);});
+    avvisoAzione(a.msg,'Annulla',function(){
+      p.then(function(){
+        r.occupata=true;
+        applica(r,prima,false);
+        avviso('Azione annullata');
+        a.annulla(prima).then(function(){r.occupata=false;aggiornaBadge();},function(e){r.occupata=false;applica(r,dopo,false);fallita(e);});
+      },function(){});
+    },6000);
+  }
+  function lancia(r,a,daTastiera){
+    if(a.fai)esegui(r,a,daTastiera);
+    else if(a.apri)a.apri();
+  }
+  function apriCome(ancora,x){var p=popover(ancora,E('div',{class:'cd-pop'},[E('b',{text:x.come.titolo}),E('p',{text:x.come.testo})]));p.setAttribute('role','note');}
+  function costruisciRiga(r){
+    var az=azioniRiga(r),ck=az.filter(function(x){return x.id==='fatta';})[0];
+    var s=[];
+    if(r.cliente)s.push(E('span',{class:'cd-c',text:r.cliente}));
+    if(r.business&&!S.business){if(s.length)s.push(E('span',{class:'sep',text:'·'}));s.push(puntoBiz(r.business));s.push(E('span',{class:'sr',text:r.business}));}
+    if(r.scad){if(s.length)s.push(E('span',{class:'sep',text:'·'}));s.push(E('span',{class:'cd-d '+(r.scadTono||''),text:r.scad}));}
+    var m=E(r.vai?'button':'div',{type:r.vai?'button':null,class:'cd-m',on:r.vai?{click:r.vai}:{}},[ck?null:E('span',{class:'cd-i g'+r.grav},I(r.icona,'s')),E('span',{class:'cd-t'},[E('b',{text:r.titolo}),E('span',{class:'cd-s'},s)])]);
+    var kids=[];
+    if(ck){
+      var box=E('span',{class:'cd-bx'},I('fatto','s'));
+      kids.push(E('div',{class:'cd-gc',role:'gridcell'},E('button',{type:'button',role:'checkbox','aria-checked':'false',class:'cd-ck g'+r.grav,'aria-label':ck.testo+': '+r.titolo,title:ck.testo+' (x)',on:{click:function(ev){
+        ev.currentTarget.setAttribute('aria-checked','true');lancia(r,ck,ev.detail===0);
+      }}},box)));
+    }
+    kids.push(E('div',{class:'cd-gc cd-gm',role:'gridcell'},m));
+    // al piu' due pulsanti visibili: l'azione principale con un'etichetta corta e, se ce ne sono altre, il menu "..."
+    var altre=az.filter(function(x){return x.id!=='fatta';}),prim=altre[0],resto=altre.slice(1),btns=[];
+    if(prim)btns.push(E('button',{type:'button','data-pop':prim.come?'1':null,class:'btn sm cd-pri',title:prim.testo+(prim.tasto?' ('+prim.tasto+')':''),'aria-label':prim.testo+': '+r.titolo,on:{click:function(ev){
+      if(prim.come){apriCome(ev.currentTarget,prim);return;}
+      lancia(r,prim,ev.detail===0);
+    }}},prim.breve));
+    if(resto.length)btns.push(E('button',{type:'button','data-pop':'1',class:'btn ghost ic sm cd-mn',title:'Altre azioni','aria-label':'Altre azioni: '+r.titolo,'aria-haspopup':'menu',on:{click:function(ev){
+      var tast=ev.detail===0;
+      popover(ev.currentTarget,vociMenu(resto.map(function(x){return {testo:x.testo,icona:x.icona,hint:x.tasto,fn:function(){lancia(r,x,tast);}};})),{destra:true});
+    }}},I('altro','s')));
+    if(btns.length)kids.push(E('div',{class:'cd-az',role:'gridcell'},btns));
+    return E('div',{class:'cd-r'+(sel===r.k?' sel':''),role:'row','data-k':r.k,'aria-selected':sel===r.k?'true':'false',tabindex:'-1'},kids);
+  }
+  function disegna(){
+    lista.textContent='';
+    Q.righe.forEach(function(r){
+      if(!r.voci.length||!inFiltro(r)){r.el=null;return;}
+      r.el=costruisciRiga(r);lista.appendChild(r.el);
+    });
+    aggiornaIntestazione();adatta();stato();
+  }
+  lista.addEventListener('focusin',function(ev){var n=ev.target.closest&&ev.target.closest('.cd-r');if(n&&!n.classList.contains('esce')){var r=rigaDi(n);if(r&&sel!==r.k)seleziona(r,false);}});
+  lista.addEventListener('focusout',function(ev){if(!ev.relatedTarget||!lista.contains(ev.relatedTarget)){if(sel&&!(ev.relatedTarget===null&&!document.hasFocus()))seleziona(null,false);}});
+  if(S.oggi.ascolto)document.removeEventListener('oggi:filtro',S.oggi.ascolto);
+  S.oggi.ascolto=function(){sel=null;disegna();};
+  document.addEventListener('oggi:filtro',S.oggi.ascolto);
+  disegna();
+  if(window.ResizeObserver)new ResizeObserver(adatta).observe(lista);
+  /** Tasti della coda (j k a x c Invio); restituisce true se il tasto e' stato usato. */
+  Q.tasto=function(ev){
+    var k=ev.key,v=visibili(),t=ev.target&&ev.target.tagName;
+    if(k==='j'||k==='k'){
+      if(!v.length)return false;
+      var i=v.findIndex(function(n){return n.getAttribute('data-k')===sel;});
+      var n=i<0?0:k==='j'?Math.min(i+1,v.length-1):Math.max(i-1,0);
+      ev.preventDefault();seleziona(rigaDi(v[n]),true);return true;
+    }
+    var r=rigaSel();if(!r)return false;
+    if(k==='Enter'){if(t==='BUTTON'||t==='A')return false;if(r.vai){ev.preventDefault();r.vai();}return true;}
+    var id=k==='a'?'assegna':k==='x'?'fatta':k==='c'?'cliente':null;
+    if(!id)return false;
+    var a=azioniRiga(r).filter(function(x){return x.id===id;})[0];
+    if(a){ev.preventDefault();lancia(r,a,true);}
+    return true;
+  };
   return el;
 }
 
@@ -297,14 +562,22 @@ function oggi(){
 
     // riga A: da risolvere, al più quattro gruppi (Fatturazione e Pagamenti solo per chi vede gli importi)
     var voci=vociOggi(D);
-    var gruppi=[['tk','Ticket e SLA'],['att','Attività']].concat(D.fatturazione?[['fat','Fatturazione'],['pag','Pagamenti']]:[]).map(function(x){
-      return {id:x[0],nome:x[1],voci:voci.filter(function(y){return y.g===x[0];})};
+    var Q={voci:{},gr:{},gruppi:[],righe:[]};
+    voci.forEach(function(x){Q.voci[x.id]=x;});
+    // il numero grande di ogni gruppo e' quello senza doppioni calcolato dall'API (D.gruppi.*.n_unici); in mancanza, la somma delle voci
+    Q.gruppi=[['tk','Ticket e SLA'],['att','Attività']].concat(D.fatturazione?[['fat','Fatturazione'],['pag','Pagamenti']]:[]).map(function(x){
+      var vv=voci.filter(function(y){return y.g===x[0];}),u=D.gruppi&&D.gruppi[GRUPPO_API[x[0]]];
+      var g={id:x[0],nome:x[1],corto:x[0]==='tk'?'Ticket':x[1],voci:vv,n:u&&u.n_unici!=null?u.n_unici:vv.reduce(function(s,y){return s+y.n;},0)};
+      Q.gr[g.id]=g;return g;
     });
+    var gruppi=Q.gruppi;
+    Q.righe=codaOggi(D);
+    S.oggi.q=Q;
     gruppi.forEach(function(x,i){grid.appendChild(tessera(x,i,'g-t'));});
 
     // riga B: fatturato (o andamento dei ticket) e coda
     grid.appendChild(f?widgetFatturato(f):widgetAndamento(g));
-    grid.appendChild(widgetCoda(D,''));
+    grid.appendChild(widgetCoda(Q,''));
 
     // riga C: ticket, ticket per stato, clienti (con le attività nella vista Tutti)
     grid.appendChild(widgetTicket(t));
@@ -312,13 +585,15 @@ function oggi(){
     grid.appendChild(widgetClienti(r,f));
 
     var v=$('#vista');v.textContent='';v.appendChild(grid);
-    // tasti 1-4: filtro sui riquadri (la coda filtrata arriva con il pezzo successivo: oggi si aggiorna S.oggi.filtro e si emette l'evento oggi:filtro)
+    // tasti: 1-4 filtrano la coda sui riquadri, 0 e Esc tolgono il filtro; j k a x c Invio agiscono sulle righe della coda
     S.tasti=function(ev,chiuso){
       // Esc toglie il filtro solo se non c'era niente da chiudere (menu, finestra, pannello, palette): lo dice nucleo.ts nel secondo argomento
-      if(ev.key==='Escape'){if(!chiuso&&S.oggi.filtro)impostaFiltro(S.oggi.filtro);return;}
+      if(ev.key==='Escape'){if(!chiuso&&S.oggi.filtro)impostaFiltro(null);return;}
       var m=$('#modale'),p=$('#palette'),d=$('#dettaglio');if(popAperto||(m&&!m.hidden)||(p&&!p.hidden)||(d&&!d.hidden))return;
-      var n=ev.key.length===1?Number(ev.key):0;
-      if(n>=1&&n<=gruppi.length)impostaFiltro(gruppi[n-1].id);
+      if(ev.key==='0'){if(S.oggi.filtro)impostaFiltro(null);return;}
+      var n=ev.key.length===1&&ev.key!==' '?Number(ev.key):0;
+      if(n>=1&&n<=gruppi.length){impostaFiltro(gruppi[n-1].id);return;}
+      if(Q.tasto)Q.tasto(ev);
     };
     S.badge.ticket=D.ticket_da_prendere.n;S.badge.attivita=D.attivita.scadute;menu();
   });

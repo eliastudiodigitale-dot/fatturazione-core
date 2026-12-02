@@ -1,7 +1,7 @@
 // Dashboard: login Keycloak (code flow + PKCE) con un Keycloak finto, sessione firmata, ambiti per ruolo e attività.
 import { createHash, createSign, generateKeyPairSync, type KeyObject } from 'node:crypto';
 import { Script } from 'node:vm';
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { paginaDashboard, _perTest } from '../src/dashboard-ui.js';
 import { AUTH, admin, cfgTest, costruisci, poolApp, svuota } from './helpers.js';
 
@@ -359,5 +359,67 @@ describe('pagina', () => {
 
   it('il portale non contiene dati di esempio: nomi di clienti, attività o indirizzi di prova', () => {
     for (const x of [/heyciar/i, /serrandasu/i, /gazzolaelia/i, /example\.org/i, /@locale/i, /\bRossi\b/, /\bVerdi\b/, /\bBianchi\b/, /Mario/, /\bAurora\b/]) expect(_perTest.SCRIPT).not.toMatch(x);
+  });
+});
+
+describe('coda di Oggi (azioni sulla riga)', () => {
+  /** Estrae da SCRIPT il sorgente di una funzione di primo livello (finisce alla prima "}" a inizio riga). */
+  const sorgente = (nome: string): string => {
+    const i = _perTest.SCRIPT.indexOf(`function ${nome}(`);
+    expect(i, `manca function ${nome}`).toBeGreaterThanOrEqual(0);
+    return _perTest.SCRIPT.slice(i, _perTest.SCRIPT.indexOf('\n}\n', i) + 2);
+  };
+  afterEach(() => vi.useRealTimers());
+
+  it('ha filtro, azioni, aggiornamento ottimistico e avviso con Annulla; le azioni non ricaricano mai la pagina', () => {
+    for (const nome of ['impostaFiltro', 'segnaFiltro', 'azioniRiga', 'cambiaVoci', 'fineDomaniRoma', 'widgetCoda', 'contaFiltro', 'avvisoAzione']) expect(_perTest.SCRIPT).toContain(`function ${nome}(`);
+    expect(_perTest.SCRIPT).toContain("new CustomEvent('oggi:filtro'");
+    // dalle azioni alla fine del widget Coda niente carica(): la riga cambia sul posto
+    const da = _perTest.SCRIPT.indexOf('function azioniRiga(');
+    const a = _perTest.SCRIPT.indexOf('// ---- fatturato');
+    expect(da).toBeGreaterThan(0);
+    expect(a).toBeGreaterThan(da);
+    expect(_perTest.SCRIPT.slice(da, a)).not.toMatch(/\bcarica\(/);
+    // un'azione dichiara l'effetto sulle voci: "Assegna a me" risolve solo tk:prendere
+    expect(sorgente('azioniRiga')).toMatch(/id!==.tk:prendere./);
+  });
+
+  it('cambiaVoci: assegnare un ticket che ha anche altre voci toglie solo "da prendere" e lascia il gruppo; con una sola voce il gruppo scende; Annulla rimette tutto', () => {
+    const cambiaVoci = new Function(`${sorgente('gruppoDi')}\n${sorgente('cambiaVoci')}\nreturn cambiaVoci;`)() as (Q: unknown, r: { voci: string[] }, n: string[]) => void;
+    const crea = () => ({
+      voci: { 'tk:scaduti': { n: 2 }, 'tk:prendere': { n: 4 }, 'att:oggi': { n: 1 } } as Record<string, { n: number }>,
+      gr: { tk: { n: 6 }, att: { n: 1 } } as Record<string, { n: number }>,
+    });
+    const Q = crea();
+    const doppia = { voci: ['tk:scaduti', 'tk:prendere'] };
+    cambiaVoci(Q, doppia, ['tk:scaduti']);
+    expect(doppia.voci).toEqual(['tk:scaduti']);
+    expect([Q.voci['tk:prendere']!.n, Q.voci['tk:scaduti']!.n, Q.gr.tk!.n]).toEqual([3, 2, 6]);
+    cambiaVoci(Q, doppia, ['tk:scaduti', 'tk:prendere']);
+    expect([Q.voci['tk:prendere']!.n, Q.voci['tk:scaduti']!.n, Q.gr.tk!.n]).toEqual([4, 2, 6]);
+    const sola = { voci: ['tk:prendere'] };
+    cambiaVoci(Q, sola, []);
+    expect([Q.voci['tk:prendere']!.n, Q.gr.tk!.n, Q.gr.att!.n]).toEqual([3, 5, 1]);
+    cambiaVoci(Q, sola, ['tk:prendere']);
+    expect([Q.voci['tk:prendere']!.n, Q.gr.tk!.n]).toEqual([4, 6]);
+    // mai sotto zero
+    const vuoto = { voci: { 'att:oggi': { n: 0 } }, gr: { att: { n: 0 } } };
+    cambiaVoci(vuoto, { voci: ['att:oggi'] }, []);
+    expect([vuoto.voci['att:oggi'].n, vuoto.gr.att.n]).toEqual([0, 0]);
+  });
+
+  it('fineDomaniRoma: fine della giornata di domani a Roma, con l\u2019offset di Roma (ora legale e solare, e dopo la mezzanotte romana)', () => {
+    const fine = new Function(`${sorgente('fineDomaniRoma')}\nreturn fineDomaniRoma;`)() as () => string;
+    for (const [adesso, atteso] of [
+      ['2026-12-02T10:00:00Z', '2026-12-03T23:59:59+01:00'],
+      ['2026-07-15T10:00:00Z', '2026-07-16T23:59:59+02:00'],
+      ['2026-12-02T23:30:00Z', '2026-12-04T23:59:59+01:00'], // a Roma e' gia' il 3 dicembre
+      ['2026-03-28T12:00:00Z', '2026-03-29T23:59:59+02:00'], // il 29 marzo scatta l'ora legale
+    ] as const) {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(adesso));
+      expect(fine()).toBe(atteso);
+      vi.useRealTimers();
+    }
   });
 });

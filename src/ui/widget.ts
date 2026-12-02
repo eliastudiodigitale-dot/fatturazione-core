@@ -17,7 +17,7 @@ function wg(opz){
     try{navigator.clipboard.writeText(url).then(ok,ko);}catch(e){ko();}
   }
   // aria-haspopup="dialog" si aggiunge quando esiste il pannello di espansione (pezzo P7)
-  var bEsp=E('button',{type:'button',class:'btn ghost ic wg-btn','aria-label':'Espandi '+opz.titolo,title:'Espandi',on:{click:espandi}},I('maximize','s'));
+  var bEsp=E('button',{type:'button',class:'btn ghost ic wg-btn wg-esp','aria-label':'Espandi '+opz.titolo,title:'Espandi',on:{click:espandi}},I('maximize','s'));
   var bMenu=E('button',{type:'button','data-pop':'1',class:'btn ghost ic wg-btn','aria-label':'Altre azioni: '+opz.titolo,title:'Altre azioni','aria-haspopup':'menu',on:{click:function(e){
     var voci=[{testo:'Espandi',icona:'maximize',fn:espandi}];
     if(opz.report)voci.push({testo:'Apri in Report',icona:'report',fn:function(){vai(opz.report);}});

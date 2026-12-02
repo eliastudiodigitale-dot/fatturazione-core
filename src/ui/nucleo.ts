@@ -6,6 +6,8 @@ import { ICONE_JS } from './icone.js';
 export const NUCLEO = `var ICONE=JSON.parse(${JSON.stringify(ICONE_JS)});\n` + String.raw`
 Object.keys(ICONE).forEach(function(k){ICONE[k]=ICONE[k].replace(/>\s+</g,'><').trim();});
 ICONE.inbox=ICONE.ticket;
+// circle-help (Lucide, ISC; path da lucide-static 1.86.0): non e' nel sottoinsieme di 68 icone generato in icone.ts, serve ai "Come risolvere" della coda di Oggi
+ICONE.aiuto='<circle cx="12" cy="12" r="10"/><path d="M9 9.5a3 2.5 0 016 0c0 2-2 2-3 3.5"/><path d="M12 17h.01"/>';
 var $=function(s,r){return (r||document).querySelector(s);};
 var $$=function(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s));};
 function T(s){return document.createTextNode(String(s==null?'':s));}
@@ -175,8 +177,17 @@ function fchip(etichetta,opzioni,valore,onChange){
 }
 
 // ---------------------------------------------------------------- messaggi, finestre, pannello laterale
-var tAvviso=null;
-function avviso(msg,err){var a=$('#avviso');a.textContent='';a.appendChild(I(err?'allarme':'ok','s'));a.appendChild(T(msg));a.className=err?'e':'';a.hidden=false;clearTimeout(tAvviso);tAvviso=setTimeout(function(){a.hidden=true;},err?7000:2800);}
+var tAvviso=null,annullaAvviso=null;
+function avviso(msg,err){annullaAvviso=null;var a=$('#avviso');a.textContent='';a.appendChild(I(err?'allarme':'ok','s'));a.appendChild(T(msg));a.className=err?'e':'';a.hidden=false;clearTimeout(tAvviso);tAvviso=setTimeout(function(){a.hidden=true;},err?7000:2800);}
+/** Avviso con un'azione (di solito Annulla) per ms millisecondi; il tasto z la esegue da tastiera. fn parte una sola volta. */
+function avvisoAzione(msg,etichetta,fn,ms){
+  var a=$('#avviso');a.textContent='';
+  a.appendChild(I('ok','s'));a.appendChild(T(msg));
+  var vai0=function(){if(annullaAvviso!==vai0)return;annullaAvviso=null;clearTimeout(tAvviso);a.hidden=true;fn();};
+  a.appendChild(E('button',{type:'button',class:'av-az',title:etichetta+' (z)',on:{click:vai0}},[etichetta,E('kbd',{text:'Z'})]));
+  a.className='';a.hidden=false;annullaAvviso=vai0;
+  clearTimeout(tAvviso);tAvviso=setTimeout(function(){a.hidden=true;annullaAvviso=null;},ms||6000);
+}
 function fallita(e){avviso(e&&e.message?e.message:String(e),true);}
 function modale(titolo,corpo,azioni){
   var m=$('#modale');m.textContent='';
@@ -351,8 +362,17 @@ function paletta(){
   disegna();inpP.focus();
 }
 function aiuto(){
-  var righe=[['⌘K  o  /','Palette comandi: cerca ovunque ed esegui azioni'],['j / k','Ticket successivo / precedente'],['a','Assegna a me il ticket aperto'],['r','Scrivi una risposta'],['e','Segna il ticket come risolto'],['Esc','Chiudi finestre e pannelli'],['?','Questa guida']];
-  modale('Scorciatoie da tastiera',E('div',{class:'col'},righe.map(function(r){return E('div',{class:'row'},[E('kbd',{text:r[0]}),E('span',{class:'ink2',text:r[1]})]);})),[{testo:'Chiudi',pri:true}]);
+  var sezioni=[
+    ['Generali',[['⌘K  o  /','Palette comandi: cerca ovunque ed esegui azioni'],['Esc','Chiudi finestre e pannelli'],['?','Questa guida']]],
+    ['Ticket',[['j / k','Ticket successivo / precedente'],['a','Assegna a me il ticket aperto'],['r','Scrivi una risposta'],['e','Segna il ticket come risolto']]],
+    ['Oggi',[['1 – 4','Filtra la coda sul riquadro Da risolvere'],['0  o  Esc','Togli il filtro'],['j / k','Riga successiva / precedente della coda'],['a','Assegna a me il ticket della riga'],['x','Segna fatta l’attività della riga'],['Invio','Apri la riga'],['c','Apri il cliente della riga'],['z','Annulla l’ultima azione (entro 6 secondi)']]]
+  ];
+  var corpo=[];
+  sezioni.forEach(function(sz){
+    corpo.push(E('div',{class:'h cap',text:sz[0]}));
+    sz[1].forEach(function(r){corpo.push(E('div',{class:'row'},[E('kbd',{text:r[0]}),E('span',{class:'ink2',text:r[1]})]));});
+  });
+  modale('Scorciatoie da tastiera',E('div',{class:'col'},corpo),[{testo:'Chiudi',pri:true}]);
 }
 document.addEventListener('keydown',function(ev){
   var el=ev.target,tipo=el&&el.tagName;
@@ -366,6 +386,7 @@ document.addEventListener('keydown',function(ev){
   if(scrive||ev.metaKey||ev.ctrlKey||ev.altKey)return;
   if(ev.key==='/'){ev.preventDefault();paletta();return;}
   if(ev.key==='?'){aiuto();return;}
+  if((ev.key==='z'||ev.key==='Z')&&annullaAvviso&&$('#modale').hidden&&$('#palette').hidden){ev.preventDefault();annullaAvviso();return;}
   if(S.tasti)S.tasti(ev);
 });
 `;
