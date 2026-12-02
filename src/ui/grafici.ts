@@ -382,7 +382,7 @@ function spark(valori,colore){
 var DONUT_COL=['ch1','ch3','ch4','ch2','ch5','ch6'];
 /**
  * Ciambella interattiva con legenda: o.voci = [{voce, n}], o.centro = testo sotto il totale, o.mappa = {voce: nome},
- * o.onClick(voce) = clic su arco o legenda (opzionale), o.mini = versione piccola.
+ * o.onClick(voce) = clic su arco o legenda (opzionale).
  */
 function donut(o){
   var voci=o.voci||[],mappa=o.mappa,tot=voci.reduce(function(s,r){return s+r.n;},0);
@@ -419,7 +419,7 @@ function donut(o){
     var j=ev.key==='ArrowDown'?Math.min(voc.length-1,i+1):Math.max(0,i-1);
     if(voc[j].focus)voc[j].focus();
   });
-  return E('div',{class:'donut'+(o.mini?' mini':'')},[svg,leg]);
+  return E('div',{class:'donut'},[svg,leg]);
 }
 /** Anello per una percentuale (svg). */
 function anello(pct){

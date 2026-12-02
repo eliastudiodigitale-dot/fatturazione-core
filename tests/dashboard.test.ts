@@ -350,6 +350,13 @@ describe('pagina', () => {
     expect(paginaDashboard('N')).not.toMatch(/\sstyle="/);
   });
 
+  it('la home Oggi usa il guscio comune dei widget e uno scheletro con la stessa griglia; il vecchio pulsante espandi non esiste più', () => {
+    for (const nome of ['function wg(', 'function wgErrore(', 'function segPicc(', 'function caricamentoOggi(', 'function widgetFatturato(', 'function widgetCoda(']) expect(_perTest.SCRIPT).toContain(nome);
+    for (const nome of ['btnEspandi', 'CH_OGGI', 'eEspanso']) expect(_perTest.SCRIPT).not.toContain(nome);
+    expect(_perTest.CSS).toContain('.oggi-grid');
+    expect(_perTest.CSS).not.toMatch(/\.donut\.mini|\.oggi-pg|\.gauge/);
+  });
+
   it('il portale non contiene dati di esempio: nomi di clienti, attività o indirizzi di prova', () => {
     for (const x of [/heyciar/i, /serrandasu/i, /gazzolaelia/i, /example\.org/i, /@locale/i, /\bRossi\b/, /\bVerdi\b/, /\bBianchi\b/, /Mario/, /\bAurora\b/]) expect(_perTest.SCRIPT).not.toMatch(x);
   });

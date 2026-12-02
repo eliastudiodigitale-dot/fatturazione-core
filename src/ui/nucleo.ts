@@ -47,7 +47,7 @@ applicaTema();
 
 // ---------------------------------------------------------------- stato
 var PAG=40;
-var S={me:null,opz:null,utenti:[],piani:{per_business:{},predefiniti:{},business:[]},business:pref('business',''),risposte:null,badge:{},tasti:null,viste:[],t:{vista:'da_prendere'},c:{},f:{anno:String(new Date().getFullYear())},o:{},a:{}};
+var S={me:null,opz:null,utenti:[],piani:{per_business:{},predefiniti:{},business:[]},business:pref('business',''),risposte:null,badge:{},tasti:null,viste:[],t:{vista:'da_prendere'},c:{},f:{anno:String(new Date().getFullYear())},o:{},a:{},oggi:{filtro:null,cl:'clienti'}};
 var ST={aperto:'Da prendere',in_lavorazione:'In lavorazione',in_attesa_cliente:'In attesa cliente',risolto:'Risolto',chiuso:'Chiuso'};
 var STT={aperto:'blu',in_lavorazione:'blu',in_attesa_cliente:'ambra',risolto:'verde',chiuso:''};
 var PR={urgente:'Urgente',alta:'Alta',normale:'Normale',bassa:'Bassa'};
@@ -142,24 +142,6 @@ function pianiOpz(bs,conStandard){
 }
 function nomePiano(p){return !p?'standard':p==='nessuno'?'nessun SLA':p;}
 
-// ---------------------------------------------------------------- sezioni espandibili (lo stato resta in questo browser, chiave portale.<k>)
-function espansi(k){var v=pref(k,'');return v?v.split(','):[];}
-function eEspanso(k,id){return espansi(k).indexOf(id)>=0;}
-function impostaEspanso(k,id,si){var l=espansi(k).filter(function(x){return x!==id;});if(si)l.push(id);setPref(k,l.join(','));}
-/** Pulsante "espandi/comprimi" con freccia: aria-expanded e aria-controls (id del contenuto). Il contenuto lo aggiorna onToggle(aperto); il pulsante ricorda lo stato. */
-function btnEspandi(k,id,nome,controlla,onToggle){
-  var aperto=eEspanso(k,id);
-  var b=E('button',{type:'button',class:'btn ghost ic sm esp'+(aperto?' on':''),'aria-expanded':aperto?'true':'false','aria-controls':controlla});
-  function testo(si){var t=(si?'Comprimi ':'Espandi ')+nome;b.setAttribute('aria-label',t);b.title=t;}
-  testo(aperto);b.appendChild(I('giu','s'));
-  b.addEventListener('click',function(){
-    var si=b.getAttribute('aria-expanded')!=='true';
-    impostaEspanso(k,id,si);b.setAttribute('aria-expanded',si?'true':'false');b.classList.toggle('on',si);testo(si);
-    if(onToggle)onToggle(si);
-  });
-  return b;
-}
-
 // ---------------------------------------------------------------- popover e filtri a chip
 var popAperto=null;
 function chiudiPop(){if(popAperto){if(popAperto.parentNode)popAperto.parentNode.removeChild(popAperto);popAperto=null;}}
@@ -213,7 +195,8 @@ function drawer(titolo,corpo){
   d.hidden=false;
 }
 function chiudiDrawer(){$('#dettaglio').hidden=true;$('#dettaglio').textContent='';}
-function caricamento(){
+function caricamento(vistaOggi){
+  if(vistaOggi){caricamentoOggi();return;}
   var v=$('#vista');v.textContent='';
   v.appendChild(E('div',{class:'pg'},[E('div',{class:'skel t'}),E('div',{class:'kpis'},[E('div',{class:'skel k'}),E('div',{class:'skel k'}),E('div',{class:'skel k'}),E('div',{class:'skel k'})]),E('div',{class:'skel b'})]));
 }
@@ -283,6 +266,7 @@ function menu(){
 function aggiornaBriciole(){
   var c=$('#crumb');if(!c)return;
   var R=rotta();c.textContent='';
+  if(R.sez==='oggi')return; // la pagina Oggi ha già il suo titolo: niente ripetizione nella barra
   var parti=[NOMI_SEZ[R.sez]||'Oggi'];
   var sottoNomi={clienti:'Clienti',trattative:'Trattative',dafare:'Da fare',duplicati:'Duplicati',sla:'SLA',risposte:'Risposte rapide',personalizza:'Personalizza',ticket:'Ticket',clienti2:'Clienti',fatturato:'Fatturato'};
   if(R.sub&&sottoNomi[R.sub]&&R.sez!=='fatture')parti.push(sottoNomi[R.sub]);
@@ -374,7 +358,11 @@ document.addEventListener('keydown',function(ev){
   var el=ev.target,tipo=el&&el.tagName;
   var scrive=tipo==='INPUT'||tipo==='TEXTAREA'||tipo==='SELECT'||(el&&el.isContentEditable);
   if((ev.metaKey||ev.ctrlKey)&&(ev.key==='k'||ev.key==='K')){ev.preventDefault();paletta();return;}
-  if(ev.key==='Escape'){chiudiPop();chiudiModale();chiudiDrawer();if(S.tasti)S.tasti(ev);return;}
+  if(ev.key==='Escape'){
+    // chi gestisce Esc dopo di noi (S.tasti) sa se c'era qualcosa da chiudere: in quel caso Esc ha già fatto il suo lavoro
+    var chiuso=Boolean(popAperto)||!$('#modale').hidden||!$('#dettaglio').hidden||!$('#palette').hidden;
+    chiudiPop();chiudiModale();chiudiDrawer();if(S.tasti)S.tasti(ev,chiuso);return;
+  }
   if(scrive||ev.metaKey||ev.ctrlKey||ev.altKey)return;
   if(ev.key==='/'){ev.preventDefault();paletta();return;}
   if(ev.key==='?'){aiuto();return;}

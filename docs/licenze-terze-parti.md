@@ -5,7 +5,7 @@ Nessuna libreria esterna a runtime e nessuna risorsa caricata da internet (la CS
 | Componente | Uso | Licenza |
 |---|---|---|
 | **IBM Plex Sans** (variabile sull'asse wght, sottoinsieme Latin + Latin-1 + punteggiatura, pesi 400-600) © 2019 IBM Corp., https://github.com/IBM/plex | carattere del portale, incorporato come data URI in `src/ui/font.ts` con il nome di famiglia **PortaleSans** | SIL Open Font License 1.1, https://openfontlicense.org. Nome riservato (RFN) "Plex": il sottoinsieme è una versione modificata, quindi non usa il nome "Plex" e la famiglia è stata rinominata PortaleSans (intestazione di `src/ui/font.ts`) |
-| **Lucide** (sottoinsieme di 67 icone) © Lucide Contributors, https://lucide.dev; derivate da Feather © Cole Bemis | icone, in `src/ui/icone.ts` | ISC License (testo sotto) |
+| **Lucide** (sottoinsieme di 68 icone) © Lucide Contributors, https://lucide.dev; derivate da Feather © Cole Bemis | icone, in `src/ui/icone.ts` | ISC License (testo sotto) |
 
 Testo della ISC License (Lucide): *Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted, provided that the above copyright notice and this permission notice appear in all copies. THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.*
 

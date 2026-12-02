@@ -4,6 +4,7 @@
 import { CSS } from './ui/stile.js';
 import { NUCLEO } from './ui/nucleo.js';
 import { GRAFICI } from './ui/grafici.js';
+import { WIDGET } from './ui/widget.js';
 import { OGGI } from './ui/oggi.js';
 import { TICKET } from './ui/ticket.js';
 import { CRM } from './ui/crm.js';
@@ -18,13 +19,13 @@ function carica(){
   if(!(R.sez==='fatture'&&R.sub))chiudiDrawer();
   chiudiModale();
   menu();
-  caricamento();
   var f=oggi;
   if(R.sez==='ticket')f=ticketPagina;
   else if(R.sez==='crm')f=R.id?function(){return schedaCliente(R.id);}:R.sub==='trattative'?trattative:R.sub==='dafare'?dafare:R.sub==='duplicati'?duplicati:clienti;
   else if(R.sez==='fatture')f=puo('fatture')?fatture:oggi;
   else if(R.sez==='report')f=report;
   else if(R.sez==='impostazioni')f=impostazioni;
+  caricamento(f===oggi);
   var p;try{p=f();}catch(e){errVista(e);return;}
   Promise.resolve(p).then(function(){var v=$('#vista');v.classList.remove('vista-in');void v.offsetWidth;v.classList.add('vista-in');}).catch(errVista);
   window.scrollTo(0,0);
@@ -52,7 +53,7 @@ function avvia(){
 avvia();
 `;
 
-const SCRIPT = ["'use strict';", NUCLEO, GRAFICI, OGGI, TICKET, CRM, FATTURE, IMPOSTAZIONI, AVVIO].join('\n');
+const SCRIPT = ["'use strict';", NUCLEO, GRAFICI, WIDGET, OGGI, TICKET, CRM, FATTURE, IMPOSTAZIONI, AVVIO].join('\n');
 
 /** Pagina completa; `nonce` è quello della Content-Security-Policy di questa risposta. */
 export function paginaDashboard(nonce: string): string {

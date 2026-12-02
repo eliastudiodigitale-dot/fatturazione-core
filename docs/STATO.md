@@ -1,6 +1,6 @@
 # STATO
 
-Aggiornato: 2026-12-02 (home premium P1, P2, P4 chiusi). File sovrascritto a ogni chiusura (max 80 righe).
+Aggiornato: 2026-12-02 (home premium P1, P2, P3, P4 chiusi). File sovrascritto a ogni chiusura (max 80 righe).
 
 ## Fatto
 - Specifica: SPEC.md (fb69474). Memoria di progetto installata.
@@ -13,17 +13,19 @@ Aggiornato: 2026-12-02 (home premium P1, P2, P4 chiusi). File sovrascritto a ogn
   - login Keycloak, ruoli owner / amministrazione / assistenza; menu Oggi, Ticket, CRM (Clienti, Trattative, Da fare, Duplicati), Fatturazione (sola lettura, filtri, somma, dettaglio, CSV), Report, Impostazioni (SLA solo owner, Risposte rapide, Personalizza con tema chiaro/scuro/automatico).
   - sessione 2026-12-01/02: viste ticket con conteggi, ricerca globale, risposte rapide, SLA a rischio, trattative ferme (f1fbee9); stile sobrio e tema (dd98c72, #49); Inter (OFL, poi sostituito da IBM Plex Sans, vedi sotto) e icone Lucide (ISC) incorporati, note in `docs/licenze-terze-parti.md` (b0f7bbd); sidebar con selettore attività, palette comandi (⌘K o /), filtri a chip, card KPI con andamento, grafici, movimento con prefers-reduced-motion (510d4d1, #50). CSP con `font-src data:`.
   - moduli in `src/ui/` (stile, font, icone, nucleo, oggi, ticket, crm, fatture, impostazioni) assemblati da `src/dashboard-ui.ts`.
-  - home Oggi rifatta secondo #51: cruscotto diviso per attività (vista Tutti, pallini colorati per attività); da risolvere con azione a un clic, poi andamento in lettura. Endpoint `GET /dashboard/api/oggi` in `src/cruscotto.ts`, collegato in `src/dashboard-api.ts`; interfaccia in `src/ui/oggi.ts`, `src/ui/nucleo.ts`, `src/ui/stile.ts`; dati demo in `scripts/locale/portale-locale.ts`; test in `tests/cruscotto.test.ts`. Stile invariato rispetto a 510d4d1.
-  - home compatta (#52): sta in una schermata senza scorrere a 1280x800 e 1440x900; di default tutto compatto, con pulsanti "espandi" per liste e grafici. Fatturazione spostata nel gruppo Lavoro della sidebar.
+  - home Oggi rifatta (#51, compatta #52): cruscotto per attività (vista Tutti, pallini colorati); endpoint `GET /dashboard/api/oggi` in `src/cruscotto.ts`, collegato in `src/dashboard-api.ts`; interfaccia in `src/ui/oggi.ts`, `src/ui/nucleo.ts`, `src/ui/stile.ts`; dati demo in `scripts/locale/portale-locale.ts`; test in `tests/cruscotto.test.ts`. Fatturazione nel gruppo Lavoro della sidebar.
   - P1, P2, P4 della home premium (verdetto OK del revisore, non ancora in produzione): carattere IBM Plex Sans (OFL, incorporato, rinominato PortaleSans, #57) al posto di Inter, corpo a 14 px, scala tipografica con contrasti AA; motore dei grafici interattivo in `src/ui/grafici.ts` (note in `docs/licenze-terze-parti.md`). Esiti con Node 24: typecheck OK, typecheck:test OK, 220 test su 220, build OK.
-  - [DA VERIFICARE] la ciambella dei ticket e i mesi del fatturato non sono ancora cliccabili: manca il filtro stato in `src/ui/ticket.ts`.
+  - P3 (verdetto OK del revisore, non ancora in produzione): home Oggi su griglia a 12 colonne senza scroll a 1280x800 e 1440x900, guscio comune dei widget in `src/ui/widget.ts`. Widget: 4 riquadri "Da risolvere" filtrabili con i tasti 1-4; Fatturato mensile o cumulato; Coda "Da fare adesso"; Ticket con barre SLA; Ticket per stato; Clienti/Per attività; periodo 7/30/90; skeleton. Esiti con Node 24: typecheck OK, typecheck:test OK, 221 test su 221, build OK.
+  - [DA VERIFICARE] fino a P7: Espandi, "Vedi tutti" e "Copia link" puntano a `#/oggi/w/<nome>`, che ancora non apre nulla.
+  - [DA VERIFICARE] i totali dei riquadri possono contare due volte un elemento che compare in più liste (conteggio lato server).
+  - Il footer di sincronizzazione è nascosto in Oggi: torna nel popover di "Aggiornato alle" con P8.
+  - [DA VERIFICARE] la ciambella dei ticket e i mesi del fatturato non sono ancora cliccabili: manca il filtro stato in `src/ui/ticket.ts` (UI in P6).
   - protezione CSRF (intestazione X-Richiesta + origine); nessuna risorsa esterna; nessun dato di esempio nel codice (solo nello script locale, #49).
 - Ticket (#47): vivono nel backend di ogni business, servizio li richiama via API (`docs/ticket-backend-api.md`, `src/ticket-backend.ts`, `src/ticket-ops.ts`; sync ogni TICKET_SYNC_MIN=5 min). Senza backend stanno nel DB del servizio.
 - SLA (#46, #48): regole nel DB (migrazione 005: `sla_business`, `sla_piani`; `src/sla.ts`), configurabili dal portale. Piani heyciar 48h / 3g / 5g / 7g; altre attività 24/72 di partenza. Il piano è del cliente (`crm_clienti.piano_sla`) e del ticket.
 - CRM (#42, #45): `src/crm-ops.ts`. Scheda cliente su ClickUp, poi copia in cache; contatti, note, attività, trattative, duplicati, viste nel DB.
 - Avvio locale: `npm run locale` (Postgres Docker porta 55433, DB che si ricrea se cambiano le migrazioni; finti backend e ClickUp, dati demo; portale http://127.0.0.1:4380/dashboard senza Keycloak, servizio su 4381; 8081 evitata perché spesso occupata da Expo). `npm run locale:db` solo il database. `.nvmrc` = 24.
 - Orchestratore (2abc331, commit di Elia): agenti in `.claude/agents/` (orchestratore con solo Agent e SendMessage, ricognitore e revisore in sola lettura, implementatore, archivista); comandi /orchestra (nuovo), /decidi e /chiudi riscritti via archivista; sezione «Orchestratore» in CLAUDE.md; `.claude/settings.json` con `"agent": "orchestratore"` e deny per i comandi git di push, reset --hard e lettura file env (modificato a mano da Elia). Che una nuova sessione parta davvero come orchestratore [DA VERIFICARE].
-- Verifiche del revisore su home compatta e menu (verdetto OK): typecheck OK, typecheck:test OK, 216 test su 216, build OK. Screenshot reali con playwright-core + Brave headless e harness jsdom (sessione precedente), fuori dal repo.
 
 ## In corso
 - CHIUSO il 2026-12-02: il punto "molto cartino". Elia ha approvato la grafica di 510d4d1; la home Oggi nuova (#51, compatta #52) è realizzata ma la sua grafica va approvata da Elia sugli screenshot [DA VERIFICARE]; nel caso peggiore (chip su due righe) restano solo 4px di margine [DA VERIFICARE].
@@ -47,15 +49,15 @@ Ordine dei moduli (#55): sicurezza e impostazioni, fatturazione completa, CRM, t
 4. Ticketing: API ticket (`docs/ticket-backend-api.md`) nei backend di heyciar, serrandasu.it e reti.gazzolaelia.it; confermare la lettura dei piani SLA (termine = risoluzione, prima risposta a metà termine [ASSUNZIONE NON CONFERMATA]).
 5. Telefonia (3CX, licenza di Elia) e desktop remoto (RustDesk sul VPS).
 6. Rilascio 0.2.0 (package.json, package-lock e k8s/app.yaml ancora a 0.1.4): migrazione 005 col Job; `scripts/vps/imposta-chiavi-crm.sh` e `k8s/ingress-crm.yaml` in repo, la lista chiavi deve includere tutti i `TICKET_BACKEND_TOKEN_*` [DA VERIFICARE]. I comandi completi li prepara Claude a rilascio pronto; li esegue Elia.
-7. Home premium, pezzi rimasti: P3 griglia e guscio, poi P5 coda azionabile, P6 UI, P7 espansione, P8 stati e aggiornamento automatico, P9 accessibilità.
+7. Home premium, pezzi rimasti: P5 coda azionabile, P7 espansione, P6 UI per il clic su ciambella e mesi, P8 stati e aggiornamento automatico, P9 accessibilità.
 8. Altro: far approvare a Elia la grafica della home sugli screenshot; provare l'orchestratore in una nuova sessione; test reale del flusso n8n proforme (#44); flusso "fattura dalla proforma" (#31); numeri doppi storici in ClickUp.
 
 ## Bloccanti e domande aperte
-- Push: a inizio lavoro `git log --oneline @{u}..HEAD` è vuoto (HEAD 1d9094c); riferimento locale, nessun fetch eseguito [DA VERIFICARE con `git fetch`]. Resta da pushare il commit di questa sessione (decisioni #54-#57 e STATO): vedi `git log --oneline @{u}..HEAD`.
+- Decisione aperta per Elia: testi secondari a 13 px e assi a 12 px dei grafici, sotto i 14 px della #57.
+- Push: 4 commit non pushati, incluso quello di P3 (vedi `git log --oneline @{u}..HEAD`); riferimento locale, nessun fetch eseguito [DA VERIFICARE con `git fetch`].
   Comando per Elia, dal Mac:
   `cd /Users/elia/offline/REPO-locali/fatturazione-core && B=$(git branch --show-current); echo "commit da inviare:"; git log --oneline @{u}..HEAD; S=$(git diff --name-only @{u}..HEAD | grep -ciE '\.env|secret|\.key|\.pem|credential|token'); if [ "$S" = 0 ]; then git push origin "$B"; else echo "STOP: file sensibili, non pusho"; fi`
-  Cosa fa: invia a origin/main i commit locali (solo documentazione di decisioni e STATO). Rischio: basso, nessun tocco al servizio in produzione.
-  Nota: il filtro sui nomi fa STOP se tra i commit da inviare c'è `k8s/secret-api.example.yaml` (nome con "secret", file di esempio senza valori [DA VERIFICARE da Elia]); per i commit di questa sessione non scatta (solo file docs) [DA VERIFICARE dal comando].
+  Cosa fa: invia a origin/main i 4 commit locali (decisioni, API cruscotto, portale P1-P4, STATO). Rischio: basso, codice del portale non ancora in produzione; il filtro fa STOP se un nome file contiene "secret" o simili [DA VERIFICARE dal comando].
 - Migrazione 005 (CRM, ticket, SLA): NON applicata sul VPS. Schema DB: serve conferma esplicita di Elia prima del Job. I grant danno SELECT/INSERT/UPDATE a `fatturazione_app` su tabelle nuove [DA VERIFICARE prima dell'applicazione].
 - jsdom come devDependency per test dell'interfaccia: non approvata (dipendenza, decide Elia).
 - Piani SLA: confermare la prima risposta (metà termine) e i valori per le altre attività (li imposta Elia).
