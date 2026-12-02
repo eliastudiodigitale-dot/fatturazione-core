@@ -4,7 +4,7 @@
 import type pg from 'pg';
 import { elencoOpportunita } from './crm-ops.js';
 import { kpiClienti, kpiTicket, perBusiness, type FiltroKpi } from './kpi.js';
-import { elencoTicket } from './ticket.js';
+import { SLA_A_RISCHIO, SLA_RISOLUZIONE_SCADUTA, SLA_RISPOSTA_SCADUTA, condizioniTicket, elencoTicket } from './ticket.js';
 import { Condizioni, TOT_DOC, businessEffettivi, perIlike, type Ambito } from './sql.js';
 
 export const GIORNI_TRATTATIVE_FERME = 14;
@@ -60,7 +60,8 @@ export function stimaMediaMobile(passato: number[], mesi: number, finestra = MES
 
 // ------------------------------------------------------------------ da risolvere: attività, trattative, ticket
 
-async function attivitaMie(pool: pg.Pool, ambito: Ambito, chi: string, business: string[] | undefined) {
+/** Condizioni delle "mie attività" di oggi (le stesse per l'elenco e per il conteggio dei distinti). */
+function condizioniAttivitaMie(ambito: Ambito, chi: string, business: string[] | undefined): Condizioni {
   const cond = new Condizioni();
   cond.fissa('NOT a.eliminato AND a.completata_il IS NULL');
   const b = businessEffettivi(ambito, business);
@@ -68,6 +69,11 @@ async function attivitaMie(pool: pg.Pool, ambito: Ambito, chi: string, business:
   cond.aggiungi('a.assegnato_a ILIKE ?', perIlike(chi));
   // scadute o in scadenza entro la fine di oggi (Europe/Rome)
   cond.fissa(`a.scadenza < (date_trunc('day', now() AT TIME ZONE 'Europe/Rome') + interval '1 day') AT TIME ZONE 'Europe/Rome'`);
+  return cond;
+}
+
+async function attivitaMie(pool: pg.Pool, ambito: Ambito, chi: string, business: string[] | undefined) {
+  const cond = condizioniAttivitaMie(ambito, chi, business);
   const r = await pool.query(
     `SELECT a.id, a.cliente_task_id, c.nome AS cliente_nome, a.business, a.tipo, a.titolo, a.scadenza, (a.scadenza < now()) AS scaduta,
             count(*) OVER()::int AS n, (count(*) FILTER (WHERE a.scadenza < now()) OVER())::int AS n_scadute
@@ -82,6 +88,32 @@ async function attivitaMie(pool: pg.Pool, ambito: Ambito, chi: string, business:
 async function ticketElenco(pool: pg.Pool, ambito: Ambito, business: string[] | undefined, f: { stato?: 'aperto'; nonAssegnati?: boolean; scaduti?: boolean; aRischio?: boolean }) {
   const r = await elencoTicket(pool, ambito, { business, stato: f.stato ? [f.stato] : undefined, nonAssegnati: f.nonAssegnati, scaduti: f.scaduti, aRischio: f.aRischio, ordine: 'scadenza', limite: RIGHE });
   return { n: r.totale, righe: r.ticket };
+}
+
+// ------------------------------------------------------------------ totali per gruppo senza doppioni
+
+/** Ticket distinti tra "da prendere", SLA scaduti e a rischio: le stesse condizioni delle tre liste, in OR, contate una sola volta. */
+async function ticketUnici(pool: pg.Pool, ambito: Ambito, business: string[] | undefined): Promise<number> {
+  const cond = condizioniTicket(ambito, { business })!;
+  cond.fissa(`((stato = 'aperto' AND assegnato_a IS NULL) OR ${SLA_RISPOSTA_SCADUTA} OR ${SLA_RISOLUZIONE_SCADUTA} OR ${SLA_A_RISCHIO})`);
+  const r = await pool.query<{ n: number }>(`SELECT count(DISTINCT ref)::int AS n FROM ticket ${cond.where}`, cond.params);
+  return r.rows[0]?.n ?? 0;
+}
+
+/** Attività di oggi più trattative ferme: id distinti per tipo, con le condizioni delle due liste. */
+async function attivitaUniche(pool: pg.Pool, ambito: Ambito, chi: string, business: string[] | undefined): Promise<number> {
+  const a = condizioniAttivitaMie(ambito, chi, business);
+  const ra = await pool.query<{ n: number }>(
+    `SELECT count(DISTINCT a.id)::int AS n FROM crm_attivita a LEFT JOIN crm_clienti c ON c.clickup_task_id = a.cliente_task_id ${a.where}`,
+    a.params,
+  );
+  const t = new Condizioni();
+  const b = businessEffettivi(ambito, business);
+  if (b !== null) t.aggiungi('o.business = ANY(?)', b);
+  t.fissa(`o.fase NOT IN ('vinta','persa')`);
+  t.fissa(`o.aggiornato_il < now() - make_interval(days => ${t.parametro(GIORNI_TRATTATIVE_FERME)}::int)`);
+  const rt = await pool.query<{ n: number }>(`SELECT count(DISTINCT o.id)::int AS n FROM crm_opportunita o ${t.where}`, t.params);
+  return (ra.rows[0]?.n ?? 0) + (rt.rows[0]?.n ?? 0);
 }
 
 // ------------------------------------------------------------------ da risolvere: fatturazione (solo SQL)
@@ -101,13 +133,38 @@ interface RigaDocumento {
 }
 const COLONNE_DOC = `d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.data_riserva, ${NOME_CLIENTE} AS cliente_nome, ${TOT_DOC} AS totale`;
 
-async function listaDocumenti(pool: pg.Pool, b: string[] | null, filtro: string, params: unknown[], ordine: string) {
+interface FiltroDoc {
+  /** Frammento con segnaposto $1...$N relativi a `params`. */
+  filtro: string;
+  params: unknown[];
+}
+
+/** Rinumera i segnaposto del filtro ($1...) dopo quelli già presenti. */
+function rinumera(filtro: string, base: number): string {
+  return filtro.replace(/\$(\d+)/g, (_m, n: string) => `$${Number(n) + base}`);
+}
+
+/** Documenti distinti (per ref) che soddisfano almeno uno dei filtri, con lo stesso filtro business delle liste. */
+async function documentiUnici(pool: pg.Pool, b: string[] | null, filtri: FiltroDoc[]): Promise<number> {
+  const c = new Condizioni();
+  if (b !== null) c.aggiungi('d.business = ANY(?)', b);
+  const parti = filtri.map(({ filtro, params }) => {
+    for (const p of params) c.parametro(p);
+    return `(${rinumera(filtro, c.params.length - params.length)})`;
+  });
+  const r = await pool.query<{ n: number }>(
+    `SELECT count(DISTINCT d.ref)::int AS n FROM documenti d ${c.where ? `${c.where} AND` : 'WHERE'} (${parti.join(' OR ')})`,
+    c.params,
+  );
+  return r.rows[0]?.n ?? 0;
+}
+
+async function listaDocumenti(pool: pg.Pool, b: string[] | null, { filtro, params }: FiltroDoc, ordine: string) {
   const c = new Condizioni();
   if (b !== null) c.aggiungi('d.business = ANY(?)', b);
   for (const p of params) c.parametro(p);
   // i segnaposto del filtro ($1...) sono dopo quelli dell'ambito: si rinumerano
-  const base = c.params.length - params.length;
-  const f = filtro.replace(/\$(\d+)/g, (_m, n: string) => `$${Number(n) + base}`);
+  const f = rinumera(filtro, c.params.length - params.length);
   const r = await pool.query(
     `SELECT ${COLONNE_DOC}, count(*) OVER()::int AS n FROM documenti d ${c.where ? `${c.where} AND` : 'WHERE'} ${f} ORDER BY ${ordine} LIMIT ${RIGHE}`,
     c.params,
@@ -143,39 +200,43 @@ async function eventiInSospeso(pool: pg.Pool) {
 
 async function fatturazioneDaRisolvere(pool: pg.Pool, ambito: Ambito, business: string[] | undefined, riservatoMaxOre: number, adesso: Date) {
   const b = businessEffettivi(ambito, business);
-  const [riservati, daFatturare, nonTracciati, buchi, eventi] = await Promise.all([
-    listaDocumenti(pool, b, `d.stato = 'riservato' AND d.data_riserva < now() - make_interval(hours => $1::int)`, [riservatoMaxOre], 'd.data_riserva, d.id'),
-    // proforma non annullata e non riservata (le annullate restano documenti ma non vanno fatturate; le riservate vecchie sono già in "documenti bloccati"), mai collegata a una fattura da `rif_proforma`
-    listaDocumenti(
-      pool,
-      b,
-      `d.tipo = 'proforma' AND d.stato NOT IN ('annullato', 'riservato') AND d.data_riserva < now() - make_interval(days => $1::int) AND d.data_riserva > now() - make_interval(days => $2::int)
+  // i filtri sono condivisi tra le liste (prime righe) e i conteggi dei distinti
+  const fRiservati: FiltroDoc = { filtro: `d.stato = 'riservato' AND d.data_riserva < now() - make_interval(hours => $1::int)`, params: [riservatoMaxOre] };
+  // proforma non annullata e non riservata (le annullate restano documenti ma non vanno fatturate; le riservate vecchie sono già in "documenti bloccati"), mai collegata a una fattura da `rif_proforma`
+  const fDaFatturare: FiltroDoc = {
+    filtro: `d.tipo = 'proforma' AND d.stato NOT IN ('annullato', 'riservato') AND d.data_riserva < now() - make_interval(days => $1::int) AND d.data_riserva > now() - make_interval(days => $2::int)
        AND NOT EXISTS (SELECT 1 FROM documenti f WHERE f.tipo = 'fattura' AND f.payload->>'rif_proforma' = d.ref)`,
-      [GIORNI_PROFORMA_DA_FATTURARE, GIORNI_PROFORMA_MAX],
-      'd.data_riserva, d.id',
-    ),
-    // il servizio non sa se una fattura è pagata: per Stripe e GoCardless la fattura nasce dall'incasso (#15), per le altre fonti il pagamento non è tracciato
-    listaDocumenti(
-      pool,
-      b,
-      `d.tipo = 'fattura' AND d.stato <> 'annullato' AND d.fonte <> ALL($1::text[]) AND d.data_riserva > now() - make_interval(days => $2::int)`,
-      [FONTI_INCASSO, GIORNI_PAGAMENTO_NON_TRACCIATO],
-      'd.data_riserva DESC, d.id DESC',
-    ),
+    params: [GIORNI_PROFORMA_DA_FATTURARE, GIORNI_PROFORMA_MAX],
+  };
+  // il servizio non sa se una fattura è pagata: per Stripe e GoCardless la fattura nasce dall'incasso (#15), per le altre fonti il pagamento non è tracciato
+  const fNonTracciati: FiltroDoc = {
+    filtro: `d.tipo = 'fattura' AND d.stato <> 'annullato' AND d.fonte <> ALL($1::text[]) AND d.data_riserva > now() - make_interval(days => $2::int)`,
+    params: [FONTI_INCASSO, GIORNI_PAGAMENTO_NON_TRACCIATO],
+  };
+  const [riservati, daFatturare, nonTracciati, buchi, eventi, docFatturazione, docPagamenti] = await Promise.all([
+    listaDocumenti(pool, b, fRiservati, 'd.data_riserva, d.id'),
+    listaDocumenti(pool, b, fDaFatturare, 'd.data_riserva, d.id'),
+    listaDocumenti(pool, b, fNonTracciati, 'd.data_riserva DESC, d.id DESC'),
     // numeri ed eventi non appartengono a un'attività: si mostrano solo quando si guarda tutto
     b === null ? buchiNumerazione(pool, annoMeseRoma(adesso).anno) : Promise.resolve(null),
     b === null ? eventiInSospeso(pool) : Promise.resolve(null),
+    documentiUnici(pool, b, [fRiservati, fDaFatturare]),
+    documentiUnici(pool, b, [fNonTracciati]),
   ]);
   const fonti = await pool.query<{ f: string }>(
     `SELECT DISTINCT d.fonte AS f FROM documenti d ${b !== null ? 'WHERE d.business = ANY($3::text[]) AND' : 'WHERE'} d.tipo = 'fattura' AND d.stato <> 'annullato' AND d.fonte <> ALL($1::text[]) AND d.data_riserva > now() - make_interval(days => $2::int) ORDER BY 1`,
     b !== null ? [FONTI_INCASSO, GIORNI_PAGAMENTO_NON_TRACCIATO, b] : [FONTI_INCASSO, GIORNI_PAGAMENTO_NON_TRACCIATO],
   );
   return {
-    riservati_vecchi: { ...riservati, ore: riservatoMaxOre },
-    da_fatturare: { ...daFatturare, giorni: GIORNI_PROFORMA_DA_FATTURARE },
-    pagamento_non_tracciato: { ...nonTracciati, giorni: GIORNI_PAGAMENTO_NON_TRACCIATO, fonti: fonti.rows.map((x) => x.f) },
-    buchi_numerazione: buchi,
-    eventi_non_elaborati: eventi,
+    dati: {
+      riservati_vecchi: { ...riservati, ore: riservatoMaxOre },
+      da_fatturare: { ...daFatturare, giorni: GIORNI_PROFORMA_DA_FATTURARE },
+      pagamento_non_tracciato: { ...nonTracciati, giorni: GIORNI_PAGAMENTO_NON_TRACCIATO, fonti: fonti.rows.map((x) => x.f) },
+      buchi_numerazione: buchi,
+      eventi_non_elaborati: eventi,
+    },
+    // documenti distinti per ref; numeri mancanti ed eventi si contano per riga
+    unici: { fatturazione: docFatturazione + (buchi?.n ?? 0) + (eventi?.n ?? 0), pagamenti: docPagamenti },
   };
 }
 
@@ -253,13 +314,15 @@ export async function cruscotto(pool: pg.Pool, ambito: Ambito, o: OpzioniCruscot
   const { anno } = annoMeseRoma(adesso);
   const dalPrimoGennaio: FiltroKpi = { business: o.business, da: new Date(Date.UTC(anno, 0, 1) - 3600_000), a: new Date(adesso.getTime() + 60_000) };
 
-  const [mie, daPrendere, slaScaduti, slaRischio, ferme, fattura, fatt, clientiOra, clientiPrima, ticketOra, ticketPrima, perStato, attivita] = await Promise.all([
+  const [mie, daPrendere, slaScaduti, slaRischio, ferme, fattura, nTicketUnici, nAttivitaUniche, fatt, clientiOra, clientiPrima, ticketOra, ticketPrima, perStato, attivita] = await Promise.all([
     attivitaMie(pool, ambito, o.chi, o.business),
     ticketElenco(pool, ambito, o.business, { stato: 'aperto', nonAssegnati: true }),
     ticketElenco(pool, ambito, o.business, { scaduti: true }),
     ticketElenco(pool, ambito, o.business, { aRischio: true }),
     elencoOpportunita(pool, ambito, { business: o.business, ferme: GIORNI_TRATTATIVE_FERME }),
     ambito.soldi ? fatturazioneDaRisolvere(pool, ambito, o.business, o.riservatoMaxOre, adesso) : Promise.resolve(null),
+    ticketUnici(pool, ambito, o.business),
+    attivitaUniche(pool, ambito, o.chi, o.business),
     ambito.soldi ? fatturato(pool, b, adesso, anniConfronto) : Promise.resolve(null),
     kpiClienti(pool, ambito, ultimi),
     kpiClienti(pool, ambito, precedenti),
@@ -278,7 +341,14 @@ export async function cruscotto(pool: pg.Pool, ambito: Ambito, o: OpzioniCruscot
       sla_scaduti: slaScaduti,
       sla_a_rischio: slaRischio,
       trattative_ferme: { n: ferme.opportunita.length, giorni: GIORNI_TRATTATIVE_FERME, righe: ferme.opportunita.slice(0, RIGHE) },
-      fatturazione: fattura,
+      fatturazione: fattura?.dati ?? null,
+      // totali per gruppo senza doppioni (lo stesso elemento in più liste conta una volta); fatturazione e pagamenti solo con il permesso importi
+      gruppi: {
+        ticket: { n_unici: nTicketUnici },
+        attivita: { n_unici: nAttivitaUniche },
+        fatturazione: fattura ? { n_unici: fattura.unici.fatturazione } : null,
+        pagamenti: fattura ? { n_unici: fattura.unici.pagamenti } : null,
+      },
     },
     fatturato: fatt,
     clienti: {

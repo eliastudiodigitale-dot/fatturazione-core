@@ -186,6 +186,48 @@ describe('cruscotto: da risolvere', () => {
     expect(b.righe).toEqual([{ anno, tipo: 'fattura', numero: 6 }, { anno, tipo: 'fattura', numero: 9 }]);
   });
 
+  it('totali per gruppo senza doppioni: un ticket in più liste conta una volta, le liste restano invariate', async () => {
+    await scenario();
+    // da prendere (aperto, non assegnato) E con prima risposta scaduta: compare in due liste
+    await ticket('heyciar|doppio', 'heyciar.it', { apertoOreFa: 40, scadePrimaRispostaTraOre: -8 });
+    const c = await cruscotto(pool, AMBITO_TOTALE, opz());
+    const d = c.da_risolvere;
+    expect(d.ticket_da_prendere.n).toBe(3);
+    expect(d.sla_scaduti.n).toBe(2);
+    expect(d.sla_a_rischio.n).toBe(1);
+    expect(d.ticket_da_prendere.n + d.sla_scaduti.n + d.sla_a_rischio.n).toBe(6);
+    // prendere, scaduto, rischio, doppio: 4 distinti
+    expect(d.gruppi.ticket.n_unici).toBe(4);
+    // 2 attività (scaduta, di oggi) + 1 trattativa ferma
+    expect(d.gruppi.attivita.n_unici).toBe(3);
+    // documenti bloccati (2) + da fatturare (2) + evento fermo (1) + buchi (0)
+    expect(d.gruppi.fatturazione).toEqual({ n_unici: 5 });
+    expect(d.gruppi.pagamenti).toEqual({ n_unici: 2 });
+  });
+
+  it('totali per gruppo: contano tutte le righe, non solo le prime 5 mostrate', async () => {
+    for (let i = 0; i < 8; i++) await ticket(`heyciar|t${i}`, 'heyciar.it', { apertoOreFa: 1, scadePrimaRispostaTraOre: 50 });
+    const c = await cruscotto(pool, AMBITO_TOTALE, opz());
+    expect(c.da_risolvere.ticket_da_prendere.righe).toHaveLength(5);
+    expect(c.da_risolvere.gruppi.ticket.n_unici).toBe(8);
+  });
+
+  it('totali per gruppo con filtro attività e con ambito ristretto', async () => {
+    await scenario();
+    const f = await cruscotto(pool, AMBITO_TOTALE, opz({ business: ['serrandasu.it'] }));
+    // ticket: serrandasu|rischio (da prendere e a rischio) = 1; fatturazione: pf-serranda, senza eventi né buchi; pagamenti: fa-dashboard
+    expect(f.da_risolvere.gruppi).toEqual({ ticket: { n_unici: 1 }, attivita: { n_unici: 0 }, fatturazione: { n_unici: 1 }, pagamenti: { n_unici: 1 } });
+    const a = await cruscotto(pool, AMMINISTRAZIONE_HEYCIAR, opz());
+    // ticket: prendere e scaduto; attività 2 + trattativa 1; fatturazione: 2 bloccati + pf-da-fatturare; pagamenti: fa-clickup
+    expect(a.da_risolvere.gruppi).toEqual({ ticket: { n_unici: 2 }, attivita: { n_unici: 3 }, fatturazione: { n_unici: 3 }, pagamenti: { n_unici: 1 } });
+  });
+
+  it('totali per gruppo senza permesso importi: fatturazione e pagamenti sono null, ticket e attività restano', async () => {
+    await scenario();
+    const c = await cruscotto(pool, SOLO_SERRANDA, opz());
+    expect(c.da_risolvere.gruppi).toEqual({ ticket: { n_unici: 1 }, attivita: { n_unici: 0 }, fatturazione: null, pagamenti: null });
+  });
+
   it('tutto in ordine: tutti i conteggi a zero', async () => {
     const c = await cruscotto(pool, AMBITO_TOTALE, opz());
     const d = c.da_risolvere;
