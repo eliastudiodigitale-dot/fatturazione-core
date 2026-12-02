@@ -1,6 +1,6 @@
 # STATO
 
-Aggiornato: 2026-12-02 (home Oggi rifatta secondo #51). File sovrascritto a ogni chiusura (max 80 righe).
+Aggiornato: 2026-12-02 (home Oggi compatta #52, decisioni #52 e #53). File sovrascritto a ogni chiusura (max 80 righe).
 
 ## Fatto
 - Specifica: SPEC.md (fb69474). Memoria di progetto installata.
@@ -14,26 +14,30 @@ Aggiornato: 2026-12-02 (home Oggi rifatta secondo #51). File sovrascritto a ogni
   - sessione 2026-12-01/02: viste ticket con conteggi, ricerca globale, risposte rapide, SLA a rischio, trattative ferme (f1fbee9); stile sobrio e tema (dd98c72, #49); Inter (OFL) e icone Lucide (ISC) incorporati, note in `docs/licenze-terze-parti.md` (b0f7bbd); sidebar con selettore attività, palette comandi (⌘K o /), filtri a chip, card KPI con andamento, grafici, movimento con prefers-reduced-motion (510d4d1, #50). CSP con `font-src data:`.
   - moduli in `src/ui/` (stile, font, icone, nucleo, oggi, ticket, crm, fatture, impostazioni) assemblati da `src/dashboard-ui.ts`.
   - home Oggi rifatta secondo #51: cruscotto diviso per attività (vista Tutti, pallini colorati per attività); da risolvere con azione a un clic, poi andamento in lettura. Endpoint `GET /dashboard/api/oggi` in `src/cruscotto.ts`, collegato in `src/dashboard-api.ts`; interfaccia in `src/ui/oggi.ts`, `src/ui/nucleo.ts`, `src/ui/stile.ts`; dati demo in `scripts/locale/portale-locale.ts`; test in `tests/cruscotto.test.ts`. Stile invariato rispetto a 510d4d1.
+  - home compatta (#52): sta in una schermata senza scorrere a 1280x800 e 1440x900; di default tutto compatto, con pulsanti "espandi" per liste e grafici. Fatturazione spostata nel gruppo Lavoro della sidebar.
   - protezione CSRF (intestazione X-Richiesta + origine); nessuna risorsa esterna; nessun dato di esempio nel codice (solo nello script locale, #49).
 - Ticket (#47): vivono nel backend di ogni business, servizio li richiama via API (`docs/ticket-backend-api.md`, `src/ticket-backend.ts`, `src/ticket-ops.ts`; sync ogni TICKET_SYNC_MIN=5 min). Senza backend stanno nel DB del servizio.
 - SLA (#46, #48): regole nel DB (migrazione 005: `sla_business`, `sla_piani`; `src/sla.ts`), configurabili dal portale. Piani heyciar 48h / 3g / 5g / 7g; altre attività 24/72 di partenza. Il piano è del cliente (`crm_clienti.piano_sla`) e del ticket.
 - CRM (#42, #45): `src/crm-ops.ts`. Scheda cliente su ClickUp, poi copia in cache; contatti, note, attività, trattative, duplicati, viste nel DB.
 - Avvio locale: `npm run locale` (Postgres Docker porta 55433, DB che si ricrea se cambiano le migrazioni; finti backend e ClickUp, dati demo; portale http://127.0.0.1:4380/dashboard senza Keycloak, servizio su 4381; 8081 evitata perché spesso occupata da Expo). `npm run locale:db` solo il database. `.nvmrc` = 24.
 - Orchestratore (2abc331, commit di Elia): agenti in `.claude/agents/` (orchestratore con solo Agent e SendMessage, ricognitore e revisore in sola lettura, implementatore, archivista); comandi /orchestra (nuovo), /decidi e /chiudi riscritti via archivista; sezione «Orchestratore» in CLAUDE.md; `.claude/settings.json` con `"agent": "orchestratore"` e deny per i comandi git di push, reset --hard e lettura file env (modificato a mano da Elia). Che una nuova sessione parta davvero come orchestratore [DA VERIFICARE].
-- Verifiche del revisore sulla home Oggi (verdetto OK): typecheck OK, typecheck:test OK, 216 test su 216, build OK. Screenshot reali con playwright-core + Brave headless e harness jsdom (sessione precedente), fuori dal repo.
+- Verifiche del revisore su home compatta e menu (verdetto OK): typecheck OK, typecheck:test OK, 216 test su 216, build OK. Screenshot reali con playwright-core + Brave headless e harness jsdom (sessione precedente), fuori dal repo.
 
 ## In corso
-- CHIUSO il 2026-12-02: il punto "molto cartino". Elia ha approvato la grafica di 510d4d1; la home Oggi nuova (#51) è realizzata ma la sua grafica va approvata da Elia sugli screenshot [DA VERIFICARE].
+- CHIUSO il 2026-12-02: il punto "molto cartino". Elia ha approvato la grafica di 510d4d1; la home Oggi nuova (#51, compatta #52) è realizzata ma la sua grafica va approvata da Elia sugli screenshot [DA VERIFICARE]; nel caso peggiore (chip su due righe) restano solo 4px di margine [DA VERIFICARE].
 - [DA VERIFICARE] "proforme da fatturare" segnala anche proforme già fatturate a mano, finché il flusso #31 non collega `rif_proforma`.
 - [DA VERIFICARE] "pagamento non tracciato" non è un dato reale di pagamento (dipende dalla scelta 6, aperta).
-- Scelte aperte per Elia (1-6), con raccomandazione da presentare: 1) variabili modificabili dal portale; 2) cifratura nel DB; 3) DB per business; 4) Impostazioni > Business; 5) MFA/SSO; 6) stato "pagata" dei documenti.
+- Decisioni aperte per Elia (con raccomandazione da presentare):
+  - scelte 1-6: 1) variabili/chiavi modificabili dal portale; 2) cifratura nel DB; 3) separazione per business; 4) Impostazioni > Business; 5) MFA/SSO; 6) stato "pagata" dei documenti.
+  - integrazioni (#53): 3CX (serve la licenza); desktop remoto (default consigliato RustDesk self-hosted); email CRM (default SMTP Brevo); ordine dei moduli.
+  - conflitti da sciogliere con le decisioni attive: #7/#8 (tetto DB, un portale premium richiede più dati); #42/#45 (anagrafica in ClickUp); #36/#24/#25 (SDI anticipata dal livello gestionale).
 - Elia ha chiesto le skill claude.ai "dashboard", "motion", "design": `design` esiste ma solo su invocazione dell'utente (la lancia Elia con /design); `dashboard` e `motion` non risultano disponibili.
 - Nessun altro lavoro di codice aperto. Non committato (non toccati): `.DS_Store`, `n8n/.DS_Store`. Configurazione orchestratore già committata (2abc331).
 - Portale mai provato contro ClickUp, Keycloak o backend ticket veri [NON VERIFICATO].
 
 ## Prossimo passo
 1. Aprire una nuova sessione e provare l'orchestratore (deve partire come agente orchestratore, delegare con Agent/SendMessage e committare tramite archivista).
-2. Impostazioni reali per CRM, ticket e fatture (dopo le scelte 1-6 di Elia); far approvare a Elia la grafica della home sugli screenshot.
+2. Impostazioni complete (Business, Variabili, Sicurezza, Ticket, CRM, Fatturazione, Notifiche) dopo le risposte di Elia alle decisioni aperte; far approvare a Elia la grafica della home sugli screenshot.
 3. Confermare la lettura dei piani SLA: termine = risoluzione; prima risposta a metà termine [ASSUNZIONE NON CONFERMATA].
 4. Implementare l'API ticket (`docs/ticket-backend-api.md`) nei backend di heyciar, serrandasu.it e reti.gazzolaelia.it.
 5. Creare la lista ClickUp Clienti (campi: email, P.IVA, CF, telefono, attività), ID in ConfigMap; creare ruoli e claim business su Keycloak.
@@ -41,7 +45,7 @@ Aggiornato: 2026-12-02 (home Oggi rifatta secondo #51). File sovrascritto a ogni
 7. Ancora aperti: test reale del flusso n8n proforme (#44); flusso "fattura dalla proforma" (#31); numeri doppi storici in ClickUp.
 
 ## Bloccanti e domande aperte
-- Push: a inizio chiusura `git log --oneline @{u}..HEAD` è vuoto; HEAD = origin/main = d10a000 (reflog di origin/main: ultimo "update by push" a d10a000). Riferimento locale, nessun fetch eseguito [DA VERIFICARE con `git fetch`]. Dopo questa sessione restano da pushare i commit locali (decisione #51, chiusura orchestratore, home Oggi): vedi `git log --oneline @{u}..HEAD`.
+- Push: a inizio chiusura `git log --oneline @{u}..HEAD` è vuoto; HEAD = origin/main = d10a000 (reflog di origin/main: ultimo "update by push" a d10a000). Riferimento locale, nessun fetch eseguito [DA VERIFICARE con `git fetch`]. Dopo questa sessione restano da pushare i commit locali (decisioni #51-#53, chiusura orchestratore, home Oggi e home compatta): vedi `git log --oneline @{u}..HEAD`.
   Comando per Elia, dal Mac:
   `cd /Users/elia/offline/REPO-locali/fatturazione-core && B=$(git branch --show-current); echo "commit da inviare:"; git log --oneline @{u}..HEAD; S=$(git diff --name-only @{u}..HEAD | grep -ciE '\.env|secret|\.key|\.pem|credential|token'); if [ "$S" = 0 ]; then git push origin "$B"; else echo "STOP: file sensibili, non pusho"; fi`
   Cosa fa: invia a origin/main i commit locali (docs e codice del portale, non ancora in produzione). Rischio: basso, nessun tocco al servizio in produzione.

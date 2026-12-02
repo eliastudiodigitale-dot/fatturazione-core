@@ -69,7 +69,7 @@ function disegnaArea(W,punti,serie,fmt){
   return E('div',null,[E('div',{class:'leg'},serie.map(function(s,k){return E('span',null,[E('i',{class:k?'b':'a'}),s.nome]);})),svg]);
 }
 /** Ciambella con legenda: righe = [{voce, n}]. */
-function donut(righe,centro,mappa){
+function donut(righe,centro,mappa,mini){
   var tot=righe.reduce(function(s,r){return s+r.n;},0);
   if(!righe.length||!tot)return vuoto('Nessun dato','','report');
   var R=44,C=2*Math.PI*R,svg=S2('svg',{viewBox:'0 0 120 120',role:'img','aria-label':centro||'Distribuzione'});
@@ -82,7 +82,7 @@ function donut(righe,centro,mappa){
   });
   svg.appendChild(S2('text',{'class':'t',x:60,y:62,'text-anchor':'middle'},num(tot)));
   svg.appendChild(S2('text',{'class':'u',x:60,y:78,'text-anchor':'middle'},centro||''));
-  return E('div',{class:'donut'},[svg,E('div',{class:'lg-l'},righe.slice(0,6).map(function(r,i){return E('div',{class:'c'+i},[E('i'),mappa&&mappa[r.voce]?mappa[r.voce]:r.voce,E('b',{text:num(r.n)})]);}))]);
+  return E('div',{class:'donut'+(mini?' mini':'')},[svg,E('div',{class:'lg-l'},righe.slice(0,6).map(function(r,i){return E('div',{class:'c'+i},[E('i'),mappa&&mappa[r.voce]?mappa[r.voce]:r.voce,E('b',{text:num(r.n)})]);}))]);
 }
 /** Anello per una percentuale (svg). */
 function anello(pct){
@@ -90,7 +90,7 @@ function anello(pct){
   var svg=S2('svg',{viewBox:'0 0 100 100',role:'img','aria-label':'Percentuale'});
   svg.appendChild(S2('circle',{'class':'bg',cx:50,cy:50,r:R,fill:'none','stroke-width':9}));
   svg.appendChild(S2('circle',{'class':'fg arc',cx:50,cy:50,r:R,fill:'none','stroke-width':9,'stroke-linecap':pct>0?'round':'butt','stroke-dasharray':(pct==null?0:C*pct/100)+' '+C,transform:'rotate(-90 50 50)'}));
-  svg.appendChild(S2('text',{x:50,y:56,'text-anchor':'middle','font-size':20,'font-weight':650,fill:'var(--ink)','font-family':'inherit'},pct==null?'–':pct+'%'));
+  svg.appendChild(S2('text',{x:50,y:58,'text-anchor':'middle','font-size':24,'font-weight':650,fill:'var(--ink)','font-family':'inherit'},pct==null?'–':pct+'%'));
   return svg;
 }
 function tonoPct(p){return p==null?'':p>=90?'':p>=70?'amb':'red';}
@@ -117,11 +117,6 @@ function kpiCard(o){
   el.appendChild(d);
   if(o.spark&&o.spark.length>1)el.appendChild(spark(o.spark,o.coloreSpark));
   return el;
-}
-function pannelloLista(titolo,icona,righe,vediTutti,vuotoMsg,vuotoSotto){
-  var c=E('div');
-  if(righe.length)righe.forEach(function(r){c.appendChild(r);});else c.appendChild(vuoto(vuotoMsg,vuotoSotto,icona));
-  return E('div',{class:'card sp0'},[E('div',{class:'h'},[titolo,E('span',{class:'sp'}),vediTutti?E('a',{href:'#',text:'Vedi tutti',on:{click:function(e){e.preventDefault();vediTutti();}}}):null]),E('div',{class:'b'},c)]);
 }
 /** Riga secondaria di un elenco: parti di testo separate da "·"; nella vista Tutti l'attività ha il suo pallino. */
 function sottoRiga(parti,business){
@@ -167,7 +162,6 @@ function saluto(){var h=new Date().getHours();return h<6?'Buonanotte':h<13?'Buon
 function giorniFa(n){return new Date(Date.now()-n*864e5).toISOString().slice(0,10);}
 /** Apre Fatturazione già filtrata (i filtri di Report restano). */
 function vaiFatture(filtro){var rep=S.f.rep;S.f=Object.assign({anno:''},filtro);if(rep)S.f.rep=rep;vai('fatture');}
-function scorriA(el){return function(){if(el&&el.scrollIntoView)el.scrollIntoView({behavior:RIDOTTO?'auto':'smooth',block:'center'});};}
 /** Differenza in percentuale rispetto a un valore precedente (null se non confrontabile). migliore = 'alto' | 'basso'. */
 function dlDelta(cur,prev,migliore){
   if(cur==null||prev==null||prev===0)return null;
@@ -178,14 +172,15 @@ function dlDelta(cur,prev,migliore){
 // ---------------------------------------------------------------- Oggi: fatturato per mese a confronto con gli anni precedenti, con stima tratteggiata
 var MESI_C=['Gen','Feb','Mar','Apr','Mag','Giu','Lug','Ago','Set','Ott','Nov','Dic'];
 function bello(x){var p=Math.pow(10,Math.floor(Math.log(x)/Math.LN10)),f=x/p;return (f<=1?1:f<=2?2:f<=2.5?2.5:f<=5?5:10)*p;}
-/** f = fatturato del cruscotto: anni [{anno, mesi:[12]}], mese_corrente (1-12), stima [mesi dal corrente a dicembre] o null. */
-function lineeAnni(f){
-  var anni=f.anni.filter(function(a){return a.anno===f.anno||a.mesi.some(function(v){return v>0;});});
+function anniVisibili(f){return f.anni.filter(function(a){return a.anno===f.anno||a.mesi.some(function(v){return v>0;});});}
+/** f = fatturato del cruscotto: anni [{anno, mesi:[12]}], mese_corrente (1-12), stima [mesi dal corrente a dicembre] o null. H = altezza del disegno in pixel. */
+function lineeAnni(f,H){
+  var anni=anniVisibili(f);
   if(!anni.some(function(a){return a.mesi.some(function(v){return v>0;});}))return vuoto('Nessuna fattura registrata','Il grafico compare quando ci sono fatture non annullate.','euro');
-  return adatta(E('div',{class:'chw'}),function(W){return disegnaAnni(W,f,anni);});
+  return adatta(E('div',{class:'chw'}),function(W){return disegnaAnni(W,f,anni,H);});
 }
-function disegnaAnni(W,f,anni){
-  var H=240,L=62,B=26,T0=10,R0=12,m=f.mese_corrente,max=1;
+function disegnaAnni(W,f,anni,H){
+  var L=62,B=26,T0=10,R0=12,m=f.mese_corrente,max=1;
   anni.forEach(function(a){a.mesi.forEach(function(v){max=Math.max(max,v);});});
   (f.stima||[]).forEach(function(v){max=Math.max(max,v);});
   max=bello(max*1.05);
@@ -222,20 +217,25 @@ function disegnaAnni(W,f,anni){
     if(f.stima&&i>=m-1)testo+=' · stima: '+euro(f.stima[i-(m-1)]);
     var zona=S2('rect',{x:X(i)-passo/2,y:T0,width:passo,height:H-B-T0,fill:'transparent'});zona.appendChild(S2('title',{},testo));svg.appendChild(zona);
   }
-  var leg=anni.slice().reverse().map(function(a){return E('span',null,[E('i',{class:a.anno===f.anno?'a':a.anno===f.anno-1?'b':'c'}),String(a.anno)]);});
-  if(f.stima)leg.push(E('span',null,[E('i',{class:'t'}),'Stima']));
-  return E('div',null,[E('div',{class:'leg'},leg),svg]);
+  return svg;
+}
+/** Legenda del grafico: gli anni; quella completa aggiunge la stima. */
+function legendaAnni(f,completa){
+  var leg=anniVisibili(f).slice().reverse().map(function(a){return E('span',null,[E('i',{class:a.anno===f.anno?'a':a.anno===f.anno-1?'b':'c'}),String(a.anno)]);});
+  if(completa&&f.stima)leg.push(E('span',null,[E('i',{class:'t'}),'Stima']));
+  return E('div',{class:'leg'},leg);
 }
 
-// ---------------------------------------------------------------- Oggi: schede di statistiche
-function statRiga(etichetta,valore,delta){return E('div',{class:'r'},[E('span',{class:'e',text:etichetta}),delta,E('span',{class:'vv',text:valore})]);}
+// ---------------------------------------------------------------- Oggi: riquadri
+var CH_OGGI='oggi.espansi';
+function statRiga(etichetta,valore,delta,suggerimento){return E('div',{class:'r'},[E('span',{class:'e',text:etichetta,title:suggerimento}),delta,E('span',{class:'vv',text:valore})]);}
 function cardStat(titolo,sotto,righe,extra){
   return E('div',{class:'card'},[E('div',{class:'h'},[titolo,sotto?E('span',{class:'mut',text:sotto}):null]),E('div',{class:'b'},[E('div',{class:'stl'},righe),extra])]);
 }
 function anelloSla(titolo,pct){
-  return E('div',{class:'gauge '+tonoPct(pct)},[anello(pct),E('div',null,[E('div',{class:'cap',text:titolo}),E('div',{class:'mut',text:pct==null?'nessun ticket con SLA':'rispettato'})])]);
+  return E('div',{class:'gauge '+tonoPct(pct)},[anello(pct),E('div',{class:'cap',text:titolo,title:pct==null?'nessun ticket con SLA':'SLA rispettato'})]);
 }
-/** Ripartizione per attività (solo nella vista Tutti): barra proporzionale e tabella; un clic sulla riga apre quell'attività. */
+/** Ripartizione per attività (solo nella vista Tutti): barra proporzionale e tabella compatta; un clic sulla riga apre quell'attività. */
 function ripartizione(righe,soldi,anno){
   var chiave=soldi?'fatturato_anno':'ticket_aperti';
   var barra=E('div',{class:'rip',role:'img','aria-label':soldi?'Fatturato per attività':'Ticket aperti per attività'});
@@ -244,11 +244,36 @@ function ripartizione(righe,soldi,anno){
     var i=E('i',{class:'bz c'+hashN(r.business),title:r.business+': '+(soldi?euro(r[chiave]):num(r[chiave]))});
     i.style.flexGrow=r[chiave];i.style.flexBasis='0';barra.appendChild(i);
   });
-  var th=[E('th',{text:'Attività'})].concat(soldi?[E('th',{class:'n',text:'Fatturato '+anno})]:[]).concat([E('th',{class:'n',text:'Ticket aperti'})]);
+  var th=[E('th',{text:'Attività'})].concat(soldi?[E('th',{class:'n',text:String(anno)})]:[]).concat([E('th',{class:'n',text:'Ticket'})]);
   var corpo=righe.map(function(r){
     return E('tr',{class:'cl',on:{click:function(){impostaBusiness(r.business);}}},[E('td',{class:'nb'},[puntoBiz(r.business),E('b',{text:r.business})])].concat(soldi?[E('td',{class:'n num',text:euro(r.fatturato_anno)})]:[]).concat([E('td',{class:'n num',text:num(r.ticket_aperti)})]));
   });
-  return E('div',{class:'card'},[E('div',{class:'h',text:'Per attività'}),E('div',{class:'b'},[barra,E('table',{class:'tbl'},[E('thead',null,E('tr',null,th)),E('tbody',null,corpo)])])]);
+  return E('div',{class:'card'},[E('div',{class:'h',text:'Per attività'}),E('div',{class:'b'},[barra,E('table',{class:'tbl cmp'},[E('thead',null,E('tr',null,th)),E('tbody',null,corpo)])])]);
+}
+/** Fatturato: totale da inizio anno e differenza nell'intestazione; compatto di default, "espandi" per altezza piena e legenda completa. */
+function cardFatturato(f){
+  var di=f.da_inizio_anno,box=E('div',{id:'oggi-fatt'}),legH=legendaAnni(f,false);
+  function riempi(si){
+    box.textContent='';legH.hidden=si;
+    if(si)box.appendChild(legendaAnni(f,true));
+    box.appendChild(lineeAnni(f,si?300:180));
+    if(si)box.appendChild(E('div',{class:'mut nota-f',text:(di.anno_precedente>0?'Stesso periodo '+(f.anno-1)+': '+euro(di.anno_precedente)+'. ':'Nessun fatturato nello stesso periodo '+(f.anno-1)+'. ')+'Fatture non annullate, prima del bollo. '+(f.stima?'Linea tratteggiata: stima dei mesi a venire, media mobile a 3 mesi sui mesi chiusi. Il punto vuoto è il mese in corso.':'Stima non disponibile: servono almeno 3 mesi chiusi con fatturato.')}));
+  }
+  riempi(eEspanso(CH_OGGI,'fatt'));
+  var d=dlDelta(di.corrente,di.anno_precedente,'alto');
+  return E('div',{class:'card'},[
+    E('div',{class:'h fh'},['Fatturato',E('span',{class:'tot-a num',text:euro(di.corrente)}),d?E('span',{title:'rispetto allo stesso periodo del '+(f.anno-1)+': '+euro(di.anno_precedente)},d):null,E('span',{class:'mut',text:'da inizio anno'}),E('span',{class:'sp'}),legH,E('a',{href:'#',text:'Report',on:{click:function(e){e.preventDefault();vai('report/fatturato');}}}),btnEspandi(CH_OGGI,'fatt','il grafico del fatturato','oggi-fatt',riempi)]),
+    E('div',{class:'b'},box)
+  ]);
+}
+
+/** Pannello con le prime righe di una voce "da risolvere". */
+function pannelloDr(o){
+  var vt=o.vediTutti||o.vai;
+  return E('div',{class:'dr-l'},[
+    E('div',{class:'dr-lh'},[E('b',{text:o.pannello}),E('span',{class:'nn',text:num(o.dati.n)}),E('span',{class:'sp'}),vt?E('a',{href:'#',text:'Vedi tutti',on:{click:function(e){e.preventDefault();vt();}}}):null]),
+    E('div',null,(o.righe||[]).slice(0,5).map(o.riga))
+  ]);
 }
 
 function oggi(){
@@ -256,72 +281,64 @@ function oggi(){
   return api('/oggi',{business:b}).then(function(r){
     var D=r.da_risolvere,F=D.fatturazione,f=r.fatturato,t=r.ticket,cl=r.clienti;
     var nome=(S.me.nome||'').split(' ')[0];
-    var pg=pagina(saluto()+(nome?', '+nome:''),null,new Date().toLocaleDateString('it-IT',{weekday:'long',day:'numeric',month:'long',timeZone:'Europe/Rome'}));
+    var pg=pagina(saluto()+(nome?', '+nome:''));
+    pg.classList.add('oggi-pg');
+    $('.pg-h',pg).appendChild(E('div',{class:'sub',text:new Date().toLocaleDateString('it-IT',{weekday:'long',day:'numeric',month:'long',timeZone:'Europe/Rome'})}));
 
-    // ---- 1. Da risolvere: una scheda per ogni cosa che richiede azione, poi le prime righe di ciascuna
-    var voci=[],pannelli=[];
-    function voce(o){
-      if(o.dati==null)return;
-      var p=null;
-      if(o.dati.n>0&&o.righe){p=pannelloLista(o.pannello+' · '+num(o.dati.n),o.icona,o.righe.map(o.riga),o.vediTutti||o.vai,'','');pannelli.push(p);}
-      voci.push({n:o.dati.n,titolo:o.titolo,icona:o.icona,tono:o.tono,rosso:o.rosso&&o.dati.n>0,sotto:o.sotto,vai:o.vai||scorriA(p)});
-    }
+    // ---- 1. Da risolvere: una riga di contatori in al più quattro gruppi; "espandi" apre le prime righe del gruppo
+    var G=[['tk','Ticket e SLA'],['att','Attività'],['fat','Fatturazione'],['pag','Pagamenti']].map(function(x){return {id:x[0],nome:x[1],voci:[]};});
+    function voce(g,o){if(o.dati!=null&&o.dati.n>0)G.filter(function(x){return x.id===g;})[0].voci.push(o);}
     var apriMie=function(){S.a={stato:'aperte',solo_mie:true};vai('crm/dafare');};
-    voce({dati:D.attivita,righe:D.attivita.righe,riga:rigaAttivita,titolo:'Mie attività',pannello:'Le mie attività scadute o di oggi',icona:'attivita',tono:D.attivita.scadute?'red':'amb',rosso:D.attivita.scadute>0,sotto:D.attivita.scadute+' scadute · '+(D.attivita.n-D.attivita.scadute)+' di oggi',vai:apriMie});
-    voce({dati:D.ticket_da_prendere,righe:D.ticket_da_prendere.righe,riga:rigaTicket,titolo:'Ticket da prendere',pannello:'Ticket da prendere',icona:'ticket',tono:'acc',sotto:'aperti e senza assegnatario',vai:function(){S.t.vista='da_prendere';vai('ticket');}});
-    voce({dati:D.sla_scaduti,righe:D.sla_scaduti.righe,riga:rigaTicket,titolo:'SLA scaduti',pannello:'SLA scaduti',icona:'allarme',tono:'red',rosso:true,sotto:'risposta o risoluzione in ritardo',vai:function(){S.t.vista='sla_scaduti';vai('ticket');}});
-    voce({dati:D.sla_a_rischio,righe:D.sla_a_rischio.righe,riga:rigaTicket,titolo:'SLA a rischio',pannello:'SLA a rischio',icona:'orologio',tono:'amb',sotto:'scadono entro 4 ore',vai:function(){S.t.vista='sla_rischio';vai('ticket');}});
-    voce({dati:D.trattative_ferme,righe:D.trattative_ferme.righe,riga:rigaTrattativa,titolo:'Trattative ferme',pannello:'Trattative ferme',icona:'trattativa',tono:'amb',sotto:'senza novità da più di '+D.trattative_ferme.giorni+' giorni',vai:function(){vai('crm/trattative');}});
+    voce('att',{dati:D.attivita,righe:D.attivita.righe,riga:rigaAttivita,chip:'Mie attività',pannello:'Le mie attività scadute o di oggi',tono:D.attivita.scadute?'red':'amb',sotto:D.attivita.scadute+' scadute · '+(D.attivita.n-D.attivita.scadute)+' di oggi',vai:apriMie});
+    voce('tk',{dati:D.ticket_da_prendere,righe:D.ticket_da_prendere.righe,riga:rigaTicket,chip:'Da prendere',pannello:'Ticket da prendere',tono:'acc',sotto:'ticket aperti e senza assegnatario',vai:function(){S.t.vista='da_prendere';vai('ticket');}});
+    voce('tk',{dati:D.sla_scaduti,righe:D.sla_scaduti.righe,riga:rigaTicket,chip:'SLA scaduti',pannello:'SLA scaduti',tono:'red',sotto:'risposta o risoluzione in ritardo',vai:function(){S.t.vista='sla_scaduti';vai('ticket');}});
+    voce('tk',{dati:D.sla_a_rischio,righe:D.sla_a_rischio.righe,riga:rigaTicket,chip:'SLA a rischio',pannello:'SLA a rischio',tono:'amb',sotto:'scadono entro 4 ore',vai:function(){S.t.vista='sla_rischio';vai('ticket');}});
+    voce('att',{dati:D.trattative_ferme,righe:D.trattative_ferme.righe,riga:rigaTrattativa,chip:'Trattative ferme',pannello:'Trattative ferme',tono:'amb',sotto:'senza novità da più di '+D.trattative_ferme.giorni+' giorni',vai:function(){vai('crm/trattative');}});
     if(F){
       var rv=F.riservati_vecchi,df=F.da_fatturare,nt=F.pagamento_non_tracciato;
-      voce({dati:rv,righe:rv.righe,riga:function(d){return rigaDocumento(d,function(x){return 'riservato '+fa(x.data_riserva);});},titolo:'Documenti bloccati',pannello:'Documenti riservati e mai creati',icona:'lucchetto',tono:'red',rosso:true,sotto:'riservati da oltre '+rv.ore+' ore',vai:function(){vaiFatture({stato:'riservato',ordine:'vecchi'});}});
-      voce({dati:F.buchi_numerazione,righe:F.buchi_numerazione&&F.buchi_numerazione.righe,riga:rigaBuco,titolo:'Buchi nella numerazione',pannello:'Numeri mancanti',icona:'attenzione',tono:'red',rosso:true,sotto:'numeri saltati dal servizio'});
-      voce({dati:F.eventi_non_elaborati,righe:F.eventi_non_elaborati&&F.eventi_non_elaborati.righe,riga:rigaEvento,titolo:'Eventi non elaborati',pannello:'Eventi in sospeso',icona:'attenzione',tono:'amb',sotto:'fermi da oltre '+(F.eventi_non_elaborati?F.eventi_non_elaborati.ore:1)+' ora'});
-      voce({dati:df,righe:df.righe,riga:function(d){return rigaDocumento(d,function(x){return 'emessa '+fa(x.data_riserva);});},titolo:'Proforme da fatturare',pannello:'Proforme senza fattura',icona:'fatture',tono:'amb',sotto:'senza fattura collegata da oltre '+df.giorni+' giorni',vai:function(){vaiFatture({tipo:'proforma',stato:'creato,inviato_sdi,consegnato',da:giorniFa(365),a:giorniFa(df.giorni),ordine:'vecchi'});}});
-      voce({dati:nt,righe:nt.righe,riga:function(d){return rigaDocumento(d,function(x){return x.fonte+' · '+giorno(x.data_riserva);});},titolo:'Pagamento non tracciato',pannello:'Pagamento non tracciato — da verificare',icona:'euro',tono:'amb',sotto:'fatture degli ultimi '+nt.giorni+' giorni, da verificare',vai:function(){vaiFatture({tipo:'fattura',fonte:nt.fonti.join(','),da:giorniFa(nt.giorni),ordine:'recenti'});}});
+      voce('fat',{dati:rv,righe:rv.righe,riga:function(d){return rigaDocumento(d,function(x){return 'riservato '+fa(x.data_riserva);});},chip:'Bloccati',pannello:'Documenti riservati e mai creati',tono:'red',sotto:'documenti riservati da oltre '+rv.ore+' ore',vai:function(){vaiFatture({stato:'riservato',ordine:'vecchi'});}});
+      voce('fat',{dati:F.buchi_numerazione,righe:F.buchi_numerazione&&F.buchi_numerazione.righe,riga:rigaBuco,chip:'Numeri mancanti',pannello:'Numeri mancanti',tono:'red',sotto:'numeri saltati dal servizio'});
+      voce('fat',{dati:F.eventi_non_elaborati,righe:F.eventi_non_elaborati&&F.eventi_non_elaborati.righe,riga:rigaEvento,chip:'Eventi',pannello:'Eventi in sospeso',tono:'amb',sotto:'eventi non elaborati, fermi da oltre '+(F.eventi_non_elaborati?F.eventi_non_elaborati.ore:1)+' ora'});
+      voce('fat',{dati:df,righe:df.righe,riga:function(d){return rigaDocumento(d,function(x){return 'emessa '+fa(x.data_riserva);});},chip:'Da fatturare',pannello:'Proforme senza fattura',tono:'amb',sotto:'proforme senza fattura collegata da oltre '+df.giorni+' giorni',vai:function(){vaiFatture({tipo:'proforma',stato:'creato,inviato_sdi,consegnato',da:giorniFa(365),a:giorniFa(df.giorni),ordine:'vecchi'});}});
+      voce('pag',{dati:nt,righe:nt.righe,riga:function(d){return rigaDocumento(d,function(x){return x.fonte+' · '+giorno(x.data_riserva);});},chip:'Da verificare',pannello:'Pagamento non tracciato, da verificare',tono:'amb',sotto:'pagamento non tracciato: fatture degli ultimi '+nt.giorni+' giorni',vai:function(){vaiFatture({tipo:'fattura',fonte:nt.fonti.join(','),da:giorniFa(nt.giorni),ordine:'recenti'});}});
     }
-    var attivi=voci.filter(function(x){return x.n>0;}),aPosto=voci.filter(function(x){return x.n===0;});
-    pg.appendChild(E('div',{class:'fascia'},[
-      E('div',{class:'sez'},[E('span',{class:'cap',text:'Da risolvere'}),attivi.length?E('span',{class:'nn r',text:String(attivi.length)}):null]),
-      attivi.length?E('div',{class:'kpis'},attivi.map(function(x){return kpiCard({titolo:x.titolo,icona:x.icona,tono:x.tono,valoreNum:x.n,rosso:x.rosso,sotto:x.sotto,vai:x.vai});})):E('div',{class:'card'},E('div',{class:'ok-riga'},[I('ok'),E('b',{text:'Niente da risolvere.'}),'Nessuna scadenza, ticket o documento in sospeso.'])),
-      attivi.length&&aPosto.length?E('div',{class:'a-posto',text:'Tutto a posto: '+aPosto.map(function(x){return x.titolo.toLowerCase();}).join(', ')+'.'}):null,
-      pannelli.length?E('div',{class:'grid g2'},pannelli):null
-    ]));
+    var gruppi=G.filter(function(g){return g.voci.length;});
+    if(!gruppi.length)pg.appendChild(E('div',{class:'card of'},E('div',{class:'ok-riga'},[I('ok','s'),E('b',{text:'Niente da risolvere.'}),'Nessuna scadenza, ticket o documento in sospeso.'])));
+    else{
+      var riga=E('div',{class:'dr-gruppi'}),liste=E('div');
+      gruppi.forEach(function(g){
+        var idL='oggi-dr-'+g.id,wl=E('div',{class:'dr-liste',id:idL,hidden:!eEspanso(CH_OGGI,g.id)},g.voci.map(pannelloDr));
+        var be=btnEspandi(CH_OGGI,g.id,g.nome,idL,function(si){wl.hidden=!si;});
+        riga.appendChild(E('div',{class:'dr-g'},[
+          E('div',{class:'dr-gh'},[E('span',{class:'cap',text:g.nome}),be]),
+          E('div',{class:'dr-chips'},g.voci.map(function(o){
+            return E('button',{type:'button',class:'dr-chip',title:o.sotto,on:{click:function(){if(o.vai)o.vai();else{if(be.getAttribute('aria-expanded')!=='true')be.click();be.focus();}}}},[E('b',{class:o.tono,text:num(o.dati.n)}),o.chip]);
+          }))
+        ]));
+        liste.appendChild(wl);
+      });
+      pg.appendChild(E('div',{class:'card dr of'},[E('div',{class:'cap dr-top',text:'Da risolvere'}),riga,liste]));
+    }
 
-    // ---- 2. In lettura: fatturato, clienti, ticket
-    var fascia=E('div',{class:'fascia'},E('div',{class:'sez'},E('span',{class:'cap',text:'In lettura'})));
+    // ---- 2. Fatturato (solo per chi vede gli importi)
+    if(f)pg.appendChild(E('div',{class:'of'},cardFatturato(f)));
+
+    // ---- 3. Clienti, ticket, ticket per stato e (nella vista Tutti) ripartizione per attività
     var rip=r.per_attivita&&r.per_attivita.length>1?ripartizione(r.per_attivita,Boolean(f),f?f.anno:null):null;
-    if(f){
-      var di=f.da_inizio_anno;
-      var nota=f.stima?'Linea tratteggiata: stima dei mesi a venire, media mobile a 3 mesi sui mesi chiusi. Il punto vuoto è il mese in corso.':'Stima non disponibile: servono almeno 3 mesi chiusi con fatturato.';
-      var grafico=E('div',{class:'card'},[
-        E('div',{class:'h'},['Fatturato',E('span',{class:'mut',text:'per mese, '+f.anno+' a confronto con gli anni precedenti'}),E('span',{class:'sp'}),E('a',{href:'#',text:'Report',on:{click:function(e){e.preventDefault();vai('report/fatturato');}}})]),
-        E('div',{class:'b'},[lineeAnni(f),E('div',{class:'mut nota-g',text:nota})])
-      ]);
-      var anno=E('div',{class:'card'},[E('div',{class:'h',text:'Da inizio anno'}),E('div',{class:'b'},[
-        E('div',{class:'gran',text:euro(di.corrente)}),
-        E('div',{class:'row w mut'},[dlDelta(di.corrente,di.anno_precedente,'alto'),di.anno_precedente>0?'stesso periodo '+(f.anno-1)+': '+euro(di.anno_precedente):'nessun fatturato nello stesso periodo '+(f.anno-1)]),
-        E('div',{class:'mut'},'Fatture non annullate, prima del bollo.')
-      ])]);
-      fascia.appendChild(E('div',{class:'grid g-oggi'},[grafico,E('div',{class:'col'},[anno,rip])]));
-    }
-    var schede=[];
-    if(!f&&rip)schede.push(rip);
-    schede.push(cardStat('Clienti',null,[
-      statRiga('In anagrafica',num(cl.totali)),
-      statRiga('Nuovi, ultimi 30 giorni',num(cl.nuovi_30g),dlDelta(cl.nuovi_30g,cl.nuovi_30g_precedenti,'alto')),
-      cl.attivi_12m!=null?statRiga('Attivi negli ultimi 12 mesi',num(cl.attivi_12m)):null,
-      statRiga('Con ticket aperti',num(cl.con_ticket_aperti))
+    pg.appendChild(E('div',{class:'oggi-r3'},[
+      cardStat('Clienti',null,[
+        statRiga('In anagrafica',num(cl.totali)),
+        statRiga('Nuovi, 30 giorni',num(cl.nuovi_30g),dlDelta(cl.nuovi_30g,cl.nuovi_30g_precedenti,'alto')),
+        statRiga('Con ticket aperti',num(cl.con_ticket_aperti))
+      ]),
+      cardStat('Ticket','30 giorni',[
+        statRiga('Aperti ora',num(t.aperti)),
+        statRiga('Risolti',num(t.risolti_30g),dlDelta(t.risolti_30g,t.risolti_30g_precedenti,'alto')),
+        statRiga('Prima risposta',ore(t.prima_risposta_mediana_ore),dlDelta(t.prima_risposta_mediana_ore,t.prima_risposta_mediana_ore_precedente,'basso'),'Mediana, ultimi 30 giorni')
+      ],E('div',{class:'gauges'},[anelloSla('Risposta',t.sla_risposta_pct),anelloSla('Risoluzione',t.sla_risoluzione_pct)])),
+      E('div',{class:'card'},[E('div',{class:'h',text:'Ticket per stato'}),E('div',{class:'b'},donut(t.per_stato,'ticket',ST,true))]),
+      rip
     ]));
-    schede.push(cardStat('Ticket','ultimi 30 giorni',[
-      statRiga('Aperti ora',num(t.aperti)),
-      statRiga('Risolti',num(t.risolti_30g),dlDelta(t.risolti_30g,t.risolti_30g_precedenti,'alto')),
-      statRiga('Prima risposta (mediana)',ore(t.prima_risposta_mediana_ore),dlDelta(t.prima_risposta_mediana_ore,t.prima_risposta_mediana_ore_precedente,'basso')),
-      statRiga('Risoluzione (media)',ore(t.risoluzione_media_ore),dlDelta(t.risoluzione_media_ore,t.risoluzione_media_ore_precedente,'basso'))
-    ],E('div',{class:'gauges'},[anelloSla('SLA prima risposta',t.sla_risposta_pct),anelloSla('SLA risoluzione',t.sla_risoluzione_pct)])));
-    schede.push(E('div',{class:'card'},[E('div',{class:'h'},['Ticket per stato',E('span',{class:'mut',text:'aperti e chiusi negli ultimi 30 giorni'})]),E('div',{class:'b'},donut(t.per_stato,'ticket',ST))]));
-    fascia.appendChild(E('div',{class:'grid '+(schede.length>3?'g2':'g3')},schede));
-    pg.appendChild(fascia);
     S.badge.ticket=D.ticket_da_prendere.n;S.badge.attivita=D.attivita.scadute;menu();
   });
 }

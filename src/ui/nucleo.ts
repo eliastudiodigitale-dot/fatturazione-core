@@ -142,6 +142,24 @@ function pianiOpz(bs,conStandard){
 }
 function nomePiano(p){return !p?'standard':p==='nessuno'?'nessun SLA':p;}
 
+// ---------------------------------------------------------------- sezioni espandibili (lo stato resta in questo browser, chiave portale.<k>)
+function espansi(k){var v=pref(k,'');return v?v.split(','):[];}
+function eEspanso(k,id){return espansi(k).indexOf(id)>=0;}
+function impostaEspanso(k,id,si){var l=espansi(k).filter(function(x){return x!==id;});if(si)l.push(id);setPref(k,l.join(','));}
+/** Pulsante "espandi/comprimi" con freccia: aria-expanded e aria-controls (id del contenuto). Il contenuto lo aggiorna onToggle(aperto); il pulsante ricorda lo stato. */
+function btnEspandi(k,id,nome,controlla,onToggle){
+  var aperto=eEspanso(k,id);
+  var b=E('button',{type:'button',class:'btn ghost ic sm esp'+(aperto?' on':''),'aria-expanded':aperto?'true':'false','aria-controls':controlla});
+  function testo(si){var t=(si?'Comprimi ':'Espandi ')+nome;b.setAttribute('aria-label',t);b.title=t;}
+  testo(aperto);b.appendChild(I('giu','s'));
+  b.addEventListener('click',function(){
+    var si=b.getAttribute('aria-expanded')!=='true';
+    impostaEspanso(k,id,si);b.setAttribute('aria-expanded',si?'true':'false');b.classList.toggle('on',si);testo(si);
+    if(onToggle)onToggle(si);
+  });
+  return b;
+}
+
 // ---------------------------------------------------------------- popover e filtri a chip
 var popAperto=null;
 function chiudiPop(){if(popAperto){if(popAperto.parentNode)popAperto.parentNode.removeChild(popAperto);popAperto=null;}}
@@ -215,8 +233,8 @@ var VOCI=[
   {id:'oggi',nome:'Oggi',ic:'oggi'},
   {id:'ticket',nome:'Ticket',ic:'ticket',badge:'ticket'},
   {id:'crm',nome:'CRM',ic:'crm',sub:[['clienti','Clienti'],['trattative','Trattative'],['dafare','Da fare','attivita'],['duplicati','Duplicati']]},
-  {sec:'Gestione'},
   {id:'fatture',nome:'Fatturazione',ic:'fatture',perm:'fatture'},
+  {sec:'Gestione'},
   {id:'report',nome:'Report',ic:'report'},
   {id:'impostazioni',nome:'Impostazioni',ic:'impostazioni',vai:'impostazioni/'}
 ];
@@ -310,8 +328,9 @@ function paletta(){
     if(puo('crmAnagrafica'))c.push(['Azioni','Nuovo cliente','piu',function(){nuovoCliente();}]);
     if(puo('crmAnagrafica'))c.push(['Azioni','Nuova trattativa','piu',function(){modaleTrattativa(null);}]);
     if(puo('crmScrive'))c.push(['Azioni','Nuova attività','piu',function(){nuovaAttivita();}]);
-    [['Oggi','oggi','oggi'],['Ticket','ticket','ticket'],['Clienti','crm','crm/clienti'],['Trattative','trattativa','crm/trattative'],['Da fare','attivita','crm/dafare'],['Duplicati','unisci','crm/duplicati'],['Report','report','report']].forEach(function(x){c.push(['Vai a',x[0],x[1],function(){vai(x[2]);}]);});
+    [['Oggi','oggi','oggi'],['Ticket','ticket','ticket'],['Clienti','crm','crm/clienti'],['Trattative','trattativa','crm/trattative'],['Da fare','attivita','crm/dafare'],['Duplicati','unisci','crm/duplicati']].forEach(function(x){c.push(['Vai a',x[0],x[1],function(){vai(x[2]);}]);});
     if(puo('fatture'))c.push(['Vai a','Fatturazione','fatture',function(){vai('fatture');}]);
+    c.push(['Vai a','Report','report',function(){vai('report');}]);
     c.push(['Vai a','Impostazioni','impostazioni',function(){vai('impostazioni/'+(puo('impostazioni')?'sla':'personalizza'));}]);
     c.push(['Aspetto','Tema chiaro','sole',function(){setPref('tema','chiaro');applicaTema();}]);
     c.push(['Aspetto','Tema scuro','luna',function(){setPref('tema','scuro');applicaTema();}]);
