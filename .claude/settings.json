@@ -21,5 +21,9 @@
       }
     ]
   },
-  "model": "sonnet"
+    "model": "sonnet",
+  "agent": "orchestratore",
+  "permissions": {
+    "deny": ["Bash(git push:*)", "Bash(git reset --hard:*)", "Read(**/.env*)"]
+  }
 }
