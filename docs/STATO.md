@@ -1,6 +1,6 @@
 # STATO
 
-Aggiornato: 2026-12-02 (home premium P1, P2, P3, P4 chiusi). File sovrascritto a ogni chiusura (max 80 righe).
+Aggiornato: 2026-12-02 (home premium P1-P5 chiusi). File sovrascritto a ogni chiusura (max 80 righe).
 
 ## Fatto
 - Specifica: SPEC.md (fb69474). Memoria di progetto installata.
@@ -17,9 +17,9 @@ Aggiornato: 2026-12-02 (home premium P1, P2, P3, P4 chiusi). File sovrascritto a
   - P1, P2, P4 della home premium (verdetto OK del revisore, non ancora in produzione): carattere IBM Plex Sans (OFL, incorporato, rinominato PortaleSans, #57) al posto di Inter, corpo a 14 px, scala tipografica con contrasti AA; motore dei grafici interattivo in `src/ui/grafici.ts` (note in `docs/licenze-terze-parti.md`). Esiti con Node 24: typecheck OK, typecheck:test OK, 220 test su 220, build OK.
   - P3 (verdetto OK del revisore, non ancora in produzione): home Oggi su griglia a 12 colonne senza scroll a 1280x800 e 1440x900, guscio comune dei widget in `src/ui/widget.ts`. Widget: 4 riquadri "Da risolvere" filtrabili con i tasti 1-4; Fatturato mensile o cumulato; Coda "Da fare adesso"; Ticket con barre SLA; Ticket per stato; Clienti/Per attività; periodo 7/30/90; skeleton. Esiti con Node 24: typecheck OK, typecheck:test OK, 221 test su 221, build OK.
   - [DA VERIFICARE] fino a P7: Espandi, "Vedi tutti" e "Copia link" puntano a `#/oggi/w/<nome>`, che ancora non apre nulla.
-  - [DA VERIFICARE] i totali dei riquadri possono contare due volte un elemento che compare in più liste (conteggio lato server).
-  - Il footer di sincronizzazione è nascosto in Oggi: torna nel popover di "Aggiornato alle" con P8.
-  - [DA VERIFICARE] la ciambella dei ticket e i mesi del fatturato non sono ancora cliccabili: manca il filtro stato in `src/ui/ticket.ts` (UI in P6).
+  - P5 (verdetto OK del revisore, non ancora in produzione): coda "Da fare adesso" azionabile in `src/ui/oggi.ts`: Prendi, Fatta e Rimanda con Annulla, filtri dai riquadri, tastiera j/k/a/x/c/z. Totali dei riquadri deduplicati lato server (391c835). Esiti con Node 24: typecheck OK, typecheck:test OK, 228 test su 228, build OK.
+  - [DA VERIFICARE da Elia] i testi "Come risolvere" per numeri mancanti ed eventi, scritti dall'agente. "Assegna a me" compare anche sui ticket già assegnati ad altri (riassegnazione).
+  - Il footer di sincronizzazione è nascosto in Oggi: torna nel popover di "Aggiornato alle" con P8. [DA VERIFICARE] ciambella dei ticket e mesi del fatturato non ancora cliccabili: manca il filtro stato in `src/ui/ticket.ts` (UI in P6).
   - protezione CSRF (intestazione X-Richiesta + origine); nessuna risorsa esterna; nessun dato di esempio nel codice (solo nello script locale, #49).
 - Ticket (#47): vivono nel backend di ogni business, servizio li richiama via API (`docs/ticket-backend-api.md`, `src/ticket-backend.ts`, `src/ticket-ops.ts`; sync ogni TICKET_SYNC_MIN=5 min). Senza backend stanno nel DB del servizio.
 - SLA (#46, #48): regole nel DB (migrazione 005: `sla_business`, `sla_piani`; `src/sla.ts`), configurabili dal portale. Piani heyciar 48h / 3g / 5g / 7g; altre attività 24/72 di partenza. Il piano è del cliente (`crm_clienti.piano_sla`) e del ticket.
@@ -49,15 +49,15 @@ Ordine dei moduli (#55): sicurezza e impostazioni, fatturazione completa, CRM, t
 4. Ticketing: API ticket (`docs/ticket-backend-api.md`) nei backend di heyciar, serrandasu.it e reti.gazzolaelia.it; confermare la lettura dei piani SLA (termine = risoluzione, prima risposta a metà termine [ASSUNZIONE NON CONFERMATA]).
 5. Telefonia (3CX, licenza di Elia) e desktop remoto (RustDesk sul VPS).
 6. Rilascio 0.2.0 (package.json, package-lock e k8s/app.yaml ancora a 0.1.4): migrazione 005 col Job; `scripts/vps/imposta-chiavi-crm.sh` e `k8s/ingress-crm.yaml` in repo, la lista chiavi deve includere tutti i `TICKET_BACKEND_TOKEN_*` [DA VERIFICARE]. I comandi completi li prepara Claude a rilascio pronto; li esegue Elia.
-7. Home premium, pezzi rimasti: P5 coda azionabile, P7 espansione, P6 UI per il clic su ciambella e mesi, P8 stati e aggiornamento automatico, P9 accessibilità.
+7. Home premium, pezzi rimasti: P7 espansione, P6 UI (clic su ciambella e mesi), P8 stati e polling, P9 accessibilità.
 8. Altro: far approvare a Elia la grafica della home sugli screenshot; provare l'orchestratore in una nuova sessione; test reale del flusso n8n proforme (#44); flusso "fattura dalla proforma" (#31); numeri doppi storici in ClickUp.
 
 ## Bloccanti e domande aperte
 - Decisione aperta per Elia: testi secondari a 13 px e assi a 12 px dei grafici, sotto i 14 px della #57.
-- Push: 4 commit non pushati, incluso quello di P3 (vedi `git log --oneline @{u}..HEAD`); riferimento locale, nessun fetch eseguito [DA VERIFICARE con `git fetch`].
+- Push: 6 commit non pushati, incluso quello di P5 (vedi `git log --oneline @{u}..HEAD`); riferimento locale, nessun fetch eseguito [DA VERIFICARE con `git fetch`].
   Comando per Elia, dal Mac:
   `cd /Users/elia/offline/REPO-locali/fatturazione-core && B=$(git branch --show-current); echo "commit da inviare:"; git log --oneline @{u}..HEAD; S=$(git diff --name-only @{u}..HEAD | grep -ciE '\.env|secret|\.key|\.pem|credential|token'); if [ "$S" = 0 ]; then git push origin "$B"; else echo "STOP: file sensibili, non pusho"; fi`
-  Cosa fa: invia a origin/main i 4 commit locali (decisioni, API cruscotto, portale P1-P4, STATO). Rischio: basso, codice del portale non ancora in produzione; il filtro fa STOP se un nome file contiene "secret" o simili [DA VERIFICARE dal comando].
+  Cosa fa: invia a origin/main i 6 commit locali (decisioni, API cruscotto, portale P1-P5, STATO). Rischio: basso, codice del portale non ancora in produzione; il filtro fa STOP se un nome file contiene "secret" o simili [DA VERIFICARE dal comando].
 - Migrazione 005 (CRM, ticket, SLA): NON applicata sul VPS. Schema DB: serve conferma esplicita di Elia prima del Job. I grant danno SELECT/INSERT/UPDATE a `fatturazione_app` su tabelle nuove [DA VERIFICARE prima dell'applicazione].
 - jsdom come devDependency per test dell'interfaccia: non approvata (dipendenza, decide Elia).
 - Piani SLA: confermare la prima risposta (metà termine) e i valori per le altre attività (li imposta Elia).
