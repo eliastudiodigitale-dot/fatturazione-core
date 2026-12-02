@@ -1,6 +1,6 @@
 # STATO
 
-Aggiornato: 2026-12-02 (chiusura sessione orchestratore). File sovrascritto a ogni chiusura (max 80 righe).
+Aggiornato: 2026-12-02 (chiusura sessione orchestratore; decisione #51). File sovrascritto a ogni chiusura (max 80 righe).
 
 ## Fatto
 - Specifica: SPEC.md (fb69474). Memoria di progetto installata.
@@ -22,14 +22,14 @@ Aggiornato: 2026-12-02 (chiusura sessione orchestratore). File sovrascritto a og
 - Verifiche [riportate dalla sessione 2026-12-01/02]: tsc, 204 test su 204, build OK; screenshot reali con playwright-core + Brave headless (chiaro, scuro, mobile) e harness jsdom, entrambi fuori dal repo.
 
 ## In corso
-- PUNTO APERTO, grafica del portale NON definitiva: Elia sull'ultima interfaccia ha detto "molto cartino" (troppo giocosa e morbida, non abbastanza seria e professionale). Non risolto. Ipotesi sulle cause [DA VERIFICARE]: raggi e ombre grandi, avatar e chip pastello, pillole arrotondate, icone troppo amichevoli.
+- CHIUSO il 2026-12-02: il punto "molto cartino". Elia ha approvato la grafica attuale (510d4d1): si cambia il contenuto della home, non lo stile (#51). Home Oggi secondo #51 non ancora realizzata.
 - Elia ha chiesto le skill claude.ai "dashboard", "motion", "design": `design` esiste ma solo su invocazione dell'utente (la lancia Elia con /design); `dashboard` e `motion` non risultano disponibili.
 - Nessun altro lavoro di codice aperto. Non committato (non toccati): `.DS_Store`, `n8n/.DS_Store`. Configurazione orchestratore già committata (2abc331).
 - Portale mai provato contro ClickUp, Keycloak o backend ticket veri [NON VERIFICATO].
 
 ## Prossimo passo
 1. Aprire una nuova sessione e provare l'orchestratore (deve partire come agente orchestratore, delegare con Agent/SendMessage e committare tramite archivista).
-2. Capire con Elia cosa gli sembra "cartino" (un riferimento, o /design lanciato da lui); poi interfaccia più densa e sobria, verificata con screenshot reali. Non dire la grafica definitiva prima del suo OK.
+2. Home (Oggi) secondo #51: cruscotto diviso per attività (vista Tutti, pallini colorati); prima i punti da risolvere con azione a un clic (cose da fare, ticket da risolvere, SLA in ritardo, fatture non emesse/con problemi/non pagate), poi in lettura andamento fatturato con confronto anni e stima tratteggiata in media mobile, statistiche clienti e risoluzione ticket, torta ticket per stato. Stile invariato; verifica con screenshot reali.
 3. Confermare la lettura dei piani SLA: termine = risoluzione; prima risposta a metà termine [ASSUNZIONE NON CONFERMATA].
 4. Implementare l'API ticket (`docs/ticket-backend-api.md`) nei backend di heyciar, serrandasu.it e reti.gazzolaelia.it.
 5. Creare la lista ClickUp Clienti (campi: email, P.IVA, CF, telefono, attività), ID in ConfigMap; creare ruoli e claim business su Keycloak.
