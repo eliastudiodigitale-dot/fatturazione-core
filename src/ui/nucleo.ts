@@ -118,6 +118,8 @@ function prio(p){
   [[1,8,3],[5.5,5,6],[10,1,12]].forEach(function(b,i){var r=document.createElementNS(NS,'rect');r.setAttribute('x',b[0]);r.setAttribute('y',14-b[2]);r.setAttribute('width',3);r.setAttribute('height',b[2]);r.setAttribute('rx',1);r.setAttribute('class',i<n?'o':'a');s.appendChild(r);});
   return E('span',{class:'pr '+p,title:'Priorità '+(PR[p]||p).toLowerCase()},[s,PR[p]||p]);
 }
+/** Pallino colorato che identifica un'attività: il colore deriva dal nome (stabile), mai scritto nel codice. */
+function puntoBiz(nome){return nome?E('i',{class:'bz c'+hashN(nome),title:nome}):null;}
 function av(nome,dim){if(!nome)return E('span',{class:'av vuoto'+(dim?' '+dim:''),title:'Non assegnato'},I('utente','s'));return E('span',{class:'av c'+hashN(nome)+(dim?' '+dim:''),title:nome,text:iniziali(nome)});}
 function vuoto(titolo,sotto,icona){return E('div',{class:'empty'},[E('div',{class:'ill'},I(icona||'inbox','l')),titolo?E('b',{text:titolo}):null,sotto?E('p',{text:sotto}):null]);}
 function btn(testo,fn,cls,icona){return E('button',{class:'btn '+(cls||''),type:'button',title:testo?null:(icona||null),'aria-label':testo?null:(icona||null),on:{click:fn}},[icona?I(icona,'s'):null,testo]);}
@@ -158,7 +160,7 @@ function vociMenu(voci){
   return voci.map(function(v){
     if(v.sep)return E('hr');
     if(v.titolo)return E('div',{class:'h cap',text:v.titolo});
-    return E('button',{type:'button',class:'pop-i'+(v.on?' on':''),role:'menuitem',on:{click:function(){chiudiPop();if(v.fn)v.fn();}}},[v.icona?I(v.icona,'s'):null,v.testo,v.on?E('span',{class:'ck'},I('fatto','s')):null,v.hint?E('span',{class:'hint',text:v.hint}):null]);
+    return E('button',{type:'button',class:'pop-i'+(v.on?' on':''),role:'menuitem',on:{click:function(){chiudiPop();if(v.fn)v.fn();}}},[v.punto?puntoBiz(v.punto):v.icona?I(v.icona,'s'):null,v.testo,v.on?E('span',{class:'ck'},I('fatto','s')):null,v.hint?E('span',{class:'hint',text:v.hint}):null]);
   });
 }
 /** Filtro a chip: etichetta + valore scelto; clic = elenco di opzioni [valore, testo]. */
@@ -221,7 +223,7 @@ var VOCI=[
 var NOMI_SEZ={oggi:'Oggi',ticket:'Ticket',crm:'CRM',fatture:'Fatturazione',report:'Report',impostazioni:'Impostazioni'};
 function menuWs(ancora){
   var bus=S.opz.business||[];
-  var voci=[{titolo:'Attività'},{testo:'Tutte le attività',icona:'livelli',on:!S.business,fn:function(){impostaBusiness('');}}].concat(bus.map(function(b){return {testo:b,icona:'azienda',on:S.business===b,fn:function(){impostaBusiness(b);}};}));
+  var voci=[{titolo:'Attività'},{testo:'Tutte le attività',icona:'livelli',on:!S.business,fn:function(){impostaBusiness('');}}].concat(bus.map(function(b){return {testo:b,punto:b,on:S.business===b,fn:function(){impostaBusiness(b);}};}));
   popover(ancora,vociMenu(voci));
 }
 function impostaBusiness(b){S.business=b;setPref('business',b);aggiornaBadge();carica();}
@@ -241,7 +243,7 @@ function menuUtente(ancora){
 }
 function menu(){
   var R=rotta(),l=$('#lato');l.textContent='';
-  var ws=E('button',{type:'button','data-pop':'1',class:'ws-sw',on:{click:function(e){menuWs(e.currentTarget);}}},[E('span',{class:'lg'},S.business?iniziali(S.business.replace(/\..*$/,'')):I('livelli')),E('span',{class:'tx'},[E('b',{text:S.business||'Tutte le attività'}),E('span',{text:'Attività'})]),I('su-giu','s')]);
+  var ws=E('button',{type:'button','data-pop':'1',class:'ws-sw',on:{click:function(e){menuWs(e.currentTarget);}}},[E('span',{class:'lg'},S.business?iniziali(S.business.replace(/\..*$/,'')):I('livelli')),E('span',{class:'tx'},[E('b',null,[S.business?puntoBiz(S.business):null,S.business||'Tutte le attività']),E('span',{text:'Attività'})]),I('su-giu','s')]);
   l.appendChild(ws);
   VOCI.forEach(function(v){
     if(v.sec){l.appendChild(E('div',{class:'cap nav-sec',text:v.sec}));return;}

@@ -12,6 +12,7 @@ import {
   creaVista, duplicati, eliminaAttivita, eliminaContatto, eliminaNota, eliminaVista, elencoAttivita, elencoOpportunita, elencoViste, impostaPianoCliente, inCsv, modificaNota, schedaCliente,
   utentiAssegnabili, type DepsCrmOps, type Fase,
 } from './crm-ops.js';
+import { cruscotto } from './cruscotto.js';
 import { dettaglioDocumento, elencoDocumenti, riepilogoMensile, type FiltroDocumenti } from './fatture.js';
 import { PRIORITA, STATI_TICKET, ErroreTicket, elencoTicket, pianiAmmessi, type Priorita, type StatoTicket } from './ticket.js';
 import { conversazione, creaDaPortale, modifica, rispondi, type DepsOps } from './ticket-ops.js';
@@ -397,6 +398,12 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
   app.get<{ Querystring: Q }>(`${P}/ticket-viste`, { preHandler: lettura }, async (req) => {
     const { s, ambito } = ctx(req);
     return conteggiViste(pool, ambito, s.email ?? s.nome, lista(req.query.business));
+  });
+
+  /** Home (#51): da risolvere e statistiche in una sola chiamata; le parti economiche escono solo se la sessione vede gli importi. */
+  app.get<{ Querystring: Q }>(`${P}/oggi`, { preHandler: lettura, schema: { querystring: obj({ business: { type: 'string', maxLength: 200 } }) } }, async (req) => {
+    const { ambito, chi } = ctx(req);
+    return cruscotto(pool, ambito, { chi, business: lista(req.query.business), riservatoMaxOre: cfg.riconciliazione.riservatoMaxOre });
   });
 
   app.get<{ Querystring: Q }>(`${P}/cerca`, { preHandler: lettura, schema: { querystring: obj({ q: { type: 'string', maxLength: 100 }, business: { type: 'string', maxLength: 200 } }) } }, async (req) => {

@@ -85,6 +85,65 @@ async function datiDiEsempio() {
   return true;
 }
 
+
+/**
+ * Dati di prova per la home (cruscotto #51): fatture di tre anni, proforme senza fattura, un buco di numerazione, un documento riservato da giorni,
+ * fatture senza incasso tracciato, un evento fermo e attività dell'utente di prova. Si inseriscono una sola volta, anche su un DB locale già popolato.
+ */
+async function datiCruscotto() {
+  if ((await admin.query(`SELECT 1 FROM documenti WHERE ref = 'demo|marcatore'`)).rowCount) return false;
+  const oggi = new Date();
+  const anno = oggi.getFullYear();
+  const mese = oggi.getMonth() + 1;
+  const attivita = ['heyciar.it', 'reti.gazzolaelia.it', 'serrandasu.it'];
+  const clienti = [
+    { nome: 'Rossi Impianti Srl', email: 'info@rossi.it', partita_iva: '12345678901' },
+    { nome: 'Hotel Aurora', email: 'info@hotelaurora.it', partita_iva: '11122233344' },
+    { nome: 'Verdi Serramenti', email: 'verdi@verdi.it' },
+  ];
+  const inserisci = (ref: string, tipo: string, a: number, n: number, biz: string, stato: string, fonte: string, importo: number, quando: string, extra: Record<string, unknown> = {}, cliente = clienti[0]!) =>
+    admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, stato, payload, data_riserva) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::timestamptz)`, [
+      ref, a, tipo, n, fonte, biz, stato, JSON.stringify({ cliente, righe: [{ descrizione: 'Servizio', importo }], ...extra }), quando,
+    ]);
+  const maxNum = async (a: number, tipo: string) => Number((await admin.query(`SELECT COALESCE(max(numero), 0) AS m FROM documenti WHERE anno = $1 AND tipo = $2`, [a, tipo])).rows[0].m);
+  // fatture mensili: tre al mese per anno (una per attività), importi che crescono con gli anni; il mese in corso è parziale
+  for (const a of [anno - 2, anno - 1, anno]) {
+    let n = await maxNum(a, 'fattura');
+    for (let m = 1; m <= (a === anno ? mese : 12); m++) {
+      for (let k = 0; k < 3; k++) {
+        n++;
+        if (a === anno && n === 12) n++; // un numero saltato: compare come buco di numerazione
+        const base = 500 + (a - (anno - 2)) * 220 + m * 35 + k * 160 + ((m * 7 + k * 3) % 5) * 60;
+        await inserisci(`demo|f|${a}|${n}`, 'fattura', a, n, attivita[k]!, 'consegnato', k === 1 ? 'gocardless' : 'stripe', base, `${a}-${String(m).padStart(2, '0')}-${8 + k * 6}T10:00:00Z`, {}, clienti[(m + k) % 3]);
+      }
+    }
+    await admin.query(`INSERT INTO contatori (anno, tipo, ultimo) VALUES ($1,'fattura',$2) ON CONFLICT (anno, tipo) DO UPDATE SET ultimo = GREATEST(contatori.ultimo, EXCLUDED.ultimo)`, [a, n]);
+  }
+  // proforme: una fatturata, una da fatturare da 45 giorni, una da 70 giorni, una riservata da 3 giorni e mai completata
+  let p = await maxNum(anno, 'proforma');
+  const giorniFa = (g: number) => new Date(oggi.getTime() - g * 86_400_000).toISOString();
+  await inserisci('demo|p|fatturata', 'proforma', anno, ++p, 'reti.gazzolaelia.it', 'creato', 'clickup', 900, giorniFa(60), {}, clienti[1]);
+  await inserisci('demo|p|da-fatturare-1', 'proforma', anno, ++p, 'serrandasu.it', 'creato', 'clickup', 1400, giorniFa(45), {}, clienti[2]);
+  await inserisci('demo|p|da-fatturare-2', 'proforma', anno, ++p, 'heyciar.it', 'inviato_sdi', 'dashboard', 480, giorniFa(70));
+  await inserisci('demo|p|bloccata', 'proforma', anno, ++p, 'reti.gazzolaelia.it', 'riservato', 'clickup', 300, giorniFa(3), {}, clienti[1]);
+  await admin.query(`INSERT INTO contatori (anno, tipo, ultimo) VALUES ($1,'proforma',$2) ON CONFLICT (anno, tipo) DO UPDATE SET ultimo = GREATEST(contatori.ultimo, EXCLUDED.ultimo)`, [anno, p]);
+  // fatture da altre fonti (incasso non tracciato) e quella nata dalla proforma "fatturata"
+  let f = await maxNum(anno, 'fattura');
+  await inserisci('demo|f|da-proforma', 'fattura', anno, ++f, 'reti.gazzolaelia.it', 'creato', 'clickup', 900, giorniFa(50), { rif_proforma: 'demo|p|fatturata' }, clienti[1]);
+  await inserisci('demo|f|manuale-1', 'fattura', anno, ++f, 'serrandasu.it', 'creato', 'clickup', 650, giorniFa(12), {}, clienti[2]);
+  await inserisci('demo|f|manuale-2', 'fattura', anno, ++f, 'heyciar.it', 'creato', 'dashboard', 220, giorniFa(5));
+  await admin.query(`UPDATE contatori SET ultimo = GREATEST(ultimo, $2) WHERE anno = $1 AND tipo = 'fattura'`, [anno, f]);
+  await admin.query(`INSERT INTO eventi_ricevuti (fonte, evento_id, ricevuto_il, elaborato, raw) VALUES ('stripe','evt_demo_fermo', now() - interval '3 hours', false, '{}') ON CONFLICT DO NOTHING`);
+  // attività dell'utente di prova (l'accesso locale usa <ruolo>@locale): una scaduta e una per oggi
+  for (const r of ['owner', 'amministrazione', 'assistenza']) {
+    await admin.query(`INSERT INTO crm_attivita (cliente_task_id, business, tipo, titolo, scadenza, assegnato_a, creato_da) VALUES
+      ('c1','heyciar.it','chiamata','Richiamare Rossi per il rinnovo', now() - interval '2 days', $1, $1),
+      ('c3','reti.gazzolaelia.it','email','Mandare l’offerta allo studio', (date_trunc('day', now() AT TIME ZONE 'Europe/Rome') + interval '17 hours') AT TIME ZONE 'Europe/Rome', $1, $1)`, [`${r}@locale`]);
+  }
+  await inserisci('demo|marcatore', 'proforma', anno - 3, 1, 'heyciar.it', 'annullato', 'clickup', 0, `${anno - 3}-01-01T10:00:00Z`);
+  return true;
+}
+
 // ------------------------------------------------------------------ finto backend ticket di heyciar (in memoria)
 class BackendDemo implements BackendTicket {
   private seq = 100;
@@ -135,6 +194,7 @@ class BackendDemo implements BackendTicket {
 
 // ------------------------------------------------------------------ avvio
 const seminato = await datiDiEsempio();
+const seminatoHome = await datiCruscotto();
 const backend = new BackendDemo();
 const clickup = new ClickUpFinto();
 const { app, notif } = await costruisci({
@@ -172,6 +232,7 @@ proxy.listen(PORTA_PORTALE, '127.0.0.1', () => {
   console.log(` Portale locale pronto: ${URL_PORTALE}/dashboard`);
   console.log(` Ruolo: ${RUOLO}${business ? ` (attività: ${business.join(', ')})` : ' (tutte le attività)'}`);
   console.log(seminato ? ' Dati di esempio inseriti nel DB locale (prima volta).' : ' DB locale già popolato: dati di prima conservati.');
+  if (seminatoHome) console.log(' Aggiunti i dati di prova per la home (fatture di tre anni, proforme da fatturare, buco di numerazione...).');
   console.log(` Servizio: http://127.0.0.1:${PORTA_APP} · Postgres locale: 127.0.0.1:${PG_PORTA}`);
   console.log(' Ctrl+C per fermare. Per un altro ruolo: riavvia con owner, amministrazione o assistenza.');
   console.log('──────────────────────────────────────────────\n');
