@@ -1,6 +1,6 @@
 # STATO
 
-Aggiornato: 2026-12-02 (home Oggi compatta #52, decisioni #52 e #53). File sovrascritto a ogni chiusura (max 80 righe).
+Aggiornato: 2026-12-02 (decisioni #54-#57 applicate, scelte di Elia). File sovrascritto a ogni chiusura (max 80 righe).
 
 ## Fatto
 - Specifica: SPEC.md (fb69474). Memoria di progetto installata.
@@ -11,7 +11,7 @@ Aggiornato: 2026-12-02 (home Oggi compatta #52, decisioni #52 e #53). File sovra
 - n8n: flusso "auto_pro-forma (servizio fatturazione)" importato e acceso da Elia; il vecchio "auto_pro-forma (from clickup) +subtasks" è spento; "auto_invia copia fattura" attivo. Flusso proforme con bozza e OK su Telegram (#44) nel repo (de38db7), test OK; esecuzione reale in n8n [DA VERIFICARE].
 - Portale `/dashboard`, nel servizio, NON ancora rilasciato sul VPS (solo nel repo, già su origin/main fino a 510d4d1 [DA VERIFICARE]):
   - login Keycloak, ruoli owner / amministrazione / assistenza; menu Oggi, Ticket, CRM (Clienti, Trattative, Da fare, Duplicati), Fatturazione (sola lettura, filtri, somma, dettaglio, CSV), Report, Impostazioni (SLA solo owner, Risposte rapide, Personalizza con tema chiaro/scuro/automatico).
-  - sessione 2026-12-01/02: viste ticket con conteggi, ricerca globale, risposte rapide, SLA a rischio, trattative ferme (f1fbee9); stile sobrio e tema (dd98c72, #49); Inter (OFL) e icone Lucide (ISC) incorporati, note in `docs/licenze-terze-parti.md` (b0f7bbd); sidebar con selettore attività, palette comandi (⌘K o /), filtri a chip, card KPI con andamento, grafici, movimento con prefers-reduced-motion (510d4d1, #50). CSP con `font-src data:`.
+  - sessione 2026-12-01/02: viste ticket con conteggi, ricerca globale, risposte rapide, SLA a rischio, trattative ferme (f1fbee9); stile sobrio e tema (dd98c72, #49); Inter (OFL, nel codice oggi; da sostituire con IBM Plex Sans, #57) e icone Lucide (ISC) incorporati, note in `docs/licenze-terze-parti.md` (b0f7bbd); sidebar con selettore attività, palette comandi (⌘K o /), filtri a chip, card KPI con andamento, grafici, movimento con prefers-reduced-motion (510d4d1, #50). CSP con `font-src data:`.
   - moduli in `src/ui/` (stile, font, icone, nucleo, oggi, ticket, crm, fatture, impostazioni) assemblati da `src/dashboard-ui.ts`.
   - home Oggi rifatta secondo #51: cruscotto diviso per attività (vista Tutti, pallini colorati per attività); da risolvere con azione a un clic, poi andamento in lettura. Endpoint `GET /dashboard/api/oggi` in `src/cruscotto.ts`, collegato in `src/dashboard-api.ts`; interfaccia in `src/ui/oggi.ts`, `src/ui/nucleo.ts`, `src/ui/stile.ts`; dati demo in `scripts/locale/portale-locale.ts`; test in `tests/cruscotto.test.ts`. Stile invariato rispetto a 510d4d1.
   - home compatta (#52): sta in una schermata senza scorrere a 1280x800 e 1440x900; di default tutto compatto, con pulsanti "espandi" per liste e grafici. Fatturazione spostata nel gruppo Lavoro della sidebar.
@@ -26,30 +26,33 @@ Aggiornato: 2026-12-02 (home Oggi compatta #52, decisioni #52 e #53). File sovra
 ## In corso
 - CHIUSO il 2026-12-02: il punto "molto cartino". Elia ha approvato la grafica di 510d4d1; la home Oggi nuova (#51, compatta #52) è realizzata ma la sua grafica va approvata da Elia sugli screenshot [DA VERIFICARE]; nel caso peggiore (chip su due righe) restano solo 4px di margine [DA VERIFICARE].
 - [DA VERIFICARE] "proforme da fatturare" segnala anche proforme già fatturate a mano, finché il flusso #31 non collega `rif_proforma`.
-- [DA VERIFICARE] "pagamento non tracciato" non è un dato reale di pagamento (dipende dalla scelta 6, aperta).
-- Decisioni aperte per Elia (con raccomandazione da presentare):
-  - scelte 1-6: 1) variabili/chiavi modificabili dal portale; 2) cifratura nel DB; 3) separazione per business; 4) Impostazioni > Business; 5) MFA/SSO; 6) stato "pagata" dei documenti.
-  - integrazioni (#53): 3CX (serve la licenza); desktop remoto (default consigliato RustDesk self-hosted); email CRM (default SMTP Brevo); ordine dei moduli.
-  - conflitti da sciogliere con le decisioni attive: #7/#8 (tetto DB, un portale premium richiede più dati); #42/#45 (anagrafica in ClickUp); #36/#24/#25 (SDI anticipata dal livello gestionale).
+- [DA VERIFICARE] "pagamento non tracciato" non è un dato reale di pagamento finché non c'è la migrazione dello stato pagata (#54, da approvare).
+- Scelte di Elia applicate il 2026-12-02 (tutti i default proposti approvati; solo decisioni, nessun codice ancora):
+  - #54 sicurezza e dati: variabili e chiavi dal portale (segreti cifrati, sola scrittura, solo owner), cifratura dei campi personali e fiscali, un DB con colonna business e Row Level Security, Impostazioni > Business (elimina = archivia), Keycloak self-hosted con MFA obbligatoria, stato pagata con migrazione, ogni migrazione approvata e applicata da Elia.
+  - #55 integrazioni: 3CX via API (licenza a carico di Elia), RustDesk self-hosted, email CRM con SMTP Brevo; ordine dei moduli in "Prossimo passo".
+  - #56 conflitti sciolti: tetto DB alzato (#8, valore numerico [DA DEFINIRE]), anagrafica nel portale con ClickUp come copia (#42, #45), SDI anticipata con provider esterno (#36, #24; provider: ricerca #25).
+  - #57 carattere IBM Plex Sans (OFL, incorporato) al posto di Inter, corpo almeno 14 px, numeri KPI in evidenza: da realizzare, il codice usa ancora Inter.
+  - Il codice attuale non rispecchia ancora #54-#57: CRM con ClickUp primaria, Fatturazione in sola lettura, nessuna cifratura di campo né RLS [DA VERIFICARE].
 - Elia ha chiesto le skill claude.ai "dashboard", "motion", "design": `design` esiste ma solo su invocazione dell'utente (la lancia Elia con /design); `dashboard` e `motion` non risultano disponibili.
 - Nessun altro lavoro di codice aperto. Non committato (non toccati): `.DS_Store`, `n8n/.DS_Store`. Configurazione orchestratore già committata (2abc331).
 - Portale mai provato contro ClickUp, Keycloak o backend ticket veri [NON VERIFICATO].
 
 ## Prossimo passo
-1. Aprire una nuova sessione e provare l'orchestratore (deve partire come agente orchestratore, delegare con Agent/SendMessage e committare tramite archivista).
-2. Impostazioni complete (Business, Variabili, Sicurezza, Ticket, CRM, Fatturazione, Notifiche) dopo le risposte di Elia alle decisioni aperte; far approvare a Elia la grafica della home sugli screenshot.
-3. Confermare la lettura dei piani SLA: termine = risoluzione; prima risposta a metà termine [ASSUNZIONE NON CONFERMATA].
-4. Implementare l'API ticket (`docs/ticket-backend-api.md`) nei backend di heyciar, serrandasu.it e reti.gazzolaelia.it.
-5. Creare la lista ClickUp Clienti (campi: email, P.IVA, CF, telefono, attività), ID in ConfigMap; creare ruoli e claim business su Keycloak.
+Ordine dei moduli (#55): sicurezza e impostazioni, fatturazione completa, CRM, ticketing, telefonia e desktop remoto. Ogni migrazione nuova la approva e la applica Elia.
+1. Sicurezza e impostazioni: Impostazioni > Variabili e Business, cifratura dei campi, Row Level Security, MFA Keycloak (acr/amr), log accessi e avvisi Telegram; carattere IBM Plex Sans (#57). Piano delle migrazioni da far approvare a Elia prima di scriverle.
+2. Fatturazione completa: stato pagata (data pagamento, scadenza), poi SDI con provider esterno (ricerca provider #25 in sessione dedicata) e nota di credito (#24).
+3. CRM: anagrafica nel portale, ClickUp come copia (#42); email con SMTP Brevo. Prima: lista ClickUp Clienti (email, P.IVA, CF, telefono, attività) e ruoli e claim business su Keycloak.
+4. Ticketing: API ticket (`docs/ticket-backend-api.md`) nei backend di heyciar, serrandasu.it e reti.gazzolaelia.it; confermare la lettura dei piani SLA (termine = risoluzione, prima risposta a metà termine [ASSUNZIONE NON CONFERMATA]).
+5. Telefonia (3CX, licenza di Elia) e desktop remoto (RustDesk sul VPS).
 6. Rilascio 0.2.0 (package.json, package-lock e k8s/app.yaml ancora a 0.1.4): migrazione 005 col Job; `scripts/vps/imposta-chiavi-crm.sh` e `k8s/ingress-crm.yaml` in repo, la lista chiavi deve includere tutti i `TICKET_BACKEND_TOKEN_*` [DA VERIFICARE]. I comandi completi li prepara Claude a rilascio pronto; li esegue Elia.
-7. Ancora aperti: test reale del flusso n8n proforme (#44); flusso "fattura dalla proforma" (#31); numeri doppi storici in ClickUp.
+7. Altro: far approvare a Elia la grafica della home sugli screenshot; provare l'orchestratore in una nuova sessione; test reale del flusso n8n proforme (#44); flusso "fattura dalla proforma" (#31); numeri doppi storici in ClickUp.
 
 ## Bloccanti e domande aperte
-- Push: a inizio chiusura `git log --oneline @{u}..HEAD` è vuoto; HEAD = origin/main = d10a000 (reflog di origin/main: ultimo "update by push" a d10a000). Riferimento locale, nessun fetch eseguito [DA VERIFICARE con `git fetch`]. Dopo questa sessione restano da pushare i commit locali (decisioni #51-#53, chiusura orchestratore, home Oggi e home compatta): vedi `git log --oneline @{u}..HEAD`.
+- Push: a inizio lavoro `git log --oneline @{u}..HEAD` è vuoto (HEAD 1d9094c); riferimento locale, nessun fetch eseguito [DA VERIFICARE con `git fetch`]. Resta da pushare il commit di questa sessione (decisioni #54-#57 e STATO): vedi `git log --oneline @{u}..HEAD`.
   Comando per Elia, dal Mac:
   `cd /Users/elia/offline/REPO-locali/fatturazione-core && B=$(git branch --show-current); echo "commit da inviare:"; git log --oneline @{u}..HEAD; S=$(git diff --name-only @{u}..HEAD | grep -ciE '\.env|secret|\.key|\.pem|credential|token'); if [ "$S" = 0 ]; then git push origin "$B"; else echo "STOP: file sensibili, non pusho"; fi`
-  Cosa fa: invia a origin/main i commit locali (docs e codice del portale, non ancora in produzione). Rischio: basso, nessun tocco al servizio in produzione.
-  Nota: il filtro sui nomi fa STOP se tra i commit da inviare c'è `k8s/secret-api.example.yaml` (nome con "secret", file di esempio senza valori [DA VERIFICARE da Elia]); per i commit di questa sessione non scatta (nessun file con quei nomi) [DA VERIFICARE dal comando].
+  Cosa fa: invia a origin/main i commit locali (solo documentazione di decisioni e STATO). Rischio: basso, nessun tocco al servizio in produzione.
+  Nota: il filtro sui nomi fa STOP se tra i commit da inviare c'è `k8s/secret-api.example.yaml` (nome con "secret", file di esempio senza valori [DA VERIFICARE da Elia]); per i commit di questa sessione non scatta (solo file docs) [DA VERIFICARE dal comando].
 - Migrazione 005 (CRM, ticket, SLA): NON applicata sul VPS. Schema DB: serve conferma esplicita di Elia prima del Job. I grant danno SELECT/INSERT/UPDATE a `fatturazione_app` su tabelle nuove [DA VERIFICARE prima dell'applicazione].
 - jsdom come devDependency per test dell'interfaccia: non approvata (dipendenza, decide Elia).
 - Piani SLA: confermare la prima risposta (metà termine) e i valori per le altre attività (li imposta Elia).
@@ -60,7 +63,8 @@ Aggiornato: 2026-12-02 (home Oggi compatta #52, decisioni #52 e #53). File sovra
 - Incoerenze da sistemare (non toccate): `.env.example` da riallineare a `src/config.ts` [DA VERIFICARE]; `docs/VPS.md` riflette lo stato del 2026-11-07 (0.1.2), non riletto dopo 0.1.3 e 0.1.4; `docs/wiki/stack.md` e decisione #11 parlavano di dashboard Next.js, il portale è nel servizio [DA VERIFICARE con Elia]; repo heyciar: catalogo sorgente "exclusive", SLA e STRIPE_PRICE_* da togliere lì (docs/idee.md).
 - SPEC sez. 12 ancora aperti: ruolo DB proprio per n8n (oggi superutente `services`, `docs/accessi-da-creare.md` voce 6); SSL di services-postgres (PG_SSL=disable, #17 [DA VERIFICARE]).
 - Rollback: nessuna procedura documentata per le migrazioni (`docs/wiki/deploy.md`) [DA VERIFICARE].
-- Fase 2 (SDI): oggi la fattura elettronica si emette con programma esterno (#36). Ricerca provider in sessione separata (#25). Nota di credito in Fase 2 (#24).
+- SDI (anticipata, #56): oggi la fattura elettronica si emette con programma esterno (#36) finché non c'è il provider. Ricerca provider in sessione separata (#25). Nota di credito insieme all'SDI (#24).
+- Nuovo tetto numerico del DB (#8) e tempi del passaggio anagrafica ClickUp > portale (#42): da fissare con Elia [DA DEFINIRE].
 
 ## Link
 - Decisioni: `docs/decisions.md` (archivio: `docs/decisions-archivio.md`)
