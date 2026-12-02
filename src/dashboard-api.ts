@@ -401,10 +401,17 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
   });
 
   /** Home (#51): da risolvere e statistiche in una sola chiamata; le parti economiche escono solo se la sessione vede gli importi. */
-  app.get<{ Querystring: Q }>(`${P}/oggi`, { preHandler: lettura, schema: { querystring: obj({ business: { type: 'string', maxLength: 200 } }) } }, async (req) => {
-    const { ambito, chi } = ctx(req);
-    return cruscotto(pool, ambito, { chi, business: lista(req.query.business), riservatoMaxOre: cfg.riconciliazione.riservatoMaxOre });
-  });
+  app.get<{ Querystring: { business?: string; giorni?: '7' | '30' | '90'; anni?: '1' | '2' | '3' | '4' } }>(
+    `${P}/oggi`,
+    {
+      preHandler: lettura,
+      schema: { querystring: obj({ business: { type: 'string', maxLength: 200 }, giorni: { type: 'string', enum: ['7', '30', '90'] }, anni: { type: 'string', enum: ['1', '2', '3', '4'] } }) },
+    },
+    async (req) => {
+      const { ambito, chi } = ctx(req);
+      return cruscotto(pool, ambito, { chi, business: lista(req.query.business), riservatoMaxOre: cfg.riconciliazione.riservatoMaxOre, giorni: req.query.giorni ? (Number(req.query.giorni) as 7 | 30 | 90) : undefined, anni_confronto: req.query.anni ? Number(req.query.anni) : undefined });
+    },
+  );
 
   app.get<{ Querystring: Q }>(`${P}/cerca`, { preHandler: lettura, schema: { querystring: obj({ q: { type: 'string', maxLength: 100 }, business: { type: 'string', maxLength: 200 } }) } }, async (req) => {
     return cerca(pool, ctx(req).ambito, req.query.q ?? '', lista(req.query.business));

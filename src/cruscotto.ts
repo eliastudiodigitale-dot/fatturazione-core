@@ -17,13 +17,18 @@ const GIORNI_PROFORMA_MAX = 365;
 export const FONTI_INCASSO = ['stripe', 'gocardless'];
 const RIGHE = 5;
 const MESI_FINESTRA_STIMA = 3;
-const ANNI_CONFRONTO = 2;
+export const GIORNI_AMMESSI = [7, 30, 90] as const;
+export const ANNI_CONFRONTO_PREDEFINITO = 2;
 
 export interface OpzioniCruscotto {
   /** Chi guarda (email o nome): serve per "le mie attività". */
   chi: string;
   business?: string[];
   riservatoMaxOre: number;
+  /** Periodo di confronto di clienti e ticket (giorni): 7, 30 o 90; predefinito 30. */
+  giorni?: (typeof GIORNI_AMMESSI)[number];
+  /** Anni precedenti da confrontare nel fatturato (1-4); predefinito 2. */
+  anni_confronto?: number;
   /** Solo per i test. */
   adesso?: Date;
 }
@@ -176,12 +181,12 @@ async function fatturazioneDaRisolvere(pool: pg.Pool, ambito: Ambito, business: 
 
 // ------------------------------------------------------------------ in lettura: fatturato
 
-async function fatturato(pool: pg.Pool, b: string[] | null, adesso: Date) {
+async function fatturato(pool: pg.Pool, b: string[] | null, adesso: Date, anniConfronto: number) {
   const { anno, mese } = annoMeseRoma(adesso);
   const c = new Condizioni();
   if (b !== null) c.aggiungi('d.business = ANY(?)', b);
   c.fissa(`d.tipo = 'fattura' AND d.stato <> 'annullato'`);
-  c.fissa(`d.data_riserva >= make_timestamptz(${c.parametro(anno - ANNI_CONFRONTO)}::int, 1, 1, 0, 0, 0, 'Europe/Rome')`);
+  c.fissa(`d.data_riserva >= make_timestamptz(${c.parametro(anno - anniConfronto)}::int, 1, 1, 0, 0, 0, 'Europe/Rome')`);
   const r = await pool.query<{ a: number; m: number; t: string }>(
     `SELECT extract(year FROM d.data_riserva AT TIME ZONE 'Europe/Rome')::int AS a, extract(month FROM d.data_riserva AT TIME ZONE 'Europe/Rome')::int AS m, sum(${TOT_DOC}) AS t
        FROM documenti d ${c.where} GROUP BY 1, 2`,
@@ -190,10 +195,10 @@ async function fatturato(pool: pg.Pool, b: string[] | null, adesso: Date) {
   const matrice = new Map<string, number>();
   for (const x of r.rows) matrice.set(`${x.a}-${x.m}`, euro(x.t));
   const anni = [];
-  for (let a = anno - ANNI_CONFRONTO; a <= anno; a++) anni.push({ anno: a, mesi: Array.from({ length: 12 }, (_v, i) => (a === anno && i + 1 > mese ? 0 : (matrice.get(`${a}-${i + 1}`) ?? 0))) });
+  for (let a = anno - anniConfronto; a <= anno; a++) anni.push({ anno: a, mesi: Array.from({ length: 12 }, (_v, i) => (a === anno && i + 1 > mese ? 0 : (matrice.get(`${a}-${i + 1}`) ?? 0))) });
 
   // serie continua dei mesi chiusi (dal primo mese con fatturato) per la media mobile
-  const continua = anni.flatMap((x) => x.mesi).slice(0, ANNI_CONFRONTO * 12 + mese - 1);
+  const continua = anni.flatMap((x) => x.mesi).slice(0, anniConfronto * 12 + mese - 1);
   const primo = continua.findIndex((v) => v > 0);
   const stima = primo < 0 ? null : stimaMediaMobile(continua.slice(primo), 13 - mese);
 
@@ -225,10 +230,11 @@ async function fatturato(pool: pg.Pool, b: string[] | null, adesso: Date) {
 
 // ------------------------------------------------------------------ in lettura: ticket per stato
 
-async function ticketPerStato(pool: pg.Pool, b: string[] | null) {
+async function ticketPerStato(pool: pg.Pool, b: string[] | null, giorni: number) {
   const c = new Condizioni();
   if (b !== null) c.aggiungi('business = ANY(?)', b);
-  c.fissa(`(stato NOT IN ('risolto','chiuso') OR risolto_il >= now() - interval '30 days' OR (risolto_il IS NULL AND aperto_il >= now() - interval '30 days'))`);
+  const g = c.parametro(giorni);
+  c.fissa(`(stato NOT IN ('risolto','chiuso') OR risolto_il >= now() - make_interval(days => ${g}::int) OR (risolto_il IS NULL AND aperto_il >= now() - make_interval(days => ${g}::int)))`);
   const r = await pool.query(`SELECT stato AS voce, count(*)::int AS n FROM ticket ${c.where} GROUP BY 1 ORDER BY 2 DESC, 1`, c.params);
   return r.rows.map((x) => ({ voce: String(x.voce), n: num(x.n) }));
 }
@@ -238,9 +244,11 @@ async function ticketPerStato(pool: pg.Pool, b: string[] | null) {
 export async function cruscotto(pool: pg.Pool, ambito: Ambito, o: OpzioniCruscotto) {
   const adesso = o.adesso ?? new Date();
   const b = businessEffettivi(ambito, o.business);
+  const giorni = o.giorni ?? 30;
+  const anniConfronto = o.anni_confronto ?? ANNI_CONFRONTO_PREDEFINITO;
   const periodo = (giorniDa: number, giorniA: number): FiltroKpi => ({ business: o.business, da: new Date(adesso.getTime() - giorniDa * 86_400_000), a: new Date(adesso.getTime() - giorniA * 86_400_000 + 60_000) });
-  const ultimi = periodo(30, 0);
-  const precedenti = periodo(60, 30);
+  const ultimi = periodo(giorni, 0);
+  const precedenti = periodo(giorni * 2, giorni);
   // inizio anno per la ripartizione per attività
   const { anno } = annoMeseRoma(adesso);
   const dalPrimoGennaio: FiltroKpi = { business: o.business, da: new Date(Date.UTC(anno, 0, 1) - 3600_000), a: new Date(adesso.getTime() + 60_000) };
@@ -252,12 +260,12 @@ export async function cruscotto(pool: pg.Pool, ambito: Ambito, o: OpzioniCruscot
     ticketElenco(pool, ambito, o.business, { aRischio: true }),
     elencoOpportunita(pool, ambito, { business: o.business, ferme: GIORNI_TRATTATIVE_FERME }),
     ambito.soldi ? fatturazioneDaRisolvere(pool, ambito, o.business, o.riservatoMaxOre, adesso) : Promise.resolve(null),
-    ambito.soldi ? fatturato(pool, b, adesso) : Promise.resolve(null),
+    ambito.soldi ? fatturato(pool, b, adesso, anniConfronto) : Promise.resolve(null),
     kpiClienti(pool, ambito, ultimi),
     kpiClienti(pool, ambito, precedenti),
     kpiTicket(pool, ambito, ultimi),
     kpiTicket(pool, ambito, precedenti),
-    ticketPerStato(pool, b),
+    ticketPerStato(pool, b, giorni),
     // la ripartizione per attività ha senso solo guardando più attività insieme
     o.business?.length ? Promise.resolve(null) : perBusiness(pool, ambito, dalPrimoGennaio),
   ]);
@@ -274,6 +282,7 @@ export async function cruscotto(pool: pg.Pool, ambito: Ambito, o: OpzioniCruscot
     },
     fatturato: fatt,
     clienti: {
+      giorni,
       totali: clientiOra.totali,
       nuovi_30g: clientiOra.nuovi,
       nuovi_30g_precedenti: clientiPrima.nuovi,
@@ -281,6 +290,7 @@ export async function cruscotto(pool: pg.Pool, ambito: Ambito, o: OpzioniCruscot
       con_ticket_aperti: clientiOra.con_ticket_aperti,
     },
     ticket: {
+      giorni,
       aperti: ticketOra.backlog,
       risolti_30g: ticketOra.risolti,
       risolti_30g_precedenti: ticketPrima.risolti,

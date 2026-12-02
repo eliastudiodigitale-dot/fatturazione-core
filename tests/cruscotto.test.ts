@@ -254,6 +254,63 @@ describe('cruscotto: in lettura', () => {
   });
 });
 
+describe('cruscotto: periodo e anni scelti', () => {
+  it('giorni=7 restringe finestra e numeri; il predefinito è 30; giorni è nella risposta', async () => {
+    await admin.query(`INSERT INTO crm_clienti (clickup_task_id, nome, email, businesses, stato, creato_il) VALUES
+      ('c1','Di ieri','a@x.it','{heyciar.it}','Attivo', now() - interval '2 days'), ('c2','Di venti giorni','b@x.it','{heyciar.it}','Attivo', now() - interval '20 days'),
+      ('c3','Di quaranta giorni','c@x.it','{heyciar.it}','Attivo', now() - interval '40 days')`);
+    await ticket('t-vecchio', 'heyciar.it', { stato: 'chiuso', apertoOreFa: 24 * 15 });
+    await admin.query(`UPDATE ticket SET risolto_il = now() - interval '15 days' WHERE ref = 't-vecchio'`);
+    await ticket('t-recente', 'heyciar.it', { stato: 'chiuso', apertoOreFa: 24 * 3 });
+    await admin.query(`UPDATE ticket SET risolto_il = now() - interval '2 days' WHERE ref = 't-recente'`);
+
+    const base = await cruscotto(pool, AMBITO_TOTALE, opz());
+    expect(base.clienti.giorni).toBe(30);
+    expect(base.ticket.giorni).toBe(30);
+    expect(base.clienti.nuovi_30g).toBe(2);
+    expect(base.clienti.nuovi_30g_precedenti).toBe(1);
+    expect(base.ticket.risolti_30g).toBe(2);
+    expect(Object.fromEntries(base.ticket.per_stato.map((x) => [x.voce, x.n]))).toEqual({ chiuso: 2 });
+
+    const sette = await cruscotto(pool, AMBITO_TOTALE, opz({ giorni: 7 }));
+    expect(sette.clienti.giorni).toBe(7);
+    expect(sette.ticket.giorni).toBe(7);
+    expect(sette.clienti.nuovi_30g).toBe(1); // solo "di ieri"
+    expect(sette.clienti.nuovi_30g_precedenti).toBe(0);
+    expect(sette.ticket.risolti_30g).toBe(1); // solo quello risolto 2 giorni fa
+    expect(Object.fromEntries(sette.ticket.per_stato.map((x) => [x.voce, x.n]))).toEqual({ chiuso: 1 });
+
+    const novanta = await cruscotto(pool, AMBITO_TOTALE, opz({ giorni: 90 }));
+    expect(novanta.clienti.giorni).toBe(90);
+    expect(novanta.clienti.nuovi_30g).toBe(3);
+  });
+
+  it('anni_confronto: 4 dà 5 serie annuali, il predefinito 3 (corrente + 2); la stima resta coerente', async () => {
+    const adesso = new Date('2026-06-15T12:00:00Z');
+    await fatturaIl('2022-05-10', 70);
+    await fatturaIl('2025-03-10', 500);
+    for (const [m, v] of [['01', 100], ['02', 200], ['03', 300], ['04', 400], ['05', 500]] as const) await fatturaIl(`2026-${m}-10`, v);
+    const quattro = (await cruscotto(pool, AMBITO_TOTALE, opz({ adesso, anni_confronto: 4 }))).fatturato!;
+    expect(quattro.anni.map((a) => a.anno)).toEqual([2022, 2023, 2024, 2025, 2026]);
+    expect(quattro.anni[0]!.mesi[4]).toBe(70);
+    expect(quattro.anni[3]!.mesi[2]).toBe(500);
+    expect(quattro.stima![0]).toBe(400);
+    const uno = (await cruscotto(pool, AMBITO_TOTALE, opz({ adesso, anni_confronto: 1 }))).fatturato!;
+    expect(uno.anni.map((a) => a.anno)).toEqual([2025, 2026]);
+    const predefinito = (await cruscotto(pool, AMBITO_TOTALE, opz({ adesso }))).fatturato!;
+    expect(predefinito.anni.map((a) => a.anno)).toEqual([2024, 2025, 2026]);
+  });
+
+  it('senza importi i parametri non fanno uscire nulla di economico', async () => {
+    await fatturaIl('2026-03-10', 123);
+    const c = await cruscotto(pool, SOLO_SERRANDA, opz({ giorni: 7, anni_confronto: 4 }));
+    expect(c.fatturato).toBeNull();
+    expect(c.da_risolvere.fatturazione).toBeNull();
+    expect(c.clienti.giorni).toBe(7);
+    expect(JSON.stringify(c)).not.toContain('123');
+  });
+});
+
 describe('rotta /dashboard/api/oggi', () => {
   const SEGRETO = 's'.repeat(40);
   const URL_BASE = 'https://gestione.example.org';
@@ -297,6 +354,37 @@ describe('rotta /dashboard/api/oggi', () => {
     expect(amm.json().da_risolvere.fatturazione.eventi_non_elaborati).toBeNull();
 
     expect((await app.inject({ method: 'GET', url: `${url}?business=${'x'.repeat(300)}`, headers: cookie(['owner']) })).statusCode).toBe(400);
+    await app.close();
+  });
+
+  it('giorni e anni: valori ammessi cambiano la risposta, gli altri danno 400; ambito e importi restano controllati', async () => {
+    await scenario();
+    const { app } = await costruisci({ pool, cfg: cfgTest(ENV_DASH) });
+    const url = '/dashboard/api/oggi';
+    const owner = cookie(['owner']);
+    const base = await app.inject({ method: 'GET', url, headers: owner });
+    expect(base.json().ticket.giorni).toBe(30);
+    expect(base.json().clienti.giorni).toBe(30);
+    expect(base.json().fatturato.anni).toHaveLength(3);
+
+    const sette = await app.inject({ method: 'GET', url: `${url}?giorni=7&anni=4`, headers: owner });
+    expect(sette.statusCode).toBe(200);
+    expect(sette.json().ticket.giorni).toBe(7);
+    expect(sette.json().clienti.giorni).toBe(7);
+    expect(sette.json().fatturato.anni).toHaveLength(5);
+
+    for (const q of ['giorni=8', 'giorni=0', 'giorni=abc', 'giorni=7.5', 'giorni=', 'anni=0', 'anni=5', 'anni=x', 'x=1']) {
+      expect((await app.inject({ method: 'GET', url: `${url}?${q}`, headers: owner })).statusCode, q).toBe(400);
+    }
+
+    // assistenza: i parametri non allargano né l'ambito né gli importi
+    const ass = await app.inject({ method: 'GET', url: `${url}?giorni=90&anni=4&business=heyciar.it`, headers: cookie(['assistenza'], ['serrandasu.it']) });
+    expect(ass.statusCode).toBe(200);
+    expect(ass.json().fatturato).toBeNull();
+    expect(ass.json().da_risolvere.fatturazione).toBeNull();
+    expect(ass.json().ticket.giorni).toBe(90);
+    expect(ass.json().ticket.aperti).toBe(0);
+    expect((await app.inject({ method: 'GET', url: `${url}?giorni=7` })).statusCode).toBe(401);
     await app.close();
   });
 });
