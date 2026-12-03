@@ -1,6 +1,6 @@
 # STATO
 
-Aggiornato: 2026-12-03 (A1-A5, P6, P7, P8 chiusi). File sovrascritto a ogni chiusura (max 80 righe).
+Aggiornato: 2026-12-03 (A1-A5, P6, P7, P8 chiusi; decisione #58). File sovrascritto a ogni chiusura (max 80 righe).
 
 ## Fatto
 - Specifica: SPEC.md (fb69474). Memoria di progetto installata.
@@ -38,27 +38,24 @@ Aggiornato: 2026-12-03 (A1-A5, P6, P7, P8 chiusi). File sovrascritto a ogni chiu
 - [DA VERIFICARE] Sottotitolo della ciambella; le viste salvate non conservano il filtro stato.
 
 ## Decisioni aperte per Elia
-- Un `invalid_client` di Keycloak oggi conta come rifiuto e blocca l'IP. Raccomandato: trattarlo come guasto (nessun blocco, avviso).
-- `owner = '*'` in `app.business` e ambito di servizio esplicito per sync, webhook e n8n, invece di un ruolo che salta la RLS. Raccomandato: sì.
-- I 17 punti del gruppo B restano aperti, in attesa delle risposte di Elia.
-- Endpoint `/kpi/assegnatari`: consigliato.
+- Decise il 2026-12-03 con #58 (delegate da Elia): i 17 punti del gruppo B (D1-D17), `invalid_client` come guasto, `owner = '*'`, ambito di servizio esplicito, `/kpi/assegnatari`, tetto DB 1 GB, anagrafica a "portale primario" nel modulo CRM. Il codice non le rispecchia ancora.
 - Testi secondari a 13 px e assi a 12 px dei grafici, sotto i 14 px della #57.
-- Nuovo tetto numerico del DB (#8) e tempi del passaggio anagrafica ClickUp > portale (#42) [DA DEFINIRE]. Provider SDI: ricerca in sessione dedicata (#25).
+- Provider SDI: ricerca in sessione dedicata (#25).
 - Piani SLA: confermare la prima risposta (metà termine, [ASSUNZIONE NON CONFERMATA]) e i valori per le altre attività.
 - jsdom come devDependency per i test dell'interfaccia: non approvata (dipendenza, decide Elia).
 
 ## Prossimo passo
-1. P9: accessibilità. Poi il gruppo B, dopo le risposte di Elia.
+1. P9: accessibilità. Poi il modulo Sicurezza e Impostazioni con i default di #58 (migrazioni 005 riscritta, 006, 007; testo della regola segreti per CLAUDE.md da proporre a Elia, D17).
 2. Ordine dei moduli (#55): sicurezza e impostazioni (Impostazioni > Variabili e Business, RLS, log accessi), fatturazione completa (stato pagata, SDI con provider, nota di credito #24), CRM (anagrafica nel portale, SMTP Brevo), ticketing (API nei backend), telefonia 3CX e RustDesk. Ogni migrazione nuova la approva e la applica Elia.
 3. Rilascio 0.2.0 (package.json, package-lock e k8s/app.yaml ancora a 0.1.4): migrazione 005 col Job; `scripts/vps/imposta-chiavi-crm.sh` e `k8s/ingress-crm.yaml`, la lista chiavi deve includere tutti i `TICKET_BACKEND_TOKEN_*` [DA VERIFICARE]. I comandi completi li prepara Claude a rilascio pronto; li esegue Elia.
 4. Altro: provare l'orchestratore in una nuova sessione; test reale del flusso n8n proforme (#44); flusso "fattura dalla proforma" (#31); numeri doppi storici in ClickUp.
 
 ## Bloccanti e note
-- Push: 9 commit non pushati (7 precedenti, P8 dfa19d1 e quello di questo STATO), contati con `git log --oneline @{u}..HEAD` senza fetch [DA VERIFICARE con `git fetch`].
+- Push: prima del commit di #58 HEAD coincideva con origin/main locale (0c65430); dopo il commit resta 1 commit non pushato (#58), contato senza fetch [DA VERIFICARE con `git fetch`].
   Comando per Elia, dal Mac:
   `cd /Users/elia/offline/REPO-locali/fatturazione-core && B=$(git branch --show-current); echo "commit da inviare:"; git log --oneline @{u}..HEAD; S=$(git diff --name-only @{u}..HEAD | grep -ciE '\.env|secret|\.key|\.pem|credential|token'); if [ "$S" = 0 ]; then git push origin "$B"; else echo "STOP: file sensibili, non pusho"; fi`
-  Cosa fa: invia a origin/main i commit locali (A1-A5, P6, P7, P8, STATO). Rischio: basso, codice del portale non in produzione; il filtro fa STOP se un nome file contiene "secret", "token" o simili [DA VERIFICARE dal comando].
-- Migrazione 005 (CRM, ticket, SLA): NON applicata sul VPS; serve conferma esplicita di Elia prima del Job; i grant a `fatturazione_app` su tabelle nuove [DA VERIFICARE].
+  Cosa fa: invia a origin/main i commit locali (decisione #58). Rischio: basso, solo documentazione; il filtro fa STOP se un nome file contiene "secret", "token" o simili [DA VERIFICARE dal comando].
+- Migrazioni 005 (riscritta), 006, 007 da approvare e applicare da Elia quando pronte. La 005 (CRM, ticket, SLA) non è applicata sul VPS; i grant a `fatturazione_app` su tabelle nuove [DA VERIFICARE].
 - #30: i numeri storici bloccano l'avvio; in produzione l'avvio è passato, stato [DA VERIFICARE con `scripts/rilascio/verifica.sh`]. Permesso n8n di annullare (#44) da confermare.
 - Numeri doppi storici in ClickUp (fattura 2026 n.3 x3; proforma 9 e 10 x3): da controllare col commercialista.
 - Chiave Stripe di organizzazione: oggi in lettura; per lo script meglio una chiave ristretta [DA VERIFICARE].
