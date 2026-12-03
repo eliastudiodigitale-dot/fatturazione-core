@@ -51,6 +51,7 @@ export function limiteOffset(limite: number | undefined, offset: number | undefi
   return { limite: l, offset: o };
 }
 
+/** ATTENZIONE: normalizzaPiva e normalizzaEmail alimentano gli indici di ricerca di src/cifratura.ts: non cambiarle senza rigenerare gli indici. */
 /** Partita IVA come si confronta: maiuscola, senza spazi e senza prefisso IT. */
 export function normalizzaPiva(s: string | null | undefined): string | null {
   const v = (s ?? '').replace(/\s+/g, '').toUpperCase().replace(/^IT(?=\d{11}$)/, '');
