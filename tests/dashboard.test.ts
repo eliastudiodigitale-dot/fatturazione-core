@@ -798,3 +798,156 @@ describe('clic su ciambella e mesi, filtri di arrivo (P6)', () => {
     expect(pezzi).not.toMatch(/heyciar|serrandasu|gazzolaelia/i);
   });
 });
+
+describe('aggiornamento automatico e stato dei dati (P8)', () => {
+  const S = _perTest.SCRIPT;
+  // una funzione di primo livello: su una riga sola oppure fino alla "}" a inizio riga
+  const blocco = (nome: string): string => {
+    const i = S.indexOf(`function ${nome}(`);
+    expect(i, `manca function ${nome}`).toBeGreaterThanOrEqual(0);
+    const riga = S.slice(i, S.indexOf('\n', i));
+    return /\}\s*$/.test(riga) && riga.split('{').length === riga.split('}').length ? riga : S.slice(i, S.indexOf('\n}\n', i) + 2);
+  };
+  const compila = <T>(nomi: string[], ritorno: string): T => new Function(`${nomi.map(blocco).join('\n')}\nreturn ${ritorno};`)() as T;
+
+  it('backoff: 60 s, poi 60, 120 e 300 s dopo errori di fila; mai oltre 300 s', () => {
+    const attesa = compila<(n: number) => number>(['attesaPoll'], 'attesaPoll');
+    expect([0, 1, 2, 3, 4, 50].map(attesa)).toEqual([60000, 60000, 120000, 300000, 300000, 300000]);
+    expect(attesa(-1)).toBe(60000);
+  });
+
+  it('dati vecchi solo oltre 5 minuti; ricarica al ritorno solo oltre 60 s', () => {
+    const f = compila<{ v: (o: number | null, a: number) => boolean; r: (o: number | null, a: number) => boolean }>(['datiVecchi', 'daRicaricare'], '{v:datiVecchi,r:daRicaricare}');
+    expect([f.v(0, 300000), f.v(0, 300001), f.v(null, 1)]).toEqual([false, true, true]);
+    expect([f.r(0, 60000), f.r(0, 60001), f.r(null, 1)]).toEqual([false, true, true]);
+  });
+
+  it('confronto dei dati: generato_il non conta; cambia solo la sezione toccata; senza risposta precedente cambia tutto', () => {
+    const f = compila<{ c: (a: unknown, b: unknown) => string[]; u: (a: unknown, b: unknown) => boolean }>(['ugualiDati', 'oggiCambi'], '{c:oggiCambi,u:ugualiDati}');
+    const base = { generato_il: 'a', da_risolvere: { n: 1, righe: [{ id: 1 }, { id: 2 }] }, fatturato: null, ticket: { aperti: 3 }, clienti: { totali: 9 }, per_attivita: null };
+    const copia = JSON.parse(JSON.stringify(base)) as typeof base;
+    copia.generato_il = 'b';
+    expect(f.c(base, copia)).toEqual([]);
+    const t = JSON.parse(JSON.stringify(base)) as typeof base;
+    t.ticket.aperti = 4;
+    expect(f.c(base, t)).toEqual(['ticket']);
+    const r = JSON.parse(JSON.stringify(base)) as typeof base;
+    r.da_risolvere.righe.pop();
+    expect(f.c(base, r)).toEqual(['da_risolvere']);
+    expect(f.c(null, base)).toHaveLength(5);
+    expect([f.u([1, 2], [1, 2]), f.u([1, 2], [2, 1]), f.u({ a: 1 }, { a: 1, b: 2 }), f.u(null, undefined), f.u([], {})]).toEqual([true, false, false, false, false]);
+  });
+
+  it('pezzi da ricostruire: solo quelli che dipendono dai dati cambiati; struttura diversa = tutto', () => {
+    const f = compila<{ s: (c: string[], sx: boolean) => Record<string, boolean>; t: (a: unknown, b: unknown) => boolean }>(['oggiSlot', 'oggiStruttura'], '{s:oggiSlot,t:oggiStruttura}');
+    const vero = (q: Record<string, boolean>) => Object.keys(q).filter((k) => q[k]).sort();
+    expect(vero(f.s(['da_risolvere'], false))).toEqual(['coda', 'tessere']);
+    expect(vero(f.s(['ticket'], false))).toEqual(['stati', 'ticket']);
+    expect(vero(f.s(['ticket'], true))).toEqual(['fat', 'stati', 'ticket']);
+    expect(vero(f.s(['fatturato'], false))).toEqual(['clienti', 'fat']);
+    expect(vero(f.s(['per_attivita'], false))).toEqual(['clienti']);
+    expect(vero(f.s([], false))).toEqual([]);
+    const con = { fatturato: {}, da_risolvere: { fatturazione: {} } };
+    const senza = { fatturato: null, da_risolvere: { fatturazione: null } };
+    expect([f.t(con, con), f.t(con, senza), f.t(senza, { fatturato: null, da_risolvere: { fatturazione: {} } })]).toEqual([false, true, true]);
+  });
+
+  it('stato dell’indicatore: scaduta, offline, errore di rete, vecchi (oltre 5 min), ok', () => {
+    const f = compila<{ st: (o: Record<string, unknown>) => string }>(['datiVecchi', 'statoAgg'], '{st:statoAgg}');
+    const ok = { ok: 1000, adesso: 2000 };
+    expect(f.st(ok)).toBe('ok');
+    expect(f.st({ ok: 0, adesso: 300001 })).toBe('vecchi');
+    expect(f.st({ ...ok, errore: new Error('x') })).toBe('rete');
+    expect(f.st({ ...ok, errore: true, offline: true })).toBe('offline');
+    expect(f.st({ ...ok, errore: true, offline: true, scaduta: true })).toBe('scaduta');
+    expect(f.st({ ok: null, adesso: 1 })).toBe('vecchi');
+  });
+
+  it('nessun ricaricamento con scheda nascosta, pannello, finestra, palette, pannello laterale o azione in corso', () => {
+    const p = compila<(c: Record<string, boolean>) => boolean>(['pollConsentito'], 'pollConsentito');
+    expect(p({ visibile: true })).toBe(true);
+    for (const k of ['pannello', 'modale', 'palette', 'dettaglio', 'occupato']) expect(p({ visibile: true, [k]: true }), k).toBe(false);
+    expect(p({ visibile: false })).toBe(false);
+  });
+
+  it('nomi delle sincronizzazioni nel popover', () => {
+    const n = compila<(x: unknown) => string>(['nomeSync'], 'nomeSync');
+    expect([n('clienti'), n('ticket:abc'), n('altro'), n(null)]).toEqual(['Clienti da ClickUp', 'Ticket · abc', 'altro', '']);
+  });
+
+  it('il ricaricamento usa visibilitychange, 401 senza reindirizzare, un solo timer, tasto r e il popover; l’aggiornamento non passa da carica()', () => {
+    expect(S).toContain("document.addEventListener('visibilitychange'");
+    expect(S).toContain('senzaLogin:true');
+    expect(S).toContain("e.status===401");
+    expect(S).toContain('sessioneScaduta()');
+    expect(S).toMatch(/ev\.key==='r'\|\|ev\.key==='R'/);
+    expect(S).toContain("['r','Aggiorna i dati ora");
+    for (const nome of ['oggiAggiorna', 'oggiAggiornaPezzi', 'oggiPopover', 'oggiIndicatore', 'oggiFuoco', 'oggiRipristinaFuoco', 'oggiCostruisci']) expect(S).toContain(`function ${nome}(`);
+    expect(S).toContain('Aggiorna ora');
+    expect(S).toContain('Dati di ');
+    expect(S).toContain('/sync/stato');
+    // dall'aggiornamento automatico alla fine della testata niente carica() tranne il ripiego su errore di ridisegno
+    const sorg = blocco('oggiAggiornaPezzi');
+    expect(sorg).not.toMatch(/\bcarica\(/);
+    expect(S.split('S.silenzio=true').length - 1).toBe(1);
+    expect(_perTest.CSS).toContain('prefers-reduced-motion:no-preference){.ag.agg');
+  });
+  it('un 401 del badge in Oggi non reindirizza al login: lo gestisce la pagina con il suo invito', () => {
+    const sorg = blocco('aggiornaBadge');
+    expect(sorg).toContain('senzaLogin:Boolean(S.oggiVivo)');
+    expect(sorg.split('{senzaLogin').length - 1).toBe(1);
+    expect(sorg.match(/api\(/g)?.length).toBe(2);
+    expect(sorg.match(/,opz\)/g)?.length).toBe(2);
+    expect(sorg).toContain('segnaScaduta()');
+    expect(blocco('segnaScaduta')).toContain('POLL.scaduta=true');
+  });
+
+  it('una risposta 200 senza le sezioni attese (corpo vuoto o troncato) e\u2019 un errore e passa dal backoff', () => {
+    const v = compila<(r: unknown) => boolean>(['rispostaOggiValida'], 'rispostaOggiValida');
+    const buona = { generato_il: 'x', da_risolvere: {}, ticket: {}, clienti: {}, fatturato: null };
+    expect([v(buona), v({}), v(null), v(undefined), v('{"da_risolvere":'), v({ ...buona, ticket: undefined }), v({ ...buona, generato_il: '' })]).toEqual([true, false, false, false, false, false, false]);
+    const sorg = blocco('oggiAggiorna');
+    // la validazione viene prima di fine() e le eccezioni del ramo di successo arrivano al ramo d'errore (.catch)
+    expect(sorg.indexOf('rispostaOggiValida(r)')).toBeGreaterThan(0);
+    expect(sorg.indexOf('rispostaOggiValida(r)')).toBeLessThan(sorg.indexOf('fine();', sorg.indexOf('rispostaOggiValida(r)')));
+    expect(sorg).toContain('}).catch(function(e){');
+    expect(sorg).not.toMatch(/\},function\(e\)\{/);
+  });
+
+  it('"sil" si usa solo sui nodi appena ricostruiti e si toglie dopo l\u2019inserimento; non resta sulla griglia', () => {
+    const sorg = blocco('oggiAggiornaPezzi');
+    expect(sorg).not.toMatch(/grid\.classList\.add\('sil'\)/);
+    expect(sorg).toMatch(/n\.classList\.add\('sil'\)/);
+    expect(sorg).toMatch(/n\.classList\.remove\('sil'\)/);
+    expect(_perTest.CSS).toContain('.sil,.sil *{animation-duration:0s!important;animation-delay:0s!important}');
+    expect(_perTest.CSS).not.toContain('.oggi-grid.sil');
+  });
+
+  it('dopo 5 minuti la coda si ricostruisce anche a dati uguali; il motivo della pausa e\u2019 spiegato', () => {
+    const f = compila<{ d: (t: number | null, a: number) => boolean; m: (c: Record<string, boolean>) => string | null }>(['daRicostruire', 'motivoPausa'], '{d:daRicostruire,m:motivoPausa}');
+    expect([f.d(0, 300000), f.d(0, 300001), f.d(null, 1)]).toEqual([false, true, true]);
+    expect(f.m({ pannello: true })).toMatch(/chiudi il pannello/);
+    expect(f.m({ modale: true })).toMatch(/chiudi la finestra/);
+    expect(f.m({ palette: true })).toMatch(/chiudi la finestra/);
+    expect(f.m({ occupato: true, inCorso: true })).toMatch(/azione è in corso/);
+    // con la sola finestra "Annulla" aperta nessun messaggio: avviso() cancellerebbe il toast Annulla e il tasto z
+    expect(f.m({ occupato: true })).toBeNull();
+    expect(f.m({})).toBeNull();
+    const sorg = blocco('oggiAggiorna');
+    expect(sorg).toContain('daRicostruire(POLL.coda,Date.now())');
+    expect(sorg).toContain('motivoPausa(c)');
+    expect(blocco('oggiContesto')).toContain('inCorso:oggiAzioneInCorso()');
+  });
+
+  it('la sessione scaduta ferma il badge solo in Oggi', () => {
+    expect(S).toContain('if(!(S.oggiVivo&&sessioneScaduta()))aggiornaBadge();');
+  });
+
+  it('il timer di interruzione di chiama() si cancella; alla chiusura il popover riporta il fuoco sull\u2019indicatore', () => {
+    const sorg = blocco('chiama');
+    expect(sorg).toContain('clearTimeout(ta)');
+    expect(sorg.match(/fin\(\)/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(blocco('chiudiPop')).toContain('p.rendiFuoco()');
+    expect(blocco('oggiPopover')).toContain('p.rendiFuoco=function(){');
+  });
+});

@@ -59,7 +59,7 @@ function avvia(){
     window.addEventListener('hashchange',function(){carica(true);});
     $('#modale').addEventListener('click',function(ev){if(ev.target===this)chiudiModale();});
     carica();aggiornaBadge();piedePagina();
-    setInterval(aggiornaBadge,60000);
+    setInterval(function(){if(!(S.oggiVivo&&sessioneScaduta()))aggiornaBadge();},60000); // con la sessione scaduta Oggi mostra l'invito ad accedere: niente reindirizzamento automatico
   }).catch(errVista);
 }
 avvia();

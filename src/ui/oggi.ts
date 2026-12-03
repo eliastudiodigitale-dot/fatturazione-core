@@ -259,7 +259,7 @@ function contaFiltro(Q){
   var g=Q.gr[f];return g?g.n:0;
 }
 function widgetCoda(Q,cls){
-  var sel=null,nomeFiltro=function(){var f=S.oggi.filtro;if(!f)return '';var v=Q.voci[f];return v?v.chip.charAt(0).toUpperCase()+v.chip.slice(1):(Q.gr[f]?Q.gr[f].corto:'');};
+  var sel=Q.selIniziale||null,nomeFiltro=function(){var f=S.oggi.filtro;if(!f)return '';var v=Q.voci[f];return v?v.chip.charAt(0).toUpperCase()+v.chip.slice(1):(Q.gr[f]?Q.gr[f].corto:'');};
   var contaEl=E('span',{class:'cd-n num'}),chipW=E('span',{class:'cd-chip-w'});
   var lista=E('div',{class:'cd-l',role:'grid','aria-label':'Da fare adesso'});
   var vuotoEl=E('div',{class:'cd-ok',hidden:true});
@@ -471,6 +471,9 @@ function widgetCoda(Q,cls){
   S.oggi.ascolto=function(){sel=null;disegna();};
   document.addEventListener('oggi:filtro',S.oggi.ascolto);
   disegna();
+  if(sel&&!Q.righe.some(function(r){return r.k===sel&&r.el;})){sel=null;aggiornaTab();} // la riga selezionata prima dell'aggiornamento non c'e' piu'
+  Q.adatta=adatta; // dopo l'inserimento sul posto (P8) le righe che entrano si mostrano subito, prima di riportare il fuoco
+  Q.leggiSel=function(){return sel;}; // l'aggiornamento automatico (P8) la riporta nella coda ricostruita
   Q.esegui=esegui;Q.lotto=eseguiLotto;Q.ridisegna=disegna; // usati dal pannello di espansione (espansi.ts)
   if(window.ResizeObserver)new ResizeObserver(adatta).observe(lista);
   /** Tasti della coda (j k a x c Invio); restituisce true se il tasto e' stato usato. */
@@ -593,20 +596,257 @@ function widgetClienti(r,f){
   return el;
 }
 
-// ---- intestazione della pagina (40 px): titolo, data, ultimo aggiornamento, periodo, menu
+// ---- aggiornamento automatico (P8, #51 #52 #53): la home si ricarica da sola ogni 60 s con la scheda visibile, senza ridisegnare se i dati non cambiano
+/** Attesa (ms) prima del prossimo ricaricamento: 60 s; dopo il 1° errore di fila 60 s, dopo il 2° 120 s, dal 3° in poi 300 s. */
+function attesaPoll(errori){var a=[60000,60000,120000,300000];return a[Math.min(Math.max(errori|0,0),3)];}
+/** Dati vecchi: ultimo ricaricamento riuscito oltre 5 minuti fa (o mai). ok e adesso in ms. */
+function datiVecchi(ok,adesso){return ok==null||adesso-ok>300000;}
+/** Al ritorno sulla scheda si ricarica subito se sono passati piu' di 60 s dall'ultimo ricaricamento riuscito. */
+function daRicaricare(ok,adesso){return ok==null||adesso-ok>60000;}
+/** Confronto in profondita' tra due valori JSON. */
+function ugualiDati(a,b){
+  if(a===b)return true;
+  if(a==null||b==null||typeof a!=='object'||typeof b!=='object')return false;
+  if(Array.isArray(a)!==Array.isArray(b))return false;
+  var ka=Object.keys(a),kb=Object.keys(b);
+  if(ka.length!==kb.length)return false;
+  return ka.every(function(k){return Object.prototype.hasOwnProperty.call(b,k)&&ugualiDati(a[k],b[k]);});
+}
+/** Sezioni della risposta di /oggi che sono cambiate (generato_il non conta). Senza risposta precedente cambia tutto. */
+function oggiCambi(vecchio,nuovo){
+  return ['da_risolvere','fatturato','ticket','clienti','per_attivita'].filter(function(k){return !vecchio||!ugualiDati(vecchio[k],nuovo[k]);});
+}
+/** Pezzi della pagina da ricostruire per le sezioni cambiate; sx = senza importi (al posto del fatturato c'e' l'andamento dei ticket). */
+function oggiSlot(cambi,sx){
+  var q={tessere:false,fat:false,coda:false,ticket:false,stati:false,clienti:false};
+  function ha(n){return cambi.indexOf(n)>=0;}
+  if(ha('da_risolvere')){q.tessere=true;q.coda=true;}
+  if(ha('fatturato')){q.fat=true;q.clienti=true;}
+  if(ha('ticket')){q.ticket=true;q.stati=true;if(sx)q.fat=true;}
+  if(ha('clienti')||ha('per_attivita'))q.clienti=true;
+  return q;
+}
+/** La struttura della pagina cambia (arrivano o spariscono gli importi): si ricostruiscono tutti i pezzi. */
+function oggiStruttura(a,b){
+  return Boolean(a.fatturato)!==Boolean(b.fatturato)||Boolean(a.da_risolvere&&a.da_risolvere.fatturazione)!==Boolean(b.da_risolvere&&b.da_risolvere.fatturazione);
+}
+/** Stato dell'indicatore: scaduta (401), offline, rete (ultimo ricaricamento fallito), vecchi (oltre 5 minuti), ok. */
+function statoAgg(o){
+  if(o.scaduta)return 'scaduta';
+  if(o.offline)return 'offline';
+  if(o.errore)return 'rete';
+  return datiVecchi(o.ok,o.adesso)?'vecchi':'ok';
+}
+/** Il ricaricamento automatico parte solo con scheda visibile e senza pannello di espansione, finestra, palette, pannello laterale o azione in corso (da annullare). */
+function pollConsentito(c){
+  return Boolean(c.visibile)&&!c.pannello&&!c.modale&&!c.palette&&!c.dettaglio&&!c.occupato;
+}
+/** Una risposta di /oggi e' valida solo con le sezioni che la pagina legge: un 200 con corpo vuoto o troncato (che chiama() legge come {}) e' un errore. */
+function rispostaOggiValida(r){
+  return Boolean(r&&typeof r==='object'&&r.da_risolvere&&typeof r.da_risolvere==='object'&&r.ticket&&typeof r.ticket==='object'&&r.clienti&&typeof r.clienti==='object'&&r.generato_il);
+}
+/** Etichette relative ("scade tra 3 h", "emessa 71 g fa") non si ricalcolano se i dati sono uguali: la coda si ricostruisce comunque dopo 5 minuti (ts = ultima ricostruzione, in ms). */
+function daRicostruire(ts,adesso){return ts==null||adesso-ts>300000;}
+/** Perche' il ricaricamento e' in pausa (testo per l'utente), oppure null. Con la sola finestra "Annulla" aperta (occupato senza inCorso) nessun messaggio: un avviso cancellerebbe il toast e il tasto z. */
+function motivoPausa(c){
+  if(c.pannello)return 'In pausa: chiudi il pannello e riprova';
+  if(c.modale||c.palette||c.dettaglio)return 'In pausa: chiudi la finestra e riprova';
+  if(c.inCorso)return 'Un’azione è in corso: riprova tra un momento';
+  return null;
+}
+/** Nome leggibile di una sincronizzazione (crm_sync.nome: clienti oppure ticket:<fonte>). */
+function nomeSync(nome){
+  var n=String(nome==null?'':nome);
+  if(n==='clienti')return 'Clienti da ClickUp';
+  if(n.indexOf('ticket:')===0)return 'Ticket · '+n.slice(7);
+  return n;
+}
+var POLL={ok:null,coda:null,generato:null,errori:0,errore:null,offline:false,scaduta:false,volo:0,seq:0,manuale:false,timer:0};
+function sessioneScaduta(){return POLL.scaduta;}
+/** 401 visto da altre richieste (il badge): stesso invito ad accedere di nuovo, senza reindirizzare. */
+function segnaScaduta(){if(POLL.scaduta)return;POLL.scaduta=true;clearTimeout(POLL.timer);oggiIndicatore();}
+/** Una riga della coda ha un'azione in corso (richiesta non ancora conclusa). */
+function oggiAzioneInCorso(){var Q=S.oggi.q;return Boolean(Q&&Q.righe.some(function(r){return r.occupata;}));}
+/** Azione in corso oppure finestra "Annulla" aperta: in entrambi i casi la coda non si ricostruisce. */
+function oggiOccupato(){return Boolean(annullaAvviso)||oggiAzioneInCorso();}
+function oggiContesto(){
+  var m=$('#modale'),p=$('#palette'),d=$('#dettaglio');
+  return {visibile:!document.hidden,pannello:Boolean(ESP),modale:Boolean(m&&!m.hidden),palette:Boolean(p&&!p.hidden),dettaglio:Boolean(d&&!d.hidden),occupato:oggiOccupato(),inCorso:oggiAzioneInCorso()};
+}
+function pollAvvia(r){
+  POLL.ok=Date.now();POLL.coda=Date.now();POLL.generato=r.generato_il;POLL.errori=0;POLL.errore=null;POLL.scaduta=false;POLL.volo=0;POLL.manuale=false;
+  POLL.offline=typeof navigator!=='undefined'&&navigator.onLine===false;
+}
+function pollPianifica(ms){
+  clearTimeout(POLL.timer);
+  if(!S.oggiVivo||POLL.scaduta||document.hidden)return;
+  POLL.timer=setTimeout(function(){oggiAggiorna(false);},ms||attesaPoll(POLL.errori));
+}
+/** Aggiorna l'indicatore "Aggiornato alle HH:MM" (o "Dati di HH:MM" in ambra) e il banner di errore; il banner si ricostruisce solo se cambia il tipo. */
+function oggiIndicatore(){
+  var a=S.oggi.agg;if(!a||!a.isConnected)return;
+  var st=statoAgg({ok:POLL.ok,errore:POLL.errore,offline:POLL.offline,scaduta:POLL.scaduta,adesso:Date.now()});
+  var hm=POLL.generato?orario(POLL.generato):'',occ=Boolean(POLL.volo&&POLL.manuale);
+  var testo=occ?'Aggiornamento…':(st==='ok'?'Aggiornato alle ':'Dati di ')+hm;
+  var cls='ag'+(st==='ok'?'':' vecchi')+(occ?' agg':''),firma=cls+'|'+testo;
+  if(a.getAttribute('data-f')!==firma){ // si riscrive solo se cambia qualcosa (nessuna mutazione inutile, il fuoco non si perde)
+    a.setAttribute('data-f',firma);a.className=cls;
+    a.textContent='';a.appendChild(E('span',{class:'ag-a'},[E('i',{class:'ag-p'}),testo]));
+    a.setAttribute('aria-label',testo+'. Stato dei dati e sincronizzazione');
+  }
+  var w=S.oggi.bw;if(!w)return;
+  var tipo=st==='scaduta'||st==='offline'||st==='rete'?st:'';
+  if(w.getAttribute('data-k')===tipo)return;
+  w.setAttribute('data-k',tipo);w.textContent='';
+  if(!tipo)return;
+  if(tipo==='scaduta')w.appendChild(E('span',{class:'ag-ban rosso',role:'alert'},[I('allarme','s'),E('span',{class:'ag-bt',text:'Sessione scaduta. Accedi di nuovo per continuare.'}),E('button',{type:'button',class:'ag-bb',text:'Accedi',on:{click:function(){location.href='/dashboard/login';}}})]));
+  else w.appendChild(E('span',{class:'ag-ban',role:'alert'},[I('allarme','s'),E('span',{class:'ag-bt',text:(tipo==='offline'?'Sei offline. ':'Aggiornamento non riuscito. ')+'Resto sugli ultimi dati.'}),E('button',{type:'button',class:'ag-bb',text:'Riprova',on:{click:function(){oggiAggiorna(true);}}})]));
+}
+/** Un ricaricamento di /oggi. manuale = richiesto dall'utente (Aggiorna ora, tasto r, Riprova). Mai un ridisegno se i dati sono uguali. */
+function oggiAggiorna(manuale){
+  clearTimeout(POLL.timer);
+  if(!S.oggiVivo||POLL.volo)return;
+  var c=oggiContesto();
+  if(manuale)c.visibile=true;
+  if(!pollConsentito(c)){
+    var perche=manuale?motivoPausa(c):null;
+    if(perche)avviso(perche);
+    pollPianifica(10000);return;
+  }
+  var b=bz(),g=giorniOggi(),gen=S.oggi.gen,mio=++POLL.seq;
+  POLL.volo=mio;POLL.manuale=Boolean(manuale);oggiIndicatore();
+  function fine(){if(POLL.volo===mio){POLL.volo=0;POLL.manuale=false;}}
+  api('/oggi',{business:b,giorni:g},{senzaLogin:true,timeoutMs:20000}).then(function(r){
+    if(!rispostaOggiValida(r))throw new Error('risposta non valida'); // 200 con corpo vuoto o troncato: errore, come la rete
+    fine();
+    // la pagina e' cambiata mentre si aspettava (altra rotta, attivita', periodo): la risposta si scarta
+    if(!S.oggiVivo||gen!==S.oggi.gen||b!==bz()||g!==giorniOggi()){if(S.oggiVivo&&gen===S.oggi.gen)pollPianifica();return;}
+    if(!pollConsentito(oggiContesto())){oggiIndicatore();pollPianifica(10000);return;}
+    POLL.ok=Date.now();POLL.errori=0;POLL.errore=null;POLL.scaduta=false;POLL.generato=r.generato_il;
+    var cambi=oggiCambi(S.oggi.r,r),dati=cambi.length>0;
+    if(daRicostruire(POLL.coda,Date.now())&&cambi.indexOf('da_risolvere')<0)cambi.push('da_risolvere'); // etichette relative ferme: si ricostruisce anche a dati uguali
+    if(cambi.length){try{oggiAggiornaPezzi(r,cambi);}catch(e){carica();return;}}
+    oggiIndicatore();
+    if(manuale)avviso(dati?'Dati aggiornati':'Già aggiornato');
+    pollPianifica();
+  }).catch(function(e){
+    fine();
+    if(!S.oggiVivo||gen!==S.oggi.gen)return;
+    if(e&&e.status===401){segnaScaduta();return;} // invito a rifare il login, niente altri tentativi
+    POLL.errori++;POLL.errore=e||true;
+    oggiIndicatore();pollPianifica();
+  });
+}
+/** Dove sta il fuoco se e' dentro uno dei pezzi che si ricostruiscono: pezzo, riga della coda (per chiave) o posizione tra gli elementi focalizzabili. */
+function oggiFuoco(vecchi){
+  var a=document.activeElement;
+  if(!a||a===document.body)return null;
+  var rad=null;vecchi.forEach(function(v){if(v&&v.contains(a))rad=v;});
+  if(!rad)return null;
+  var sel=rad.id?'#'+rad.id:'.tl[data-g="'+rad.getAttribute('data-g')+'"]',riga=a.closest?a.closest('.cd-r'):null;
+  if(riga)return {sel:sel,k:riga.getAttribute('data-k'),su:a===riga?-1:$$('button',riga).indexOf(a),i:0};
+  return {sel:sel,k:null,su:0,i:$$('button,input,select,textarea,a[href],[tabindex]',rad).indexOf(a)};
+}
+function oggiRipristinaFuoco(f){
+  if(!f)return;
+  var rad=$(f.sel);if(!rad)return;
+  var t=null;
+  if(f.k!==null){
+    var riga=$$('.cd-r',rad).filter(function(x){return x.getAttribute('data-k')===f.k;})[0];
+    if(riga){var bs=$$('button',riga);t=f.su<0?riga:(bs[Math.min(f.su,bs.length-1)]||riga);}else t=rad; // la riga non c'e' piu': il fuoco resta nella coda
+  }else{var fz=$$('button,input,select,textarea,a[href],[tabindex]',rad);t=fz[Math.min(Math.max(f.i,0),fz.length-1)]||rad;}
+  if(t&&t.focus)t.focus({preventScroll:true});
+}
+var OGGI_PEZZI=['tessere','fat','coda','ticket','stati','clienti'];
+var OGGI_TUTTO={tessere:true,fat:true,coda:true,ticket:true,stati:true,clienti:true};
+/** Aggiorna sul posto i soli pezzi che dipendono dai dati cambiati: fuoco, selezione della coda e scorrimento restano, nessun conteggio animato, dissolvenza leggera. */
+function oggiAggiornaPezzi(r,cambi){
+  var grid=S.oggi.grid,el=S.oggi.el,vec=S.oggi.r,g=giorniOggi();
+  if(!grid||!grid.isConnected||!el)throw new Error('pagina non montata');
+  var q=oggiStruttura(vec,r)?OGGI_TUTTO:oggiSlot(cambi,!r.fatturato);
+  var vecchi=[];
+  OGGI_PEZZI.forEach(function(k){if(q[k])vecchi=vecchi.concat(el[k]);});
+  var fuoco=oggiFuoco(vecchi),sy=window.scrollY,Qv=S.oggi.q,selPrec=q.coda&&Qv&&Qv.leggiSel?Qv.leggiSel():null;
+  var lc=$('.cd-l',grid),lcs=lc?lc.scrollTop:0;
+  tipNascondi();
+  S.silenzio=true;var nuovi;
+  try{nuovi=oggiCostruisci(r,g,q,selPrec);}finally{S.silenzio=false;}
+  grid.classList.toggle('sx',!r.fatturato);
+  OGGI_PEZZI.forEach(function(k){
+    if(!q[k])return;
+    var vv=[].concat(el[k]),nn=[].concat(nuovi[k]),rif=vv[0];
+    nn.forEach(function(n){n.classList.add('sil');rif.parentNode.insertBefore(n,rif);}); // 'sil': durata zero alle animazioni CSS dei soli nodi nuovi
+    vv.forEach(function(v){if(v.parentNode)v.parentNode.removeChild(v);});
+    el[k]=nuovi[k];
+    if(!RIDOTTO)nn.forEach(function(n){if(n.animate)n.animate([{opacity:.45},{opacity:1}],{duration:260,easing:'ease-out'});});
+  });
+  // dopo l'inserimento 'sil' si toglie: le animazioni sono gia' finite (durata zero) e quelle successive (pulsazione, scheletri) tornano normali
+  var nuoviNodi=[];OGGI_PEZZI.forEach(function(k){if(q[k])nuoviNodi=nuoviNodi.concat(nuovi[k]);});
+  setTimeout(function(){nuoviNodi.forEach(function(n){n.classList.remove('sil');});},1500);
+  if(q.coda)POLL.coda=Date.now();
+  if(q.coda&&S.oggi.q&&S.oggi.q.adatta)S.oggi.q.adatta();
+  oggiRipristinaFuoco(fuoco);
+  var lc2=$('.cd-l',grid);if(lc2&&lcs)lc2.scrollTop=lcs;
+  if(window.scrollY!==sy)window.scrollTo(0,sy);
+  if(q.tessere){
+    var D=r.da_risolvere,tk=D.ticket_da_prendere.n,at=D.attivita.scadute,lato=$('#lato');
+    if(S.badge.ticket!==tk||S.badge.attivita!==at){S.badge.ticket=tk;S.badge.attivita=at;if(!(lato&&lato.contains(document.activeElement)))menu();}
+  }
+}
+/** Popover dell'indicatore: stato dei dati della pagina, ultime sincronizzazioni (ClickUp e ticket, con eventuali errori) e "Aggiorna ora". */
+function oggiPopover(ancora,daTastiera){
+  var st=statoAgg({ok:POLL.ok,errore:POLL.errore,offline:POLL.offline,scaduta:POLL.scaduta,adesso:Date.now()});
+  var nota={ok:'Si aggiorna da sola ogni minuto, mentre la scheda è visibile.',vecchi:'I dati hanno più di 5 minuti: sto aspettando il prossimo aggiornamento.',rete:'Non riesco ad aggiornare: resto sugli ultimi dati ricevuti.',offline:'Sei offline: resto sugli ultimi dati ricevuti.',scaduta:'La sessione è scaduta: accedi di nuovo per continuare.'}[st];
+  var elenco=E('div',{class:'ag-sy','aria-live':'polite'},E('span',{class:'s13 mut',text:'Caricamento…'}));
+  var vai0=E('button',{type:'button',class:'btn sm ag-go',on:{click:function(){chiudiPop();oggiAggiorna(true);}}},[I('riapri','s'),'Aggiorna ora',E('kbd',{text:'R'})]);
+  var corpo=E('div',{class:'ag-pc'},[
+    E('div',{class:'h cap',text:'Dati di questa pagina'}),
+    E('div',{class:'ag-r'},[E('span',{text:'Aggiornato'}),E('b',{class:'num',text:POLL.generato?orario(POLL.generato)+' · '+fa(POLL.generato):'–'})]),
+    E('p',{class:'ag-n s13',text:nota}),
+    E('div',{class:'h cap',text:'Sincronizzazione dei dati'}),elenco,
+    E('hr'),vai0
+  ]);
+  var p=popover(ancora,corpo);
+  p.classList.add('ag-pop');p.setAttribute('role','dialog');p.setAttribute('aria-label','Stato dei dati');
+  p.rendiFuoco=function(){if(ancora.isConnected)ancora.focus({preventScroll:true});}; // alla chiusura il fuoco torna sull'indicatore
+  if(daTastiera)vai0.focus();
+  api('/sync/stato',null,{senzaLogin:true}).then(function(r){
+    elenco.textContent='';
+    var righe=r.sync||[];
+    if(!righe.length){elenco.appendChild(E('span',{class:'s13 mut',text:'Nessuna sincronizzazione registrata.'}));return;}
+    righe.forEach(function(x){
+      elenco.appendChild(E('div',{class:'ag-r'},[E('span',{text:nomeSync(x.nome)}),E('span',{class:'ag-v',title:x.ultimo_ok?data(x.ultimo_ok):null,text:x.ultimo_ok?fa(x.ultimo_ok):'mai'})]));
+      if(x.ultimo_errore)elenco.appendChild(E('div',{class:'ag-e s13'},[I('allarme','s'),'Ultimo tentativo non riuscito']));
+    });
+  }).catch(function(){elenco.textContent='';elenco.appendChild(E('span',{class:'s13 mut',text:'Stato della sincronizzazione non disponibile.'}));});
+}
+document.addEventListener('visibilitychange',function(){
+  if(document.hidden){clearTimeout(POLL.timer);return;}
+  if(!S.oggiVivo||POLL.scaduta)return;
+  if(daRicaricare(POLL.ok,Date.now()))oggiAggiorna(false);
+  else pollPianifica(Math.max(1000,attesaPoll(POLL.errori)-(Date.now()-POLL.ok)));
+});
+window.addEventListener('offline',function(){POLL.offline=true;if(S.oggiVivo)oggiIndicatore();});
+window.addEventListener('online',function(){POLL.offline=false;if(S.oggiVivo&&!POLL.scaduta)oggiAggiorna(false);else if(S.oggiVivo)oggiIndicatore();});
+setInterval(function(){if(S.oggiVivo)oggiIndicatore();},30000); // "Dati di HH:MM" compare quando passano 5 minuti anche senza nuove risposte
+
+// ---- intestazione della pagina (40 px): titolo, data, ultimo aggiornamento (apre il popover dei dati), periodo, menu
 function testataOggi(r,g){
-  var hm=orario(r.generato_il);
-  var agg=E('button',{type:'button',class:'ag','aria-label':'Aggiornato alle '+hm+'. Aggiorna ora',on:{click:function(){carica();}}},[E('span',{class:'ag-a'},[E('i',{class:'ag-p'}),'Aggiornato alle '+hm]),E('span',{class:'ag-b',text:'Aggiorna'})]);
+  var agg=E('button',{type:'button','data-pop':'1',class:'ag','aria-haspopup':'dialog',on:{click:function(e){oggiPopover(e.currentTarget,e.detail===0);}}});
+  var bw=E('span',{class:'ag-bw'});
+  S.oggi.agg=agg;S.oggi.bw=bw;
   var mn=E('button',{type:'button','data-pop':'1',class:'btn ghost ic wg-btn','aria-label':'Altre azioni della pagina',title:'Altre azioni','aria-haspopup':'menu',on:{click:function(e){
-    popover(e.currentTarget,vociMenu([{testo:'Aggiorna',icona:'riapri',fn:carica},{testo:'Apri Report',icona:'report',fn:function(){vai('report');}},{sep:1},{testo:'Scorciatoie da tastiera',icona:'comando',hint:'?',fn:aiuto}]),{destra:true});
+    popover(e.currentTarget,vociMenu([{testo:'Aggiorna',icona:'riapri',hint:'R',fn:function(){oggiAggiorna(true);}},{testo:'Apri Report',icona:'report',fn:function(){vai('report');}},{sep:1},{testo:'Scorciatoie da tastiera',icona:'comando',hint:'?',fn:aiuto}]),{destra:true});
   }}},I('altro','s'));
-  return E('header',{class:'oggi-h g-h'},[
+  var h=E('header',{class:'oggi-h g-h'},[
     E('h1',{text:'Oggi'}),
     E('span',{class:'oggi-d',text:new Date().toLocaleDateString('it-IT',{weekday:'long',day:'numeric',month:'long',timeZone:'Europe/Rome'})}),
-    E('span',{class:'sp'}),agg,
+    E('span',{class:'sp'}),bw,agg,
     segPicc([['7','7 g'],['30','30 g'],['90','90 g']],g,function(v){setPref('oggi.giorni',v);carica();},'Periodo di confronto'),
     mn
   ]);
+  oggiIndicatore();
+  return h;
 }
 /** Segnaposto con la stessa griglia e le stesse altezze della pagina: nessun salto di layout al caricamento. */
 function caricamentoOggi(){
@@ -621,13 +861,18 @@ function caricamentoOggi(){
   v.appendChild(E('div',{class:'oggi-grid'+(sx?' sx':''),'aria-busy':'true'},el));
 }
 
-function oggi(){
-  var b=bz(),g=giorniOggi();
-  return api('/oggi',{business:b,giorni:g}).then(function(r){
-    var D=r.da_risolvere,f=r.fatturato,t=r.ticket,sx=!f;
-    var grid=E('div',{class:'oggi-grid'+(sx?' sx':'')});
-    grid.appendChild(testataOggi(r,g));
-
+/** Ordine dei pezzi nella griglia, dopo l'intestazione. */
+function oggiInserisci(grid,el){
+  OGGI_PEZZI.forEach(function(k){[].concat(el[k]).forEach(function(n){grid.appendChild(n);});});
+}
+/**
+ * Costruisce i pezzi di Oggi indicati da q ({tessere, fat, coda, ticket, stati, clienti}: true = da costruire) e restituisce {pezzo: nodo, tessere: [nodi]}.
+ * Se q include tessere e coda ricostruisce anche Q (S.oggi.q); sel = riga della coda selezionata prima dell'aggiornamento.
+ */
+function oggiCostruisci(r,g,q,sel){
+  var D=r.da_risolvere,f=r.fatturato,t=r.ticket,out={};
+  S.oggi.r=r;
+  if(q.tessere||q.coda){
     // riga A: da risolvere, al più quattro gruppi (Fatturazione e Pagamenti solo per chi vede gli importi)
     var voci=vociOggi(D);
     var Q={voci:{},gr:{},gruppi:[],righe:[]};
@@ -635,45 +880,62 @@ function oggi(){
     // il numero grande di ogni gruppo e' quello senza doppioni calcolato dall'API (D.gruppi.*.n_unici); in mancanza, la somma delle voci
     Q.gruppi=[['tk','Ticket e SLA'],['att','Attività']].concat(D.fatturazione?[['fat','Fatturazione'],['pag','Pagamenti']]:[]).map(function(x){
       var vv=voci.filter(function(y){return y.g===x[0];}),u=D.gruppi&&D.gruppi[GRUPPO_API[x[0]]];
-      var g={id:x[0],nome:x[1],corto:x[0]==='tk'?'Ticket':x[1],voci:vv,n:u&&u.n_unici!=null?u.n_unici:vv.reduce(function(s,y){return s+y.n;},0)};
-      Q.gr[g.id]=g;return g;
+      var gr={id:x[0],nome:x[1],corto:x[0]==='tk'?'Ticket':x[1],voci:vv,n:u&&u.n_unici!=null?u.n_unici:vv.reduce(function(s,y){return s+y.n;},0)};
+      Q.gr[gr.id]=gr;return gr;
     });
-    var gruppi=Q.gruppi;
     Q.righe=codaOggi(D);
-    S.oggi.q=Q;S.oggi.r=r;
+    Q.selIniziale=sel||null;
+    S.oggi.q=Q;
     // per i ticket scelti fuori dalla coda (pannello Ticket per stato): la riga della coda, esistente o creata dagli indicatori del ticket
-    Q.ticketRiga=function(t){
-      var k='T'+t.ref,e=Q.righe.filter(function(x){return x.k===k;})[0];
+    Q.ticketRiga=function(tk){
+      var k='T'+tk.ref,e=Q.righe.filter(function(x){return x.k===k;})[0];
       if(e)return e;
-      var x=rigaTicket(t,3),v=vociTicket(t);
+      var x=rigaTicket(tk,3),v=vociTicket(tk);
       x.voci=v;x.grav=v.length?Math.min.apply(null,v.map(function(id){return GRAV[Q.voci[id].tono];})):3;
       Q.righe.push(x);return x;
     };
-    gruppi.forEach(function(x,i){grid.appendChild(tessera(x,i,'g-t'));});
+    if(q.tessere)out.tessere=Q.gruppi.map(function(x,i){return tessera(x,i,'g-t');});
+  }
+  // riga B: fatturato (o andamento dei ticket) e coda
+  if(q.fat)out.fat=f?widgetFatturato(f):widgetAndamento(g);
+  if(q.coda)out.coda=widgetCoda(S.oggi.q,'');
+  // riga C: ticket, ticket per stato, clienti (con le attività nella vista Tutti)
+  if(q.ticket)out.ticket=widgetTicket(t);
+  if(q.stati)out.stati=widgetStati(t);
+  if(q.clienti)out.clienti=widgetClienti(r,f);
+  return out;
+}
 
-    // riga B: fatturato (o andamento dei ticket) e coda
-    grid.appendChild(f?widgetFatturato(f):widgetAndamento(g));
-    grid.appendChild(widgetCoda(Q,''));
-
-    // riga C: ticket, ticket per stato, clienti (con le attività nella vista Tutti)
-    grid.appendChild(widgetTicket(t));
-    grid.appendChild(widgetStati(t));
-    grid.appendChild(widgetClienti(r,f));
-
+function oggi(){
+  var b=bz(),g=giorniOggi();
+  S.oggi.gen=(S.oggi.gen||0)+1;
+  return api('/oggi',{business:b,giorni:g}).then(function(r){
+    var D=r.da_risolvere,sx=!r.fatturato;
+    pollAvvia(r);
+    var grid=E('div',{class:'oggi-grid'+(sx?' sx':'')});
+    grid.appendChild(testataOggi(r,g));
+    var el=oggiCostruisci(r,g,OGGI_TUTTO,null);
+    oggiInserisci(grid,el);
+    S.oggi.grid=grid;S.oggi.el=el;
     var v=$('#vista');v.textContent='';v.appendChild(grid);
-    // tasti: 1-4 filtrano la coda sui riquadri, 0 e Esc tolgono il filtro; j k a x c Invio agiscono sulle righe della coda
+    oggiIndicatore();
+    // tasti: 1-4 filtrano la coda sui riquadri, 0 e Esc tolgono il filtro; j k a x c Invio agiscono sulle righe della coda; r aggiorna i dati
     S.tasti=function(ev,chiuso){
       // Esc toglie il filtro solo se non c'era niente da chiudere (menu, finestra, pannello, palette): lo dice nucleo.ts nel secondo argomento
       if(ev.key==='Escape'){if(!chiuso&&S.oggi.filtro)impostaFiltro(null);return;}
-      var m=$('#modale'),p=$('#palette'),d=$('#dettaglio');if(popAperto||(m&&!m.hidden)||(p&&!p.hidden)||(d&&!d.hidden))return;
+      var m=$('#modale'),p=$('#palette'),d=$('#dettaglio'),popAg=popAperto&&popAperto.classList.contains('ag-pop');
+      if((popAperto&&!popAg)||(m&&!m.hidden)||(p&&!p.hidden)||(d&&!d.hidden))return;
+      if(ev.key==='r'||ev.key==='R'){ev.preventDefault();chiudiPop();oggiAggiorna(true);return;}
+      if(popAg)return;
       if(ev.key==='0'){if(S.oggi.filtro)impostaFiltro(null);return;}
-      var n=ev.key.length===1&&ev.key!==' '?Number(ev.key):0;
+      var gruppi=S.oggi.q.gruppi,n=ev.key.length===1&&ev.key!==' '?Number(ev.key):0;
       if(n>=1&&n<=gruppi.length){impostaFiltro(gruppi[n-1].id);return;}
-      if(Q.tasto)Q.tasto(ev);
+      if(S.oggi.q.tasto)S.oggi.q.tasto(ev);
     };
     S.badge.ticket=D.ticket_da_prendere.n;S.badge.attivita=D.attivita.scadute;menu();
     // pagina montata: da qui la barra dell'indirizzo apre e chiude solo il pannello (carica(true)); un link #/oggi/w/... aperto da zero lo apre subito
     S.oggiVivo=true;
+    pollPianifica();
     var R=rotta();
     if(R.sez==='oggi'&&R.sub==='w'&&!apriEspanso(R.id,R.par))history.replaceState(null,'','#/oggi');
   });

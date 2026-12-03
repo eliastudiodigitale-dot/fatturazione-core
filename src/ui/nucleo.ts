@@ -64,17 +64,25 @@ function bz(){return S.business||undefined;}
 function io(){return S.me.email||S.me.nome;}
 
 // ---------------------------------------------------------------- rete
-function chiama(metodo,path,body){
+/** opz.senzaLogin: su 401 non porta al login ma lancia un errore con status 401 (lo usa l'aggiornamento automatico di Oggi); opz.timeoutMs: interrompe la richiesta dopo quel tempo. */
+function chiama(metodo,path,body,opz){
   var o={method:metodo,credentials:'same-origin',headers:{Accept:'application/json'}};
   if(metodo!=='GET')o.headers['X-Richiesta']='portale';
   if(body!==undefined){o.headers['Content-Type']='application/json';o.body=JSON.stringify(body);}
+  var ta=0;
+  if(opz&&opz.timeoutMs&&window.AbortController){var ac=new AbortController();o.signal=ac.signal;ta=setTimeout(function(){ac.abort();},opz.timeoutMs);}
+  function fin(){if(ta){clearTimeout(ta);ta=0;}} // il timer dell'interruzione non resta mai in giro
   return fetch('/dashboard/api'+path,o).then(function(r){
-    if(r.status===401){location.href='/dashboard/login';throw new Error('sessione scaduta');}
-    return r.json().catch(function(){return {};}).then(function(j){if(!r.ok){var e=new Error(j.errore||('errore '+r.status));e.dati=j;e.status=r.status;throw e;}return j;});
-  });
+    if(r.status===401){
+      fin();
+      if(opz&&opz.senzaLogin){var e401=new Error('sessione scaduta');e401.status=401;throw e401;}
+      location.href='/dashboard/login';throw new Error('sessione scaduta');
+    }
+    return r.json().catch(function(){return {};}).then(function(j){fin();if(!r.ok){var e=new Error(j.errore||('errore '+r.status));e.dati=j;e.status=r.status;throw e;}return j;});
+  },function(e){fin();throw e;});
 }
 function qs(p){var q=new URLSearchParams();Object.keys(p||{}).forEach(function(k){if(p[k]!==''&&p[k]!=null&&p[k]!==false)q.set(k,p[k]);});var s=q.toString();return s?'?'+s:'';}
-function api(path,p){return chiama('GET',path+qs(p));}
+function api(path,p,opz){return chiama('GET',path+qs(p),undefined,opz);}
 function scarica(path,p){location.href='/dashboard/api'+path+qs(p);}
 
 // ---------------------------------------------------------------- formati
@@ -93,10 +101,10 @@ function fa(iso){if(!iso)return '';var ms=Date.now()-new Date(iso).getTime();ret
 function iniziali(s){var p=String(s||'?').replace(/@.*/,'').split(/[\s._-]+/).filter(Boolean);return ((p[0]||'?')[0]+(p[1]?p[1][0]:'')).toUpperCase();}
 function enc(s){return encodeURIComponent(s);}
 function hashN(s){var h=0;s=String(s||'');for(var i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))|0;return Math.abs(h)%8;}
-/** Fa "salire" un numero fino al valore finale (se l'utente non ha chiesto meno movimento). */
+/** Fa "salire" un numero fino al valore finale (se l'utente non ha chiesto meno movimento e se la pagina non si sta aggiornando in silenzio: S.silenzio). */
 function contaSu(el,fine,fmt){
   fmt=fmt||num;
-  if(RIDOTTO||!window.requestAnimationFrame||!(fine>0)){el.textContent=fmt(fine);return;}
+  if(RIDOTTO||S.silenzio||!window.requestAnimationFrame||!(fine>0)){el.textContent=fmt(fine);return;}
   var t0=null,d=600;
   function passo(t){if(t0===null)t0=t;var p=Math.min((t-t0)/d,1),e=1-Math.pow(1-p,3);el.textContent=fmt(Math.round(fine*e));if(p<1)requestAnimationFrame(passo);else el.textContent=fmt(fine);}
   requestAnimationFrame(passo);
@@ -148,7 +156,14 @@ function nomePiano(p){return !p?'standard':p==='nessuno'?'nessun SLA':p;}
 
 // ---------------------------------------------------------------- popover e filtri a chip
 var popAperto=null;
-function chiudiPop(){if(popAperto){if(popAperto.parentNode)popAperto.parentNode.removeChild(popAperto);popAperto=null;}}
+/** Chiude il popover aperto; se il fuoco era dentro e il popover sa dove riportarlo (rendiFuoco), ce lo riporta. */
+function chiudiPop(){
+  if(!popAperto)return;
+  var p=popAperto,dentro=p.contains(document.activeElement);
+  if(p.parentNode)p.parentNode.removeChild(p);
+  popAperto=null;
+  if(dentro&&p.rendiFuoco)p.rendiFuoco();
+}
 function popover(ancora,contenuto,opz){
   chiudiPop();opz=opz||{};
   var p=E('div',{class:'pop',role:'menu'},contenuto);document.body.appendChild(p);
@@ -308,9 +323,12 @@ function aggiornaBriciole(){
   if(R.sub&&sottoNomi[R.sub]&&R.sez!=='fatture')parti.push(sottoNomi[R.sub]);
   parti.forEach(function(p,i){if(i)c.appendChild(I('destra','s'));c.appendChild(i===parti.length-1?E('b',{text:p}):E('span',{text:p}));});
 }
+/** In Oggi (S.oggiVivo) un 401 non porta al login da qui: lo mostra la pagina con il suo invito (segnaScaduta, oggi.ts). Altrove resta il reindirizzamento. */
 function aggiornaBadge(){
-  var p=[api('/ticket-viste',{business:bz()}).then(function(c){S.badge.ticket=c.da_prendere||0;}).catch(function(){}),
-    api('/attivita',{assegnato:io(),scadute:'true',limite:1,business:bz()}).then(function(c){S.badge.attivita=c.totale||0;}).catch(function(){})];
+  var opz={senzaLogin:Boolean(S.oggiVivo)};
+  function ko(e){if(e&&e.status===401&&S.oggiVivo)segnaScaduta();}
+  var p=[api('/ticket-viste',{business:bz()},opz).then(function(c){S.badge.ticket=c.da_prendere||0;}).catch(ko),
+    api('/attivita',{assegnato:io(),scadute:'true',limite:1,business:bz()},opz).then(function(c){S.badge.attivita=c.totale||0;}).catch(ko)];
   return Promise.all(p).then(menu);
 }
 function menuNuovo(ancora){
@@ -390,7 +408,7 @@ function aiuto(){
   var sezioni=[
     ['Generali',[['⌘K  o  /','Palette comandi: cerca ovunque ed esegui azioni'],['Esc','Chiudi finestre e pannelli'],['?','Questa guida']]],
     ['Ticket',[['j / k','Ticket successivo / precedente'],['a','Assegna a me il ticket aperto'],['r','Scrivi una risposta'],['e','Segna il ticket come risolto']]],
-    ['Oggi',[['f','Schermo intero nel pannello aperto'],['Esc','Nel pannello aperto chiude prima il menu, poi il pannello'],['1 – 4','Filtra la coda sul riquadro Da risolvere'],['0  o  Esc','Togli il filtro'],['j / k','Riga successiva / precedente della coda'],['a','Assegna a me il ticket della riga'],['x','Segna fatta l’attività della riga'],['Invio','Apri la riga'],['c','Apri il cliente della riga'],['z','Annulla l’ultima azione (entro 6 secondi)']]]
+    ['Oggi',[['r','Aggiorna i dati ora (la pagina si aggiorna da sola ogni minuto)'],['f','Schermo intero nel pannello aperto'],['Esc','Nel pannello aperto chiude prima il menu, poi il pannello'],['1 – 4','Filtra la coda sul riquadro Da risolvere'],['0  o  Esc','Togli il filtro'],['j / k','Riga successiva / precedente della coda'],['a','Assegna a me il ticket della riga'],['x','Segna fatta l’attività della riga'],['Invio','Apri la riga'],['c','Apri il cliente della riga'],['z','Annulla l’ultima azione (entro 6 secondi)']]]
   ];
   var corpo=[];
   sezioni.forEach(function(sz){

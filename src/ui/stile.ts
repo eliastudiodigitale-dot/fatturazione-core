@@ -271,10 +271,25 @@ html[data-tema="scuro"] .av.c0{background:#1a2c4f;color:#9dbcf8}
 .oggi-h{display:flex;align-items:center;gap:12px;min-width:0}
 .oggi-h h1{font:var(--t-h1);letter-spacing:-.01em;white-space:nowrap}
 .oggi-d{font:var(--t-small);color:var(--ink2);white-space:nowrap}
-.ag{display:inline-grid;align-items:center;height:28px;padding:0 8px;border:0;border-radius:var(--r);background:none;color:var(--ink2);font:var(--t-small);cursor:pointer;white-space:nowrap}
-.ag>span{grid-area:1/1}.ag-b{visibility:hidden;color:var(--accInk);font-weight:500}
-.ag:hover,.ag:focus-visible{background:var(--hov)}.ag:hover .ag-a,.ag:focus-visible .ag-a{visibility:hidden}.ag:hover .ag-b,.ag:focus-visible .ag-b{visibility:visible}
+.ag{display:inline-flex;align-items:center;height:28px;padding:0 8px;border:0;border-radius:var(--r);background:none;color:var(--ink2);font:var(--t-small);cursor:pointer;white-space:nowrap}
+.ag:hover,.ag:focus-visible{background:var(--hov)}
 .ag-p{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--grn);margin-right:8px;vertical-align:1px}
+.ag.vecchi{color:var(--ambInk)}.ag.vecchi .ag-p{background:var(--amb)}
+/* aggiornamento automatico (P8): banner nella testata (non sposta la griglia), popover dei dati, niente animazioni CSS (durata zero) sui soli nodi ricostruiti in silenzio, solo durante l'inserimento */
+.ag-bw{display:inline-flex;min-width:0}.ag-bw:empty{display:none}
+.ag-ban{display:inline-flex;align-items:center;gap:8px;height:28px;min-width:0;padding:0 4px 0 10px;border-radius:var(--r);background:var(--ambSoft);color:var(--ambInk);font:var(--t-small);white-space:nowrap}
+.ag-ban.rosso{background:var(--redSoft);color:var(--redInk)}.ag-ban .i{flex:none}
+.ag-bt{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ag-bb{flex:none;height:22px;padding:0 8px;border:0;border-radius:4px;background:transparent;color:inherit;font-weight:600;text-decoration:underline;cursor:pointer}
+.ag-bb:hover,.ag-bb:focus-visible{background:color-mix(in srgb,currentColor 14%,transparent)}
+.ag-pop{width:320px}.ag-pc{padding:6px 8px 8px;display:flex;flex-direction:column;gap:4px}
+.ag-r{display:flex;justify-content:space-between;gap:12px;padding:3px 0}.ag-r .ag-v{color:var(--ink2)}
+.ag-n{color:var(--mut);margin:0 0 4px}.ag-e{display:flex;align-items:center;gap:6px;color:var(--redInk);padding-bottom:2px}
+.ag-sy{display:flex;flex-direction:column}
+.ag-go{align-self:flex-start;gap:8px}.ag-go kbd{margin-left:4px}
+.sil,.sil *{animation-duration:0s!important;animation-delay:0s!important}
+@media (prefers-reduced-motion:no-preference){.ag.agg .ag-p{animation:ag-pulsa 1s ease-in-out infinite}}
+@keyframes ag-pulsa{50%{opacity:.25}}
 
 /* riga A: riquadri "da risolvere" */
 .tl{position:relative;display:flex}
