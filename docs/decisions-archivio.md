@@ -17,3 +17,5 @@ Formato: #N | sostituita il AAAA-MM-GG da #M | decisione originale (breve) | mot
 #47 | sostituita il 2026-12-02 da #56 (in place, solo anagrafica) | ClickUp resta l'anagrafica dei clienti (#42) | l'anagrafica è nel portale e ClickUp è una copia (#56)
 #7 | precisata il 2026-12-02 da #56 (in place, testo non sostituito) | Il DB non è archivio legale: restano numeri, stati e metadati leggeri (conserva l'Agenzia delle Entrate) | aggiunta: il DB contiene anche dati di CRM e ticket
 #25 | precisata il 2026-12-02 da #56 (in place, solo motivo) | motivo "Fase 2" | motivo "SDI anticipata (#56)"
+#8 | precisata il 2026-12-03 da #58 (in place, solo il tetto) | Nuovo valore del tetto: da fissare con Elia [DA DEFINIRE] | tetto del DB 1 GB (#58)
+#42 | precisata il 2026-12-03 da #58 (in place, solo il passaggio) | Tempi e modo del passaggio da "ClickUp primaria" a "portale primario": da pianificare nel modulo CRM [DA DEFINIRE] | il passaggio si fa nel modulo CRM con ClickUp come copia in uscita; tempi coincidenti con il modulo CRM (#58)
