@@ -676,3 +676,125 @@ describe('pannello di espansione dei widget (P7)', () => {
     expect(S).not.toContain('eEspanso');
   });
 });
+
+describe('clic su ciambella e mesi, filtri di arrivo (P6)', () => {
+  const S = _perTest.SCRIPT;
+  const blocco = (nome: string): string => {
+    const i = S.indexOf(`function ${nome}(`);
+    expect(i, `manca function ${nome}`).toBeGreaterThanOrEqual(0);
+    const fine = S.indexOf('\n', i);
+    const riga = S.slice(i, fine);
+    // funzione su una riga sola oppure su più righe (si chiude con "}" a inizio riga)
+    return /\}\s*$/.test(riga) && riga.split('{').length === riga.split('}').length ? riga : S.slice(i, S.indexOf('\n}\n', i) + 2);
+  };
+  // compila le funzioni dello script con le variabili globali che usano (ambiente) e restituisce `ritorno`
+  const compila = <T>(nomi: string[], ritorno: string, ambiente: Record<string, unknown> = {}): T =>
+    new Function(...Object.keys(ambiente), `${nomi.map(blocco).join('\n')}\nreturn ${ritorno};`)(...Object.values(ambiente)) as T;
+
+  it('rotta legge i parametri dopo il punto interrogativo e conQuery li scrive', () => {
+    const rotta = (hash: string) => compila<() => { sez: string; sub: string; id: string; qs: Record<string, string> }>(['rotta'], 'rotta', { location: { hash } })();
+    expect(rotta('#/ticket?stato=aperto')).toMatchObject({ sez: 'ticket', sub: '', qs: { stato: 'aperto' } });
+    expect(rotta('#/ticket/att%7C12?stato=aperto%2Cin_lavorazione&x=a+b')).toMatchObject({ sez: 'ticket', sub: 'att|12', qs: { stato: 'aperto,in_lavorazione', x: 'a b' } });
+    expect(rotta('#/crm/clienti/abc')).toMatchObject({ sez: 'crm', sub: 'clienti', id: 'abc' });
+    expect(rotta('#/crm/clienti/abc').qs).toEqual({});
+    expect(rotta('').sez).toBe('oggi');
+    expect(rotta('').qs).toEqual({});
+    expect(rotta('#/ticket?stato=%E0%A4%A').sez).toBe('ticket');
+    expect(rotta('#/ticket?stato=%E0%A4%A').qs).toEqual({});
+    // nomi come constructor o __proto__ non diventano parametri né proprietà ereditate
+    const strano = rotta('#/ticket?__proto__=x&constructor=y').qs;
+    expect(Object.getPrototypeOf(strano)).toBeNull();
+    expect(Object.keys(strano).sort()).toEqual(['__proto__', 'constructor']);
+    expect(rotta('#/ticket').qs.constructor).toBeUndefined();
+    const conQuery = compila<(p: string, q: Record<string, string | null | undefined>) => string>(['conQuery'], 'conQuery');
+    expect(conQuery('ticket', { stato: 'aperto' })).toBe('ticket?stato=aperto');
+    expect(conQuery('ticket', { stato: 'aperto,risolto' })).toBe('ticket?stato=aperto%2Crisolto');
+    expect(conQuery('ticket', { stato: '', x: null })).toBe('ticket');
+  });
+
+  it('statiDaQuery accetta solo gli stati noti, senza doppioni; etichettaStati li nomina', () => {
+    const ST = { aperto: 'Da prendere', in_lavorazione: 'In lavorazione', in_attesa_cliente: 'In attesa cliente', risolto: 'Risolto', chiuso: 'Chiuso' };
+    const APERTI = 'aperto,in_lavorazione,in_attesa_cliente';
+    const f = compila<{ statiDaQuery: (v: unknown) => string; etichettaStati: (v: string) => string }>(['statiDaQuery', 'etichettaStati'], '{statiDaQuery:statiDaQuery,etichettaStati:etichettaStati}', { ST, APERTI });
+    expect(f.statiDaQuery('aperto')).toBe('aperto');
+    expect(f.statiDaQuery('aperto,boh,aperto,risolto')).toBe('aperto,risolto');
+    expect(f.statiDaQuery('constructor,__proto__,toString')).toBe('');
+    expect(f.statiDaQuery('')).toBe('');
+    expect(f.statiDaQuery(undefined)).toBe('');
+    expect(f.etichettaStati('risolto,chiuso')).toBe('Risolto, Chiuso');
+    expect(f.etichettaStati(APERTI)).toBe('Aperti');
+  });
+
+  it('intervalloMese dà primo e ultimo giorno, anche a febbraio bisestile', () => {
+    const f = compila<(a: number, m: number) => { da: string; a: string }>(['pad2', 'intervalloMese'], 'intervalloMese');
+    expect(f(2026, 12)).toEqual({ da: '2026-12-01', a: '2026-12-31' });
+    expect(f(2026, 2)).toEqual({ da: '2026-02-01', a: '2026-02-28' });
+    expect(f(2028, 2)).toEqual({ da: '2028-02-01', a: '2028-02-29' });
+    expect(f(2026, 4)).toEqual({ da: '2026-04-01', a: '2026-04-30' });
+  });
+
+  it('Ticket: filtro per stato dall hash, passato all API, chip rimovibile e hash che lo conserva', () => {
+    expect(blocco('parametriTicket')).toContain('if(t.stato)p.stato=t.stato;');
+    expect(blocco('ticketPagina')).toContain('statiDaQuery(R.qs.stato)');
+    expect(blocco('ticketPagina')).toContain("if(st)t.vista='tutti'");
+    expect(blocco('ticketPagina')).toContain('if(R.sub)apriTicket(R.sub);'); // #/ticket/<rif>: il rif è il secondo segmento
+    expect(blocco('disegnaElencoTicket')).toContain("chipRimovibile('Stato',etichettaStati(t.stato)");
+    expect(blocco('hashTicket')).toContain("conQuery('ticket'");
+    expect(blocco('selezionaTicket')).toContain('hashTicket(ref)');
+    expect(blocco('tastiTicket')).toContain('hashTicket()');
+    expect(blocco('menuViste')).toContain("S.t.stato='';");
+    expect(blocco('chipRimovibile')).toContain("'aria-label':'Togli il filtro '");
+  });
+
+  it('Home: la ciambella dei ticket apre Ticket per stato, il mese del fatturato apre Fatturazione su quel mese', () => {
+    expect(blocco('widgetStati')).toContain('onClick:function(r){vaiTicketStato(r.voce);}');
+    expect(blocco('vaiTicketStato')).toContain("vai(conQuery('ticket',{stato:v}))");
+    expect(blocco('vaiFattureMese')).toContain("vaiFatture({tipo:'fattura',da:r.da,a:r.a})");
+    const w = blocco('widgetFatturato');
+    expect(w).toContain('vaiFattureMese(f.anno,i+1)');
+    expect(w).toContain('cliccabile:function(i){return i<f.mese_corrente;}');
+    expect(w).not.toContain("vaiEspanso('fatturato',f.anno");
+    // il pannello Ticket per stato porta lo stesso filtro in Ticket
+    expect(S).toContain("conQuery('ticket',{stato:fl.tipo==='stato'?fl.v:APERTI})");
+    expect(blocco('vaiFatture')).toContain("S.f=Object.assign({anno:''},filtro)");
+  });
+
+  it('Fatturazione: chip del periodo rimovibile e testo del mese intero', () => {
+    const MESI_L = ['Gennaio', 'Febbraio', 'Marzo', 'Aprile', 'Maggio', 'Giugno', 'Luglio', 'Agosto', 'Settembre', 'Ottobre', 'Novembre', 'Dicembre'];
+    const f = compila<(da?: string, a?: string) => string>(['pad2', 'intervalloMese', 'etichettaDate'], 'etichettaDate', { MESI_L, giorno: (x: string) => x.split('-').reverse().join('/') });
+    expect(f('2026-12-01', '2026-12-31')).toBe('Dicembre 2026');
+    expect(f('2026-12-05', '2026-12-31')).toBe('05/12/2026 – 31/12/2026');
+    expect(f('2026-12-05', '')).toBe('dal 05/12/2026');
+    expect(f('', '2026-12-31')).toBe('fino al 31/12/2026');
+    expect(blocco('fatture')).toContain("chipRimovibile('Periodo',etichettaDate(f.da,f.a),function(){f.da=f.a='';rifai();})");
+  });
+
+  it('grafici: archi focalizzabili con Invio, invito nel tooltip solo dove il clic fa qualcosa', () => {
+    const d = blocco('donut');
+    expect(d).toContain("c.setAttribute('role','button');c.setAttribute('tabindex',i===0?'0':'-1')");
+    expect(d).toContain("if(k==='Enter'||k===' '){ev.preventDefault();o.onClick(r);return;}");
+    expect(d).toContain("role:apri?'group':'img'");
+    expect(d).toContain("var apri=Boolean(o.onClick),inv=o.invito||'Clic per aprire';");
+    expect(d).toContain("anello2=S2('circle',{'class':'foc'");
+    expect(d).toContain("c.matches(':focus-visible')");
+    expect(d).toContain('tipMostra(contenuto(),0,0,rc)');
+    expect(d).toContain('nota:nota');
+    expect(blocco('tipMostra')).toContain('if(attorno){');
+    expect(blocco('widgetStati')).toContain("sotto:'aperti · risolti'");
+    expect(blocco('widgetStati')).toContain("'Aperti ora; risolti e chiusi degli ultimi '+t.giorni+' giorni'");
+    expect(blocco('widgetStati')).toContain("r.voce==='risolto'||r.voce==='chiuso'");
+    expect(blocco('widgetStati')).toContain('nota:nota');
+    expect(blocco('tipDisegna')).toContain("E('div',{class:'tp-i',text:c.invito})");
+    const l = blocco('lineChart');
+    expect(l).toContain("c.invito=o.invito||'Clic per aprire'");
+    expect(l).toContain('function cliccaSu(i){return Boolean(o.onClick)&&(!o.cliccabile||Boolean(o.cliccabile(i)));}');
+    expect(l).toContain("(k==='Enter'||k===' ')&&att>=0&&cliccaSu(att)");
+    expect(_perTest.CSS).toContain('.tip .tp-i{');
+  });
+
+  it('il codice nuovo rispetta le regole del portale: niente innerHTML né stili in linea, nessun nome di attività', () => {
+    const pezzi = ['vaiTicketStato', 'vaiFattureMese', 'statiDaQuery', 'hashTicket', 'etichettaDate', 'chipRimovibile', 'conQuery', 'rotta', 'donut'].map(blocco).join('\n');
+    expect(pezzi).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML|style=/);
+    expect(pezzi).not.toMatch(/heyciar|serrandasu|gazzolaelia/i);
+  });
+});

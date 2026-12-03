@@ -51,7 +51,7 @@ function tipNodo(){
   return TIP;
 }
 function tipNascondi(){if(TIP)TIP.classList.remove('on');}
-/** c = {titolo, righe:[{classe, nome, valore, delta:{testo,classe}|null}], vuoto} -> {nodi, testo}. */
+/** c = {titolo, righe:[{classe, nome, valore, delta:{testo,classe}|null}], nota?: riga di spiegazione sotto i valori, invito?: riga finale ("Clic per aprire"), invitoTesto?: come si legge a voce} -> {nodi, testo}. */
 function tipDisegna(c){
   var nodi=[],testo=[];
   if(c.titolo){nodi.push(E('div',{class:'tp-h',text:c.titolo}));testo.push(c.titolo);}
@@ -60,15 +60,21 @@ function tipDisegna(c){
     nodi.push(E('div',{class:'tp-r'},[d,E('span',{class:'tp-n',text:r.nome}),E('b',{class:'tp-v',text:r.valore}),r.delta?E('span',{class:'dl '+r.delta.classe,text:r.delta.testo}):E('span')]));
     testo.push(r.nome+' '+r.valore+(r.delta?' '+r.delta.testo:''));
   });
+  if(c.nota){nodi.push(E('div',{class:'tp-nota',text:c.nota}));testo.push(c.nota);}
+  if(c.invito){nodi.push(E('div',{class:'tp-i',text:c.invito}));testo.push(c.invitoTesto||c.invito);}
   if(!c.righe.length){nodi.push(E('div',{class:'tp-n',text:'Nessun dato'}));testo.push('nessun dato');}
   return {nodi:nodi,testo:testo.join(', ')};
 }
-/** Mostra il tooltip accanto al punto (cx, cy) in coordinate della finestra; si ribalta quando tocca il bordo. */
-function tipMostra(c,cx,cy){
+/**
+ * Mostra il tooltip accanto al punto (cx, cy) in coordinate della finestra; si ribalta quando tocca il bordo.
+ * attorno = rettangolo da non coprire (left, right, top, bottom): il tooltip va sopra, centrato, o sotto se sopra non c'è posto.
+ */
+function tipMostra(c,cx,cy,attorno){
   var t=tipNodo(),d=tipDisegna(c);
   t.textContent='';d.nodi.forEach(function(n){t.appendChild(n);});
   var w=t.offsetWidth,h=t.offsetHeight,sx=cx+16,sy=cy-h/2;
   if(sx+w>window.innerWidth-8)sx=cx-16-w;
+  if(attorno){sx=(attorno.left+attorno.right)/2-w/2;sy=attorno.top-h-8;if(sy<8)sy=attorno.bottom+8;}
   sx=Math.max(8,sx);sy=Math.max(8,Math.min(sy,window.innerHeight-h-8));
   t.style.left=Math.round(sx)+'px';t.style.top=Math.round(sy)+'px';
   t.classList.add('on');
@@ -93,7 +99,8 @@ function entra(el,modo,dissolvi){
  * Grafico a linee interattivo.
  * o.serie = [{chiave, nome, classe ('ch1'..'ch6'), valori:[numero|null per ogni x], tratteggio?, area?, parziale? (indice del punto non ancora chiuso),
  *   collega? (chiave di una serie da cui parte il tratteggio), confronta? (chiave della serie per la differenza % nel tooltip), migliore? ('alto'|'basso')}]
- * o.x = etichette dell'asse; o.titoli? = titoli del tooltip; o.fmt = formato dei valori; o.fmtTip? = formato nel tooltip; o.altezza; o.onClick(i)?;
+ * o.x = etichette dell'asse; o.titoli? = titoli del tooltip; o.fmt = formato dei valori; o.fmtTip? = formato nel tooltip; o.altezza; o.onClick(i)? (clic o Invio sul punto);
+ * o.cliccabile(i)? = false per i punti dove il clic non fa nulla (senza invito nel tooltip); o.invito? = testo nel tooltip dei punti cliccabili (predefinito "Clic per aprire");
  * o.idBase? = prefisso unico: salva con pref() quali serie sono accese; o.legendaIn? = nodo che riceve la legenda; o.titolo? = per aria-label;
  * o.vuoto? = {titolo, sotto, icona} quando non ci sono dati; o.selezionato? = indice del punto evidenziato con una linea fissa (si cambia dopo con el.seleziona(i)).
  */
@@ -177,8 +184,11 @@ function lineChart(o){
       }
       righe.push({classe:s.classe,nome:s.nome+(parz?' · in corso':''),valore:fmtTip(v),delta:dl,tratto:s.tratteggio});
     });
-    return {titolo:titoli[i],righe:righe};
+    var c={titolo:titoli[i],righe:righe};
+    if(cliccaSu(i)){c.invito=o.invito||'Clic per aprire';c.invitoTesto=o.invito||'Invio per aprire';}
+    return c;
   }
+  function cliccaSu(i){return Boolean(o.onClick)&&(!o.cliccabile||Boolean(o.cliccabile(i)));}
 
   // punti del tracciato di una serie, con raccordo dal tratteggio alla serie collegata
   function percorso(r,top){
@@ -253,6 +263,7 @@ function lineChart(o){
   }
   function attiva(i,ev){
     att=i;
+    if(hit){if(cliccaSu(i))hit.setAttribute('data-clic','1');else hit.removeAttribute('data-clic');}
     var x=Math.round(X(i))+0.5;
     cross.setAttribute('x1',x);cross.setAttribute('x2',x);cross.setAttribute('visibility','visible');
     var primoY=null;
@@ -313,7 +324,6 @@ function lineChart(o){
     selLn=S2('line',{'class':'cross sel',y1:T0,y2:H-B,visibility:'hidden'});
     cross=S2('line',{'class':'cross',y1:T0,y2:H-B,visibility:'hidden'});
     hit=S2('rect',{'class':'hit',x:0,y:0,width:W,height:H-B+8,fill:'transparent'});
-    if(o.onClick)hit.setAttribute('data-clic','1');
     svg.appendChild(gG);svg.appendChild(selLn);svg.appendChild(gA);svg.appendChild(gL);svg.appendChild(cross);svg.appendChild(gD);svg.appendChild(hit);
     topCorr=topObiettivo;
     disegnaSerie(function(){return primo?'draw':null;});
@@ -321,7 +331,7 @@ function lineChart(o){
     hit.addEventListener('pointermove',function(ev){var i=indiceDa(ev.clientX);attiva(i,ev);});
     hit.addEventListener('pointerdown',function(ev){attiva(indiceDa(ev.clientX),ev);});
     hit.addEventListener('pointerleave',disattiva);
-    hit.addEventListener('click',function(ev){if(o.onClick)o.onClick(indiceDa(ev.clientX));});
+    hit.addEventListener('click',function(ev){var i=indiceDa(ev.clientX);if(cliccaSu(i))o.onClick(i);});
     svg.addEventListener('focus',function(){if(att<0)sposta(iniziale());});
     svg.addEventListener('blur',disattiva);
     svg.addEventListener('keydown',function(ev){
@@ -331,7 +341,7 @@ function lineChart(o){
       else if(k==='Home'){ev.preventDefault();sposta(0);}
       else if(k==='End'){ev.preventDefault();sposta(n-1);}
       else if(k==='Escape')disattiva();
-      else if((k==='Enter'||k===' ')&&o.onClick&&att>=0){ev.preventDefault();o.onClick(att);}
+      else if((k==='Enter'||k===' ')&&att>=0&&cliccaSu(att)){ev.preventDefault();o.onClick(att);}
     });
     box.textContent='';box.appendChild(svg);
   }
@@ -349,7 +359,7 @@ function anniVisibili(f){return f.anni.filter(function(a){return a.anno===f.anno
  * f = fatturato del cruscotto: anni [{anno, mesi:[12]}], mese_corrente (1-12), stima [mesi dal corrente a dicembre] o null.
  * Anno corrente in ch1 con area (il mese in corso è un punto vuoto), anno precedente ch2, gli altri ch6, stima tratteggiata.
  * H = altezza del disegno; legendaIn = nodo che riceve la legenda (opzionale); opz? = {onClick(i) (indice del mese), idBase (per ricordare le serie accese),
- * stima:false (senza la serie tratteggiata), selezionato (indice del mese evidenziato)}.
+ * stima:false (senza la serie tratteggiata), selezionato (indice del mese evidenziato), cliccabile(i) (false per i mesi senza clic), invito (testo del tooltip)}.
  */
 function lineeAnni(f,H,legendaIn,opz){
   opz=opz||{};
@@ -364,7 +374,7 @@ function lineeAnni(f,H,legendaIn,opz){
     f.stima.forEach(function(v,k){if(m-1+k<12)val[m-1+k]=v;});
     serie.push({chiave:'stima',nome:'Stima',classe:'ch1',tratteggio:true,collega:'a'+f.anno,valori:val,confronta:'a'+(f.anno-1)});
   }
-  return lineChart({serie:serie,x:MESI_C,titoli:MESI_L,fmt:euro,fmtTip:euro2,altezza:H,idBase:opz.idBase||'fatt',legendaIn:legendaIn,titolo:'Fatturato per mese',onClick:opz.onClick,selezionato:opz.selezionato,
+  return lineChart({serie:serie,x:MESI_C,titoli:MESI_L,fmt:euro,fmtTip:euro2,altezza:H,idBase:opz.idBase||'fatt',legendaIn:legendaIn,titolo:'Fatturato per mese',onClick:opz.onClick,cliccabile:opz.cliccabile,invito:opz.invito,selezionato:opz.selezionato,
     vuoto:{titolo:'Nessuna fattura registrata',sotto:'Il grafico compare quando ci sono fatture non annullate.',icona:'euro'}});
 }
 /** Serie nel tempo da punti [{periodo, ...}]: la prima serie ha l'area. serie = [{chiave, nome, classe}]. */
@@ -391,13 +401,16 @@ function spark(valori,colore){
 var DONUT_COL=['ch1','ch3','ch4','ch2','ch5','ch6'];
 /**
  * Ciambella interattiva con legenda: o.voci = [{voce, n}], o.centro = testo sotto il totale, o.mappa = {voce: nome},
- * o.onClick(voce) = clic su arco o legenda (opzionale).
+ * o.onClick(voce) = clic su arco o legenda (opzionale): con onClick gli archi si raggiungono da tastiera (Tab, frecce per spostarsi, Invio per aprire)
+ * e il tooltip invita a cliccare (o.invito, predefinito "Clic per aprire"); o.nota(voce) = testo opzionale in più nel tooltip di quella voce.
+ * Con il fuoco da tastiera l'arco ha un anello del colore accent e il tooltip sta sopra la ciambella, senza coprire la legenda.
  */
 function donut(o){
   var voci=o.voci||[],mappa=o.mappa,tot=voci.reduce(function(s,r){return s+r.n;},0);
   if(!voci.length||!tot)return vuoto('Nessun dato','','report');
   function nome(r){return mappa&&mappa[r.voce]?mappa[r.voce]:r.voce;}
-  var R=44,C=2*Math.PI*R,mostrate=voci.slice(0,6),arcs=[],voc=[],svg=S2('svg',{viewBox:'0 0 120 120',role:'img','aria-label':(o.centro||'Distribuzione')+': '+mostrate.map(function(r){return nome(r)+' '+r.n;}).join(', ')});
+  var apri=Boolean(o.onClick),inv=o.invito||'Clic per aprire';
+  var R=44,C=2*Math.PI*R,mostrate=voci.slice(0,6),arcs=[],voc=[],svg=S2('svg',{viewBox:'0 0 120 120',role:apri?'group':'img','aria-label':(o.centro||'Distribuzione')+': '+mostrate.map(function(r){return nome(r)+' '+r.n;}).join(', ')});
   svg.appendChild(S2('circle',{cx:60,cy:60,r:R,fill:'none','stroke-width':14,stroke:'var(--gryS)'}));
   function perc(r){return Math.round(r.n/tot*100)+'%';}
   function attiva(i){arcs.forEach(function(a,j){a.setAttribute('stroke-width',j===i?18:14);a.setAttribute('opacity',j===i?1:0.35);});voc.forEach(function(v,j){v.classList.toggle('on',j===i);});}
@@ -406,9 +419,37 @@ function donut(o){
   mostrate.forEach(function(r,i){
     var len=C*(r.n/tot);
     var c=S2('circle',{'class':'arc c'+i,cx:60,cy:60,r:R,fill:'none','stroke-width':14,'stroke-dasharray':Math.max(len-1.5,0.5)+' '+C,'stroke-dashoffset':-off,transform:'rotate(-90 60 60)'});
-    function tip(ev){attiva(i);tipMostra({titolo:'',righe:[{classe:DONUT_COL[i],nome:nome(r),valore:num(r.n)+' · '+perc(r)}]},ev.clientX,ev.clientY);}
+    var anello2=null;
+    if(apri){
+      anello2=S2('circle',{'class':'foc',cx:60,cy:60,r:R,fill:'none','stroke-width':22,stroke:'var(--acc)','stroke-dasharray':Math.max(len-1.5,0.5)+' '+C,'stroke-dashoffset':-off,transform:'rotate(-90 60 60)',visibility:'hidden','pointer-events':'none'});
+      svg.appendChild(anello2);
+    }
+    var nota=o.nota?o.nota(r):null;
+    function contenuto(){return {titolo:'',righe:[{classe:DONUT_COL[i],nome:nome(r),valore:num(r.n)+' · '+perc(r)}],nota:nota,invito:apri?inv:null,invitoTesto:'Invio per aprire'};}
+    function tip(ev){attiva(i);tipMostra(contenuto(),ev.clientX,ev.clientY);}
     c.addEventListener('pointerenter',tip);c.addEventListener('pointermove',tip);c.addEventListener('pointerleave',disattiva);
-    if(o.onClick){c.setAttribute('data-clic','1');c.addEventListener('click',function(){o.onClick(r);});}
+    if(apri){
+      c.setAttribute('data-clic','1');c.setAttribute('role','button');c.setAttribute('tabindex',i===0?'0':'-1');
+      c.setAttribute('aria-label',nome(r)+', '+num(r.n)+', '+perc(r)+'. '+(nota?nota+'. ':'')+'Invio per aprire');
+      c.addEventListener('click',function(){o.onClick(r);});
+      // da tastiera: anello accent attorno all'arco (solo con :focus-visible) e tooltip sopra la ciambella
+      c.addEventListener('focus',function(){
+        attiva(i);
+        if(anello2&&c.matches(':focus-visible'))anello2.setAttribute('visibility','visible');
+        var rc=svg.getBoundingClientRect();
+        tipMostra(contenuto(),0,0,rc);
+      });
+      c.addEventListener('blur',function(){if(anello2)anello2.setAttribute('visibility','hidden');disattiva();});
+      c.addEventListener('keydown',function(ev){
+        var k=ev.key;
+        if(k==='Enter'||k===' '){ev.preventDefault();o.onClick(r);return;}
+        var j=k==='ArrowRight'||k==='ArrowDown'?(i+1)%arcs.length:k==='ArrowLeft'||k==='ArrowUp'?(i+arcs.length-1)%arcs.length:k==='Home'?0:k==='End'?arcs.length-1:-1;
+        if(j<0)return;
+        ev.preventDefault();
+        arcs.forEach(function(a,n){a.setAttribute('tabindex',n===j?'0':'-1');});
+        arcs[j].focus();
+      });
+    }
     arcs.push(c);svg.appendChild(c);off+=len;
   });
   svg.appendChild(S2('text',{'class':'t',x:60,y:62,'text-anchor':'middle'},num(tot)));

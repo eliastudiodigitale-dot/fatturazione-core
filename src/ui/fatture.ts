@@ -16,6 +16,12 @@ function disegnaColonne(W,mesi){
   });
   return svg;
 }
+/** Testo del filtro "Dal/Al": se coincide con un mese intero 'Dicembre 2026', altrimenti le date. */
+function etichettaDate(da,a){
+  var m=/^(\d{4})-(\d{2})-01$/.exec(da||'');
+  if(m&&a&&intervalloMese(Number(m[1]),Number(m[2])).a===a)return MESI_L[Number(m[2])-1]+' '+m[1];
+  return da&&a?giorno(da)+' – '+giorno(a):da?'dal '+giorno(da):'fino al '+giorno(a);
+}
 function fatture(){
   var f=S.f,R=rotta(),anni=[];
   for(var y=new Date().getFullYear();y>=new Date().getFullYear()-4;y--)anni.push([String(y),String(y)]);
@@ -52,7 +58,9 @@ function fatture(){
         fchip('Stato',Object.keys(DOCST).map(function(k){return [k,DOCST[k]];}),f.stato,function(v){f.stato=v;rifai();}),
         fchip('Origine',[['stripe','Stripe'],['gocardless','GoCardless'],['clickup','ClickUp'],['dashboard','Portale'],['n8n','n8n']],f.fonte,function(v){f.fonte=v;rifai();}),
         fchip('Anno',anni,f.anno,function(v){f.anno=v||String(new Date().getFullYear());rifai();}),
-        altri,E('span',{class:'sp'}),
+        altri,
+        (f.da||f.a)?chipRimovibile('Periodo',etichettaDate(f.da,f.a),function(){f.da=f.a='';rifai();}):null,
+        E('span',{class:'sp'}),
         fchip('Ordine',[['recenti','Più recenti'],['vecchi','Più vecchi'],['importo','Importo'],['numero','Numero']],f.ordine,function(v){f.ordine=v;rifai();}),
         barraViste('fatture',f,carica)
       ]),

@@ -11,6 +11,14 @@ var VISTE=[
   ['risolti','Risolti di recente','risolti_7g','','ok'],
   ['tutti','Tutti i ticket',null,'','livelli']
 ];
+/** Filtro per stato dall'hash (#/ticket?stato=aperto o più stati separati da virgola): solo gli stati noti, senza doppioni. */
+function statiDaQuery(v){
+  var l=[];String(v||'').split(',').forEach(function(x){if(Object.prototype.hasOwnProperty.call(ST,x)&&l.indexOf(x)<0)l.push(x);});
+  return l.join(',');
+}
+function etichettaStati(v){return v===APERTI?'Aperti':String(v).split(',').map(function(x){return ST[x]||x;}).join(', ');}
+/** Hash della pagina Ticket (con il ticket aperto, se c'è) che conserva il filtro per stato: ricaricando la pagina il filtro resta. */
+function hashTicket(ref){return '#/'+conQuery('ticket'+(ref?'/'+enc(ref):''),{stato:S.t.stato});}
 function parametriTicket(){
   var t=S.t,p={business:bz(),q:t.q,priorita:t.prio,fonte:t.fonte,piano:t.piano,ordine:t.ordine};
   switch(t.vista){
@@ -24,6 +32,7 @@ function parametriTicket(){
     case 'risolti':p.stato='risolto,chiuso';p.ordine=p.ordine||'recenti';break;
     default:break;
   }
+  if(t.stato)p.stato=t.stato;
   return p;
 }
 function sostituisciSegnaposto(testo,t){
@@ -32,6 +41,9 @@ function sostituisciSegnaposto(testo,t){
 
 function ticketPagina(){
   var R=rotta(),t=S.t;
+  // l'hash decide il filtro per stato: un filtro nuovo parte dalla vista "Tutti i ticket", senza filtro l'elenco torna normale
+  var st=statiDaQuery(R.qs.stato);
+  if(st!==(t.stato||'')){t.stato=st;t.offset=0;t.sel={};t.aperto=null;if(st)t.vista='tutti';}
   if(!t.righe)t.righe=[];
   t.sel=t.sel||{};
   return Promise.all([api('/ticket-viste',{business:bz()}),api('/viste',{sezione:'ticket'}).catch(function(){return {viste:[]};}),S.risposte?Promise.resolve(null):api('/risposte-rapide').then(function(r){S.risposte=r.risposte;}).catch(function(){S.risposte=[];})]).then(function(r){
@@ -43,7 +55,7 @@ function ticketPagina(){
     disegnaElencoTicket(elc);
     S.tasti=tastiTicket;
     return caricaRighe(true).then(function(){
-      if(R.id)apriTicket(R.id);
+      if(R.sub)apriTicket(R.sub);
       else if(t.aperto&&t.righe.some(function(x){return x.ref===t.aperto;}))apriTicket(t.aperto);
     });
   });
@@ -57,7 +69,7 @@ function nomeVista(){
 }
 function menuViste(ancora){
   var t=S.t,c=t.conti||{};
-  var scegli=function(f){return function(){f();t.offset=0;t.sel={};t.aperto=null;history.replaceState(null,'','#/ticket');ticketPagina();};};
+  var scegli=function(f){return function(){f();S.t.stato='';t.offset=0;t.sel={};t.aperto=null;history.replaceState(null,'','#/ticket');ticketPagina();};};
   var voci=[{titolo:'Viste'}].concat(VISTE.map(function(x){var n=x[2]?c[x[2]]:null;return {testo:x[1],icona:x[4]||'ticket',on:t.vista===x[0],hint:n!=null?String(n):'',fn:scegli(function(){t.vista=x[0];})};}));
   voci.push({sep:1});voci.push({titolo:'Le mie viste'});
   if(!S.viste.length)voci.push({testo:'Nessuna vista salvata',icona:'filtro',fn:function(){}});
@@ -83,6 +95,7 @@ function disegnaElencoTicket(elc){
   q.addEventListener('keydown',function(e){if(e.key==='Enter'){t.q=q.value.trim();rifai();}});
   var pianiTutti=[];Object.keys(S.piani.per_business||{}).forEach(function(b){S.piani.per_business[b].forEach(function(x){if(x!=='nessuno'&&pianiTutti.indexOf(x)<0)pianiTutti.push(x);});});
   var filtri=E('div',{class:'row w'},[
+    t.stato?chipRimovibile('Stato',etichettaStati(t.stato),function(){t.stato='';history.replaceState(null,'',hashTicket(t.aperto));rifai();}):null,
     fchip('Priorità',['urgente','alta','normale','bassa'].map(function(x){return [x,PR[x]];}),t.prio,function(v){t.prio=v;rifai();}),
     fchip('Fonte',(S.opz.fonti||[]).map(function(x){return [x,x];}),t.fonte,function(v){t.fonte=v;rifai();}),
     fchip('Piano SLA',[['standard','Standard'],['nessuno','Nessun SLA']].concat(pianiTutti.map(function(x){return [x,'Piano '+x];})),t.piano,function(v){t.piano=v;rifai();}),
@@ -153,7 +166,7 @@ function aggiornaTutto(){
   return Promise.all([api('/ticket-viste',{business:bz()}).then(function(c){t.conti=c;S.badge.ticket=c.da_prendere;}),caricaRighe(true)]).then(function(){var e=$('.elc');if(e)disegnaElencoTicket(e),disegnaRighe();menu();});
 }
 function selezionaTicket(ref){
-  S.t.aperto=ref;history.replaceState(null,'','#/ticket/'+enc(ref));evidenzia();apriTicket(ref);
+  S.t.aperto=ref;history.replaceState(null,'',hashTicket(ref));evidenzia();apriTicket(ref);
 }
 function tastiTicket(ev){
   var t=S.t,i=t.righe.findIndex(function(x){return x.ref===t.aperto;});
@@ -162,7 +175,7 @@ function tastiTicket(ev){
     if(t.righe[n]){selezionaTicket(t.righe[n].ref);var el=$('.tr[data-ref="'+(window.CSS&&CSS.escape?CSS.escape(t.righe[n].ref):t.righe[n].ref)+'"]');if(el&&el.scrollIntoView)el.scrollIntoView({block:'nearest'});}
     return;
   }
-  if(ev.key==='Escape'&&t.aperto){t.aperto=null;history.replaceState(null,'','#/ticket');evidenzia();var ws=$('#ws');ws.className='ws vuota';ws.textContent='';ws.appendChild(vuoto('Nessun ticket selezionato','','ticket'));return;}
+  if(ev.key==='Escape'&&t.aperto){t.aperto=null;history.replaceState(null,'',hashTicket());evidenzia();var ws=$('#ws');ws.className='ws vuota';ws.textContent='';ws.appendChild(vuoto('Nessun ticket selezionato','','ticket'));return;}
   if(!t.aperto||!puo('ticketScrive'))return;
   if(ev.key==='a'){ev.preventDefault();modificaTicket(t.aperto,{assegnato_a:io()},'Assegnato a te');}
   else if(ev.key==='e'){ev.preventDefault();modificaTicket(t.aperto,{stato:'risolto'},'Ticket risolto');}
@@ -212,7 +225,7 @@ function disegnaAreaTicket(t,conv){
   var ws=$('#ws'),puoS=puo('ticketScrive'),ref=t.ref;
   ws.className='ws';ws.textContent='';
   var chiuso=t.stato==='risolto'||t.stato==='chiuso';
-  var chiudiWs=btn('',function(){S.t.aperto=null;history.replaceState(null,'','#/ticket');evidenzia();ws.className='ws vuota';ws.textContent='';ws.appendChild(vuoto('Nessun ticket selezionato','','ticket'));},'ghost ic sm','chiudi');
+  var chiudiWs=btn('',function(){S.t.aperto=null;history.replaceState(null,'',hashTicket());evidenzia();ws.className='ws vuota';ws.textContent='';ws.appendChild(vuoto('Nessun ticket selezionato','','ticket'));},'ghost ic sm','chiudi');
   var head=E('div',{class:'head'},[
     E('div',{class:'row'},[E('h2',{text:t.oggetto}),E('span',{class:'sp'}),chiudiWs]),
     E('div',{class:'row w'},[stDot(t.stato),prio(t.priorita),tag(t.business,'blu'),E('span',{class:'mut',text:t.ref+' · aperto '+fa(t.aperto_il)}),E('span',{class:'sp'}),

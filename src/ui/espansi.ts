@@ -66,7 +66,7 @@ function costruisciFatturato(P){
   function disegnaGrafico(){
     if(!redraw)redraw=altezzaFill(fill,function(h){
       legSlot.textContent='';
-      graficoEl=lineeAnni(dati,h,legSlot,{idBase:'fatt-esp',stima:stima,selezionato:sel.a===dati.anno?sel.m-1:-1,onClick:function(i){scegli(dati.anno,i+1);}});
+      graficoEl=lineeAnni(dati,h,legSlot,{idBase:'fatt-esp',stima:stima,selezionato:sel.a===dati.anno?sel.m-1:-1,onClick:function(i){scegli(dati.anno,i+1);},invito:'Clic per scegliere il mese'});
       return graficoEl;
     },function(){esSostituisci(fill,esErrore(disegnaGrafico));});
     else redraw();
@@ -388,7 +388,8 @@ ESPANSI.andamento={titolo:'Andamento ticket',report:'report/ticket',disponibile:
 function costruisciStati(P){
   var t=S.oggi.r.ticket,Q=S.oggi.q,g=pref('oggi.esp.giorni','');if(['7','30','90','365'].indexOf(g)<0)g=giorniOggi();
   var segW=E('span',{class:'seg-w'}),barre=E('div'),fl={tipo:'aperti',v:''},tk=0,tkL=0,righeLista=[];
-  var lista=E('div'),cDon=esCard('Per stato',donut({voci:t.per_stato,centro:'ticket',mappa:ST,onClick:function(r){scegli({tipo:'stato',v:r.voce});}}),'es-4'),cPr=esCard('Per priorità',barre,'es-4'),cCat=esCard('Per categoria',E('div'),'es-4'),cLs=esCard('',lista,'es-12 sp0');
+  var lista=E('div'),cDon=esCard('Per stato',donut({voci:t.per_stato,centro:'ticket',mappa:ST,invito:'Clic per filtrare l’elenco',onClick:function(r){scegli({tipo:'stato',v:r.voce});}}),'es-4'),cPr=esCard('Per priorità',barre,'es-4'),cCat=esCard('Per categoria',E('div'),'es-4');
+  var apriTk=E('button',{type:'button',class:'btn sm',title:'Apri la pagina Ticket con questo filtro',on:{click:function(){apriInTicket();}}},[I('ticket','s'),'Apri in Ticket']),cLs=esCard('',lista,'es-12 sp0',apriTk);
   P.ctr.appendChild(E('span',{class:'esp-lb s13',text:'Priorità e categoria: arrivati negli ultimi'}));P.ctr.appendChild(segW);
   P.corpo.appendChild(E('div',{class:'es-g'},[cDon,cPr,cCat,cLs]));
   function disegnaSeg(){segW.textContent='';segW.appendChild(segPicc([['7','7 g'],['30','30 g'],['90','90 g'],['365','12 mesi']],g,function(v){g=v;setPref('oggi.esp.giorni',v);caricaBarre();},'Periodo di priorità e categoria'));}
@@ -418,6 +419,12 @@ function costruisciStati(P){
   function scegli(nuovo){
     fl=fl.tipo===nuovo.tipo&&fl.v===nuovo.v?{tipo:'aperti',v:''}:nuovo;
     disegnaBarre();caricaLista();
+  }
+  /** Porta in Ticket lo stesso filtro dell'elenco: uno stato (nell'hash), una priorità o tutti gli aperti. */
+  function apriInTicket(){
+    S.t.vista='tutti';
+    if(fl.tipo==='priorita'){S.t.prio=fl.v;S.t.stato='';vai(conQuery('ticket',{stato:APERTI}));}
+    else vai(conQuery('ticket',{stato:fl.tipo==='stato'?fl.v:APERTI}));
   }
   function assegnatoDi(x){var k='T'+x.ref,r=Q.righe.filter(function(y){return y.k===k;})[0];return r?r.assegnato:(x.assegnato_a||'');}
   function disegnaLista(){

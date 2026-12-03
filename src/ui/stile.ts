@@ -636,10 +636,13 @@ svg.ch.gx .hit[data-clic]{cursor:pointer}
 .tip .tp-d.trt{background:none;border:2px dashed var(--c)}
 .tip .tp-n{color:var(--ink2);white-space:nowrap}
 .tip .tp-v{font-weight:600;text-align:right;font-variant-numeric:tabular-nums}
+.tip .tp-nota{margin-top:6px;font-size:13px;color:var(--ink2);white-space:normal;max-width:260px}
+.tip .tp-i{margin-top:6px;padding-top:6px;border-top:1px solid var(--line);font-size:13px;color:var(--mut)}
 .tip .dl{font-size:12px;padding:0 5px;min-width:34px;justify-content:center}
 .donut circle.arc{transition:stroke-width .15s ease,opacity .15s ease}
 .donut svg text{pointer-events:none}
 .donut svg circle.arc[data-clic]{cursor:pointer}
+.donut svg circle.arc:focus{outline:none}
 .lg-l button{display:flex;align-items:center;gap:8px;width:100%;padding:2px 4px;margin:0 -4px;border:0;border-radius:6px;background:none;font:inherit;color:var(--ink2);text-align:left;cursor:pointer}
 .lg-l button:hover,.lg-l button.on,.lg-l div.on{background:var(--hov)}
 .lg-l div.on{border-radius:6px}

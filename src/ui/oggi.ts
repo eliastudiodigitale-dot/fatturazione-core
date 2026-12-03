@@ -28,6 +28,16 @@ function kpiCard(o){
 }
 /** Apre Fatturazione già filtrata (i filtri di Report restano). */
 function vaiFatture(filtro){var rep=S.f.rep;S.f=Object.assign({anno:''},filtro);if(rep)S.f.rep=rep;vai('fatture');}
+/** Apre Ticket filtrata per stato (#/ticket?stato=...); l'attività è quella scelta in alto. Gli stati sconosciuti non fanno nulla. */
+function vaiTicketStato(stato){
+  var v=statiDaQuery(stato);
+  if(!v)return;
+  S.t.vista='tutti';vai(conQuery('ticket',{stato:v}));
+}
+/** Primo e ultimo giorno del mese m (1-12) dell'anno, in AAAA-MM-GG: i filtri "Dal" e "Al" di Fatturazione. */
+function intervalloMese(anno,m){return {da:anno+'-'+pad2(m)+'-01',a:anno+'-'+pad2(m)+'-'+pad2(new Date(Date.UTC(anno,m,0)).getUTCDate())};}
+/** Apre Fatturazione sulle fatture del mese (indice base 1) di quell'anno; l'attività è quella scelta in alto. */
+function vaiFattureMese(anno,m){var r=intervalloMese(anno,m);vaiFatture({tipo:'fattura',da:r.da,a:r.a});}
 function giorniFa(n){return new Date(Date.now()-n*864e5).toISOString().slice(0,10);}
 /** Differenza in percentuale rispetto a un valore precedente (null se non confrontabile). migliore = 'alto' | 'basso'. */
 function dlDelta(cur,prev,migliore){
@@ -501,8 +511,8 @@ function widgetFatturato(f){
   var d=dlDelta(di.corrente,di.anno_precedente,'alto');
   el=wg({nome:'fatturato',titolo:'Fatturato',classe:'g-fat',controlli:[leg,segW],report:'report/fatturato',csv:function(){scarica('/export/documenti',{business:bz(),tipo:'fattura',anno:String(f.anno)});},
     corpo:[E('div',{class:'fat-k'},[tot,d,E('span',{class:'s13 mut',text:d?'vs stesso periodo '+(f.anno-1):'Nessun fatturato nello stesso periodo '+(f.anno-1)}),E('span',{class:'sp'}),E('span',{class:'s13 mut',text:'da inizio anno'})]),fill]});
-  // il clic su un mese apre il pannello Fatturato su quel mese (#/oggi/w/fatturato/AAAA-MM)
-  rid=altezzaFill(fill,function(h){return lineeAnni(modo==='cumulato'?cumulaFatturato(f):f,h,leg,{onClick:function(i){vaiEspanso('fatturato',f.anno+'-'+(i<9?'0':'')+(i+1));}});},function(){wgErrore(el,function(){carica();});});
+  // il clic su un mese (anche con Invio) apre Fatturazione sulle fatture di quel mese; i mesi non ancora iniziati non sono cliccabili
+  rid=altezzaFill(fill,function(h){return lineeAnni(modo==='cumulato'?cumulaFatturato(f):f,h,leg,{onClick:function(i){vaiFattureMese(f.anno,i+1);},cliccabile:function(i){return i<f.mese_corrente;}});},function(){wgErrore(el,function(){carica();});});
   return el;
 }
 /** Andamento dei ticket (solo per chi non vede gli importi): arrivati e risolti nel periodo scelto. */
@@ -537,10 +547,14 @@ function widgetTicket(t){
   ]});
 }
 function widgetStati(t){
-  var el=wg({nome:'stati',titolo:'Ticket per stato',sotto:'ultimi '+t.giorni+' giorni',classe:'g-r',report:'report/ticket'});
+  var el=wg({nome:'stati',titolo:'Ticket per stato',sotto:'aperti · risolti',classe:'g-r',report:'report/ticket'});
+  // il periodo non entra nel sottotitolo a 1280 px: sta nel suggerimento al passaggio del mouse
+  var sotto=$('.wg-s',el);if(sotto)sotto.setAttribute('title','Aperti ora; risolti e chiusi degli ultimi '+t.giorni+' giorni');
+  // il numero di risolti e chiusi conta solo gli ultimi N giorni, l'elenco di arrivo li mostra tutti
+  function nota(r){return r.voce==='risolto'||r.voce==='chiuso'?'Il numero conta gli ultimi '+t.giorni+' giorni, l’elenco mostra tutti i risolti e chiusi':null;}
   function riempi(){
     el.corpo.textContent='';
-    try{el.corpo.appendChild(donut({voci:t.per_stato,centro:'ticket',mappa:ST}));}catch(e){wgErrore(el,riempi);}
+    try{el.corpo.appendChild(donut({voci:t.per_stato,centro:'ticket',mappa:ST,nota:nota,onClick:function(r){vaiTicketStato(r.voce);}}));}catch(e){wgErrore(el,riempi);}
   }
   riempi();
   return el;
@@ -698,7 +712,7 @@ function report(){
         kpiCard({titolo:'Prima risposta (mediana)',icona:'veloce',valore:ore(t.prima_risposta_mediana_ore),cur:t.prima_risposta_mediana_ore,prev:tp.prima_risposta_mediana_ore,migliore:'basso'}),
         kpiCard({titolo:'Tempo di risoluzione',icona:'clessidra',valore:ore(t.risoluzione_media_ore),cur:t.risoluzione_media_ore,prev:tp.risoluzione_media_ore,migliore:'basso',sotto:'media'})
       ]));
-      pg.appendChild(E('div',{class:'grid g-oggi'},[card('Arrivati e risolti',lineePunti(d.serie||[],[{chiave:'ticket_arrivati',nome:'Arrivati',classe:'ch1'},{chiave:'ticket_risolti',nome:'Risolti',classe:'ch2'}],num,'rep-ticket','Ticket arrivati e risolti')),card('Aperti ora, per stato',donut({voci:d.distribuzioni.per_stato,centro:'aperti',mappa:ST}))]));
+      pg.appendChild(E('div',{class:'grid g-oggi'},[card('Arrivati e risolti',lineePunti(d.serie||[],[{chiave:'ticket_arrivati',nome:'Arrivati',classe:'ch1'},{chiave:'ticket_risolti',nome:'Risolti',classe:'ch2'}],num,'rep-ticket','Ticket arrivati e risolti')),card('Aperti ora, per stato',donut({voci:d.distribuzioni.per_stato,centro:'aperti',mappa:ST,onClick:function(r){vaiTicketStato(r.voce);}}))]));
       pg.appendChild(E('div',{class:'grid g3'},[card('Per priorità',barreOr(d.distribuzioni.per_priorita,PR)),card('Per assegnatario',barreOr(d.distribuzioni.per_assegnato)),card('Per fonte',barreOr(d.distribuzioni.per_fonte)),card('Per categoria',barreOr(d.distribuzioni.per_categoria))]));
     }else if(sub==='clienti'){
       pg.appendChild(E('div',{class:'kpis'},[

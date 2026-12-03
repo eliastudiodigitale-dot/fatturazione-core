@@ -178,6 +178,11 @@ function fchip(etichetta,opzioni,valore,onChange){
   return b;
 }
 
+/** Chip di un filtro attivo: etichetta, valore e una x per toglierlo (onRimuovi). */
+function chipRimovibile(etichetta,valore,onRimuovi){
+  return E('button',{type:'button',class:'fchip on rim',title:'Togli il filtro: '+etichetta.toLowerCase(),'aria-label':'Togli il filtro '+etichetta.toLowerCase()+': '+valore,on:{click:onRimuovi}},[etichetta+': ',E('span',{class:'vv',text:valore}),I('chiudi','s')]);
+}
+
 // ---------------------------------------------------------------- messaggi, finestre, pannello laterale
 var tAvviso=null,annullaAvviso=null;
 function avviso(msg,err){annullaAvviso=null;var a=$('#avviso');a.textContent='';a.appendChild(I(err?'allarme':'ok','s'));a.appendChild(T(msg));a.className=err?'e':'';a.hidden=false;clearTimeout(tAvviso);tAvviso=setTimeout(function(){a.hidden=true;},err?7000:2800);}
@@ -222,7 +227,25 @@ function pagina(titolo,azioni,sotto){
 }
 
 // ---------------------------------------------------------------- rotte, barra laterale, barra in alto
-function rotta(){var p=location.hash.replace(/^#\/?/,'').split('/').map(function(x){try{return decodeURIComponent(x);}catch(e){return x;}});return {sez:p[0]||'oggi',sub:p[1]||'',id:p[2]||'',par:p[3]||''};}
+/** Percorso dell'hash (#/sez/sub/id/par) e parametri dopo il punto interrogativo (qs, senza prototipo: i nomi come constructor non esistono), per esempio #/ticket?stato=aperto. */
+function rotta(){
+  var h=location.hash.replace(/^#\/?/,''),qi=h.indexOf('?'),qs=Object.create(null);
+  if(qi>=0){
+    h.slice(qi+1).split('&').forEach(function(c){
+      if(!c)return;
+      var k=c.indexOf('='),n=k<0?c:c.slice(0,k),v=k<0?'':c.slice(k+1);
+      try{qs[decodeURIComponent(n)]=decodeURIComponent(v.replace(/\+/g,' '));}catch(e){}
+    });
+    h=h.slice(0,qi);
+  }
+  var p=h.split('/').map(function(x){try{return decodeURIComponent(x);}catch(e){return x;}});
+  return {sez:p[0]||'oggi',sub:p[1]||'',id:p[2]||'',par:p[3]||'',qs:qs};
+}
+/** Aggiunge al percorso i parametri non vuoti: conQuery('ticket',{stato:'aperto'}) = 'ticket?stato=aperto'. */
+function conQuery(path,par){
+  var q=Object.keys(par||{}).filter(function(k){return par[k]!==''&&par[k]!=null;}).map(function(k){return encodeURIComponent(k)+'='+encodeURIComponent(par[k]);}).join('&');
+  return q?path+'?'+q:path;
+}
 function vai(path){var h='#/'+path;if(location.hash===h)carica();else location.hash=h;}
 var VOCI=[
   {sec:'Lavoro'},
