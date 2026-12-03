@@ -6,14 +6,26 @@ import { NUCLEO } from './ui/nucleo.js';
 import { GRAFICI } from './ui/grafici.js';
 import { WIDGET } from './ui/widget.js';
 import { OGGI } from './ui/oggi.js';
+import { VISTE_ESPANSE } from './ui/espansi.js';
 import { TICKET } from './ui/ticket.js';
 import { CRM } from './ui/crm.js';
 import { FATTURE } from './ui/fatture.js';
 import { IMPOSTAZIONI } from './ui/impostazioni.js';
 
 const AVVIO = String.raw`
-function carica(){
+/**
+ * Disegna la pagina della rotta corrente. carica(true) e' quello della barra dell'indirizzo (hashchange): se la pagina Oggi e' gia' montata (S.oggiVivo)
+ * non si ridisegna, si apre o si chiude solo il pannello di espansione (#/oggi/w/<widget>[/<parametro>]). Gli altri chiamanti (Aggiorna, Riprova...) ricaricano sempre.
+ */
+function carica(soloHash){
   var R=rotta();
+  if(soloHash===true&&R.sez==='oggi'&&S.oggiVivo){
+    if(R.sub==='w'){if(!apriEspanso(R.id,R.par)){ESP_CLIC=false;ESP_ORIG=null;history.replaceState(null,'','#/oggi');}}
+    else chiudiEspanso();
+    return;
+  }
+  S.oggiVivo=false;
+  chiudiEspansoSubito();
   S.tasti=null;
   chiudiPop();
   if(!(R.sez==='fatture'&&R.sub))chiudiDrawer();
@@ -44,7 +56,7 @@ function avvia(){
     S.opz.business=S.opz.business.concat(conf.filter(function(b){return S.opz.business.indexOf(b)<0;})).sort();
     if(S.business&&S.opz.business.indexOf(S.business)<0)S.business='';
     disegnaBarra();
-    window.addEventListener('hashchange',carica);
+    window.addEventListener('hashchange',function(){carica(true);});
     $('#modale').addEventListener('click',function(ev){if(ev.target===this)chiudiModale();});
     carica();aggiornaBadge();piedePagina();
     setInterval(aggiornaBadge,60000);
@@ -53,7 +65,7 @@ function avvia(){
 avvia();
 `;
 
-const SCRIPT = ["'use strict';", NUCLEO, GRAFICI, WIDGET, OGGI, TICKET, CRM, FATTURE, IMPOSTAZIONI, AVVIO].join('\n');
+const SCRIPT = ["'use strict';", NUCLEO, GRAFICI, WIDGET, OGGI, VISTE_ESPANSE, TICKET, CRM, FATTURE, IMPOSTAZIONI, AVVIO].join('\n');
 
 /** Pagina completa; `nonce` è quello della Content-Security-Policy di questa risposta. */
 export function paginaDashboard(nonce: string): string {
@@ -61,7 +73,7 @@ export function paginaDashboard(nonce: string): string {
     `<!doctype html><html lang="it" data-tema="auto" data-densita="comoda"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
     `<meta name="color-scheme" content="light dark"><title>Gestione</title><style nonce="${nonce}">${CSS}</style></head><body>` +
     `<div id="app"><nav id="lato" aria-label="Menu principale"></nav><div id="corpo"><header id="barra"></header><main id="vista"><div class="vuoto">Caricamento…</div></main><footer id="sync"></footer></div></div>` +
-    `<aside id="dettaglio" hidden></aside><div id="modale" hidden></div><div id="palette" hidden></div><div id="avviso" hidden role="status"></div>` +
+    `<aside id="dettaglio" hidden></aside><div id="modale" hidden></div><div id="palette" hidden></div><div id="espanso" hidden></div><div id="avviso" hidden role="status"></div>` +
     `<script nonce="${nonce}">(function(){${SCRIPT}})();</script></body></html>`
   );
 }

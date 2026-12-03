@@ -134,6 +134,24 @@ function fineDomaniRoma(){
 }
 var COME_BUCO='Nella sequenza del servizio manca un numero: nessun documento lo usa. Apri Fatturazione sull’anno e sul tipo indicati e controlla se il numero è stato usato fuori dal servizio. Un numero non si riassegna mai: annota il motivo del salto per il commercialista.';
 var COME_EVENTO='Il servizio ha ricevuto questo evento ma non l’ha ancora elaborato. Di solito si risolve da solo al giro successivo; se resta qui, controlla gli avvisi sulle anomalie e i log del servizio, poi chiedi al fornitore di inviare di nuovo l’evento.';
+/** Riga della coda per un ticket (le stesse colonne arrivano da /oggi e da /ticket). grav: 0 scaduto, 1 a rischio, 2 da prendere. */
+function rigaTicket(t,grav){
+  var s=statoSla(t),nx=t.prima_risposta_il?t.scade_risoluzione:t.scade_prima_risposta;
+  return {k:'T'+t.ref,tipo:'ticket',ref:t.ref,assegnato:t.assegnato_a||'',cliente_task_id:t.cliente_task_id||'',grav:grav,quando:nx?new Date(nx).getTime():null,icona:'ticket',titolo:t.oggetto,cliente:t.cliente_nome||t.cliente_email||'',scad:s?s.corto:'da assegnare',scadTono:s?s.tono:'',business:t.business,vai:function(){S.t.vista='tutti';vai('ticket/'+enc(t.ref));}};
+}
+/** Voci di "Da risolvere" in cui rientra un ticket, ricavate dai suoi indicatori (stessa logica delle tre liste del servizio). */
+function vociTicket(t){
+  var v=[];
+  if(t.stato==='risolto'||t.stato==='chiuso')return v;
+  if(t.sla_risposta_scaduta||t.sla_risoluzione_scaduta)v.push('tk:scaduti');else if(t.sla_a_rischio)v.push('tk:rischio');
+  if(t.stato==='aperto'&&!t.assegnato_a)v.push('tk:prendere');
+  return v;
+}
+/** Ordine della coda: gravita', poi scadenza (senza scadenza in fondo). */
+function ordinaRighe(righe){
+  righe.sort(function(a,b){return a.grav-b.grav||(a.quando==null)-(b.quando==null)||(a.quando||0)-(b.quando||0);});
+  return righe;
+}
 function codaOggi(D){
   var righe=[],visti={},F=D.fatturazione;
   /** Aggiunge le righe di una lista. voce = id della voce di Da risolvere: lo stesso elemento in due liste compare una volta sola e conserva tutte le voci. */
@@ -150,10 +168,7 @@ function codaOggi(D){
       visti[r.k]=righe.length;righe.push(r);
     });
   }
-  function tk(grav){return function(t){
-    var s=statoSla(t),nx=t.prima_risposta_il?t.scade_risoluzione:t.scade_prima_risposta;
-    return {k:'T'+t.ref,tipo:'ticket',ref:t.ref,assegnato:t.assegnato_a||'',cliente_task_id:t.cliente_task_id||'',grav:grav,quando:nx?new Date(nx).getTime():null,icona:'ticket',titolo:t.oggetto,cliente:t.cliente_nome||t.cliente_email||'',scad:s?s.corto:'da assegnare',scadTono:s?s.tono:'',business:t.business,vai:function(){S.t.vista='tutti';vai('ticket/'+enc(t.ref));}};
-  };}
+  function tk(grav){return function(t){return rigaTicket(t,grav);};}
   function doc(grav,icona,quale){return function(d){
     return {k:'D'+d.ref,tipo:'documento',ref:d.ref,grav:grav,quando:new Date(d.data_riserva).getTime(),icona:icona,titolo:(d.tipo==='fattura'?'Fattura ':'Proforma ')+d.numero+'/'+d.anno,cliente:d.cliente_nome||'',scad:quale(d),scadTono:'',business:d.business,vai:function(){vai('fatture/'+enc(d.ref));}};
   };}
@@ -164,7 +179,7 @@ function codaOggi(D){
     return {k:'A'+x.id,tipo:'attivita',id:x.id,scadenzaIso:x.scadenza||null,cliente_task_id:x.cliente_task_id||'',grav:x.scaduta?0:1,quando:x.scadenza?new Date(x.scadenza).getTime():null,icona:'attivita',titolo:x.titolo,cliente:x.cliente_nome||'',scad:x.scadenza?(x.scaduta?'scaduta ':'scade ')+fa(x.scadenza):'',scadTono:x.scaduta?'rosso':'',business:x.business,voceFissa:x.scaduta?'att:scadute':'att:oggi',vai:function(){if(x.cliente_task_id)vai('crm/clienti/'+enc(x.cliente_task_id));else vai('crm/dafare');}};
   });
   lista(D.trattative_ferme,'att:ferme',function(o){
-    return {k:'O'+o.id,tipo:'trattativa',cliente_task_id:o.cliente_task_id||'',grav:1,quando:null,icona:'trattativa',titolo:o.titolo,cliente:o.cliente_nome||o.prospect||'',scad:(FASI[o.fase]||'')+' · ferma',scadTono:'',business:o.business,vai:function(){vai('crm/trattative');}};
+    return {k:'O'+o.id,tipo:'trattativa',assegnato:o.assegnato_a||'',cliente_task_id:o.cliente_task_id||'',grav:1,quando:null,icona:'trattativa',titolo:o.titolo,cliente:o.cliente_nome||o.prospect||'',scad:(FASI[o.fase]||'')+' · ferma',scadTono:'',business:o.business,vai:function(){vai('crm/trattative');}};
   });
   if(F){
     lista(F.riservati_vecchi,'fat:bloccati',doc(0,'documento',function(d){return 'riservato '+fa(d.data_riserva);}));
@@ -174,8 +189,7 @@ function codaOggi(D){
     lista(F.pagamento_non_tracciato,'pag:verificare',doc(1,'euro',function(d){return d.fonte+' · '+giorno(d.data_riserva);}));
   }
   righe.forEach(function(r){if(r.voceFissa)r.voci=[r.voceFissa];});
-  righe.sort(function(a,b){return a.grav-b.grav||(a.quando==null)-(b.quando==null)||(a.quando||0)-(b.quando||0);});
-  return righe;
+  return ordinaRighe(righe);
 }
 /**
  * Azioni di una riga (da permessi e tipo). Con fai/annulla l'azione cambia dati (aggiornamento ottimistico + Annulla); con apri/come no.
@@ -240,7 +254,7 @@ function widgetCoda(Q,cls){
   var lista=E('div',{class:'cd-l',role:'grid','aria-label':'Da fare adesso'});
   var vuotoEl=E('div',{class:'cd-ok',hidden:true});
   var live=E('div',{class:'sr',role:'status','aria-live':'polite'});
-  var tutti=E('button',{type:'button',class:'cd-all',on:{click:function(){vai('oggi/w/coda');}}});
+  var tutti=E('button',{type:'button',class:'cd-all',on:{click:function(){vaiEspanso('coda');}}});
   var piede=E('div',{class:'cd-f'},tutti);
   lista.style.setProperty('--rcd',RIGA_CODA+'px');
   var el=wg({nome:'coda',titolo:'Da fare adesso',classe:'g-cd '+cls,controlli:[chipW]});
@@ -339,6 +353,7 @@ function widgetCoda(Q,cls){
       adatta();
       if(dentro2){if(daTastiera)nuovo.focus({preventScroll:true});else seleziona(null,false);} // col mouse non resta nessuna riga selezionata
     }
+    if(Q.cambiato)Q.cambiato(r); // il pannello di espansione (coda o ticket) si aggiorna
   }
   /**
    * Esegue un'azione che cambia dati: la riga cambia subito (esce, o resta senza quella voce), la PATCH parte in background; Annulla (6 s) rimanda il valore
@@ -361,6 +376,43 @@ function widgetCoda(Q,cls){
         a.annulla(prima).then(function(){r.occupata=false;aggiornaBadge();},function(e){r.occupata=false;applica(r,dopo,false);fallita(e);});
       },function(){});
     },6000);
+  }
+  /**
+   * Azione di massa del pannello di espansione: items = [{r, a}] con a.fai. Ogni riga cambia subito come in esegui(); c'e' un solo avviso con un solo Annulla
+   * per tutto il lotto (6 s). Un'azione fallita torna com'era e l'avviso dice quante sono riuscite.
+   */
+  function eseguiLotto(items,msg){
+    var fatti=[];
+    items.forEach(function(x){
+      var r=x.r,a=x.a;
+      if(r.occupata||!a.fai)return;
+      r.occupata=true;
+      var prima={voci:r.voci.slice(),assegnato:r.assegnato},ef=a.effetto(r);
+      var dopo={voci:ef.voci,assegnato:ef.assegnato!==undefined?ef.assegnato:r.assegnato};
+      applica(r,dopo,false);
+      var it={r:r,a:a,prima:prima,dopo:dopo,fallita:false};
+      it.p=a.fai().then(function(){r.occupata=false;},function(){r.occupata=false;it.fallita=true;applica(r,prima,false);});
+      fatti.push(it);
+    });
+    if(!fatti.length)return;
+    var tutte=Promise.all(fatti.map(function(it){return it.p;}));
+    function annulla(){
+      tutte.then(function(){
+        var buoni=fatti.filter(function(it){return !it.fallita;});
+        buoni.forEach(function(it){
+          it.r.occupata=true;
+          applica(it.r,it.prima,false);
+          it.a.annulla(it.prima).then(function(){it.r.occupata=false;aggiornaBadge();},function(e){it.r.occupata=false;applica(it.r,it.dopo,false);fallita(e);});
+        });
+        if(buoni.length)avviso('Azioni annullate');
+      });
+    }
+    avvisoAzione(msg,'Annulla',annulla,6000);
+    tutte.then(function(){
+      aggiornaBadge();
+      var ko=fatti.filter(function(it){return it.fallita;}).length;
+      if(ko)avvisoAzione((fatti.length-ko)+' su '+fatti.length+' completate, '+ko+' non riuscite','Annulla',annulla,6000);
+    });
   }
   function lancia(r,a,daTastiera){
     if(a.fai)esegui(r,a,daTastiera);
@@ -409,6 +461,7 @@ function widgetCoda(Q,cls){
   S.oggi.ascolto=function(){sel=null;disegna();};
   document.addEventListener('oggi:filtro',S.oggi.ascolto);
   disegna();
+  Q.esegui=esegui;Q.lotto=eseguiLotto;Q.ridisegna=disegna; // usati dal pannello di espansione (espansi.ts)
   if(window.ResizeObserver)new ResizeObserver(adatta).observe(lista);
   /** Tasti della coda (j k a x c Invio); restituisce true se il tasto e' stato usato. */
   Q.tasto=function(ev){
@@ -448,7 +501,8 @@ function widgetFatturato(f){
   var d=dlDelta(di.corrente,di.anno_precedente,'alto');
   el=wg({nome:'fatturato',titolo:'Fatturato',classe:'g-fat',controlli:[leg,segW],report:'report/fatturato',csv:function(){scarica('/export/documenti',{business:bz(),tipo:'fattura',anno:String(f.anno)});},
     corpo:[E('div',{class:'fat-k'},[tot,d,E('span',{class:'s13 mut',text:d?'vs stesso periodo '+(f.anno-1):'Nessun fatturato nello stesso periodo '+(f.anno-1)}),E('span',{class:'sp'}),E('span',{class:'s13 mut',text:'da inizio anno'})]),fill]});
-  rid=altezzaFill(fill,function(h){return lineeAnni(modo==='cumulato'?cumulaFatturato(f):f,h,leg);},function(){wgErrore(el,function(){carica();});});
+  // il clic su un mese apre il pannello Fatturato su quel mese (#/oggi/w/fatturato/AAAA-MM)
+  rid=altezzaFill(fill,function(h){return lineeAnni(modo==='cumulato'?cumulaFatturato(f):f,h,leg,{onClick:function(i){vaiEspanso('fatturato',f.anno+'-'+(i<9?'0':'')+(i+1));}});},function(){wgErrore(el,function(){carica();});});
   return el;
 }
 /** Andamento dei ticket (solo per chi non vede gli importi): arrivati e risolti nel periodo scelto. */
@@ -572,7 +626,15 @@ function oggi(){
     });
     var gruppi=Q.gruppi;
     Q.righe=codaOggi(D);
-    S.oggi.q=Q;
+    S.oggi.q=Q;S.oggi.r=r;
+    // per i ticket scelti fuori dalla coda (pannello Ticket per stato): la riga della coda, esistente o creata dagli indicatori del ticket
+    Q.ticketRiga=function(t){
+      var k='T'+t.ref,e=Q.righe.filter(function(x){return x.k===k;})[0];
+      if(e)return e;
+      var x=rigaTicket(t,3),v=vociTicket(t);
+      x.voci=v;x.grav=v.length?Math.min.apply(null,v.map(function(id){return GRAV[Q.voci[id].tono];})):3;
+      Q.righe.push(x);return x;
+    };
     gruppi.forEach(function(x,i){grid.appendChild(tessera(x,i,'g-t'));});
 
     // riga B: fatturato (o andamento dei ticket) e coda
@@ -596,6 +658,10 @@ function oggi(){
       if(Q.tasto)Q.tasto(ev);
     };
     S.badge.ticket=D.ticket_da_prendere.n;S.badge.attivita=D.attivita.scadute;menu();
+    // pagina montata: da qui la barra dell'indirizzo apre e chiude solo il pannello (carica(true)); un link #/oggi/w/... aperto da zero lo apre subito
+    S.oggiVivo=true;
+    var R=rotta();
+    if(R.sez==='oggi'&&R.sub==='w'&&!apriEspanso(R.id,R.par))history.replaceState(null,'','#/oggi');
   });
 }
 

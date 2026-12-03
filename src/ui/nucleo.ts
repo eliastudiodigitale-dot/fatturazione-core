@@ -8,6 +8,8 @@ Object.keys(ICONE).forEach(function(k){ICONE[k]=ICONE[k].replace(/>\s+</g,'><').
 ICONE.inbox=ICONE.ticket;
 // circle-help (Lucide, ISC; path da lucide-static 1.86.0): non e' nel sottoinsieme di 68 icone generato in icone.ts, serve ai "Come risolvere" della coda di Oggi
 ICONE.aiuto='<circle cx="12" cy="12" r="10"/><path d="M9 9.5a3 2.5 0 016 0c0 2-2 2-3 3.5"/><path d="M12 17h.01"/>';
+// minimize-2 (Lucide, ISC): esce dallo schermo intero del pannello di espansione di Oggi
+ICONE.riduci='<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" x2="21" y1="10" y2="3"/><line x1="3" x2="10" y1="21" y2="14"/>';
 var $=function(s,r){return (r||document).querySelector(s);};
 var $$=function(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s));};
 function T(s){return document.createTextNode(String(s==null?'':s));}
@@ -49,7 +51,7 @@ applicaTema();
 
 // ---------------------------------------------------------------- stato
 var PAG=40;
-var S={me:null,opz:null,utenti:[],piani:{per_business:{},predefiniti:{},business:[]},business:pref('business',''),risposte:null,badge:{},tasti:null,viste:[],t:{vista:'da_prendere'},c:{},f:{anno:String(new Date().getFullYear())},o:{},a:{},oggi:{filtro:null,cl:'clienti'}};
+var S={me:null,opz:null,utenti:[],piani:{per_business:{},predefiniti:{},business:[]},business:pref('business',''),risposte:null,badge:{},tasti:null,viste:[],t:{vista:'da_prendere'},c:{},f:{anno:String(new Date().getFullYear())},o:{},a:{},oggi:{filtro:null,cl:'clienti'},oggiVivo:false};
 var ST={aperto:'Da prendere',in_lavorazione:'In lavorazione',in_attesa_cliente:'In attesa cliente',risolto:'Risolto',chiuso:'Chiuso'};
 var STT={aperto:'blu',in_lavorazione:'blu',in_attesa_cliente:'ambra',risolto:'verde',chiuso:''};
 var PR={urgente:'Urgente',alta:'Alta',normale:'Normale',bassa:'Bassa'};
@@ -83,7 +85,7 @@ function num(v){return v==null?'-':nf.format(v);}
 function euro(v){return v==null?'-':ef.format(v);}
 function euro2(v){return v==null?'-':ef2.format(v);}
 function pc(v){return v==null?'-':v+'%';}
-function ore(h){if(h==null)return '-';if(h<1)return Math.round(h*60)+' min';if(h<48)return (Math.round(h*10)/10)+' h';return (Math.round(h/24*10)/10)+' g';}
+function ore(h){if(h==null)return '–';if(h<1)return Math.round(h*60)+' min';if(h<48)return (Math.round(h*10)/10)+' h';return (Math.round(h/24*10)/10)+' g';}
 function data(iso){if(!iso)return '-';return new Date(iso).toLocaleString('it-IT',{timeZone:'Europe/Rome',day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'});}
 function giorno(iso){if(!iso)return '-';return new Date(iso).toLocaleDateString('it-IT',{timeZone:'Europe/Rome'});}
 function durata(ms){var m=Math.round(Math.abs(ms)/60000);if(m<1)return 'meno di 1 min';if(m<60)return m+' min';var h=Math.floor(m/60);if(h<48)return h+' h'+(h<10&&m%60?' '+(m%60)+' min':'');return Math.round(h/24)+' g';}
@@ -220,7 +222,7 @@ function pagina(titolo,azioni,sotto){
 }
 
 // ---------------------------------------------------------------- rotte, barra laterale, barra in alto
-function rotta(){var p=location.hash.replace(/^#\/?/,'').split('/').map(function(x){try{return decodeURIComponent(x);}catch(e){return x;}});return {sez:p[0]||'oggi',sub:p[1]||'',id:p[2]||''};}
+function rotta(){var p=location.hash.replace(/^#\/?/,'').split('/').map(function(x){try{return decodeURIComponent(x);}catch(e){return x;}});return {sez:p[0]||'oggi',sub:p[1]||'',id:p[2]||'',par:p[3]||''};}
 function vai(path){var h='#/'+path;if(location.hash===h)carica();else location.hash=h;}
 var VOCI=[
   {sec:'Lavoro'},
@@ -365,7 +367,7 @@ function aiuto(){
   var sezioni=[
     ['Generali',[['⌘K  o  /','Palette comandi: cerca ovunque ed esegui azioni'],['Esc','Chiudi finestre e pannelli'],['?','Questa guida']]],
     ['Ticket',[['j / k','Ticket successivo / precedente'],['a','Assegna a me il ticket aperto'],['r','Scrivi una risposta'],['e','Segna il ticket come risolto']]],
-    ['Oggi',[['1 – 4','Filtra la coda sul riquadro Da risolvere'],['0  o  Esc','Togli il filtro'],['j / k','Riga successiva / precedente della coda'],['a','Assegna a me il ticket della riga'],['x','Segna fatta l’attività della riga'],['Invio','Apri la riga'],['c','Apri il cliente della riga'],['z','Annulla l’ultima azione (entro 6 secondi)']]]
+    ['Oggi',[['f','Schermo intero nel pannello aperto'],['Esc','Nel pannello aperto chiude prima il menu, poi il pannello'],['1 – 4','Filtra la coda sul riquadro Da risolvere'],['0  o  Esc','Togli il filtro'],['j / k','Riga successiva / precedente della coda'],['a','Assegna a me il ticket della riga'],['x','Segna fatta l’attività della riga'],['Invio','Apri la riga'],['c','Apri il cliente della riga'],['z','Annulla l’ultima azione (entro 6 secondi)']]]
   ];
   var corpo=[];
   sezioni.forEach(function(sz){
@@ -379,14 +381,19 @@ document.addEventListener('keydown',function(ev){
   var scrive=tipo==='INPUT'||tipo==='TEXTAREA'||tipo==='SELECT'||(el&&el.isContentEditable);
   if((ev.metaKey||ev.ctrlKey)&&(ev.key==='k'||ev.key==='K')){ev.preventDefault();paletta();return;}
   if(ev.key==='Escape'){
+    // priorità: menu aperto > pannello di espansione > finestra o pannello laterale. Un solo livello per volta.
     // chi gestisce Esc dopo di noi (S.tasti) sa se c'era qualcosa da chiudere: in quel caso Esc ha già fatto il suo lavoro
-    var chiuso=Boolean(popAperto)||!$('#modale').hidden||!$('#dettaglio').hidden||!$('#palette').hidden;
-    chiudiPop();chiudiModale();chiudiDrawer();if(S.tasti)S.tasti(ev,chiuso);return;
+    if(popAperto){chiudiPop();if(S.tasti&&!espansoAperto())S.tasti(ev,true);return;}
+    if(espansoAperto()&&$('#modale').hidden){richiediChiusura();return;}
+    var chiuso=!$('#modale').hidden||!$('#dettaglio').hidden||!$('#palette').hidden;
+    chiudiModale();chiudiDrawer();if(S.tasti)S.tasti(ev,chiuso);return;
   }
   if(scrive||ev.metaKey||ev.ctrlKey||ev.altKey)return;
   if(ev.key==='/'){ev.preventDefault();paletta();return;}
-  if(ev.key==='?'){aiuto();return;}
+  if(ev.key==='?'){if(!espansoAperto())aiuto();return;}
   if((ev.key==='z'||ev.key==='Z')&&annullaAvviso&&$('#modale').hidden&&$('#palette').hidden){ev.preventDefault();annullaAvviso();return;}
+  // con il pannello di espansione aperto la pagina dietro non riceve i tasti (j k a x c 1-4 ...): il pannello ha i suoi
+  if(espansoAperto())return;
   if(S.tasti)S.tasti(ev);
 });
 `;

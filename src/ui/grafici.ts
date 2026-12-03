@@ -95,7 +95,7 @@ function entra(el,modo,dissolvi){
  *   collega? (chiave di una serie da cui parte il tratteggio), confronta? (chiave della serie per la differenza % nel tooltip), migliore? ('alto'|'basso')}]
  * o.x = etichette dell'asse; o.titoli? = titoli del tooltip; o.fmt = formato dei valori; o.fmtTip? = formato nel tooltip; o.altezza; o.onClick(i)?;
  * o.idBase? = prefisso unico: salva con pref() quali serie sono accese; o.legendaIn? = nodo che riceve la legenda; o.titolo? = per aria-label;
- * o.vuoto? = {titolo, sotto, icona} quando non ci sono dati.
+ * o.vuoto? = {titolo, sotto, icona} quando non ci sono dati; o.selezionato? = indice del punto evidenziato con una linea fissa (si cambia dopo con el.seleziona(i)).
  */
 function lineChart(o){
   var seq=++GSEQ,serie=o.serie,n=o.x.length,H=o.altezza||200,fmt=o.fmt||num,fmtTip=o.fmtTip||fmt,idBase=o.idBase||'';
@@ -137,7 +137,7 @@ function lineChart(o){
   else{radice.appendChild(leg);radice.appendChild(box);}
   radice.appendChild(live);radice.appendChild(tab);
 
-  var svg=null,gG,gA,gL,gD,cross,hit,gridL=[],gridT=[],att=-1,primo=true;
+  var svg=null,gG,gA,gL,gD,cross,hit,gridL=[],gridT=[],att=-1,primo=true,selIdx=o.selezionato==null?-1:o.selezionato,selLn=null;
   function visibili(){return serie.filter(function(s){return vis[s.chiave];});}
   function etichetta(){return (o.titolo||'Grafico')+': '+visibili().map(function(s){return s.nome;}).join(', ')+'. '+n+' punti, da '+o.x[0]+' a '+o.x[n-1]+'. Frecce sinistra e destra per scorrere i punti.';}
 
@@ -279,6 +279,12 @@ function lineChart(o){
     return n-1;
   }
   function sposta(i){if(i<0)i=0;if(i>n-1)i=n-1;live.textContent=attiva(i,null);}
+  function segnaSel(){
+    if(!selLn)return;
+    if(selIdx<0||selIdx>n-1){selLn.setAttribute('visibility','hidden');return;}
+    var x=Math.round(X(selIdx))+0.5;selLn.setAttribute('x1',x);selLn.setAttribute('x2',x);selLn.setAttribute('visibility','visible');
+  }
+  radice.seleziona=function(i){selIdx=i==null?-1:i;segnaSel();};
 
   function costruisci(){
     passo=n>1?(W-L-R0)/(n-1):0;att=-1;
@@ -304,13 +310,14 @@ function lineChart(o){
       if((n-1-i)%passoEt!==0)return;
       gG.appendChild(S2('text',{x:X(i),y:H-7,'text-anchor':n>1&&i===0?'start':n>1&&i===n-1?'end':'middle'},x));
     });
+    selLn=S2('line',{'class':'cross sel',y1:T0,y2:H-B,visibility:'hidden'});
     cross=S2('line',{'class':'cross',y1:T0,y2:H-B,visibility:'hidden'});
     hit=S2('rect',{'class':'hit',x:0,y:0,width:W,height:H-B+8,fill:'transparent'});
     if(o.onClick)hit.setAttribute('data-clic','1');
-    svg.appendChild(gG);svg.appendChild(gA);svg.appendChild(gL);svg.appendChild(cross);svg.appendChild(gD);svg.appendChild(hit);
+    svg.appendChild(gG);svg.appendChild(selLn);svg.appendChild(gA);svg.appendChild(gL);svg.appendChild(cross);svg.appendChild(gD);svg.appendChild(hit);
     topCorr=topObiettivo;
     disegnaSerie(function(){return primo?'draw':null;});
-    primo=false;
+    primo=false;segnaSel();
     hit.addEventListener('pointermove',function(ev){var i=indiceDa(ev.clientX);attiva(i,ev);});
     hit.addEventListener('pointerdown',function(ev){attiva(indiceDa(ev.clientX),ev);});
     hit.addEventListener('pointerleave',disattiva);
@@ -341,21 +348,23 @@ function anniVisibili(f){return f.anni.filter(function(a){return a.anno===f.anno
 /**
  * f = fatturato del cruscotto: anni [{anno, mesi:[12]}], mese_corrente (1-12), stima [mesi dal corrente a dicembre] o null.
  * Anno corrente in ch1 con area (il mese in corso è un punto vuoto), anno precedente ch2, gli altri ch6, stima tratteggiata.
- * H = altezza del disegno; legendaIn = nodo che riceve la legenda (opzionale).
+ * H = altezza del disegno; legendaIn = nodo che riceve la legenda (opzionale); opz? = {onClick(i) (indice del mese), idBase (per ricordare le serie accese),
+ * stima:false (senza la serie tratteggiata), selezionato (indice del mese evidenziato)}.
  */
-function lineeAnni(f,H,legendaIn){
+function lineeAnni(f,H,legendaIn,opz){
+  opz=opz||{};
   var anni=anniVisibili(f),m=f.mese_corrente,serie=[];
   anni.slice().reverse().forEach(function(a){
     var cur=a.anno===f.anno;
     serie.push({chiave:'a'+a.anno,nome:String(a.anno),classe:cur?'ch1':a.anno===f.anno-1?'ch2':'ch6',area:cur,parziale:cur?m-1:undefined,
       valori:a.mesi.map(function(v,i){return cur&&i>m-1?null:v;}),confronta:'a'+(a.anno-1)});
   });
-  if(f.stima){
+  if(f.stima&&opz.stima!==false){
     var val=MESI_C.map(function(){return null;});
     f.stima.forEach(function(v,k){if(m-1+k<12)val[m-1+k]=v;});
     serie.push({chiave:'stima',nome:'Stima',classe:'ch1',tratteggio:true,collega:'a'+f.anno,valori:val,confronta:'a'+(f.anno-1)});
   }
-  return lineChart({serie:serie,x:MESI_C,titoli:MESI_L,fmt:euro,fmtTip:euro2,altezza:H,idBase:'fatt',legendaIn:legendaIn,titolo:'Fatturato per mese',
+  return lineChart({serie:serie,x:MESI_C,titoli:MESI_L,fmt:euro,fmtTip:euro2,altezza:H,idBase:opz.idBase||'fatt',legendaIn:legendaIn,titolo:'Fatturato per mese',onClick:opz.onClick,selezionato:opz.selezionato,
     vuoto:{titolo:'Nessuna fattura registrata',sotto:'Il grafico compare quando ci sono fatture non annullate.',icona:'euro'}});
 }
 /** Serie nel tempo da punti [{periodo, ...}]: la prima serie ha l'area. serie = [{chiave, nome, classe}]. */

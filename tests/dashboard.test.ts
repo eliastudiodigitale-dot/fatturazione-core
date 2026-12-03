@@ -3,7 +3,8 @@ import { createHash, createSign, generateKeyPairSync, type KeyObject } from 'nod
 import { Script } from 'node:vm';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { paginaDashboard, _perTest } from '../src/dashboard-ui.js';
-import { AUTH, admin, cfgTest, costruisci, poolApp, svuota } from './helpers.js';
+import { AUTH, admin, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
+import type { EventoAccesso } from '../src/notifiche.js';
 
 const pool = poolApp();
 afterAll(async () => {
@@ -42,6 +43,8 @@ function keycloakFinto() {
     chiamateToken: [] as { auth: string; corpo: URLSearchParams }[],
     chiamateJwks: 0,
     risposta: undefined as undefined | ((corpo: URLSearchParams) => unknown),
+    /** Codice HTTP del token endpoint (prove di guasto). */
+    codiceToken: 200,
     jwks: [jwkPubblica] as unknown[],
   };
   const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
@@ -62,7 +65,7 @@ function keycloakFinto() {
     if (u.endsWith('/token')) {
       const corpo = new URLSearchParams(String(init?.body));
       stato.chiamateToken.push({ auth: String((init?.headers as Record<string, string>).Authorization), corpo });
-      return stato.risposta ? json(stato.risposta(corpo)) : json({ errore: 'nessuna risposta preparata' }, 400);
+      return stato.risposta ? json(stato.risposta(corpo), stato.codiceToken) : json({ errore: 'nessuna risposta preparata' }, 400);
     }
     return json({}, 404);
   }) as unknown as typeof fetch;
@@ -71,7 +74,7 @@ function keycloakFinto() {
 
 const claimsBase = (extra: Record<string, unknown> = {}, nonce?: string) => {
   const adesso = Math.floor(Date.now() / 1000);
-  return { iss: ISSUER, aud: CLIENT_ID, sub: 'utente-1', name: 'Elia Prova', email: 'elia@example.org', iat: adesso, exp: adesso + 300, nonce, realm_access: { roles: ['owner'] }, ...extra };
+  return { iss: ISSUER, aud: CLIENT_ID, sub: 'utente-1', name: 'Elia Prova', email: 'elia@example.org', iat: adesso, exp: adesso + 300, auth_time: adesso, acr: 'mfa', amr: ['pwd', 'otp'], nonce, realm_access: { roles: ['owner'] }, ...extra };
 };
 
 function cookieDa(res: { headers: Record<string, unknown> }, nome: string): string | undefined {
@@ -81,10 +84,12 @@ function cookieDa(res: { headers: Record<string, unknown> }, nome: string): stri
 }
 const soloValore = (setCookie: string) => setCookie.split(';')[0]!;
 
-async function costruisciDash(ora?: () => number) {
+async function costruisciDash(ora?: () => number, extra: { accessi?: EventoAccesso[]; logger?: unknown } = {}) {
   const kc = keycloakFinto();
   const cfg = cfgTest(ENV_DASH);
-  const t = await costruisci({ pool, cfg, dashboard: { fetchFn: kc.fetchFn, ora } });
+  // Il notificatore di prova viene sostituito (variabile, non letterale: costruisci non lo dichiara) per registrare gli avvisi sugli accessi.
+  const dashboard = { fetchFn: kc.fetchFn, ora, ...(extra.accessi ? { notif: { anomalia() {}, accesso: (e: EventoAccesso) => void extra.accessi!.push(e) } } : {}) };
+  const t = await costruisci({ pool, cfg, dashboard, logger: extra.logger });
   return { ...t, kc };
 }
 type App = Awaited<ReturnType<typeof costruisciDash>>['app'];
@@ -147,6 +152,19 @@ describe('accesso', () => {
     expect(c).toMatch(/Path=\/dashboard/);
     // il verifier PKCE non è nell'URL
     expect(String(r.headers.location)).not.toContain('code_verifier');
+    // MFA richiesta a Keycloak (#54.5)
+    expect(u.searchParams.get('acr_values')).toBe('mfa');
+    expect(u.searchParams.get('max_age')).toBe('28800');
+    expect(u.searchParams.has('prompt')).toBe(false);
+    await app.close();
+  });
+
+  it('con ?riautentica=1 il login chiede a Keycloak di rifare l\u2019accesso (prompt=login, max_age=0)', async () => {
+    const { app } = await costruisciDash();
+    const u = new URL(String((await app.inject({ method: 'GET', url: '/dashboard/login?riautentica=1' })).headers.location));
+    expect(u.searchParams.get('prompt')).toBe('login');
+    expect(u.searchParams.get('max_age')).toBe('0');
+    expect(u.searchParams.get('acr_values')).toBe('mfa');
     await app.close();
   });
 
@@ -237,6 +255,16 @@ describe('accesso negato', () => {
     ['nessun ruolo della dashboard', (n) => claimsBase({ realm_access: { roles: ['offline_access'] } }, n)],
     ['assistenza senza attività', (n) => claimsBase({ realm_access: { roles: ['assistenza'] } }, n)],
     ['senza soggetto', (n) => claimsBase({ sub: undefined }, n)],
+    ['senza acr', (n) => claimsBase({ acr: undefined }, n)],
+    ['acr sbagliato', (n) => claimsBase({ acr: 'password' }, n)],
+    ['amr vuoto', (n) => claimsBase({ amr: [] }, n)],
+    ['amr assente', (n) => claimsBase({ amr: undefined }, n)],
+    ['amr non è una lista', (n) => claimsBase({ amr: 'otp' }, n)],
+    ['amr solo con metodi non ammessi', (n) => claimsBase({ amr: ['pwd', 'sms'] }, n)],
+    ['auth_time assente', (n) => claimsBase({ auth_time: undefined }, n)],
+    ['auth_time non numerico', (n) => claimsBase({ auth_time: 'ora' }, n)],
+    ['auth_time più vecchio di 8 ore', (n) => claimsBase({ auth_time: Math.floor(Date.now() / 1000) - 8 * 3600 - 120 }, n)],
+    ['auth_time nel futuro', (n) => claimsBase({ auth_time: Math.floor(Date.now() / 1000) + 3600 }, n)],
   ];
   for (const [nome, claims, o] of casi)
     it(`rifiuta: ${nome}`, async () => {
@@ -325,6 +353,172 @@ describe('sessione', () => {
     const a = await accedi(app, kc, (n) => claimsBase({}, n));
     const tutto = JSON.stringify([a.cb.headers, a.cb.body, a.cookieSessioneCompleto, a.login.headers]);
     for (const segreto of [CLIENT_SECRET, ENV_DASH.DASHBOARD_SESSION_SECRET, 'id_token']) expect(tutto).not.toContain(segreto);
+    await app.close();
+  });
+});
+
+describe('MFA e avvisi sugli accessi (#54.5)', () => {
+  it('token valido: accettato con qualunque metodo ammesso; la sessione salva acr, amr e auth_time', async () => {
+    for (const amr of [['otp'], ['pwd', 'hwk'], ['swk'], ['webauthn'], ['OTP']]) {
+      const { app, kc } = await costruisciDash();
+      const authTime = Math.floor(Date.now() / 1000) - 3600;
+      const a = await accedi(app, kc, (n) => claimsBase({ amr, auth_time: authTime }, n));
+      expect(a.cb.statusCode).toBe(302);
+      const corpo = JSON.parse(Buffer.from(a.sessione!.split('=')[1]!.split('.')[0]!, 'base64url').toString());
+      expect(corpo).toMatchObject({ acr: 'mfa', amr, auth_time: authTime });
+      await app.close();
+    }
+  });
+
+  it('rifiuto per MFA mancante: avviso con nome e ruolo, nessuna email, e la sessione non nasce', async () => {
+    const accessi: EventoAccesso[] = [];
+    const { app, kc } = await costruisciDash(undefined, { accessi });
+    const a = await accedi(app, kc, (n) => claimsBase({ amr: ['pwd'] }, n));
+    expect(a.cb.statusCode).toBe(403);
+    expect(a.sessione).toBeUndefined();
+    expect(accessi).toEqual([{ motivo: 'mfa_mancante', sub: 'utente-1', nome: 'Elia Prova', ruolo: 'owner', ip: '127.0.0.1' }]);
+    expect(JSON.stringify(accessi)).not.toContain('elia@example.org');
+    await app.close();
+  });
+
+  it('rifiuto per ruolo mancante: avviso ruolo_mancante; login di un owner: avviso login_owner', async () => {
+    const accessi: EventoAccesso[] = [];
+    const { app, kc } = await costruisciDash(undefined, { accessi });
+    await accedi(app, kc, (n) => claimsBase({ realm_access: { roles: ['offline_access'] } }, n));
+    await accedi(app, kc, (n) => claimsBase({}, n));
+    expect(accessi.map((e) => e.motivo)).toEqual(['ruolo_mancante', 'login_owner']);
+    expect(accessi[1]).toMatchObject({ sub: 'utente-1', nome: 'Elia Prova', ruolo: 'owner' });
+    await app.close();
+  });
+
+  it('login di chi non è owner: nessun avviso', async () => {
+    const accessi: EventoAccesso[] = [];
+    const { app, kc } = await costruisciDash(undefined, { accessi });
+    await accedi(app, kc, (n) => claimsBase({ realm_access: { roles: ['assistenza'] }, business: ['heyciar.it'] }, n));
+    expect(accessi).toEqual([]);
+    await app.close();
+  });
+
+  it('callback: al massimo 10 al minuto per IP, poi 429', async () => {
+    const { app, kc } = await costruisciDash();
+    for (let i = 0; i < 10; i++) expect((await accedi(app, kc, (n) => claimsBase({}, n))).cb.statusCode).toBe(302);
+    const r = await accedi(app, kc, (n) => claimsBase({}, n));
+    expect(r.cb.statusCode).toBe(429);
+    expect(r.sessione).toBeUndefined();
+    await app.close();
+  });
+
+  it('5 callback rifiutate dallo stesso IP bloccano per 15 minuti (anche chi poi ha un token valido) e avvisano una volta', async () => {
+    let spostamento = 0;
+    const accessi: EventoAccesso[] = [];
+    const { app, kc } = await costruisciDash(() => Date.now() + spostamento, { accessi });
+    const rifiuto = () => app.inject({ method: 'GET', url: '/dashboard/callback?error=access_denied' });
+    for (let i = 0; i < 5; i++) expect((await rifiuto()).statusCode).toBe(403);
+    expect(accessi).toEqual([{ motivo: 'tentativi_ripetuti', ip: '127.0.0.1' }]);
+    expect((await rifiuto()).statusCode).toBe(429);
+    expect((await accedi(app, kc, (n) => claimsBase({}, n))).cb.statusCode).toBe(429);
+    expect(kc.stato.chiamateToken).toHaveLength(0);
+    spostamento = 14 * 60_000;
+    expect((await rifiuto()).statusCode).toBe(429);
+    spostamento = 16 * 60_000;
+    expect((await rifiuto()).statusCode).toBe(403); // blocco finito: si torna a rifiutare normalmente
+    await app.close();
+  });
+
+  it('i rifiuti vecchi di oltre 10 minuti non contano per il blocco', async () => {
+    let spostamento = 0;
+    const { app } = await costruisciDash(() => Date.now() + spostamento);
+    const rifiuto = () => app.inject({ method: 'GET', url: '/dashboard/callback?error=x' });
+    for (let i = 0; i < 4; i++) await rifiuto();
+    spostamento = 11 * 60_000;
+    for (let i = 0; i < 4; i++) expect((await rifiuto()).statusCode).toBe(403);
+    await app.close();
+  });
+
+  it('log strutturato di login, rifiuto e logout: senza email né token', async () => {
+    const { righe, logger } = logCatturato();
+    const { app, kc } = await costruisciDash(undefined, { logger });
+    const ok = await accedi(app, kc, (n) => claimsBase({}, n));
+    await accedi(app, kc, (n) => claimsBase({ acr: undefined }, n));
+    await app.inject({ method: 'POST', url: '/dashboard/logout', headers: { cookie: ok.sessione! } });
+    const log = righe.map((r) => JSON.parse(r) as Record<string, unknown>);
+    expect(log.find((l) => l.evento === 'login' && l.esito === 'ok')).toMatchObject({ sub: 'utente-1', ruoli: ['owner'], acr: 'mfa', amr: ['pwd', 'otp'] });
+    expect(log.find((l) => l.evento === 'login' && l.esito === 'rifiutato')).toMatchObject({ motivo: 'mfa_mancante', sub: 'utente-1' });
+    expect(log.find((l) => l.evento === 'logout')).toMatchObject({ sub: 'utente-1' });
+    const testo = righe.join('');
+    for (const vietato of ['elia@example.org', 'id_token', CLIENT_SECRET, ENV_DASH.DASHBOARD_SESSION_SECRET]) expect(testo).not.toContain(vietato);
+    await app.close();
+  });
+});
+
+describe('guasti di Keycloak e log degli errori (#54.5)', () => {
+  it('Keycloak in errore (5xx) o rete caduta: 502, nessun conteggio per il blocco IP, nome e messaggio dell\u2019errore nei log', async () => {
+    const { righe, logger } = logCatturato();
+    const { app, kc } = await costruisciDash(undefined, { logger });
+    // 6 guasti di fila (più dei 5 rifiuti che bloccano): nessun blocco
+    for (let i = 0; i < 3; i++) {
+      kc.stato.codiceToken = 503;
+      const a = await accedi(app, kc, (n) => claimsBase({}, n));
+      expect(a.cb.statusCode).toBe(502);
+      expect(a.sessione).toBeUndefined();
+    }
+    kc.stato.codiceToken = 200;
+    for (let i = 0; i < 3; i++) {
+      const a = await accedi(app, kc, () => {
+        throw new TypeError('fetch failed');
+      });
+      expect(a.cb.statusCode).toBe(502);
+    }
+    // un utente legittimo entra ancora
+    const ok = await accedi(app, kc, (n) => claimsBase({}, n));
+    expect(ok.cb.statusCode).toBe(302);
+    const errori = righe.map((r) => JSON.parse(r) as Record<string, unknown>).filter((l) => l.evento === 'login' && l.esito === 'errore');
+    expect(errori).toHaveLength(6);
+    expect(errori.some((l) => l.errNome === 'ErroreServizioLogin' && String(l.errMsg).includes('503'))).toBe(true);
+    expect(errori.some((l) => l.errNome === 'ErroreServizioLogin' && String(l.errMsg).includes('TypeError'))).toBe(true);
+    expect(righe.join('')).not.toContain(CLIENT_SECRET);
+    await app.close();
+  });
+
+  it('errore imprevisto (non ErroreLogin, qui un id_token che non è una stringa): 502, loggato con nome e messaggio, non conta per il blocco', async () => {
+    const { righe, logger } = logCatturato();
+    const { app, kc } = await costruisciDash(undefined, { logger });
+    kc.stato.risposta = () => ({ id_token: 123 });
+    for (let i = 0; i < 6; i++) {
+      const login = await app.inject({ method: 'GET', url: '/dashboard/login' });
+      const state = new URL(String(login.headers.location)).searchParams.get('state')!;
+      const cb = await app.inject({ method: 'GET', url: `/dashboard/callback?code=c&state=${encodeURIComponent(state)}`, headers: { cookie: soloValore(cookieDa(login, 'dash_oidc')!) } });
+      expect(cb.statusCode).toBe(502);
+    }
+    const l = righe.map((r) => JSON.parse(r) as Record<string, unknown>).filter((x) => x.esito === 'errore');
+    expect(l).toHaveLength(6);
+    expect(l[0]!.errNome).toBe('TypeError');
+    expect(String(l[0]!.errMsg).length).toBeGreaterThan(0);
+    await app.close();
+  });
+
+  it('un 400 del token endpoint (codice non valido) è un rifiuto e conta per il blocco', async () => {
+    const { app, kc } = await costruisciDash();
+    kc.stato.codiceToken = 400;
+    for (let i = 0; i < 5; i++) expect((await accedi(app, kc, (n) => claimsBase({}, n))).cb.statusCode).toBe(403);
+    expect((await accedi(app, kc, (n) => claimsBase({}, n))).cb.statusCode).toBe(429);
+    await app.close();
+  });
+
+  it('i log non contengono code e state del callback né il codice di accesso', async () => {
+    const { righe, logger } = logCatturato();
+    const { app, kc } = await costruisciDash(undefined, { logger });
+    const login = await app.inject({ method: 'GET', url: '/dashboard/login' });
+    const dest = new URL(String(login.headers.location));
+    const state = dest.searchParams.get('state')!;
+    kc.stato.risposta = () => ({ id_token: jwt(claimsBase({}, dest.searchParams.get('nonce')!)) });
+    const cb = await app.inject({ method: 'GET', url: `/dashboard/callback?code=CODICE-SEGRETO-1&state=${encodeURIComponent(state)}&session_state=SESS-9&iss=x`, headers: { cookie: soloValore(cookieDa(login, 'dash_oidc')!) } });
+    expect(cb.statusCode).toBe(302);
+    // anche un callback rifiutato (state sbagliato) passa dal log della richiesta
+    await app.inject({ method: 'GET', url: '/dashboard/callback?code=CODICE-SEGRETO-2&state=STATE-SBAGLIATO' });
+    const testo = righe.join('');
+    expect(testo).toContain('/dashboard/callback'); // la richiesta è registrata...
+    for (const vietato of ['CODICE-SEGRETO-1', 'CODICE-SEGRETO-2', 'STATE-SBAGLIATO', 'SESS-9', state]) expect(testo).not.toContain(vietato); // ...senza i parametri
     await app.close();
   });
 });
@@ -421,5 +615,64 @@ describe('coda di Oggi (azioni sulla riga)', () => {
       expect(fine()).toBe(atteso);
       vi.useRealTimers();
     }
+  });
+});
+
+describe('pannello di espansione dei widget (P7)', () => {
+  const S = _perTest.SCRIPT;
+  const sorgente = (nome: string): string => {
+    const i = S.indexOf(`function ${nome}(`);
+    expect(i, `manca function ${nome}`).toBeGreaterThanOrEqual(0);
+    return S.slice(i, S.indexOf('\n}\n', i) + 2);
+  };
+
+  it('ha il pannello, il percorso #/oggi/w/<widget>/<parametro>, il contenitore e le cinque viste', () => {
+    for (const nome of ['vaiEspanso', 'apriEspanso', 'chiudiEspanso', 'richiediChiusura', 'tastiEspanso', 'focalizzabili', 'flipVerso', 'scaricaCsv', 'csvTesto', 'csvCella', 'costruisciCoda', 'estendiCoda']) expect(S).toContain(`function ${nome}(`);
+    expect(paginaDashboard('N')).toContain('id="espanso"');
+    for (const v of ['fatturato', 'coda', 'ticket', 'andamento', 'stati', 'clienti']) expect(S).toMatch(new RegExp(`ESPANSI\\.${v}=`));
+    expect(S).toContain("aria-modal':'true'");
+    expect(S).toContain("'aria-controls':'espanso'");
+    expect(S).toContain("$('#app').setAttribute('inert','')");
+  });
+
+  it('Esc: prima il menu aperto, poi il pannello, poi il resto', () => {
+    const i = S.indexOf("if(ev.key==='Escape'){\n    // priorit");
+    expect(i).toBeGreaterThan(0);
+    const blocco = S.slice(i, i + 900);
+    const pop = blocco.indexOf('if(popAperto)'), esp = blocco.indexOf("if(espansoAperto()&&$('#modale').hidden)"), modale = blocco.indexOf("var chiuso=");
+    expect(pop).toBeGreaterThan(0);
+    expect(esp).toBeGreaterThan(pop);
+    expect(modale).toBeGreaterThan(esp);
+  });
+
+  it('csvCella e csvTesto: virgola decimale, virgolette, protezione dalle formule, separatore ; e righe CRLF', () => {
+    const csvCella = new Function(`${sorgente('csvCella')}\nreturn csvCella;`)() as (v: unknown) => string;
+    const csvTesto = new Function(`${sorgente('csvCella')}\n${sorgente('csvTesto')}\nreturn csvTesto;`)() as (i: string[], r: unknown[][]) => string;
+    expect(csvCella(null)).toBe('');
+    expect(csvCella(undefined)).toBe('');
+    expect(csvCella(12.5)).toBe('12,5');
+    expect(csvCella(Number.NaN)).toBe('');
+    expect(csvCella('a;b')).toBe('"a;b"');
+    expect(csvCella('dice "ciao"')).toBe('"dice ""ciao"""');
+    expect(csvCella('=SOMMA(A1)')).toBe("'=SOMMA(A1)");
+    expect(csvCella('-1+2')).toBe("'-1+2");
+    expect(csvCella('\tx')).toBe("'\tx");
+    expect(csvCella('\rx')).toBe('"\'\rx"');
+    expect(csvTesto(['Mese', 'Totale'], [['Gennaio', 1200.5], ['Febbraio', null]])).toBe('Mese;Totale\r\nGennaio;1200,5\r\nFebbraio;\r\n');
+  });
+
+  it('Fatturato: griglia fat, grafico a tutta altezza; da_fatturare non esteso sul client; ore(null) e apertura fallita', () => {
+    expect(S).toContain("E('div',{class:'es-g fat'}");
+    expect(S).toContain("altezzaFill(fill,function(h){");
+    expect(S).not.toContain('manca(F.da_fatturare)');
+    expect(S).toContain("function ore(h){if(h==null)return '–';");
+    expect(S).toContain('ESP_CLIC=false;ESP_ORIG=null;history.replaceState');
+  });
+
+  it('il pannello non scrive HTML con dati e non usa stili in linea', () => {
+    const da = S.indexOf('// ---------------------------------------------------------------- Fatturato: andamento per mese');
+    expect(da).toBeGreaterThan(0);
+    expect(S.slice(da)).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML/);
+    expect(S).not.toContain('eEspanso');
   });
 });
