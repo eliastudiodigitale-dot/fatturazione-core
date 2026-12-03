@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
-import type pg from 'pg';
+import type { Interrogabile, Pool } from './db.js';
 import type { Config } from './config.js';
 import type { Notificatore } from './notifiche.js';
 import type { SlaStore } from './sla.js';
@@ -16,7 +16,7 @@ type Query = Record<string, string | undefined>;
 export type ParteSync = 'clienti' | 'ticket' | 'tutto';
 
 export interface DepsCrmApi {
-  pool: pg.Pool;
+  pool: Pool;
   cfg: Config;
   notif: Notificatore;
   sla: SlaStore;
@@ -130,7 +130,7 @@ const QUERY_KPI = schemaQuery(['business', 'fonte', 'da', 'a', 'giorni', 'granul
 // ------------------------------------------------------------------ opzioni dei filtri
 
 /** Valori già presenti nei dati, per riempire i menu dei filtri (solo attività dell'ambito). */
-export async function opzioniFiltri(pool: pg.Pool, ambito: Ambito) {
+export async function opzioniFiltri(pool: Interrogabile, ambito: Ambito) {
   const b = ambito.business;
   const [bu, fo, as, ca, st] = await Promise.all([
     pool.query(
@@ -153,7 +153,7 @@ export async function opzioniFiltri(pool: pg.Pool, ambito: Ambito) {
 /** Rotte di sola lettura: stesse risposte per i token (ambito totale) e per la dashboard (ambito della sessione). */
 export function registraLetture(
   app: FastifyInstance,
-  d: { pool: pg.Pool },
+  d: { pool: Interrogabile },
   prefisso: string,
   preHandler: preHandlerAsyncHookHandler[],
   ambitoDi: (req: FastifyRequest) => Ambito,

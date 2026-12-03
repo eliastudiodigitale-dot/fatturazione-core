@@ -106,7 +106,7 @@ export function permessiDiSessione(s: Sessione): Permessi {
 }
 
 export function ambitoDiSessione(s: Sessione): Ambito {
-  return { business: s.ruoli.includes('owner') ? null : (s.business ?? []), soldi: s.ruoli.includes('owner') || s.ruoli.includes('amministrazione') };
+  return { business: s.ruoli.includes('owner') ? null : (s.business ?? []), soldi: s.ruoli.includes('owner') || s.ruoli.includes('amministrazione'), utente: s.sub };
 }
 
 // ------------------------------------------------------------------ OpenID Connect

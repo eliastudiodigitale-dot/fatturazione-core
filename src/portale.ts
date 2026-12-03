@@ -1,11 +1,11 @@
 // Funzioni di servizio del portale: conteggi delle viste dei ticket, ricerca globale, risposte rapide.
-import type pg from 'pg';
+import type { Interrogabile } from './db.js';
 import { ErroreCrm } from './crm-ops.js';
 import { Condizioni, TOT_DOC, businessEffettivi, perIlike, type Ambito } from './sql.js';
 import { APERTO, SLA_A_RISCHIO, SLA_RISOLUZIONE_SCADUTA, SLA_RISPOSTA_SCADUTA } from './ticket.js';
 
 /** Numeri accanto alle viste dei ticket (una sola query). `chi` = email o nome di chi guarda, per "Assegnati a me". */
-export async function conteggiViste(pool: pg.Pool, ambito: Ambito, chi: string, business?: string[]) {
+export async function conteggiViste(pool: Interrogabile, ambito: Ambito, chi: string, business?: string[]) {
   const cond = new Condizioni();
   const b = businessEffettivi(ambito, business);
   if (b !== null) cond.aggiungi('business = ANY(?)', b);
@@ -27,7 +27,7 @@ export async function conteggiViste(pool: pg.Pool, ambito: Ambito, chi: string, 
 }
 
 /** Ricerca globale (ticket, clienti, documenti): pochi risultati per gruppo, solo nell'ambito di chi cerca. */
-export async function cerca(pool: pg.Pool, ambito: Ambito, q: string, business?: string[]) {
+export async function cerca(pool: Interrogabile, ambito: Ambito, q: string, business?: string[]) {
   const testo = q.trim();
   if (testo.length < 2) return { ticket: [], clienti: [], documenti: [] };
   const like = perIlike(testo);
@@ -68,7 +68,7 @@ export interface DatiRisposta {
 }
 
 /** Risposte valide per l'ambito: quelle di tutte le attività e quelle delle attività consentite. */
-export async function elencoRisposte(pool: pg.Pool, ambito: Ambito) {
+export async function elencoRisposte(pool: Interrogabile, ambito: Ambito) {
   const r = await pool.query(
     `SELECT id, nome, testo, business FROM risposte_rapide
       WHERE attivo AND ($1::text[] IS NULL OR business IS NULL OR business = ANY($1::text[])) ORDER BY lower(nome)`,
@@ -77,12 +77,12 @@ export async function elencoRisposte(pool: pg.Pool, ambito: Ambito) {
   return r.rows as { id: string; nome: string; testo: string; business: string | null }[];
 }
 
-export async function creaRisposta(pool: pg.Pool, r: DatiRisposta & { nome: string; testo: string }, chi: string): Promise<number> {
+export async function creaRisposta(pool: Interrogabile, r: DatiRisposta & { nome: string; testo: string }, chi: string): Promise<number> {
   const x = await pool.query<{ id: string }>('INSERT INTO risposte_rapide (nome, testo, business, creato_da) VALUES ($1,$2,$3,$4) RETURNING id', [r.nome.trim(), r.testo.trim(), r.business ?? null, chi]);
   return Number(x.rows[0]!.id);
 }
 
-export async function aggiornaRisposta(pool: pg.Pool, id: number, r: DatiRisposta): Promise<void> {
+export async function aggiornaRisposta(pool: Interrogabile, id: number, r: DatiRisposta): Promise<void> {
   const x = await pool.query(
     `UPDATE risposte_rapide SET nome = COALESCE($2, nome), testo = COALESCE($3, testo), business = CASE WHEN $4::boolean THEN $5 ELSE business END WHERE id = $1 AND attivo`,
     [id, r.nome?.trim() ?? null, r.testo?.trim() ?? null, r.business !== undefined, r.business ?? null],
@@ -90,7 +90,7 @@ export async function aggiornaRisposta(pool: pg.Pool, id: number, r: DatiRispost
   if (!x.rowCount) throw new ErroreCrm(404, 'risposta non trovata');
 }
 
-export async function eliminaRisposta(pool: pg.Pool, id: number): Promise<void> {
+export async function eliminaRisposta(pool: Interrogabile, id: number): Promise<void> {
   const x = await pool.query('UPDATE risposte_rapide SET attivo = false WHERE id = $1 AND attivo', [id]);
   if (!x.rowCount) throw new ErroreCrm(404, 'risposta non trovata');
 }

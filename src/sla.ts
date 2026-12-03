@@ -2,14 +2,14 @@
 // Le lettura è in cache per pochi secondi; ogni salvataggio la svuota. Un solo servizio in esecuzione: nessun problema di coerenza tra repliche.
 import type pg from 'pg';
 import type { SlaBusiness, SlaConfig } from './config.js';
-import { inTransazione } from './db.js';
+import { inTransazione, type Interrogabile } from './db.js';
 
 export class ErroreSla extends Error {}
 
 const SOLO_ORE = (v: unknown, max: number): number | undefined => (Number.isInteger(v) && (v as number) >= 1 && (v as number) <= max ? (v as number) : undefined);
 
 /** Legge le regole dal DB. Senza la riga '*' (DB non migrato o svuotato) si usano 24 h e 72 h. */
-export async function leggiSla(pool: pg.Pool): Promise<SlaConfig> {
+export async function leggiSla(pool: Interrogabile): Promise<SlaConfig> {
   const [b, p] = await Promise.all([
     pool.query<{ business: string; prima_risposta_ore: number | null; risoluzione_ore: number | null; piano_predefinito: string | null }>('SELECT business, prima_risposta_ore, risoluzione_ore, piano_predefinito FROM sla_business'),
     pool.query<{ business: string; piano: string; prima_risposta_ore: number; risoluzione_ore: number }>('SELECT business, piano, prima_risposta_ore, risoluzione_ore FROM sla_piani WHERE attivo ORDER BY business, piano'),
@@ -33,7 +33,7 @@ export async function leggiSla(pool: pg.Pool): Promise<SlaConfig> {
 export class SlaStore {
   private cache?: { sla: SlaConfig; scade: number };
   constructor(
-    private readonly pool: pg.Pool,
+    private readonly pool: Interrogabile,
     private readonly ttlMs = 5000,
   ) {}
   async get(): Promise<SlaConfig> {
@@ -130,7 +130,7 @@ export async function salvaImpostazioniSla(pool: pg.Pool, store: SlaStore, x: Im
 }
 
 /** Impostazioni complete per la pagina: includono le attività note (con o senza regole) così si possono configurare tutte. */
-export async function impostazioniSla(pool: pg.Pool, noti: string[]): Promise<ImpostazioniSla> {
+export async function impostazioniSla(pool: Interrogabile, noti: string[]): Promise<ImpostazioniSla> {
   const sla = await leggiSla(pool);
   const nomi = [...new Set([...noti, ...Object.keys(sla.business)])].sort();
   return {

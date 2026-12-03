@@ -29,6 +29,8 @@ export class Condizioni {
 export interface Ambito {
   business: string[] | null;
   soldi: boolean;
+  /** sub dell'utente (per conAmbito e l'audit); assente per le chiamate di servizio (n8n). */
+  utente?: string;
 }
 export const AMBITO_TOTALE: Ambito = { business: null, soldi: true };
 

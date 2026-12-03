@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import type { SlaConfig } from './config.js';
-import { inTransazione } from './db.js';
+import { inTransazione, type Interrogabile } from './db.js';
 import { Condizioni, businessEffettivi, limiteOffset, normalizzaEmail, normalizzaPiva, perIlike, type Ambito } from './sql.js';
 
 export const PRIORITA = ['urgente', 'alta', 'normale', 'bassa'] as const;
@@ -97,7 +97,7 @@ export interface NuovoTicket {
 }
 
 /** Scheda cliente già in cache che corrisponde per email o partita IVA (la più recente se più di una). */
-export async function trovaCliente(db: pg.Pool | pg.PoolClient, c: { email?: string | null; partita_iva?: string | null }): Promise<string | null> {
+export async function trovaCliente(db: Interrogabile, c: { email?: string | null; partita_iva?: string | null }): Promise<string | null> {
   const email = normalizzaEmail(c.email);
   const piva = normalizzaPiva(c.partita_iva);
   if (!email && !piva) return null;
@@ -241,13 +241,13 @@ export async function aggiornaTicket(pool: pg.Pool, sla: SlaConfig, ref: string,
 }
 
 /** Conversazione di un ticket locale (le note interne le vede solo lo staff: il chiamante decide se mostrarle). */
-export async function messaggiLocali(pool: pg.Pool, ticketId: string | number) {
+export async function messaggiLocali(pool: Interrogabile, ticketId: string | number) {
   const r = await pool.query('SELECT quando, da, autore, interno, testo FROM ticket_messaggi WHERE ticket_id = $1 ORDER BY id ASC LIMIT 500', [ticketId]);
   return r.rows as { quando: Date; da: 'cliente' | 'staff'; autore: string | null; interno: boolean; testo: string | null }[];
 }
 
 /** Ticket per ref, senza limiti di ambito (il chiamante controlla l'ambito prima di modificare). */
-export async function ticketPerRef(pool: pg.Pool, ref: string): Promise<Ticket | undefined> {
+export async function ticketPerRef(pool: Interrogabile, ref: string): Promise<Ticket | undefined> {
   return (await pool.query<Ticket>('SELECT * FROM ticket WHERE ref = $1', [ref])).rows[0];
 }
 
@@ -309,7 +309,7 @@ export function condizioniTicket(ambito: Ambito, f: FiltroTicket): Condizioni | 
   return cond;
 }
 
-export async function elencoTicket(pool: pg.Pool, ambito: Ambito, f: FiltroTicket) {
+export async function elencoTicket(pool: Interrogabile, ambito: Ambito, f: FiltroTicket) {
   const cond = condizioniTicket(ambito, f)!;
   const { limite, offset } = limiteOffset(f.limite, f.offset);
   const ordine = ORDINI[f.ordine ?? 'recenti'];
@@ -321,7 +321,7 @@ export async function elencoTicket(pool: pg.Pool, ambito: Ambito, f: FiltroTicke
   return { totale: righe[0]?.totale ?? 0, ticket: righe.map(({ totale: _t, ...resto }) => resto) };
 }
 
-export async function dettaglioTicket(pool: pg.Pool, ambito: Ambito, ref: string) {
+export async function dettaglioTicket(pool: Interrogabile, ambito: Ambito, ref: string) {
   const cond = condizioniTicket(ambito, {})!;
   cond.aggiungi('ref = ?', ref);
   const r = await pool.query(`SELECT ${COLONNE}, dati_fonte FROM ticket ${cond.where}`, cond.params);

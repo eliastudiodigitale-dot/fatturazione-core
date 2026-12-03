@@ -1,9 +1,18 @@
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import type { Config } from './config.js';
+import type { Ambito } from './sql.js';
 
 export type Pool = pg.Pool;
 export type Client = pg.PoolClient;
+
+/**
+ * Tutto ciò che sa eseguire query: un Pool o un PoolClient (anche quello di una transazione aperta da conAmbito).
+ * Le funzioni di lettura e gli store del portale ricevono questo tipo, non Pool: così un domani ogni query può girare
+ * nell'ambito delle attività permesse all'utente (Row Level Security, #54.3) senza cambiare le loro firme.
+ * Chi apre transazioni o prende un client (inTransazione, advisory lock, LISTEN) continua a ricevere un Pool.
+ */
+export type Interrogabile = Pick<pg.Pool, 'query'>;
 
 export function creaPool(c: Config['pg']): pg.Pool {
   let ssl: pg.PoolConfig['ssl'] = false;
@@ -28,6 +37,48 @@ export async function inTransazione<T>(pool: pg.Pool, fn: (c: pg.PoolClient) => 
   const c = await pool.connect();
   try {
     await c.query('BEGIN');
+    const r = await fn(c);
+    await c.query('COMMIT');
+    return r;
+  } catch (e) {
+    await c.query('ROLLBACK').catch(() => undefined);
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+
+/** Nome dei parametri di sessione letti dalle policy RLS (migrazione 007, in attesa di approvazione). */
+export const PARAMETRO_BUSINESS = 'app.business';
+export const PARAMETRO_UTENTE = 'app.utente';
+/** Valore di app.business per "tutte le attività": solo per Ambito.business === null (owner). Un elenco vuoto non è mai "tutte" (#4). */
+export const BUSINESS_TUTTE = '*';
+
+/**
+ * Serializza le attività permesse come lista separata da virgole (le policy usano string_to_array(current_setting('app.business', true), ',')).
+ * - null (owner) -> '*' (tutte); - [] -> '' (nessuna); - altrimenti i nomi uniti da virgola.
+ * Un nome vuoto, con virgola, con spazi ai bordi o uguale a '*' fa fallire la chiamata: fail closed, mai un'attività inventata.
+ * Le policy devono trattare NULL e '' (parametro mai impostato, o tornato vuoto dopo la transazione) come "nessuna attività".
+ */
+export function serializzaBusiness(business: string[] | null): string {
+  if (business === null) return BUSINESS_TUTTE;
+  for (const b of business) {
+    if (typeof b !== 'string' || b === '' || b !== b.trim() || b.includes(',') || b === BUSINESS_TUTTE) throw new Error(`attività non valida nell'ambito: ${JSON.stringify(b)}`);
+  }
+  return [...new Set(business)].join(',');
+}
+
+/**
+ * Esegue fn in una transazione con l'ambito dell'utente impostato come parametri locali (set_config(..., true): validi solo fino a COMMIT/ROLLBACK):
+ * app.business = attività permesse (vedi serializzaBusiness), app.utente = sub dell'utente ('' se assente).
+ * COMMIT se fn riesce, ROLLBACK se lancia; il client è sempre rilasciato. A fn arriva un Interrogabile (non il client: non può rilasciarlo).
+ */
+export async function conAmbito<T>(pool: Pick<pg.Pool, 'connect'>, ambito: Ambito, fn: (db: Interrogabile) => Promise<T>): Promise<T> {
+  const business = serializzaBusiness(ambito.business); // prima di prendere il client: nessun client sprecato se l'ambito è malformato
+  const c = await pool.connect();
+  try {
+    await c.query('BEGIN');
+    await c.query('SELECT set_config($1, $2, true), set_config($3, $4, true)', [PARAMETRO_BUSINESS, business, PARAMETRO_UTENTE, ambito.utente ?? '']);
     const r = await fn(c);
     await c.query('COMMIT');
     return r;

@@ -1,7 +1,7 @@
 // Home del portale (#51): cruscotto unico con ciò che va risolto adesso e, in lettura, andamento del fatturato, clienti e ticket.
 // Una sola chiamata. Le parti economiche (fatturazione, fatturato, clienti attivi) escono solo se l'ambito vede gli importi.
 // La fatturazione con problemi si calcola solo con SQL: nessun dato inventato. "Non pagata" non esiste come dato: si dichiara il pagamento non tracciato.
-import type pg from 'pg';
+import type { Interrogabile } from './db.js';
 import { elencoOpportunita } from './crm-ops.js';
 import { kpiClienti, kpiTicket, perBusiness, type FiltroKpi } from './kpi.js';
 import { SLA_A_RISCHIO, SLA_RISOLUZIONE_SCADUTA, SLA_RISPOSTA_SCADUTA, condizioniTicket, elencoTicket } from './ticket.js';
@@ -72,7 +72,7 @@ function condizioniAttivitaMie(ambito: Ambito, chi: string, business: string[] |
   return cond;
 }
 
-async function attivitaMie(pool: pg.Pool, ambito: Ambito, chi: string, business: string[] | undefined) {
+async function attivitaMie(pool: Interrogabile, ambito: Ambito, chi: string, business: string[] | undefined) {
   const cond = condizioniAttivitaMie(ambito, chi, business);
   const r = await pool.query(
     `SELECT a.id, a.cliente_task_id, c.nome AS cliente_nome, a.business, a.tipo, a.titolo, a.scadenza, (a.scadenza < now()) AS scaduta,
@@ -85,7 +85,7 @@ async function attivitaMie(pool: pg.Pool, ambito: Ambito, chi: string, business:
   return { n: x[0]?.n ?? 0, scadute: x[0]?.n_scadute ?? 0, righe: x.map(({ n: _n, n_scadute: _s, ...resto }) => resto) };
 }
 
-async function ticketElenco(pool: pg.Pool, ambito: Ambito, business: string[] | undefined, f: { stato?: 'aperto'; nonAssegnati?: boolean; scaduti?: boolean; aRischio?: boolean }) {
+async function ticketElenco(pool: Interrogabile, ambito: Ambito, business: string[] | undefined, f: { stato?: 'aperto'; nonAssegnati?: boolean; scaduti?: boolean; aRischio?: boolean }) {
   const r = await elencoTicket(pool, ambito, { business, stato: f.stato ? [f.stato] : undefined, nonAssegnati: f.nonAssegnati, scaduti: f.scaduti, aRischio: f.aRischio, ordine: 'scadenza', limite: RIGHE });
   return { n: r.totale, righe: r.ticket };
 }
@@ -93,7 +93,7 @@ async function ticketElenco(pool: pg.Pool, ambito: Ambito, business: string[] | 
 // ------------------------------------------------------------------ totali per gruppo senza doppioni
 
 /** Ticket distinti tra "da prendere", SLA scaduti e a rischio: le stesse condizioni delle tre liste, in OR, contate una sola volta. */
-async function ticketUnici(pool: pg.Pool, ambito: Ambito, business: string[] | undefined): Promise<number> {
+async function ticketUnici(pool: Interrogabile, ambito: Ambito, business: string[] | undefined): Promise<number> {
   const cond = condizioniTicket(ambito, { business })!;
   cond.fissa(`((stato = 'aperto' AND assegnato_a IS NULL) OR ${SLA_RISPOSTA_SCADUTA} OR ${SLA_RISOLUZIONE_SCADUTA} OR ${SLA_A_RISCHIO})`);
   const r = await pool.query<{ n: number }>(`SELECT count(DISTINCT ref)::int AS n FROM ticket ${cond.where}`, cond.params);
@@ -101,7 +101,7 @@ async function ticketUnici(pool: pg.Pool, ambito: Ambito, business: string[] | u
 }
 
 /** Attività di oggi più trattative ferme: id distinti per tipo, con le condizioni delle due liste. */
-async function attivitaUniche(pool: pg.Pool, ambito: Ambito, chi: string, business: string[] | undefined): Promise<number> {
+async function attivitaUniche(pool: Interrogabile, ambito: Ambito, chi: string, business: string[] | undefined): Promise<number> {
   const a = condizioniAttivitaMie(ambito, chi, business);
   const ra = await pool.query<{ n: number }>(
     `SELECT count(DISTINCT a.id)::int AS n FROM crm_attivita a LEFT JOIN crm_clienti c ON c.clickup_task_id = a.cliente_task_id ${a.where}`,
@@ -145,7 +145,7 @@ function rinumera(filtro: string, base: number): string {
 }
 
 /** Documenti distinti (per ref) che soddisfano almeno uno dei filtri, con lo stesso filtro business delle liste. */
-async function documentiUnici(pool: pg.Pool, b: string[] | null, filtri: FiltroDoc[]): Promise<number> {
+async function documentiUnici(pool: Interrogabile, b: string[] | null, filtri: FiltroDoc[]): Promise<number> {
   const c = new Condizioni();
   if (b !== null) c.aggiungi('d.business = ANY(?)', b);
   const parti = filtri.map(({ filtro, params }) => {
@@ -159,7 +159,7 @@ async function documentiUnici(pool: pg.Pool, b: string[] | null, filtri: FiltroD
   return r.rows[0]?.n ?? 0;
 }
 
-async function listaDocumenti(pool: pg.Pool, b: string[] | null, { filtro, params }: FiltroDoc, ordine: string) {
+async function listaDocumenti(pool: Interrogabile, b: string[] | null, { filtro, params }: FiltroDoc, ordine: string) {
   const c = new Condizioni();
   if (b !== null) c.aggiungi('d.business = ANY(?)', b);
   for (const p of params) c.parametro(p);
@@ -174,7 +174,7 @@ async function listaDocumenti(pool: pg.Pool, b: string[] | null, { filtro, param
   return { n: x[0]?.n ?? 0, righe };
 }
 
-async function buchiNumerazione(pool: pg.Pool, anno: number) {
+async function buchiNumerazione(pool: Interrogabile, anno: number) {
   // Dal primo numero emesso dal servizio fino al contatore: i numeri prima sono quelli fatti a mano (riallineamento). Le annullate sono documenti: non sono buchi.
   const r = await pool.query(
     `SELECT c.anno, c.tipo, g AS numero, count(*) OVER()::int AS n
@@ -188,7 +188,7 @@ async function buchiNumerazione(pool: pg.Pool, anno: number) {
   return { n: x[0]?.n ?? 0, righe: x.map(({ n: _n, ...resto }) => resto) };
 }
 
-async function eventiInSospeso(pool: pg.Pool) {
+async function eventiInSospeso(pool: Interrogabile) {
   const r = await pool.query(
     `SELECT fonte, evento_id, ricevuto_il, count(*) OVER()::int AS n FROM eventi_ricevuti
       WHERE NOT elaborato AND ricevuto_il < now() - make_interval(hours => $1) ORDER BY ricevuto_il LIMIT ${RIGHE}`,
@@ -198,7 +198,7 @@ async function eventiInSospeso(pool: pg.Pool) {
   return { n: x[0]?.n ?? 0, ore: ORE_EVENTO_IN_SOSPESO, righe: x.map(({ n: _n, ...resto }) => resto) };
 }
 
-async function fatturazioneDaRisolvere(pool: pg.Pool, ambito: Ambito, business: string[] | undefined, riservatoMaxOre: number, adesso: Date) {
+async function fatturazioneDaRisolvere(pool: Interrogabile, ambito: Ambito, business: string[] | undefined, riservatoMaxOre: number, adesso: Date) {
   const b = businessEffettivi(ambito, business);
   // i filtri sono condivisi tra le liste (prime righe) e i conteggi dei distinti
   const fRiservati: FiltroDoc = { filtro: `d.stato = 'riservato' AND d.data_riserva < now() - make_interval(hours => $1::int)`, params: [riservatoMaxOre] };
@@ -242,7 +242,7 @@ async function fatturazioneDaRisolvere(pool: pg.Pool, ambito: Ambito, business: 
 
 // ------------------------------------------------------------------ in lettura: fatturato
 
-async function fatturato(pool: pg.Pool, b: string[] | null, adesso: Date, anniConfronto: number) {
+async function fatturato(pool: Interrogabile, b: string[] | null, adesso: Date, anniConfronto: number) {
   const { anno, mese } = annoMeseRoma(adesso);
   const c = new Condizioni();
   if (b !== null) c.aggiungi('d.business = ANY(?)', b);
@@ -291,7 +291,7 @@ async function fatturato(pool: pg.Pool, b: string[] | null, adesso: Date, anniCo
 
 // ------------------------------------------------------------------ in lettura: ticket per stato
 
-async function ticketPerStato(pool: pg.Pool, b: string[] | null, giorni: number) {
+async function ticketPerStato(pool: Interrogabile, b: string[] | null, giorni: number) {
   const c = new Condizioni();
   if (b !== null) c.aggiungi('business = ANY(?)', b);
   const g = c.parametro(giorni);
@@ -302,7 +302,7 @@ async function ticketPerStato(pool: pg.Pool, b: string[] | null, giorni: number)
 
 // ------------------------------------------------------------------ risposta
 
-export async function cruscotto(pool: pg.Pool, ambito: Ambito, o: OpzioniCruscotto) {
+export async function cruscotto(pool: Interrogabile, ambito: Ambito, o: OpzioniCruscotto) {
   const adesso = o.adesso ?? new Date();
   const b = businessEffettivi(ambito, o.business);
   const giorni = o.giorni ?? 30;

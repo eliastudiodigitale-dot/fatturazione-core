@@ -1,6 +1,6 @@
 // CRM operativo (#46): schede cliente scritte su ClickUp (anagrafica unica, #42) e, nel portale, contatti, note, attività,
 // trattative e viste salvate. Ogni funzione riceve l'ambito di chi chiede: un ruolo ristretto non tocca clienti di altre attività.
-import type pg from 'pg';
+import type { Interrogabile } from './db.js';
 import type { CrmConfig } from './config.js';
 import type { ClickUpApi, NuovaTask, ValoreCampo } from './clickup.js';
 import { ErroreClickUp } from './clickup.js';
@@ -20,7 +20,7 @@ export class ErroreCrm extends Error {
 }
 
 export interface DepsCrmOps {
-  pool: pg.Pool;
+  pool: Interrogabile;
   /** Presenti solo con ClickUp e la lista Clienti configurati. */
   api?: ClickUpApi;
   cfg?: CrmConfig;
@@ -33,7 +33,7 @@ export const TIPI_ATTIVITA = ['chiamata', 'email', 'riunione', 'promemoria'] as 
 export type TipoAttivita = (typeof TIPI_ATTIVITA)[number];
 
 /** Cliente visibile nell'ambito, altrimenti 404 (un ruolo ristretto non deve sapere che esiste). */
-export async function clienteVisibile(pool: pg.Pool, ambito: Ambito, id: string): Promise<{ clickup_task_id: string; nome: string; businesses: string[] }> {
+export async function clienteVisibile(pool: Interrogabile, ambito: Ambito, id: string): Promise<{ clickup_task_id: string; nome: string; businesses: string[] }> {
   const r = await pool.query<{ clickup_task_id: string; nome: string; businesses: string[] }>('SELECT clickup_task_id, nome, businesses FROM crm_clienti WHERE clickup_task_id = $1 AND NOT eliminato', [id]);
   const c = r.rows[0];
   if (!c || (ambito.business !== null && !c.businesses.some((b) => ambito.business!.includes(b)))) throw new ErroreCrm(404, 'cliente non trovato');
@@ -143,7 +143,7 @@ export async function aggiornaCliente(d: DepsCrmOps, ambito: Ambito, id: string,
 }
 
 /** Piano di assistenza del cliente (#46): vale per i ticket che apre da adesso; 'nessuno' = senza SLA, null = predefinito dell'attività. */
-export async function impostaPianoCliente(pool: pg.Pool, ambito: Ambito, id: string, piano: string | null): Promise<void> {
+export async function impostaPianoCliente(pool: Interrogabile, ambito: Ambito, id: string, piano: string | null): Promise<void> {
   await clienteVisibile(pool, ambito, id);
   await pool.query('UPDATE crm_clienti SET piano_sla = $2 WHERE clickup_task_id = $1', [id, piano]);
 }
@@ -158,7 +158,7 @@ export interface DatiContatto {
   principale?: boolean;
 }
 
-export async function creaContatto(pool: pg.Pool, ambito: Ambito, cliente: string, c: DatiContatto & { nome: string }): Promise<number> {
+export async function creaContatto(pool: Interrogabile, ambito: Ambito, cliente: string, c: DatiContatto & { nome: string }): Promise<number> {
   await clienteVisibile(pool, ambito, cliente);
   if (c.email && !normalizzaEmail(c.email)) throw new ErroreCrm(400, 'email non valida');
   if (c.principale) await pool.query('UPDATE crm_contatti SET principale = false WHERE cliente_task_id = $1', [cliente]);
@@ -169,14 +169,14 @@ export async function creaContatto(pool: pg.Pool, ambito: Ambito, cliente: strin
   return Number(r.rows[0]!.id);
 }
 
-async function contattoDi(pool: pg.Pool, ambito: Ambito, id: number): Promise<{ cliente_task_id: string }> {
+async function contattoDi(pool: Interrogabile, ambito: Ambito, id: number): Promise<{ cliente_task_id: string }> {
   const r = await pool.query<{ cliente_task_id: string }>('SELECT cliente_task_id FROM crm_contatti WHERE id = $1 AND NOT eliminato', [id]);
   if (!r.rows[0]) throw new ErroreCrm(404, 'contatto non trovato');
   await clienteVisibile(pool, ambito, r.rows[0].cliente_task_id);
   return r.rows[0];
 }
 
-export async function aggiornaContatto(pool: pg.Pool, ambito: Ambito, id: number, c: DatiContatto): Promise<void> {
+export async function aggiornaContatto(pool: Interrogabile, ambito: Ambito, id: number, c: DatiContatto): Promise<void> {
   const { cliente_task_id } = await contattoDi(pool, ambito, id);
   if (c.email && !normalizzaEmail(c.email)) throw new ErroreCrm(400, 'email non valida');
   if (c.principale) await pool.query('UPDATE crm_contatti SET principale = false WHERE cliente_task_id = $1', [cliente_task_id]);
@@ -187,29 +187,29 @@ export async function aggiornaContatto(pool: pg.Pool, ambito: Ambito, id: number
   );
 }
 
-export async function eliminaContatto(pool: pg.Pool, ambito: Ambito, id: number): Promise<void> {
+export async function eliminaContatto(pool: Interrogabile, ambito: Ambito, id: number): Promise<void> {
   await contattoDi(pool, ambito, id);
   await pool.query('UPDATE crm_contatti SET eliminato = true WHERE id = $1', [id]);
 }
 
 // ------------------------------------------------------------------ note
 
-export async function creaNota(pool: pg.Pool, ambito: Ambito, cliente: string, testo: string, autore: string): Promise<number> {
+export async function creaNota(pool: Interrogabile, ambito: Ambito, cliente: string, testo: string, autore: string): Promise<number> {
   await clienteVisibile(pool, ambito, cliente);
   const r = await pool.query<{ id: string }>('INSERT INTO crm_note (cliente_task_id, autore, testo) VALUES ($1,$2,$3) RETURNING id', [cliente, autore, testo.trim()]);
   return Number(r.rows[0]!.id);
 }
 
-async function notaDi(pool: pg.Pool, ambito: Ambito, id: number) {
+async function notaDi(pool: Interrogabile, ambito: Ambito, id: number) {
   const r = await pool.query<{ cliente_task_id: string }>('SELECT cliente_task_id FROM crm_note WHERE id = $1 AND NOT eliminato', [id]);
   if (!r.rows[0]) throw new ErroreCrm(404, 'nota non trovata');
   await clienteVisibile(pool, ambito, r.rows[0].cliente_task_id);
 }
-export async function modificaNota(pool: pg.Pool, ambito: Ambito, id: number, m: { fissata?: boolean; testo?: string }): Promise<void> {
+export async function modificaNota(pool: Interrogabile, ambito: Ambito, id: number, m: { fissata?: boolean; testo?: string }): Promise<void> {
   await notaDi(pool, ambito, id);
   await pool.query('UPDATE crm_note SET fissata = COALESCE($2, fissata), testo = COALESCE($3, testo) WHERE id = $1', [id, m.fissata ?? null, m.testo?.trim() ?? null]);
 }
-export async function eliminaNota(pool: pg.Pool, ambito: Ambito, id: number): Promise<void> {
+export async function eliminaNota(pool: Interrogabile, ambito: Ambito, id: number): Promise<void> {
   await notaDi(pool, ambito, id);
   await pool.query('UPDATE crm_note SET eliminato = true WHERE id = $1', [id]);
 }
@@ -226,7 +226,7 @@ export interface NuovaAttivita {
   business?: string;
 }
 
-export async function creaAttivita(pool: pg.Pool, ambito: Ambito, a: NuovaAttivita, chi: string): Promise<number> {
+export async function creaAttivita(pool: Interrogabile, ambito: Ambito, a: NuovaAttivita, chi: string): Promise<number> {
   let business = a.business ?? null;
   if (a.cliente) {
     const c = await clienteVisibile(pool, ambito, a.cliente);
@@ -239,7 +239,7 @@ export async function creaAttivita(pool: pg.Pool, ambito: Ambito, a: NuovaAttivi
   return Number(r.rows[0]!.id);
 }
 
-async function attivitaDi(pool: pg.Pool, ambito: Ambito, id: number) {
+async function attivitaDi(pool: Interrogabile, ambito: Ambito, id: number) {
   const r = await pool.query<{ cliente_task_id: string | null; business: string | null }>('SELECT cliente_task_id, business FROM crm_attivita WHERE id = $1 AND NOT eliminato', [id]);
   const a = r.rows[0];
   if (!a) throw new ErroreCrm(404, 'attività non trovata');
@@ -247,7 +247,7 @@ async function attivitaDi(pool: pg.Pool, ambito: Ambito, id: number) {
   else if (ambito.business !== null && (!a.business || !ambito.business.includes(a.business))) throw new ErroreCrm(404, 'attività non trovata');
 }
 
-export async function aggiornaAttivita(pool: pg.Pool, ambito: Ambito, id: number, m: { completata?: boolean; titolo?: string; scadenza?: string | null; assegnato_a?: string | null }): Promise<void> {
+export async function aggiornaAttivita(pool: Interrogabile, ambito: Ambito, id: number, m: { completata?: boolean; titolo?: string; scadenza?: string | null; assegnato_a?: string | null }): Promise<void> {
   await attivitaDi(pool, ambito, id);
   await pool.query(
     `UPDATE crm_attivita SET completata_il = CASE WHEN $2::boolean IS NULL THEN completata_il WHEN $2 THEN COALESCE(completata_il, now()) ELSE NULL END,
@@ -255,7 +255,7 @@ export async function aggiornaAttivita(pool: pg.Pool, ambito: Ambito, id: number
     [id, m.completata ?? null, m.titolo?.trim() ?? null, m.scadenza !== undefined, m.scadenza ?? null, m.assegnato_a !== undefined, m.assegnato_a?.trim() || null],
   );
 }
-export async function eliminaAttivita(pool: pg.Pool, ambito: Ambito, id: number): Promise<void> {
+export async function eliminaAttivita(pool: Interrogabile, ambito: Ambito, id: number): Promise<void> {
   await attivitaDi(pool, ambito, id);
   await pool.query('UPDATE crm_attivita SET eliminato = true WHERE id = $1', [id]);
 }
@@ -270,7 +270,7 @@ export interface FiltroAttivita {
   offset?: number;
 }
 
-export async function elencoAttivita(pool: pg.Pool, ambito: Ambito, f: FiltroAttivita) {
+export async function elencoAttivita(pool: Interrogabile, ambito: Ambito, f: FiltroAttivita) {
   const cond = new Condizioni();
   cond.fissa('NOT a.eliminato');
   const b = businessEffettivi(ambito, f.business);
@@ -306,7 +306,7 @@ export interface DatiOpportunita {
   motivo_perdita?: string | null;
 }
 
-export async function creaOpportunita(pool: pg.Pool, ambito: Ambito, o: DatiOpportunita & { titolo: string; business: string }, chi: string): Promise<number> {
+export async function creaOpportunita(pool: Interrogabile, ambito: Ambito, o: DatiOpportunita & { titolo: string; business: string }, chi: string): Promise<number> {
   if (ambito.business !== null && !ambito.business.includes(o.business)) throw new ErroreCrm(403, 'attività non consentita');
   if (o.cliente) await clienteVisibile(pool, ambito, o.cliente);
   if (!o.cliente && !o.prospect?.trim()) throw new ErroreCrm(400, 'indica un cliente o il nome del prospect');
@@ -319,7 +319,7 @@ export async function creaOpportunita(pool: pg.Pool, ambito: Ambito, o: DatiOppo
   return Number(r.rows[0]!.id);
 }
 
-export async function aggiornaOpportunita(pool: pg.Pool, ambito: Ambito, id: number, m: DatiOpportunita): Promise<void> {
+export async function aggiornaOpportunita(pool: Interrogabile, ambito: Ambito, id: number, m: DatiOpportunita): Promise<void> {
   const r = await pool.query<{ business: string; fase: Fase }>('SELECT business, fase FROM crm_opportunita WHERE id = $1', [id]);
   const o = r.rows[0];
   if (!o || (ambito.business !== null && !ambito.business.includes(o.business))) throw new ErroreCrm(404, 'trattativa non trovata');
@@ -353,7 +353,7 @@ export interface FiltroOpportunita {
 }
 
 /** Elenco e riepilogo per fase (numero e valore). Gli importi li vede solo chi ha `soldi`. */
-export async function elencoOpportunita(pool: pg.Pool, ambito: Ambito, f: FiltroOpportunita) {
+export async function elencoOpportunita(pool: Interrogabile, ambito: Ambito, f: FiltroOpportunita) {
   const cond = new Condizioni();
   const b = businessEffettivi(ambito, f.business);
   if (b !== null) cond.aggiungi('o.business = ANY(?)', b);
@@ -380,15 +380,15 @@ export async function elencoOpportunita(pool: pg.Pool, ambito: Ambito, f: Filtro
 
 // ------------------------------------------------------------------ viste salvate
 
-export async function elencoViste(pool: pg.Pool, sezione: string, utente: string) {
+export async function elencoViste(pool: Interrogabile, sezione: string, utente: string) {
   const r = await pool.query('SELECT id, nome, filtro, condivisa, (utente = $2) AS mia FROM crm_viste WHERE sezione = $1 AND NOT eliminato AND (utente = $2 OR condivisa) ORDER BY nome', [sezione, utente]);
   return r.rows;
 }
-export async function creaVista(pool: pg.Pool, v: { sezione: string; nome: string; filtro: Record<string, unknown>; condivisa: boolean }, utente: string): Promise<number> {
+export async function creaVista(pool: Interrogabile, v: { sezione: string; nome: string; filtro: Record<string, unknown>; condivisa: boolean }, utente: string): Promise<number> {
   const r = await pool.query<{ id: string }>('INSERT INTO crm_viste (sezione, nome, filtro, utente, condivisa) VALUES ($1,$2,$3,$4,$5) RETURNING id', [v.sezione, v.nome.trim(), JSON.stringify(v.filtro), utente, v.condivisa]);
   return Number(r.rows[0]!.id);
 }
-export async function eliminaVista(pool: pg.Pool, id: number, utente: string, owner: boolean): Promise<void> {
+export async function eliminaVista(pool: Interrogabile, id: number, utente: string, owner: boolean): Promise<void> {
   const r = await pool.query('UPDATE crm_viste SET eliminato = true WHERE id = $1 AND NOT eliminato AND (utente = $2 OR $3::boolean)', [id, utente, owner]);
   if (!r.rowCount) throw new ErroreCrm(404, 'vista non trovata');
 }
@@ -396,7 +396,7 @@ export async function eliminaVista(pool: pg.Pool, id: number, utente: string, ow
 // ------------------------------------------------------------------ scheda completa, duplicati, utenti
 
 /** Scheda cliente per il portale: anagrafica, contatti, note, attività, trattative e cronologia unica (documenti, ticket, note, attività, trattative). */
-export async function schedaCliente(pool: pg.Pool, ambito: Ambito, id: string) {
+export async function schedaCliente(pool: Interrogabile, ambito: Ambito, id: string) {
   const base = await dettaglioCliente(pool, ambito, id);
   if (!base) return undefined;
   const b = ambito.business;
@@ -423,7 +423,7 @@ export async function schedaCliente(pool: pg.Pool, ambito: Ambito, id: string) {
 }
 
 /** Schede che sembrano lo stesso cliente (stessa partita IVA o stessa email): da unire a mano in ClickUp. */
-export async function duplicati(pool: pg.Pool, ambito: Ambito) {
+export async function duplicati(pool: Interrogabile, ambito: Ambito) {
   const r = await pool.query(
     `SELECT motivo, valore, jsonb_agg(jsonb_build_object('id', clickup_task_id, 'nome', nome, 'businesses', businesses) ORDER BY nome) AS schede FROM (
        SELECT 'partita_iva' AS motivo, partita_iva AS valore, clickup_task_id, nome, businesses FROM crm_clienti WHERE NOT eliminato AND partita_iva IS NOT NULL AND ($1::text[] IS NULL OR businesses && $1::text[])
@@ -435,7 +435,7 @@ export async function duplicati(pool: pg.Pool, ambito: Ambito) {
 }
 
 /** Chi ha fatto accesso al portale: i possibili assegnatari. Un ruolo ristretto vede solo chi lavora sulle sue stesse attività. */
-export async function utentiAssegnabili(pool: pg.Pool, ambito: Ambito) {
+export async function utentiAssegnabili(pool: Interrogabile, ambito: Ambito) {
   const r = await pool.query(
     `SELECT sub, nome, email, ruoli FROM utenti_dashboard WHERE ($1::text[] IS NULL OR business IS NULL OR business && $1::text[]) ORDER BY lower(nome) LIMIT 100`,
     [ambito.business],
@@ -443,7 +443,7 @@ export async function utentiAssegnabili(pool: pg.Pool, ambito: Ambito) {
   return r.rows;
 }
 
-export async function registraUtente(pool: pg.Pool, s: { sub: string; nome: string; email: string | null; ruoli: string[]; business: string[] | null }): Promise<void> {
+export async function registraUtente(pool: Interrogabile, s: { sub: string; nome: string; email: string | null; ruoli: string[]; business: string[] | null }): Promise<void> {
   await pool.query(
     `INSERT INTO utenti_dashboard (sub, nome, email, ruoli, business, ultimo_accesso) VALUES ($1,$2,$3,$4,$5, now())
      ON CONFLICT (sub) DO UPDATE SET nome = EXCLUDED.nome, email = EXCLUDED.email, ruoli = EXCLUDED.ruoli, business = EXCLUDED.business, ultimo_accesso = now()`,

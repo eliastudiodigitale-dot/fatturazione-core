@@ -1,4 +1,4 @@
-import type pg from 'pg';
+import type { Interrogabile } from './db.js';
 import { SLA_RISOLUZIONE_SCADUTA, SLA_RISPOSTA_SCADUTA } from './ticket.js';
 import { Condizioni, DOC_DI_CLIENTE, EMAIL_DOC, PIVA_DOC, TOT_DOC, businessEffettivi, type Ambito } from './sql.js';
 
@@ -66,7 +66,7 @@ export function controllaPeriodo(f: FiltroKpi, gran?: Granularita): void {
 }
 
 /** KPI ticket: carico attuale, flusso nel periodo, tempi di risposta e rispetto dell'SLA. */
-export async function kpiTicket(pool: pg.Pool, ambito: Ambito, f: FiltroKpi) {
+export async function kpiTicket(pool: Interrogabile, ambito: Ambito, f: FiltroKpi) {
   const { c, da, a } = perTicket(ambito, f);
   const r = await pool.query(
     `SELECT
@@ -113,7 +113,7 @@ export async function kpiTicket(pool: pg.Pool, ambito: Ambito, f: FiltroKpi) {
 }
 
 /** KPI clienti. Chi non vede gli importi non ha il conteggio dei clienti attivi (si ricava dalle fatture). */
-export async function kpiClienti(pool: pg.Pool, ambito: Ambito, f: FiltroKpi) {
+export async function kpiClienti(pool: Interrogabile, ambito: Ambito, f: FiltroKpi) {
   const cl = perClienti(ambito, f);
   const attivi = ambito.soldi
     ? `count(*) FILTER (WHERE EXISTS (SELECT 1 FROM documenti d WHERE d.tipo = 'fattura' AND d.stato <> 'annullato' AND d.data_riserva > now() - interval '12 months' AND ${DOC_DI_CLIENTE}))::int`
@@ -144,7 +144,7 @@ export async function kpiClienti(pool: pg.Pool, ambito: Ambito, f: FiltroKpi) {
 }
 
 /** Fatturato per attività nel periodo. Solo per chi vede gli importi. Gli importi sono la somma delle righe, prima del bollo. */
-export async function kpiFatturato(pool: pg.Pool, ambito: Ambito, f: FiltroKpi) {
+export async function kpiFatturato(pool: Interrogabile, ambito: Ambito, f: FiltroKpi) {
   if (!ambito.soldi) return null;
   const { c, da, a } = perDocumenti(ambito, f);
   c.fissa(`d.data_riserva >= ${da} AND d.data_riserva < ${a}`);
@@ -182,7 +182,7 @@ export async function kpiFatturato(pool: pg.Pool, ambito: Ambito, f: FiltroKpi) 
 }
 
 /** Quanti ticket (aperti nel periodo) per fonte, priorità, categoria e assegnatario; più i backlog per attività. */
-export async function distribuzioni(pool: pg.Pool, ambito: Ambito, f: FiltroKpi) {
+export async function distribuzioni(pool: Interrogabile, ambito: Ambito, f: FiltroKpi) {
   const out: Record<string, { voce: string; n: number }[]> = {};
   const colonne: Record<string, string> = {
     per_fonte: 'fonte',
@@ -201,7 +201,7 @@ export async function distribuzioni(pool: pg.Pool, ambito: Ambito, f: FiltroKpi)
 }
 
 /** Confronto fra attività: una riga per attività con ticket, SLA, clienti e (se visibili) fatturato. */
-export async function perBusiness(pool: pg.Pool, ambito: Ambito, f: FiltroKpi) {
+export async function perBusiness(pool: Interrogabile, ambito: Ambito, f: FiltroKpi) {
   const t = perTicket(ambito, f);
   const tk = await pool.query(
     `SELECT business,
@@ -231,7 +231,7 @@ export async function perBusiness(pool: pg.Pool, ambito: Ambito, f: FiltroKpi) {
 }
 
 /** Serie nel tempo (giorno, settimana o mese): ticket arrivati e risolti, nuovi clienti e fatturato. Date nel fuso Europe/Rome. */
-export async function serie(pool: pg.Pool, ambito: Ambito, f: FiltroKpi, gran: Granularita) {
+export async function serie(pool: Interrogabile, ambito: Ambito, f: FiltroKpi, gran: Granularita) {
   controllaPeriodo(f, gran);
   const u = UNITA[gran];
   const periodi = await pool.query<{ p: string }>(
@@ -266,7 +266,7 @@ export async function serie(pool: pg.Pool, ambito: Ambito, f: FiltroKpi, gran: G
 }
 
 /** Tutto ciò che serve alla pagina iniziale della dashboard in una sola chiamata. */
-export async function panoramica(pool: pg.Pool, ambito: Ambito, f: FiltroKpi, gran: Granularita) {
+export async function panoramica(pool: Interrogabile, ambito: Ambito, f: FiltroKpi, gran: Granularita) {
   controllaPeriodo(f, gran);
   const [ticket, clienti, fatturato, dist, business, andamento, sync] = await Promise.all([
     kpiTicket(pool, ambito, f),
@@ -280,7 +280,7 @@ export async function panoramica(pool: pg.Pool, ambito: Ambito, f: FiltroKpi, gr
   return { periodo: { da: f.da.toISOString(), a: f.a.toISOString(), granularita: gran }, ticket, clienti, fatturato, distribuzioni: dist, per_business: business, serie: andamento, sync };
 }
 
-export async function statoSync(pool: pg.Pool) {
+export async function statoSync(pool: Interrogabile) {
   const r = await pool.query(`SELECT nome, ultimo_inizio, ultimo_ok, ultimo_errore, dettaglio FROM crm_sync ORDER BY nome`);
   return r.rows;
 }

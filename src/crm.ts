@@ -1,4 +1,4 @@
-import type pg from 'pg';
+import type { Interrogabile } from './db.js';
 import type { CampiClienti } from './config.js';
 import type { TaskCrm } from './clickup.js';
 import { DOC_DI_CLIENTE, TOT_DOC, Condizioni, businessEffettivi, limiteOffset, normalizzaEmail, normalizzaPiva, perIlike, type Ambito } from './sql.js';
@@ -50,7 +50,7 @@ export function clienteDaTask(t: TaskCrm, campi: CampiClienti, alias: Record<str
   };
 }
 
-export async function salvaClienti(db: pg.Pool | pg.PoolClient, righe: ClienteCache[]): Promise<void> {
+export async function salvaClienti(db: Interrogabile, righe: ClienteCache[]): Promise<void> {
   for (const c of righe) {
     await db.query(
       `INSERT INTO crm_clienti (clickup_task_id, nome, email, partita_iva, codice_fiscale, telefono, businesses, stato, tag, creato_il, modificato_il, sync_il, eliminato)
@@ -64,7 +64,7 @@ export async function salvaClienti(db: pg.Pool | pg.PoolClient, righe: ClienteCa
 }
 
 /** Ticket senza scheda cliente collegata: dopo una sincronizzazione dei clienti si riprova il collegamento per email e partita IVA. */
-export async function collegaTicketAiClienti(db: pg.Pool): Promise<number> {
+export async function collegaTicketAiClienti(db: Interrogabile): Promise<number> {
   const r = await db.query(
     `UPDATE ticket t SET cliente_task_id = c.clickup_task_id, aggiornato_il = now()
        FROM crm_clienti c
@@ -88,7 +88,7 @@ export interface FiltroClienti {
  * Elenco clienti con i numeri che servono a colpo d'occhio: ticket aperti e, per chi vede gli importi, fatture e fatturato 12 mesi.
  * Con un ambito ristretto ticket e documenti sono contati solo per le attività consentite.
  */
-export async function elencoClienti(pool: pg.Pool, ambito: Ambito, f: FiltroClienti) {
+export async function elencoClienti(pool: Interrogabile, ambito: Ambito, f: FiltroClienti) {
   const cond = new Condizioni();
   const b = businessEffettivi(ambito, f.business);
   cond.fissa('NOT c.eliminato');
@@ -132,7 +132,7 @@ export async function elencoClienti(pool: pg.Pool, ambito: Ambito, f: FiltroClie
   return { totale: righe[0]?.totale ?? 0, clienti: righe.map(({ totale: _t, ...resto }) => resto) };
 }
 
-export async function dettaglioCliente(pool: pg.Pool, ambito: Ambito, id: string) {
+export async function dettaglioCliente(pool: Interrogabile, ambito: Ambito, id: string) {
   const cl = await pool.query('SELECT clickup_task_id, nome, email, partita_iva, codice_fiscale, telefono, businesses, stato, tag, creato_il, modificato_il, sync_il, eliminato FROM crm_clienti c WHERE clickup_task_id = $1', [id]);
   const cliente = cl.rows[0] as { businesses: string[] } | undefined;
   if (!cliente) return undefined;

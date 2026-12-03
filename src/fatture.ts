@@ -1,5 +1,5 @@
 // Sezione Fatturazione del portale (#46): solo lettura, filtrabile. Chi non vede gli importi (ruolo assistenza) non ha questa sezione.
-import type pg from 'pg';
+import type { Interrogabile } from './db.js';
 import { ErroreCrm } from './crm-ops.js';
 import { TOT_DOC, Condizioni, businessEffettivi, limiteOffset, perIlike, type Ambito } from './sql.js';
 
@@ -34,7 +34,7 @@ function richiedi(ambito: Ambito) {
 }
 
 /** `esporta` toglie il limite di pagina (fino a 5000 righe) per il CSV. */
-export async function elencoDocumenti(pool: pg.Pool, ambito: Ambito, f: FiltroDocumenti, esporta = false) {
+export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: FiltroDocumenti, esporta = false) {
   richiedi(ambito);
   const cond = new Condizioni();
   const b = businessEffettivi(ambito, f.business);
@@ -79,7 +79,7 @@ export async function elencoDocumenti(pool: pg.Pool, ambito: Ambito, f: FiltroDo
   };
 }
 
-export async function dettaglioDocumento(pool: pg.Pool, ambito: Ambito, ref: string) {
+export async function dettaglioDocumento(pool: Interrogabile, ambito: Ambito, ref: string) {
   richiedi(ambito);
   const cond = new Condizioni();
   cond.aggiungi('d.ref = ?', ref);
@@ -103,7 +103,7 @@ export async function dettaglioDocumento(pool: pg.Pool, ambito: Ambito, ref: str
 }
 
 /** Totali per mese e tipo, per la barra di riepilogo della sezione (non annullati). */
-export async function riepilogoMensile(pool: pg.Pool, ambito: Ambito, f: Pick<FiltroDocumenti, 'business' | 'anno'>) {
+export async function riepilogoMensile(pool: Interrogabile, ambito: Ambito, f: Pick<FiltroDocumenti, 'business' | 'anno'>) {
   richiedi(ambito);
   const cond = new Condizioni();
   cond.fissa(`d.stato <> 'annullato'`);
