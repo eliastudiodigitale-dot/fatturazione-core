@@ -16,10 +16,36 @@ export interface Sessione {
   business: string[] | null;
   /** Scadenza in secondi Unix. */
   exp: number;
+  /** Livello di autenticazione, metodi e momento dell'accesso (secondi Unix) dichiarati da Keycloak (#54.5). Assenti nelle sessioni locali di prova. */
+  acr?: string;
+  amr?: string[];
+  auth_time?: number;
 }
 
 export const DURATA_SESSIONE_S = 8 * 3600;
 const DURATA_LOGIN_S = 600;
+/** Un accesso (auth_time) non può essere più vecchio della durata della sessione: lo stesso valore va a Keycloak come max_age. */
+export const MAX_AGE_ACCESSO_S = DURATA_SESSIONE_S;
+/** Tolleranza sull'orologio di Keycloak per un auth_time "nel futuro". */
+const TOLLERANZA_ORARIO_S = 300;
+
+/** Pagina di login che costringe a rifare l'autenticazione (prompt=login&max_age=0), per le azioni sensibili. */
+export const URL_RIAUTENTICAZIONE = '/dashboard/login?riautentica=1';
+
+export interface RispostaRifaiLogin {
+  stato: 401;
+  corpo: { errore: string; rifai_login: true; url_login: string };
+}
+/**
+ * Conferma dell'accesso recente per le azioni sensibili (segreti, archiviazione): undefined se l'accesso è più recente di `minuti`,
+ * altrimenti la risposta 401 da inviare. Senza auth_time (sessione senza MFA verificata) l'accesso conta come non recente.
+ * Uso: `const r = richiediAccessoRecente(req.sessione!); if (r) return reply.code(r.stato).send(r.corpo);`
+ */
+export function richiediAccessoRecente(s: Sessione, minuti = 15, oraMs = Date.now()): RispostaRifaiLogin | undefined {
+  const t = s.auth_time;
+  if (typeof t === 'number' && Number.isFinite(t) && Math.floor(oraMs / 1000) - t <= minuti * 60) return undefined;
+  return { stato: 401, corpo: { errore: 'conferma di nuovo l\u2019accesso', rifai_login: true, url_login: URL_RIAUTENTICAZIONE } };
+}
 
 const b64u = (b: Buffer | string) => Buffer.from(b).toString('base64url');
 const daB64u = (s: string) => Buffer.from(s, 'base64url');
@@ -94,10 +120,30 @@ interface Scoperta {
 }
 type Jwk = JsonWebKey & { kid?: string };
 
-export class ErroreLogin extends Error {}
+export type CodiceRifiuto = 'mfa_mancante' | 'ruolo_mancante';
+
+export class ErroreLogin extends Error {
+  constructor(
+    message: string,
+    /** Solo per i rifiuti che meritano un avviso (#54.5). */
+    readonly codice?: CodiceRifiuto,
+    /** Chi ha provato ad entrare (token già verificato): niente email. */
+    readonly soggetto?: { sub: string; nome: string; ruolo: string },
+  ) {
+    super(message);
+    this.name = new.target.name;
+  }
+}
+
+/**
+ * Guasto di Keycloak o della rete (non dipende da chi tenta l'accesso): risposte 5xx/429, timeout, risposta illeggibile,
+ * configurazione di scoperta errata. Non conta per il blocco dell'IP.
+ */
+export class ErroreServizioLogin extends ErroreLogin {}
 
 export interface Oidc {
-  urlLogin(p: { stato: string; nonce: string; challenge: string; redirectUri: string }): Promise<string>;
+  /** `riautentica`: prompt=login&max_age=0, per far rifare l'accesso (azioni sensibili). */
+  urlLogin(p: { stato: string; nonce: string; challenge: string; redirectUri: string; riautentica?: boolean }): Promise<string>;
   /** Scambia il codice e restituisce la sessione già verificata. */
   completaLogin(p: { code: string; verifier: string; nonce: string; redirectUri: string }): Promise<Sessione>;
   urlLogout(): Promise<string | undefined>;
@@ -112,16 +158,26 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
   let chiavi: { v: Jwk[]; fino: number; ultimoAggiornamento: number } | undefined;
 
   async function json<T>(url: string, init?: RequestInit): Promise<T> {
-    const r = await f(url, { ...init, signal: AbortSignal.timeout(10_000) });
-    if (!r.ok) throw new ErroreLogin(`Keycloak ha risposto ${r.status}`);
-    return (await r.json()) as T;
+    let r: Response;
+    try {
+      r = await f(url, { ...init, signal: AbortSignal.timeout(10_000) });
+    } catch (e) {
+      throw new ErroreServizioLogin(`Keycloak non raggiungibile (${(e as Error).name})`);
+    }
+    // 5xx e 429 sono guasti di Keycloak; gli altri errori (es. 400 invalid_grant su un codice sbagliato) sono colpa di chi tenta.
+    if (!r.ok) throw new (r.status >= 500 || r.status === 429 ? ErroreServizioLogin : ErroreLogin)(`Keycloak ha risposto ${r.status}`);
+    try {
+      return (await r.json()) as T;
+    } catch {
+      throw new ErroreServizioLogin('risposta di Keycloak illeggibile');
+    }
   }
 
   async function scopri(): Promise<Scoperta> {
     if (scoperta && scoperta.fino > ora()) return scoperta.v;
     const v = await json<Scoperta>(`${cfg.issuer}/.well-known/openid-configuration`);
-    if (v.issuer !== cfg.issuer) throw new ErroreLogin('issuer di Keycloak diverso da KEYCLOAK_ISSUER');
-    for (const k of ['authorization_endpoint', 'token_endpoint', 'jwks_uri'] as const) if (typeof v[k] !== 'string' || !v[k].startsWith('https://') && !v[k].startsWith('http://localhost')) throw new ErroreLogin('configurazione Keycloak incompleta');
+    if (v.issuer !== cfg.issuer) throw new ErroreServizioLogin('issuer di Keycloak diverso da KEYCLOAK_ISSUER');
+    for (const k of ['authorization_endpoint', 'token_endpoint', 'jwks_uri'] as const) if (typeof v[k] !== 'string' || !v[k].startsWith('https://') && !v[k].startsWith('http://localhost')) throw new ErroreServizioLogin('configurazione Keycloak incompleta');
     scoperta = { v, fino: ora() + 3600_000 };
     return v;
   }
@@ -176,17 +232,32 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
     const client = (claims.resource_access as Record<string, { roles?: unknown }> | undefined)?.[cfg.clientId]?.roles;
     const tutti = [...(Array.isArray(realm) ? realm : []), ...(Array.isArray(client) ? client : [])].map(String);
     const ruoli = RUOLI.filter((r) => tutti.includes(r));
-    if (ruoli.length === 0) throw new ErroreLogin('nessun ruolo della dashboard assegnato');
+    const nome = String(claims.name ?? claims.preferred_username ?? claims.email ?? 'utente').slice(0, 120);
+    const soggetto = { sub: String(claims.sub), nome, ruolo: ruoli.join(',') || 'nessuno' };
+
+    // MFA (#54.5): livello di autenticazione richiesto, almeno un metodo ammesso, accesso non più vecchio di max_age. Il primo che manca rifiuta.
+    const adesso = Math.floor(ora() / 1000);
+    const amr = Array.isArray(claims.amr) ? (claims.amr as unknown[]).filter((x): x is string => typeof x === 'string') : [];
+    if (claims.acr !== cfg.acrRichiesto) throw new ErroreLogin('mfa mancante', 'mfa_mancante', soggetto);
+    if (!amr.some((m) => cfg.amrAmmessi.includes(m.toLowerCase()))) throw new ErroreLogin('mfa mancante', 'mfa_mancante', soggetto);
+    const authTime = claims.auth_time;
+    if (typeof authTime !== 'number' || !Number.isFinite(authTime) || adesso - authTime > MAX_AGE_ACCESSO_S) throw new ErroreLogin('mfa mancante', 'mfa_mancante', soggetto);
+    if (authTime > adesso + TOLLERANZA_ORARIO_S) throw new ErroreLogin('auth_time nel futuro');
+
+    if (ruoli.length === 0) throw new ErroreLogin('nessun ruolo della dashboard assegnato', 'ruolo_mancante', soggetto);
     const grezzo = claims[cfg.claimBusiness];
     const business = aggiungiPrefisso(Array.isArray(grezzo) ? grezzo.map(String) : typeof grezzo === 'string' ? grezzo.split(',') : []);
-    if (!ruoli.includes('owner') && business.length === 0) throw new ErroreLogin('nessuna attività assegnata');
+    if (!ruoli.includes('owner') && business.length === 0) throw new ErroreLogin('nessuna attività assegnata', 'ruolo_mancante', soggetto);
     return {
-      sub: String(claims.sub),
-      nome: String(claims.name ?? claims.preferred_username ?? claims.email ?? 'utente').slice(0, 120),
+      sub: soggetto.sub,
+      nome,
       email: typeof claims.email === 'string' ? claims.email.slice(0, 254) : null,
       ruoli,
       business: ruoli.includes('owner') ? null : business,
-      exp: Math.floor(ora() / 1000) + DURATA_SESSIONE_S,
+      exp: adesso + DURATA_SESSIONE_S,
+      acr: String(claims.acr),
+      amr,
+      auth_time: authTime,
     };
   }
 
@@ -202,7 +273,10 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
         nonce: p.nonce,
         code_challenge: p.challenge,
         code_challenge_method: 'S256',
+        acr_values: cfg.acrRichiesto,
+        max_age: p.riautentica ? '0' : String(MAX_AGE_ACCESSO_S),
       });
+      if (p.riautentica) q.set('prompt', 'login');
       return `${s.authorization_endpoint}?${q}`;
     },
     async completaLogin(p) {

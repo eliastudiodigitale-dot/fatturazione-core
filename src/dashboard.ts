@@ -7,9 +7,10 @@ import type { BackendTicket } from './ticket-backend.js';
 import type { SlaStore } from './sla.js';
 import { registraUtente, type DepsCrmOps } from './crm-ops.js';
 import { registraOperativo, type DepsOperativo } from './dashboard-api.js';
-import { creaRateLimit } from './ratelimit.js';
+import { creaBloccoRifiuti, creaRateLimit } from './ratelimit.js';
+import { reteDi } from './notifiche.js';
 import { registraLetture } from './api-crm.js';
-import { DURATA_SESSIONE_S, ambitoDiSessione, permessiDiSessione, apri, creaOidc, firma, impostaCookie, leggiCookie, nuovoTentativo, uguali, type Oidc, type Sessione } from './dashboard-auth.js';
+import { DURATA_SESSIONE_S, ambitoDiSessione, permessiDiSessione, apri, creaOidc, ErroreLogin, ErroreServizioLogin, firma, impostaCookie, leggiCookie, nuovoTentativo, uguali, type Oidc, type Sessione } from './dashboard-auth.js';
 import { paginaDashboard } from './dashboard-ui.js';
 
 export interface DepsDashboard {
@@ -52,6 +53,9 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
   const redirectUri = `${cfg.urlBase}/dashboard/callback`;
   const limite = creaRateLimit(300);
   const limiteLogin = creaRateLimit(20);
+  // Callback di login (#54.5): al massimo 10 al minuto per IP; 5 rifiutate in 10 minuti bloccano l'IP per 15 minuti.
+  const limiteCallback = creaRateLimit(10, ora);
+  const bloccoCallback = creaBloccoRifiuti({ max: 5, finestraMs: 10 * 60_000, bloccoMs: 15 * 60_000, ora });
 
   const sessioneDa = (req: FastifyRequest) => apri<Sessione>(leggiCookie(req.headers.cookie, COOKIE_SESSIONE), cfg.sessionSecret, ora());
 
@@ -73,12 +77,12 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
     return paginaDashboard(nonce);
   });
 
-  app.get('/dashboard/login', async (req, reply) => {
+  app.get<{ Querystring: { riautentica?: string } }>('/dashboard/login', async (req, reply) => {
     if (!limiteLogin(req.ip)) return reply.code(429).type('text/html').send(pagina('Troppi tentativi', '<p>Troppi tentativi, riprova tra un minuto.</p>'));
     const t = nuovoTentativo();
     let url: string;
     try {
-      url = await oidc.urlLogin({ stato: t.stato, nonce: t.nonce, challenge: t.challenge, redirectUri });
+      url = await oidc.urlLogin({ stato: t.stato, nonce: t.nonce, challenge: t.challenge, redirectUri, riautentica: req.query.riautentica === '1' });
     } catch (e) {
       req.log.error({ err: (e as Error).message }, 'login dashboard: Keycloak non raggiungibile');
       return reply.code(502).type('text/html').send(pagina('Accesso non disponibile', '<p>Il servizio di accesso non risponde. Riprova più tardi.</p>'));
@@ -88,26 +92,50 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
   });
 
   app.get<{ Querystring: { code?: string; state?: string; error?: string } }>('/dashboard/callback', async (req, reply) => {
-    const negato = (codice: number, msg: string) => reply.code(codice).type('text/html').header('Set-Cookie', impostaCookie(COOKIE_LOGIN, '', { maxAgeS: 0, sicuro })).send(pagina('Accesso negato', `<p>${msg}</p><p><a href="/dashboard/login">Riprova</a></p>`));
-    if (req.query.error) return negato(403, 'Accesso non concesso.');
+    const rete = reteDi(req.ip);
+    if (bloccoCallback.bloccato(req.ip) || !limiteCallback(req.ip)) {
+      req.log.warn({ evento: 'login', esito: 'limitato', rete }, 'login dashboard: troppe richieste dalla stessa rete');
+      return reply.code(429).type('text/html').send(pagina('Troppi tentativi', '<p>Troppi tentativi, riprova più tardi.</p>'));
+    }
+    // Ogni rifiuto conta per il blocco; il quinto in 10 minuti blocca l'IP e fa partire l'avviso.
+    const negato = (codice: number, msg: string, motivo: string, chi: { sub?: string; ruolo?: string } = {}) => {
+      req.log.warn({ evento: 'login', esito: 'rifiutato', motivo, rete, ip: req.ip, ...chi }, 'login dashboard rifiutato');
+      if (bloccoCallback.rifiuto(req.ip)) {
+        req.log.warn({ evento: 'login', esito: 'ip_bloccato', rete }, 'login dashboard: IP bloccato per 15 minuti');
+        d.notif.accesso?.({ motivo: 'tentativi_ripetuti', ip: req.ip });
+      }
+      return reply.code(codice).type('text/html').header('Set-Cookie', impostaCookie(COOKIE_LOGIN, '', { maxAgeS: 0, sicuro })).send(pagina('Accesso negato', `<p>${msg}</p><p><a href="/dashboard/login">Riprova</a></p>`));
+    };
+    if (req.query.error) return negato(403, 'Accesso non concesso.', 'errore_da_keycloak');
     const tentativo = apri<{ s: string; n: string; v: string; exp: number }>(leggiCookie(req.headers.cookie, COOKIE_LOGIN), cfg.sessionSecret, ora());
     const { code, state } = req.query;
-    if (!tentativo || !code || !state || !uguali(state, tentativo.s)) return negato(400, 'Richiesta di accesso non valida o scaduta.');
+    if (!tentativo || !code || !state || !uguali(state, tentativo.s)) return negato(400, 'Richiesta di accesso non valida o scaduta.', 'richiesta_non_valida');
+    let s: Sessione;
     try {
-      const s = await oidc.completaLogin({ code, verifier: tentativo.v, nonce: tentativo.n, redirectUri });
+      s = await oidc.completaLogin({ code, verifier: tentativo.v, nonce: tentativo.n, redirectUri });
       // Chi entra diventa assegnabile (ticket e attività). Un errore qui non deve impedire l'accesso.
       await registraUtente(d.pool, s).catch((e: Error) => req.log.warn({ err: e.message }, 'registrazione utente dashboard non riuscita'));
-      reply.header('Set-Cookie', [impostaCookie(COOKIE_LOGIN, '', { maxAgeS: 0, sicuro }), impostaCookie(COOKIE_SESSIONE, firma(s, cfg.sessionSecret), { maxAgeS: DURATA_SESSIONE_S, sicuro })]);
-      req.log.info({ sub: s.sub, ruoli: s.ruoli }, 'login dashboard');
-      return reply.redirect('/dashboard');
     } catch (e) {
-      // Il motivo preciso va nei log, non al browser.
-      req.log.warn({ err: (e as Error).message }, 'login dashboard rifiutato');
-      return negato(403, 'Accesso non consentito per questo utente.');
+      // Il motivo preciso va nei log, non al browser. Nome e messaggio dell'errore: mai token né segreti (non vi compaiono).
+      const err = e instanceof ErroreLogin ? e : undefined;
+      const cause = { errNome: (e as Error)?.name ?? 'Error', errMsg: String((e as Error)?.message ?? e).slice(0, 300) };
+      // Guasti di Keycloak, della rete o errori nostri: non sono un tentativo di accesso e non contano per il blocco dell'IP.
+      if (!err || err instanceof ErroreServizioLogin) {
+        req.log.error({ evento: 'login', esito: 'errore', rete, ...cause }, 'login dashboard: errore durante lo scambio con Keycloak');
+        return reply.code(502).type('text/html').header('Set-Cookie', impostaCookie(COOKIE_LOGIN, '', { maxAgeS: 0, sicuro })).send(pagina('Accesso non disponibile', '<p>Il servizio di accesso non risponde. Riprova più tardi.</p><p><a href="/dashboard/login">Riprova</a></p>'));
+      }
+      if (err.codice) d.notif.accesso?.({ motivo: err.codice, sub: err.soggetto?.sub, nome: err.soggetto?.nome, ruolo: err.soggetto?.ruolo, ip: req.ip });
+      return negato(403, 'Accesso non consentito per questo utente.', err.codice ?? err.message, { sub: err.soggetto?.sub, ruolo: err.soggetto?.ruolo });
     }
+    reply.header('Set-Cookie', [impostaCookie(COOKIE_LOGIN, '', { maxAgeS: 0, sicuro }), impostaCookie(COOKIE_SESSIONE, firma(s, cfg.sessionSecret), { maxAgeS: DURATA_SESSIONE_S, sicuro })]);
+    // Solo identificativo, ruoli e metodi: niente email né token.
+    req.log.info({ evento: 'login', esito: 'ok', sub: s.sub, ruoli: s.ruoli, acr: s.acr, amr: s.amr, rete }, 'login dashboard');
+    if (s.ruoli.includes('owner')) d.notif.accesso?.({ motivo: 'login_owner', sub: s.sub, nome: s.nome, ruolo: 'owner', ip: req.ip });
+    return reply.redirect('/dashboard');
   });
 
   app.post('/dashboard/logout', async (req, reply) => {
+    req.log.info({ evento: 'logout', sub: sessioneDa(req)?.sub ?? null }, 'logout dashboard');
     reply.header('Set-Cookie', impostaCookie(COOKIE_SESSIONE, '', { maxAgeS: 0, sicuro }));
     const url = await oidc.urlLogout().catch(() => undefined);
     return reply.redirect(url ?? '/dashboard/login');

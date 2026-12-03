@@ -82,6 +82,10 @@ export interface DashboardConfig {
   sessionSecret: string;
   urlBase: string;
   claimBusiness: string;
+  /** Livello di autenticazione (acr) che Keycloak deve dichiarare: l'accesso richiede la MFA (#54.5). */
+  acrRichiesto: string;
+  /** Metodi (amr) ammessi come secondo fattore: almeno uno deve comparire nel token. */
+  amrAmmessi: string[];
 }
 
 /**
@@ -294,6 +298,11 @@ export function caricaConfig(env: Env = process.env): Config {
       if (!https && !locale) throw new Error(`valore non valido: ${k} (serve un URL https)`);
       return v;
     };
+    // MFA (#54.5): con Keycloak configurato un valore vuoto non vale "nessun controllo": l'avvio fallisce (#4). Assente = default.
+    const acr = (env.KEYCLOAK_ACR_RICHIESTO ?? 'mfa').trim();
+    if (!/^[A-Za-z0-9._:-]{1,64}$/.test(acr)) throw new Error('valore non valido o vuoto: KEYCLOAK_ACR_RICHIESTO');
+    const amr = (env.KEYCLOAK_AMR_AMMESSI ?? 'otp,hwk,swk,webauthn').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+    if (amr.length === 0 || amr.some((x) => !/^[a-z0-9._:-]{1,32}$/.test(x))) throw new Error('valore non valido o vuoto: KEYCLOAK_AMR_AMMESSI');
     cfg.dashboard = {
       issuer: urlHttps('KEYCLOAK_ISSUER'),
       clientId: req(env, 'KEYCLOAK_CLIENT_ID'),
@@ -301,6 +310,8 @@ export function caricaConfig(env: Env = process.env): Config {
       sessionSecret: sessione,
       urlBase: urlHttps('DASHBOARD_URL_BASE'),
       claimBusiness: opt(env, 'KEYCLOAK_CLAIM_BUSINESS') ?? 'business',
+      acrRichiesto: acr,
+      amrAmmessi: [...new Set(amr)],
     };
   }
   return cfg;

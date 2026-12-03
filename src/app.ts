@@ -42,10 +42,18 @@ declare module 'fastify' {
   }
 }
 
+/** Toglie dall'URL registrato i parametri del callback di login (codice e state OAuth, monouso ma da non lasciare nei log). */
+export function urlPerLog(url: string): string {
+  return url.replace(/([?&])(code|state|session_state)=[^&#]*/g, '$1$2=[rimosso]');
+}
+
 export const opzioniLogger = {
   level: process.env.LOG_LEVEL ?? 'info',
-  // Mai segreti né PII: niente header di autorizzazione/firma, niente body.
+  // Mai segreti né PII: niente header di autorizzazione/firma, niente body, niente code/state del login nell'URL.
   redact: { paths: ['req.headers.authorization', 'req.headers["stripe-signature"]', 'req.headers["webhook-signature"]'], remove: true },
+  serializers: {
+    req: (r: FastifyRequest) => ({ method: r.method, url: urlPerLog(r.url), host: r.host, remoteAddress: r.ip, remotePort: r.socket?.remotePort }),
+  },
 };
 
 const STATI_API: Stato[] = ['creato', 'inviato_sdi', 'consegnato'];
