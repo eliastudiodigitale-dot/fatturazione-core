@@ -29,6 +29,10 @@ function personalizza(corpo){
     E('div',{class:'mut',text:'Quante righe vedi nello stesso spazio.'}),
     E('div',{class:'scelte'},[scelta('densita','comoda','Comoda','Più respiro tra le righe','comoda'),scelta('densita','compatta','Compatta','Più righe a schermo','compatta')])
   ])]));
+  corpo.appendChild(E('div',{class:'card'},[E('div',{class:'h',text:'Tastiera'}),E('div',{class:'b col'},[
+    E('label',{class:'ck'},[E('input',{type:'checkbox',class:'sw',role:'switch',checked:scorciatoieAttive()?true:null,on:{change:function(ev){setPref('scorciatoie',ev.target.checked?'si':'no');avviso(ev.target.checked?'Scorciatoie a un tasto accese':'Scorciatoie a un tasto spente');}}}),'Scorciatoie a un solo tasto (j, k, a, x, c, r, e, f, z, /, ? e i numeri)']),
+    E('div',{class:'mut',text:'Se usi la sintesi vocale o il riconoscimento vocale, spegnile per evitare azioni involontarie. Cmd o Ctrl+K e Esc funzionano sempre.'})
+  ])]));
   corpo.appendChild(E('div',{class:'mut',text:'Le preferenze valgono per questo browser.'}));
 }
 

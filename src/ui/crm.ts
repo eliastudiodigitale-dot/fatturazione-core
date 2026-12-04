@@ -38,17 +38,22 @@ function clienti(){
       chipToggle('Con ticket aperti',c.tk,function(v){c.tk=v;rifai();})
     ].concat(S.me.soldi?[chipToggle('Senza fatture',c.sf,function(v){c.sf=v;rifai();})]:[]).concat([E('span',{class:'sp'}),barraViste('clienti',c,carica)]));
     var ord=function(k){return function(){c.ordine=k;c.offset=0;carica();};};
-    var th=function(t,k,n){return E('th',{class:(n?'n ':'')+(k?'o':''),text:t+(k&&(c.ordine||'nome')===k?' ↓':''),on:k?{click:ord(k)}:{}});};
+    // intestazioni: scope e, per quelle ordinabili, un pulsante con aria-sort sulla cella (prima il clic era sulla cella, senza tastiera)
+    var th=function(t,k,n){
+      var su=Boolean(k)&&(c.ordine||'nome')===k,a={scope:'col',class:n?'n':''};
+      if(k)a['aria-sort']=su?(k==='nome'?'ascending':'descending'):'none';
+      return E('th',a,k?E('button',{type:'button',class:'es-ord'+(su?' on':''),title:'Ordina per '+t.toLowerCase(),on:{click:ord(k)}},[t,su?E('span',{'aria-hidden':'true',text:k==='nome'?' ↑':' ↓'}):null]):t);
+    };
     var corpo=E('tbody');
     c.righe.forEach(function(x){
       corpo.appendChild(E('tr',{class:'cl',on:{click:function(){vai('crm/clienti/'+enc(x.clickup_task_id));}}},[
-        E('td',null,E('span',{class:'cm'},[av(x.nome,'g'),E('span',null,[E('b',{text:x.nome}),E('span',{class:'s',text:x.stato||'—'})])])),
+        E('td',null,E('span',{class:'cm'},[av(x.nome,'g'),E('span',null,[E('b',null,E('a',{class:'rl',href:'#/crm/clienti/'+enc(x.clickup_task_id),text:x.nome,on:{click:function(ev){ev.stopPropagation();}}})),E('span',{class:'s',text:x.stato||'—'})])])),
         E('td',null,x.businesses.map(function(b){return tag(b,'blu');})),
         E('td',null,[x.email||'',x.telefono?E('span',{class:'s mut',text:x.telefono}):null].map(function(n,i){return i&&n?E('div',{class:'mut'},n):n;})),
         E('td',{class:'n'},x.ticket_aperti?tag(String(x.ticket_aperti),'ambra'):E('span',{class:'mut',text:'0'}))
       ].concat(S.me.soldi?[E('td',{class:'n num',text:euro(x.fatturato_12m)}),E('td',{class:'mut',text:giorno(x.ultima_fattura)})]:[])));
     });
-    var tab=E('table',{class:'tbl'},[E('thead',null,E('tr',null,[th('Cliente','nome'),th('Attività'),th('Contatto'),th('Ticket aperti','ticket',true)].concat(S.me.soldi?[th('Fatturato 12 mesi','fatturato',true),th('Ultima fattura')]:[]))),corpo]);
+    var tab=E('table',{class:'tbl'},[E('caption',{class:'sr',text:'Clienti in anagrafica'}),E('thead',null,E('tr',null,[th('Cliente','nome'),th('Attività'),th('Contatto'),th('Ticket aperti','ticket',true)].concat(S.me.soldi?[th('Fatturato 12 mesi','fatturato',true),th('Ultima fattura')]:[]))),corpo]);
     var pn=E('div',{class:'card sp0'},[tb,E('div',{class:'scroll'},tab)]);
     if(!c.righe.length)pn.appendChild(vuoto('Nessun cliente con questi filtri','I clienti arrivano dalla lista Clienti di ClickUp e dai primi pagamenti.','crm'));
     if(c.righe.length<d.totale)pn.appendChild(E('div',{class:'more'},btn('Carica altri ('+num(d.totale-c.righe.length)+')',function(){c.offset=c.righe.length;carica();},'sm')));
@@ -117,9 +122,9 @@ function schedaCliente(id){
     var dx=E('div',{class:'col'});colonne.appendChild(dx);
     dx.appendChild(pannelloContatti(c,scr,ric));
     dx.appendChild(pannelloAttivita(c,scr,ric));
-    dx.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h',text:'Trattative'}),E('div',{class:'b'},c.trattative.length?c.trattative.map(function(o){return E('div',{class:'li',on:{click:function(){vai('crm/trattative');}}},[E('div',{class:'tt'},[E('b',{text:o.titolo}),E('span',{text:o.business})]),tag(FASI[o.fase]||o.fase,o.fase==='vinta'?'verde':o.fase==='persa'?'rosso':'blu'),o.valore!=null?E('span',{class:'nb num',text:euro(o.valore)}):null]);}):vuoto('Nessuna trattativa','','trattativa'))]));
-    dx.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h',text:'Ticket'}),E('div',{class:'b'},c.ticket.length?c.ticket.slice(0,6).map(function(t){return E('div',{class:'li',on:{click:function(){S.t.vista='tutti';vai('ticket/'+enc(t.ref));}}},[prio(t.priorita),E('div',{class:'tt'},[E('b',{text:t.oggetto}),E('span',{text:fa(t.aperto_il)})]),stDot(t.stato)]);}):vuoto('Nessun ticket','','ticket'))]));
-    if(docs)dx.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h',text:'Documenti'}),E('div',{class:'b'},docs.length?docs.slice(0,6).map(function(d){return E('div',{class:'li',on:{click:function(){vai('fatture/'+enc(d.ref));}}},[E('div',{class:'tt'},[E('b',{text:(d.tipo==='fattura'?'Fattura ':'Proforma ')+d.numero+'/'+d.anno}),E('span',{text:giorno(d.data_riserva)+' · '+d.stato})]),E('span',{class:'nb num',text:euro2(Number(d.totale))})]);}):vuoto('Nessun documento','','documento'))]));
+    dx.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h',text:'Trattative'}),E('div',{class:'b'},c.trattative.length?c.trattative.map(function(o){return E('div',{class:'li',tasto:'link',on:{click:function(){vai('crm/trattative');}}},[E('div',{class:'tt'},[E('b',{text:o.titolo}),E('span',{text:o.business})]),tag(FASI[o.fase]||o.fase,o.fase==='vinta'?'verde':o.fase==='persa'?'rosso':'blu'),o.valore!=null?E('span',{class:'nb num',text:euro(o.valore)}):null]);}):vuoto('Nessuna trattativa','','trattativa'))]));
+    dx.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h',text:'Ticket'}),E('div',{class:'b'},c.ticket.length?c.ticket.slice(0,6).map(function(t){return E('div',{class:'li',tasto:'link',on:{click:function(){S.t.vista='tutti';vai('ticket/'+enc(t.ref));}}},[prio(t.priorita),E('div',{class:'tt'},[E('b',{text:t.oggetto}),E('span',{text:fa(t.aperto_il)})]),stDot(t.stato)]);}):vuoto('Nessun ticket','','ticket'))]));
+    if(docs)dx.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h',text:'Documenti'}),E('div',{class:'b'},docs.length?docs.slice(0,6).map(function(d){return E('div',{class:'li',tasto:'link',on:{click:function(){vai('fatture/'+enc(d.ref));}}},[E('div',{class:'tt'},[E('b',{text:(d.tipo==='fattura'?'Fattura ':'Proforma ')+d.numero+'/'+d.anno}),E('span',{text:giorno(d.data_riserva)+' · '+d.stato})]),E('span',{class:'nb num',text:euro2(Number(d.totale))})]);}):vuoto('Nessun documento','','documento'))]));
     S.tasti=null;
   });
 }
@@ -170,7 +175,7 @@ function pannelloContatti(c,scr,ric){
       var b={nome:val('k-nome')};if(!b.nome){avviso('Scrivi il nome',true);return;}if(val('k-ruolo'))b.ruolo=val('k-ruolo');if(val('k-mail'))b.email=val('k-mail');if(val('k-tel'))b.telefono=val('k-tel');b.principale=!c.contatti.length;
       chiama('POST','/clienti/'+enc(c.clickup_task_id)+'/contatti',b).then(function(){chiudiModale();ric();}).catch(fallita);
     }}]);
-  },'ghost ic sm','piu'):null]),corpo]);
+  },'ghost ic sm','piu','Aggiungi un contatto'):null]),corpo]);
   return p;
 }
 function pannelloAttivita(c,scr,ric){
@@ -242,7 +247,11 @@ function trattative(){
         var giorni=Math.floor((Date.now()-new Date(x.aggiornato_il).getTime())/864e5);
         var ferma=giorni>=14&&FASI_APERTE.indexOf(x.fase)>=0;
         var card=E('div',{class:'kd',draggable:puo('crmAnagrafica')?'true':null,'data-id':x.id},[
-          E('div',{class:'row'},[E('b',{text:x.titolo}),E('span',{class:'sp'}),av(x.assegnato_a)]),
+          E('div',{class:'row'},[E('b',{text:x.titolo}),E('span',{class:'sp'}),av(x.assegnato_a,null,true),
+            // alternativa al trascinamento (WCAG 2.5.7): menu "Sposta in..." con le fasi
+            puo('crmAnagrafica')?E('button',{type:'button','data-pop':'1',class:'btn ghost ic sm',title:'Sposta la trattativa','aria-label':'Sposta la trattativa: '+x.titolo,'aria-haspopup':'menu',on:{click:function(ev){
+              popover(ev.currentTarget,vociMenu([{titolo:'Sposta in'}].concat(Object.keys(FASI).map(function(k){return {testo:FASI[k],on:x.fase===k,fn:function(){if(x.fase!==k)spostaTrattativa(x.id,k);}};}))),{destra:true});
+            }}},I('altro','s')):null]),
           E('div',{class:'mut'},[x.cliente_task_id?E('a',{href:'#/crm/clienti/'+enc(x.cliente_task_id),text:x.cliente_nome||'cliente'}):(x.cliente_nome||'Prospect'),' · '+x.business]),
           E('div',{class:'row w'},[x.valore!=null?E('span',{class:'v',text:euro(x.valore)}):null,E('span',{class:'sp'}),ferma?tag('ferma da '+giorni+' g','ambra'):null,x.chiusura_prevista?E('span',{class:'mut',text:giorno(x.chiusura_prevista)}):null])
         ]);
@@ -262,8 +271,8 @@ function dafare(){
   var a=S.a,mie=a.solo_mie!==false;
   return api('/attivita',{business:bz(),stato:a.stato==='completate'?'completate':'aperte',assegnato:mie?io():undefined,limite:200}).then(function(d){
     var pg=pagina('Da fare',[puo('crmScrive')?btn('Nuova attività',nuovaAttivita,'pri','piu'):null],'le attività e i promemoria '+(mie?'assegnati a te':'di tutti'));
-    var nuova=inp('d-tit','','text',{maxlength:'300',placeholder:'Aggiungi un’attività e premi Invio'});
-    var quando=inp('d-quando','','datetime-local');
+    var nuova=inp('d-tit','','text',{maxlength:'300',placeholder:'Aggiungi un’attività e premi Invio','aria-label':'Nuova attività'});
+    var quando=inp('d-quando','','datetime-local',{'aria-label':'Scadenza della nuova attività'});
     var aggiungi=function(){
       var t=nuova.value.trim();if(!t)return;
       var bus=S.business||(S.me.business&&S.me.business[0])||(S.opz.business||[])[0];
@@ -300,7 +309,7 @@ function duplicati(){
     var pg=pagina('Possibili duplicati',null,'schede con la stessa partita IVA o la stessa email: si uniscono a mano in ClickUp');
     if(!d.duplicati.length){pg.appendChild(E('div',{class:'card'},vuoto('Nessun duplicato','Le schede con la stessa P.IVA o email compaiono qui.','unisci')));return;}
     var l=E('div',{class:'col'});pg.appendChild(l);
-    d.duplicati.forEach(function(x){l.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h',text:(x.motivo==='email'?'Stessa email: ':'Stessa partita IVA: ')+x.valore}),E('div',{class:'b'},x.schede.map(function(s){return E('div',{class:'li',on:{click:function(){vai('crm/clienti/'+enc(s.id));}}},[av(s.nome),E('div',{class:'tt'},E('b',{text:s.nome})),s.businesses.map(function(b){return tag(b,'blu');})]);}))]));});
+    d.duplicati.forEach(function(x){l.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h',text:(x.motivo==='email'?'Stessa email: ':'Stessa partita IVA: ')+x.valore}),E('div',{class:'b'},x.schede.map(function(s){return E('div',{class:'li',tasto:'link',on:{click:function(){vai('crm/clienti/'+enc(s.id));}}},[av(s.nome),E('div',{class:'tt'},E('b',{text:s.nome})),s.businesses.map(function(b){return tag(b,'blu');})]);}))]));});
     S.tasti=null;
   });
 }

@@ -3,6 +3,7 @@ import { createHash, createSign, generateKeyPairSync, type KeyObject } from 'nod
 import { Script } from 'node:vm';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { paginaDashboard, _perTest } from '../src/dashboard-ui.js';
+import { permessiDiSessione, type Ruolo, type Sessione } from '../src/dashboard-auth.js';
 import { AUTH, admin, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
 import type { EventoAccesso } from '../src/notifiche.js';
 
@@ -188,7 +189,10 @@ describe('accesso', () => {
     const me = (await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: h })).json();
     expect(me).toEqual({
       nome: 'Elia Prova', email: 'elia@example.org', ruoli: ['owner'], business: null, soldi: true,
-      permessi: { ticketScrive: true, crmScrive: true, crmAnagrafica: true, fatture: true, sync: true, impostazioni: true },
+      permessi: {
+        ticketScrive: true, crmScrive: true, crmAnagrafica: true, fatture: true, sync: true, impostazioni: true,
+        impostazioniBusiness: true, impostazioniVariabili: true, impostazioniFatturazione: true, impostazioniCrm: true, utenti: true, audit: true, fattureScrive: true, fatturePagamenti: true,
+      },
     });
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/ticket', headers: h })).json().totale).toBe(3);
     const kpi = (await app.inject({ method: 'GET', url: '/dashboard/api/kpi/panoramica?giorni=30', headers: h })).json();
@@ -451,6 +455,28 @@ describe('MFA e avvisi sugli accessi (#54.5)', () => {
   });
 });
 
+describe('permessi per ruolo (#58 D15)', () => {
+  const sessione = (ruoli: Ruolo[]): Sessione => ({ sub: 'u', nome: 'Prova', email: null, ruoli, business: ruoli.includes('owner') ? null : ['heyciar.it'], exp: 9_999_999_999 });
+  const SOLO_OWNER = ['impostazioni', 'impostazioniBusiness', 'impostazioniVariabili', 'impostazioniFatturazione', 'impostazioniCrm', 'utenti', 'audit', 'sync'] as const;
+  const OWNER_E_AMMINISTRAZIONE = ['fatture', 'fattureScrive', 'fatturePagamenti', 'crmAnagrafica'] as const;
+
+  it('owner: tutto', () => {
+    expect(Object.values(permessiDiSessione(sessione(['owner']))).every((v) => v === true)).toBe(true);
+  });
+  it('amministrazione: fatturazione scrivibile e pagamenti, ma nessuna impostazione, utenti o audit', () => {
+    const p = permessiDiSessione(sessione(['amministrazione']));
+    for (const k of SOLO_OWNER) expect(p[k], k).toBe(false);
+    for (const k of OWNER_E_AMMINISTRAZIONE) expect(p[k], k).toBe(true);
+    expect(p.ticketScrive).toBe(false);
+  });
+  it('assistenza: solo ticket e CRM operativo, niente fatturazione né impostazioni', () => {
+    const p = permessiDiSessione(sessione(['assistenza']));
+    for (const k of [...SOLO_OWNER, ...OWNER_E_AMMINISTRAZIONE]) expect(p[k], k).toBe(false);
+    expect(p.ticketScrive).toBe(true);
+    expect(p.crmScrive).toBe(true);
+  });
+});
+
 describe('guasti di Keycloak e log degli errori (#54.5)', () => {
   it('Keycloak in errore (5xx) o rete caduta: 502, nessun conteggio per il blocco IP, nome e messaggio dell\u2019errore nei log', async () => {
     const { righe, logger } = logCatturato();
@@ -494,6 +520,30 @@ describe('guasti di Keycloak e log degli errori (#54.5)', () => {
     expect(l).toHaveLength(6);
     expect(l[0]!.errNome).toBe('TypeError');
     expect(String(l[0]!.errMsg).length).toBeGreaterThan(0);
+    await app.close();
+  });
+
+  it('invalid_client o 401 del token endpoint (client rifiutato) è un guasto: 502, nessun conteggio per il blocco IP (#58)', async () => {
+    const { app, kc } = await costruisciDash();
+    // tentativo con la risposta d'errore scelta dal token endpoint (accedi() imposterebbe invece un id_token)
+    const tenta = async (codice: number, corpo: unknown) => {
+      kc.stato.codiceToken = codice;
+      kc.stato.risposta = () => corpo;
+      const login = await app.inject({ method: 'GET', url: '/dashboard/login' });
+      const state = new URL(String(login.headers.location)).searchParams.get('state')!;
+      const cb = await app.inject({ method: 'GET', url: `/dashboard/callback?code=c&state=${encodeURIComponent(state)}`, headers: { cookie: soloValore(cookieDa(login, 'dash_oidc')!) } });
+      return { stato: cb.statusCode, sessione: cookieDa(cb, 'dash_sess') };
+    };
+    // 6 guasti (più dei 5 che bloccano): 401 con invalid_client, 401 senza corpo utile, 400 con invalid_client
+    for (const [codice, corpo] of [[401, { error: 'invalid_client' }], [401, {}], [400, { error: 'invalid_client' }]] as const) {
+      for (let i = 0; i < 2; i++) expect(await tenta(codice, corpo)).toEqual({ stato: 502, sessione: undefined });
+    }
+    // un codice sbagliato (invalid_grant) resta un rifiuto
+    expect((await tenta(400, { error: 'invalid_grant' })).stato).toBe(403);
+    // nessun blocco accumulato: un utente legittimo entra
+    kc.stato.codiceToken = 200;
+    const ok = await accedi(app, kc, (n) => claimsBase({}, n));
+    expect(ok.cb.statusCode).toBe(302);
     await app.close();
   });
 
@@ -636,7 +686,8 @@ describe('pannello di espansione dei widget (P7)', () => {
   });
 
   it('Esc: prima il menu aperto, poi il pannello, poi il resto', () => {
-    const i = S.indexOf("if(ev.key==='Escape'){\n    // priorit");
+    // P9: in cima a Esc si nasconde il tooltip mostrato dal fuoco (WCAG 1.4.13), poi vale l'ordine di sempre
+    const i = S.indexOf("if(ev.key==='Escape'){\n    tipNascondi();");
     expect(i).toBeGreaterThan(0);
     const blocco = S.slice(i, i + 900);
     const pop = blocco.indexOf('if(popAperto)'), esp = blocco.indexOf("if(espansoAperto()&&$('#modale').hidden)"), modale = blocco.indexOf("var chiuso=");
@@ -777,7 +828,9 @@ describe('clic su ciambella e mesi, filtri di arrivo (P6)', () => {
     expect(d).toContain("var apri=Boolean(o.onClick),inv=o.invito||'Clic per aprire';");
     expect(d).toContain("anello2=S2('circle',{'class':'foc'");
     expect(d).toContain("c.matches(':focus-visible')");
-    expect(d).toContain('tipMostra(contenuto(),0,0,rc)');
+    // P9: il tooltip da tastiera si ancora all'intero widget (non al solo svg) e l'anello e' scuro, non blu su blu
+    expect(d).toContain("svg.closest('.wg,.es-card')");
+    expect(d).toContain('tipMostra(contenuto(),0,0,(wgt||svg).getBoundingClientRect())');
     expect(d).toContain('nota:nota');
     expect(blocco('tipMostra')).toContain('if(attorno){');
     expect(blocco('widgetStati')).toContain("sotto:'aperti · risolti'");
@@ -949,5 +1002,249 @@ describe('aggiornamento automatico e stato dei dati (P8)', () => {
     expect(sorg.match(/fin\(\)/g)?.length).toBeGreaterThanOrEqual(3);
     expect(blocco('chiudiPop')).toContain('p.rendiFuoco()');
     expect(blocco('oggiPopover')).toContain('p.rendiFuoco=function(){');
+  });
+});
+
+describe('accessibilità (P9, WCAG 2.2 AA)', () => {
+  const S = _perTest.SCRIPT;
+  const CSS = _perTest.CSS;
+  const html = paginaDashboard('N');
+  const blocco = (nome: string): string => {
+    const i = S.indexOf(`function ${nome}(`);
+    expect(i, `manca function ${nome}`).toBeGreaterThanOrEqual(0);
+    const riga = S.slice(i, S.indexOf('\n', i));
+    return /\}\s*$/.test(riga) && riga.split('{').length === riga.split('}').length ? riga : S.slice(i, S.indexOf('\n}\n', i) + 2);
+  };
+  // contrasto WCAG tra due colori #rrggbb
+  const lum = (h: string): number => {
+    const v = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((x) => (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * v[0]! + 0.7152 * v[1]! + 0.0722 * v[2]!;
+  };
+  const contrasto = (a: string, b: string): number => {
+    const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+    return (x! + 0.05) / (y! + 0.05);
+  };
+  const token = (blocco: string, nome: string): string => {
+    const m = new RegExp(`${nome}:#([0-9a-fA-F]{3,6})[;}]`).exec(blocco);
+    expect(m, `manca il token ${nome}`).not.toBeNull();
+    const h = m![1]!;
+    return '#' + (h.length === 3 ? [...h].map((c) => c + c).join('') : h);
+  };
+  const chiaro = /:root,html\[data-tema="chiaro"\]\{([^}]*)\}/.exec(CSS)![1]!;
+  const scuro = /html\[data-tema="scuro"\]\{([^}]*)\}/.exec(CSS)![1]!;
+  // tema automatico con sistema scuro: stessi token del tema scuro ma in un blocco a parte (@media prefers-color-scheme:dark)
+  const autoScuro = /@media \(prefers-color-scheme:dark\)\{\s*html\[data-tema="auto"\]\{([^}]*)\}/.exec(CSS)![1]!;
+
+  it('pagina: lingua, salto al contenuto, contenuto focalizzabile, regioni di stato sempre presenti', () => {
+    expect(html).toContain('<html lang="it"');
+    expect(html).toMatch(/<a class="salta" href="#vista">Vai al contenuto<\/a><div id="app">/);
+    expect(html).toContain('<main id="vista" tabindex="-1">');
+    expect(html).toContain('<div id="annuncio" class="sr" role="status" aria-live="polite"></div>');
+    expect(html).toContain('<div id="allarme" class="sr" role="alert"></div>');
+    // il toast non e' piu' una regione live: lo e' #annuncio (una regione che compare col suo testo spesso non si legge)
+    expect(html).toContain('<div id="avviso" hidden></div>');
+    // il collegamento non deve cambiare l'hash (il router vive li'): si sposta solo il fuoco
+    expect(S).toContain("closest('a.salta')");
+    expect(S).toMatch(/closest\('a\.salta'\);if\(!a\)return;\s*ev\.preventDefault\(\);var v=\$\('#vista'\);v\.focus\(\)/);
+    expect(CSS).toMatch(/\.salta\{position:fixed;[^}]*top:-60px/);
+    expect(CSS).toContain('.salta:focus,.salta:focus-visible{top:12px');
+  });
+
+  it('titolo della pagina: cambia con la rotta (anche per i pannelli di Oggi) e viene annunciato', () => {
+    const pre = S.slice(S.indexOf('var NOMI_SEZ='), S.indexOf('var ULTIMO_TITOLO'));
+    const mk = (rotta: unknown, espansi: unknown) =>
+      new Function('rotta', 'ESPANSI', `${pre}\n${blocco('titoloRotta')}\nreturn titoloRotta;`)(() => rotta, espansi) as () => string;
+    const r = (sez: string, sub = '', id = '') => ({ sez, sub, id, par: '', qs: {} });
+    expect(mk(r('oggi'), {})()).toBe('Oggi · Gestione');
+    expect(mk(r('ticket', 'ABC-1'), {})()).toBe('Ticket · Gestione');
+    expect(mk(r('crm', 'clienti'), {})()).toBe('Clienti · CRM · Gestione');
+    expect(mk(r('crm', 'clienti', 'c4'), {})()).toBe('Scheda cliente · CRM · Gestione');
+    expect(mk(r('fatture', 'rif'), {})()).toBe('Fatturazione · Gestione');
+    expect(mk(r('impostazioni', 'sla'), {})()).toBe('SLA · Impostazioni · Gestione');
+    expect(mk(r('oggi', 'w', 'coda'), { coda: { titolo: 'Da fare adesso' } })()).toBe('Da fare adesso · Oggi · Gestione');
+    const av = blocco('aggiornaTitolo');
+    expect(av).toContain('document.title=t');
+    expect(av).toContain('annuncia(');
+    // chiamato a ogni cambio di rotta, anche quando si apre o si chiude solo il pannello
+    const c = _perTest.SCRIPT.slice(_perTest.SCRIPT.indexOf('function carica('));
+    expect((c.slice(0, c.indexOf('function piedePagina')).match(/aggiornaTitolo\(true\)/g) ?? []).length).toBe(2);
+  });
+
+  it('contrasti AA nei due temi: testi, stati ambra e rosso, controlli (3:1) e colori dei grafici (3:1)', () => {
+    for (const [tema, t] of [['chiaro', chiaro], ['scuro', scuro], ['auto scuro', autoScuro]] as const) {
+      const sup = token(t, '--sup');
+      const fondi = ['--bg', '--sup', '--sup2', '--hov', '--sel', '--gryS'].map((n) => token(t, n));
+      for (const f of ['--ink', '--ink2', '--mut'] as const) for (const g of fondi) expect(contrasto(token(t, f), g), `${tema} ${f} su ${g}`).toBeGreaterThanOrEqual(4.5);
+      for (const [f, g] of [['--accInk', '--accSoft'], ['--redInk', '--redSoft'], ['--ambInk', '--ambSoft'], ['--grnInk', '--grnSoft'], ['--accInk', '--sup'], ['--redInk', '--sup'], ['--ambInk', '--sup'], ['--grnInk', '--sup'], ['--onacc', '--acc']] as const)
+        expect(contrasto(token(t, f), token(t, g)), `${tema} ${f} su ${g}`).toBeGreaterThanOrEqual(4.5);
+      // WCAG 1.4.11: bordo dei campi, interruttori spenti, anello del fuoco, serie dei grafici
+      for (const f of ['--ctl', '--acc', '--ch1', '--ch2', '--ch3', '--ch4', '--ch5', '--ch6']) expect(contrasto(token(t, f), sup), `${tema} ${f} su --sup`).toBeGreaterThanOrEqual(3);
+    }
+    // iniziali nei cerchi colorati (testo 12 px): chiaro e scuro
+    const coppie = (re: RegExp): Map<string, [string, string]> => new Map([...CSS.matchAll(re)].map((m) => [m[1]!, [m[2]!, m[3]!] as [string, string]]));
+    const av = coppie(/(?<=^|\})\.av\.c(\d)\{background:(#[0-9a-f]{6});color:(#[0-9a-f]{6})\}/gm);
+    expect(av.size).toBe(8);
+    for (const [k, [bg, fg]] of av) expect(contrasto(fg, bg), `avatar chiaro c${k}`).toBeGreaterThanOrEqual(4.5);
+    const avS = coppie(/html\[data-tema="scuro"\] \.av\.c(\d)\{background:(#[0-9a-f]{6});color:(#[0-9a-f]{6})\}/g);
+    expect(avS.size).toBe(8);
+    for (const [k, [bg, fg]] of avS) expect(contrasto(fg, bg), `avatar scuro c${k}`).toBeGreaterThanOrEqual(4.5);
+    const avA = coppie(/html\[data-tema="auto"\] \.av\.c(\d)\{background:(#[0-9a-f]{6});color:(#[0-9a-f]{6})\}/g);
+    expect(avA.size).toBe(8);
+    for (const [k, [bg, fg]] of avA) expect(contrasto(fg, bg), `avatar auto scuro c${k}`).toBeGreaterThanOrEqual(4.5);
+    // i campi usano il bordo a 3:1, non quello decorativo
+    expect(CSS).toContain('select,input,textarea{background:var(--sup);border:1px solid var(--ctl)');
+  });
+
+  it('obiettivi di almeno 24x24 px (WCAG 2.5.8) e interruttori a 40x24', () => {
+    expect(CSS).toMatch(/\.tl-mb\{[^}]*height:24px/);
+    expect(CSS).toMatch(/\.cd-all\{min-height:24px/);
+    expect(CSS).toMatch(/\.es-lnk\{[^}]*min-height:24px/);
+    expect(CSS).toMatch(/\.es-ord\{[^}]*min-height:24px/);
+    expect(CSS).toMatch(/\.ag-bb\{[^}]*height:24px/);
+    expect(CSS).toMatch(/input\.sw\[type=checkbox\]\{[^}]*width:40px;height:24px/);
+    expect(CSS).toContain('.es-ct input[type=checkbox]{width:24px;height:24px}');
+    expect(CSS).toContain('.tbl td a,.es-tbl td a,.kd a,.li a,.kv a{display:inline-flex;align-items:center;min-height:24px}');
+  });
+
+  it('fuoco: anello scuro sull’arco, tooltip da tastiera ancorato al widget e chiudibile con Esc', () => {
+    const d = blocco('donut');
+    expect(d).toContain("stroke:'var(--ink)'");
+    expect(d).not.toContain("stroke:'var(--acc)'");
+    expect(d).toContain("svg.closest('.wg,.es-card')");
+    expect(d).toContain("if(k==='Escape'){if(TIP&&TIP.classList.contains('on')){ev.stopPropagation();disattiva();}return;}");
+    // tooltip "hoverable" (WCAG 1.4.13): il puntatore puo' entrarci, chiusura ritardata di 300 ms annullata da pointerenter
+    expect(CSS).toContain('.tip.on{visibility:visible;opacity:1;pointer-events:auto}');
+    expect(CSS).toMatch(/\.tip\{[^}]*pointer-events:none/);
+    expect(blocco('tipNodo')).toContain("TIP.addEventListener('pointerenter',tipTrattieni);TIP.addEventListener('pointerleave',tipRilascia)");
+    expect(blocco('tipRilascia')).toContain('setTimeout(');
+    expect(blocco('tipRilascia')).toContain(',300)');
+    expect(blocco('tipMostra')).toContain('tipTrattieni()');
+    expect(blocco('tipNascondi')).toContain('tipTrattieni()');
+    expect(d).toContain("c.addEventListener('pointerleave',function(){disattiva(true);})");
+    expect(blocco('lineChart')).toContain("hit.addEventListener('pointerleave',function(){disattiva(true);})");
+    expect(blocco('tipSu')).toContain("addEventListener('pointerleave',tipRilascia)");
+    expect(S).toContain("el.addEventListener('pointerleave',tipRilascia)");
+    // uscite non da puntatore (fuoco perso, Esc, scorrimento, cambio pagina): subito
+    expect(S).toContain("window.addEventListener('scroll',tipNascondi,true)");
+    expect(blocco('lineChart')).toContain("else if(k==='Escape'){if(TIP&&TIP.classList.contains('on')){ev.stopPropagation();disattiva();}}");
+    expect(S).toContain('tipNascondi(); // un tooltip mostrato dal fuoco si toglie con Esc');
+    // nessun elemento perde l'indicatore del fuoco con una regola generica
+    expect(CSS).toContain(':focus-visible{outline:2px solid var(--acc);outline-offset:1px');
+    expect(CSS).not.toMatch(/\*:focus\{outline:\s*(none|0)/);
+  });
+
+  it('menu: aria-expanded, fuoco sulla prima voce da tastiera, frecce, Tab ed Esc riportano il fuoco sul pulsante', () => {
+    const p = blocco('popover');
+    expect(p).toContain("ancora.setAttribute('aria-expanded','true')");
+    expect(p).toContain('p.rendiFuoco=function(){if(p.ancora.isConnected)p.ancora.focus');
+    // il tipo di popup dipende dal contenuto: menu solo se ci sono voci menuitem, altrimenti dialog
+    expect(p).toContain("var isMenu=!!$('[role=menuitem]',p);p.setAttribute('role',isMenu?'menu':'dialog')");
+    expect(p).toContain("ancora.setAttribute('aria-haspopup',isMenu?'menu':'dialog')");
+    // con un popover aperto sul selettore attivita' o sulla scheda utente, il ridisegno della barra laterale lo riaggancia al pulsante nuovo
+    expect(blocco('menu')).toContain('pa.ancora=nu');
+    expect(p).toContain("if(k==='Tab'){chiudiPop();return;}");
+    expect(p).toContain("k==='Home'");
+    expect(p).toContain('if(DA_TASTIERA){var primo=vociDelMenu(p)[0]');
+    expect(blocco('chiudiPop')).toContain("p.ancora.setAttribute('aria-expanded','false')");
+    expect(blocco('chiudiPop')).toContain('p.rendiFuoco()');
+  });
+
+  it('finestre: aria-modal, nome da aria-labelledby, Tab intrappolato, fuoco restituito alla chiusura', () => {
+    const m = blocco('modale');
+    expect(m).toContain("role:'dialog','aria-modal':'true','aria-labelledby':'modale-t'");
+    expect(m).toContain('trappolaTab(ev,dlg)');
+    expect(blocco('chiudiModale')).toContain("rendiOrigine('modale',m)");
+    expect(blocco('drawer')).toContain("d.setAttribute('role','dialog')");
+    expect(blocco('chiudiDrawer')).toContain("rendiOrigine('dettaglio',d)");
+    const pal = blocco('paletta');
+    expect(pal).toContain("role:'combobox'");
+    expect(pal).toContain("role:'dialog','aria-modal':'true'");
+    expect(pal).toContain("role:'option'");
+    expect(pal).toContain("setAttribute('aria-activedescendant'");
+    expect(pal).toContain("rendiOrigine('palette',p)");
+    expect(blocco('trappolaTab')).toContain('focalizzabili(contenitore)');
+  });
+
+  it('messaggi: regioni live sempre presenti, errori come alert, toast che resta con mouse o fuoco sopra', () => {
+    expect(blocco('annuncia')).toContain("$(urgente?'#allarme':'#annuncio')");
+    expect(blocco('avviso')).toContain('annuncia(msg,Boolean(err))');
+    // con le scorciatoie spente: niente "Premi Z", niente kbd ne' aria-keyshortcuts, durata doppia (WCAG 2.1.4, 2.2.1)
+    const az = blocco('avvisoAzione');
+    expect(az).toContain("annuncia(tasti?msg+'. Premi Z per annullare.':msg+'. '+etichetta+' è disponibile.',false)");
+    expect(az).toContain('timerAvviso((ms||6000)*(tasti?1:2))');
+    expect(az).toMatch(/tasti\?E\('button'[^\n]*'aria-keyshortcuts':'z'[^\n]*E\('kbd'[^\n]*:E\('button',\{type:'button',class:'av-az',on:\{click:vai0\}\},etichetta\)/);
+    expect(S).toContain("a.addEventListener('mouseenter',fermaAvviso)");
+    expect(S).toContain("a.addEventListener('focusin',fermaAvviso)");
+    expect(blocco('errVista')).toContain("role:'alert'");
+    // caricamento: aria-busy sulla pagina e testo per i lettori; gli scheletri sono nascosti
+    expect(blocco('caricamento')).toContain("v.setAttribute('aria-busy','true')");
+    expect(blocco('caricamento')).toContain("text:'Caricamento in corso'");
+    expect(blocco('pagina')).toContain("v.removeAttribute('aria-busy')");
+    expect(blocco('caricamentoOggi')).toContain("'aria-busy':'true'");
+    expect(blocco('caricamentoOggi')).toContain("text:'Caricamento in corso'");
+  });
+
+  it('nomi accessibili: pulsanti solo icona con nome, avatar con nome, pallino decorativo, campi con etichetta', () => {
+    expect(blocco('btn')).toContain('NOMI_ICONE[icona]');
+    expect(S).toContain("'ghost ic sm','piu','Aggiungi un contatto'");
+    expect(S).toContain("'ic','scarica','Esporta i ticket in CSV'");
+    // l'avatar accanto al nome e' decorativo; da solo (assegnatario in una riga) e' un'immagine col nome
+    expect(blocco('av')).toContain("{role:'img','aria-label':nome||'Non assegnato'}:{'aria-hidden':'true'}");
+    expect(S).toContain('av(x.assegnato_a,null,true)');
+    expect(S).toContain("'aria-label':'Attività: '+(S.business||'Tutte le attività')");
+    expect(blocco('puntoBiz')).toContain("'aria-hidden':'true'");
+    expect(S).toContain("'aria-label':'Nuova attività'");
+    expect(S).toContain("'aria-label':'Scadenza della nuova attività'");
+    expect(S).toContain("'aria-label':'Messaggio'");
+    expect(blocco('kv')).toContain("c.setAttribute('aria-labelledby',id)");
+    expect(S).toContain("E('h1',{class:'sr',text:'Ticket'})");
+    // la sidebar: voce corrente e fuoco conservato quando il menu si ridisegna
+    expect(blocco('menu')).toContain("'aria-current':R.sez===v.id");
+    expect(blocco('menu')).toContain("l.querySelector('[data-nav=\"'+chiave+'\"]')");
+  });
+
+  it('tastiera: righe cliccabili raggiungibili, ordinamento con pulsante e aria-sort, trattative spostabili senza trascinare, frecce nella coda', () => {
+    expect(S).toContain("else if(k==='tasto'){");
+    expect(S.match(/tasto:'link',on/g)?.length).toBe(4);
+    expect(S).toContain("class:'rl',text:(x.tipo==='fattura'");
+    expect(S).toContain("E('a',{class:'rl',href:'#/crm/clienti/'");
+    expect(S).toContain("E('button',{type:'button',class:'rl','aria-current'");
+    expect(S).toContain("'aria-sort']=su?(k==='nome'?'ascending':'descending'):'none'");
+    expect(S).toContain("E('caption',{class:'sr',text:'Clienti in anagrafica'})");
+    expect(S).toContain("E('caption',{class:'sr',text:'Documenti emessi'})");
+    // WCAG 2.5.7: alternativa al trascinamento delle trattative
+    expect(S).toContain("'aria-label':'Sposta la trattativa: '+x.titolo");
+    expect(S).toContain('spostaTrattativa(x.id,k)');
+    // coda di Oggi (role=grid): frecce su e giu oltre a j e k, solo con il fuoco dentro l'elenco
+    expect(S).toContain("var freccia=(k==='ArrowDown'||k==='ArrowUp')&&ev.target&&lista.contains(ev.target)");
+    // ogni intestazione di tabella ha scope; nessun th senza scope, tranne quelli costruiti con scope dinamico
+    expect(S.match(/E\('th',\{(?![^}]*scope)[^}]*\}/g) ?? []).toEqual([]);
+  });
+
+  it('scorciatoie a un solo tasto: spegnibili (WCAG 2.1.4), Esc e Cmd/Ctrl+K restano', () => {
+    expect(blocco('scorciatoieAttive')).toContain("pref('scorciatoie','si')!=='no'");
+    const i = S.indexOf('if(!scorciatoieAttive())return;');
+    expect(i).toBeGreaterThan(0);
+    expect(i).toBeLessThan(S.indexOf("if(ev.key==='/'){"));
+    expect(i).toBeGreaterThan(S.indexOf("if(ev.key==='Escape'){"));
+    expect(i).toBeGreaterThan(S.indexOf("if((ev.metaKey||ev.ctrlKey)&&(ev.key==='k'"));
+    expect(S).toContain("setPref('scorciatoie',ev.target.checked?'si':'no')");
+  });
+
+  it('movimento ridotto e schermi stretti: nessuna animazione con prefers-reduced-motion, una colonna sotto i 560 px, contrasto forzato', () => {
+    expect(CSS).toContain('@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}');
+    expect(S).toContain("window.matchMedia('(prefers-reduced-motion: reduce)')");
+    expect(S).toContain("mqRidotto.addEventListener('change'");
+    expect(CSS).toContain('@media (max-width:560px){');
+    expect(CSS).toContain('.oggi-grid{grid-template-columns:minmax(0,1fr);padding:12px}');
+    expect(CSS).toContain('.es-g,.es-g.fat{grid-template-columns:minmax(0,1fr)}');
+    expect(CSS).toContain('@media (forced-colors:active){');
+  });
+
+  it('regole del portale rispettate: niente style inline, un solo innerHTML, niente dati di esempio', () => {
+    expect(S.split('innerHTML').length - 1).toBe(1);
+    expect(html).not.toMatch(/\sstyle="/);
+    expect(S).not.toMatch(/setAttribute\(['"]style['"]/);
+    for (const x of [/heyciar/i, /serrandasu/i, /gazzolaelia/i, /@locale/i, /\bRossi\b/]) expect(S).not.toMatch(x);
   });
 });

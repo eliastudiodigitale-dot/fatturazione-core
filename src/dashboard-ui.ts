@@ -22,6 +22,7 @@ function carica(soloHash){
   if(soloHash===true&&R.sez==='oggi'&&S.oggiVivo){
     if(R.sub==='w'){if(!apriEspanso(R.id,R.par)){ESP_CLIC=false;ESP_ORIG=null;history.replaceState(null,'','#/oggi');}}
     else chiudiEspanso();
+    aggiornaTitolo(true);
     return;
   }
   S.oggiVivo=false;
@@ -31,6 +32,7 @@ function carica(soloHash){
   if(!(R.sez==='fatture'&&R.sub))chiudiDrawer();
   chiudiModale();
   menu();
+  aggiornaTitolo(true);
   var f=oggi;
   if(R.sez==='ticket')f=ticketPagina;
   else if(R.sez==='crm')f=R.id?function(){return schedaCliente(R.id);}:R.sub==='trattative'?trattative:R.sub==='dafare'?dafare:R.sub==='duplicati'?duplicati:clienti;
@@ -39,7 +41,7 @@ function carica(soloHash){
   else if(R.sez==='impostazioni')f=impostazioni;
   caricamento(f===oggi);
   var p;try{p=f();}catch(e){errVista(e);return;}
-  Promise.resolve(p).then(function(){var v=$('#vista');v.classList.remove('vista-in');void v.offsetWidth;v.classList.add('vista-in');}).catch(errVista);
+  Promise.resolve(p).then(function(){var v=$('#vista');v.removeAttribute('aria-busy');v.classList.remove('vista-in');void v.offsetWidth;v.classList.add('vista-in');}).catch(errVista);
   window.scrollTo(0,0);
 }
 function piedePagina(){
@@ -72,8 +74,10 @@ export function paginaDashboard(nonce: string): string {
   return (
     `<!doctype html><html lang="it" data-tema="auto" data-densita="comoda"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
     `<meta name="color-scheme" content="light dark"><title>Gestione</title><style nonce="${nonce}">${CSS}</style></head><body>` +
-    `<div id="app"><nav id="lato" aria-label="Menu principale"></nav><div id="corpo"><header id="barra"></header><main id="vista"><div class="vuoto">Caricamento…</div></main><footer id="sync"></footer></div></div>` +
-    `<aside id="dettaglio" hidden></aside><div id="modale" hidden></div><div id="palette" hidden></div><div id="espanso" hidden></div><div id="avviso" hidden role="status"></div>` +
+    `<a class="salta" href="#vista">Vai al contenuto</a>` +
+    `<div id="app"><nav id="lato" aria-label="Menu principale"></nav><div id="corpo"><header id="barra"></header><main id="vista" tabindex="-1"><div class="vuoto" role="status">Caricamento…</div></main><footer id="sync"></footer></div></div>` +
+    `<aside id="dettaglio" hidden></aside><div id="modale" hidden></div><div id="palette" hidden></div><div id="espanso" hidden></div><div id="avviso" hidden></div>` +
+    `<div id="annuncio" class="sr" role="status" aria-live="polite"></div><div id="allarme" class="sr" role="alert"></div>` +
     `<script nonce="${nonce}">(function(){${SCRIPT}})();</script></body></html>`
   );
 }

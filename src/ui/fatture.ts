@@ -45,13 +45,13 @@ function fatture(){
     var corpo=E('tbody');
     f.righe.forEach(function(x){
       corpo.appendChild(E('tr',{class:'cl'+(x.stato==='annullato'?' ann':''),on:{click:function(){dettaglioDocumento(x.ref);}}},[
-        E('td',{class:'nb'},E('b',{text:(x.tipo==='fattura'?'Fattura ':'Proforma ')+x.numero+'/'+x.anno})),E('td',{class:'mut',text:giorno(x.data_riserva)}),
+        E('td',{class:'nb'},E('b',null,E('button',{type:'button',class:'rl',text:(x.tipo==='fattura'?'Fattura ':'Proforma ')+x.numero+'/'+x.anno,on:{click:function(ev){ev.stopPropagation();dettaglioDocumento(x.ref);}}}))),E('td',{class:'mut',text:giorno(x.data_riserva)}),
         E('td',null,E('span',{class:'cm'},[av(x.cliente_nome||'?'),E('span',null,[E('b',{text:x.cliente_nome||'-'}),x.partita_iva?E('span',{class:'s',text:'P.IVA '+x.partita_iva}):null])])),
         E('td',{text:x.business||''}),E('td',null,tag(x.fonte)),E('td',null,E('span',{class:'dot '+(x.stato==='annullato'?'rosso':x.stato==='consegnato'?'verde':x.stato==='inviato_sdi'?'blu':''),text:DOCST[x.stato]||x.stato})),
         E('td',{class:'n num',text:euro2(Number(x.totale))})
       ]));
     });
-    var tab=E('table',{class:'tbl'},[E('thead',null,E('tr',null,['Documento','Data','Cliente','Attività','Origine','Stato'].map(function(h){return E('th',{text:h});}).concat([E('th',{class:'n',text:'Importo'})]))),corpo]);
+    var tab=E('table',{class:'tbl'},[E('caption',{class:'sr',text:'Documenti emessi'}),E('thead',null,E('tr',null,['Documento','Data','Cliente','Attività','Origine','Stato'].map(function(h){return E('th',{scope:'col',text:h});}).concat([E('th',{scope:'col',class:'n',text:'Importo'})]))),corpo]);
     var pn=E('div',{class:'card sp0'},[
       E('div',{class:'fbar'},[q,
         fchip('Tipo',[['fattura','Fatture'],['proforma','Proforme']],f.tipo,function(v){f.tipo=v;rifai();}),
@@ -81,7 +81,7 @@ function dettaglioDocumento(ref){
       kv([['Riferimento',d.ref],['Data',data(d.data_riserva)],['Cliente',[c.ragione_sociale||c.nome||'-',d.scheda_cliente?[' · ',E('a',{href:'#/crm/clienti/'+enc(d.scheda_cliente.clickup_task_id),text:'scheda cliente',on:{click:chiudiDrawer}})]:null]],
         ['P.IVA / CF',(c.partita_iva||'-')+' / '+(c.codice_fiscale||'-')],['Email',c.email||'-'],['Indirizzo',[ind.via,ind.cap,ind.citta,ind.provincia].filter(Boolean).join(' ')||'-'],
         p.rif_proforma?['Da proforma',p.rif_proforma]:null,d.note_annullo?['Annullo',d.note_annullo]:null]),
-      E('div',{class:'card sp0'},E('table',{class:'tbl'},[E('thead',null,E('tr',null,[E('th',{text:'Righe'}),E('th',{class:'n',text:'Importo'})])),E('tbody',null,(p.righe||[]).map(function(r){return E('tr',null,[E('td',{text:r.descrizione}),E('td',{class:'n num',text:euro2(r.importo)})]);}).concat([E('tr',null,[E('td',null,E('b',{text:'Totale (prima del bollo)'})),E('td',{class:'n num'},E('b',{text:euro2(Number(d.totale))}))])]))])),
+      E('div',{class:'card sp0'},E('table',{class:'tbl'},[E('caption',{class:'sr',text:'Righe del documento'}),E('thead',null,E('tr',null,[E('th',{scope:'col',text:'Righe'}),E('th',{scope:'col',class:'n',text:'Importo'})])),E('tbody',null,(p.righe||[]).map(function(r){return E('tr',null,[E('td',{text:r.descrizione}),E('td',{class:'n num',text:euro2(r.importo)})]);}).concat([E('tr',null,[E('td',null,E('b',{text:'Totale (prima del bollo)'})),E('td',{class:'n num'},E('b',{text:euro2(Number(d.totale))}))])]))])),
       p.note?E('div',null,[E('div',{class:'cap',text:'Note'}),p.note]):null,
       E('div',null,[E('div',{class:'cap',text:'Storico stati'}),d.storico.length?d.storico.map(function(s){return E('div',{class:'mut',text:data(s.quando)+' · '+(s.da_stato||'—')+' → '+s.a_stato});}):'Nessun passaggio.'])
     ]);

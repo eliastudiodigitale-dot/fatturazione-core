@@ -94,7 +94,7 @@ function tipTessera(el,nome,voci){
   function mostra(cx,cy){tipMostra({titolo:nome,righe:voci.map(function(x){return {classe:x.n>0?(x.tono==='blu'?'acc':x.tono):'gry',nome:x.titolo,valore:num(x.n)};})},cx,cy);}
   el.addEventListener('pointerenter',function(ev){mostra(ev.clientX,ev.clientY);});
   el.addEventListener('pointermove',function(ev){mostra(ev.clientX,ev.clientY);});
-  el.addEventListener('pointerleave',tipNascondi);
+  el.addEventListener('pointerleave',tipRilascia);
   el.addEventListener('focusin',function(){var r=el.getBoundingClientRect();mostra(r.left+48,r.bottom+40);});
   el.addEventListener('focusout',tipNascondi);
 }
@@ -479,10 +479,13 @@ function widgetCoda(Q,cls){
   /** Tasti della coda (j k a x c Invio); restituisce true se il tasto e' stato usato. */
   Q.tasto=function(ev){
     var k=ev.key,v=visibili(),t=ev.target&&ev.target.tagName;
-    if(k==='j'||k==='k'){
+    // con il fuoco dentro l'elenco (role=grid) anche le frecce su e giu scorrono le righe, come nei tasti j e k
+    var freccia=(k==='ArrowDown'||k==='ArrowUp')&&ev.target&&lista.contains(ev.target)&&t!=='SELECT'&&t!=='INPUT'&&t!=='TEXTAREA';
+    if(k==='j'||k==='k'||freccia){
       if(!v.length)return false;
+      var giu=k==='j'||k==='ArrowDown';
       var i=v.findIndex(function(n){return n.getAttribute('data-k')===sel;});
-      var n=i<0?0:k==='j'?Math.min(i+1,v.length-1):Math.max(i-1,0);
+      var n=i<0?0:giu?Math.min(i+1,v.length-1):Math.max(i-1,0);
       ev.preventDefault();seleziona(rigaDi(v[n]),true);return true;
     }
     var r=rigaSel();if(!r)return false;
@@ -572,11 +575,11 @@ function tabellaAttivita(righe,soldi,anno){
     var i=E('i',{class:'bz c'+hashN(r.business),title:r.business+': '+(soldi?euro(r[chiave]):num(r[chiave]))});
     i.style.flexGrow=r[chiave];i.style.flexBasis='0';barra.appendChild(i);
   });
-  var th=[E('th',{text:'Attività'})].concat(soldi?[E('th',{class:'n',text:String(anno)})]:[]).concat([E('th',{class:'n',text:'Ticket'})]);
+  var th=[E('th',{scope:'col',text:'Attività'})].concat(soldi?[E('th',{scope:'col',class:'n',text:String(anno)})]:[]).concat([E('th',{scope:'col',class:'n',text:'Ticket'})]);
   var corpo=ord.map(function(r){
-    return E('tr',{class:'cl',on:{click:function(){impostaBusiness(r.business);}}},[E('td',{class:'nb'},[puntoBiz(r.business),E('b',{class:'nm',text:r.business,title:r.business})])].concat(soldi?[E('td',{class:'n num',text:euro(r.fatturato_anno)})]:[]).concat([E('td',{class:'n num',text:num(r.ticket_aperti)})]));
+    return E('tr',{class:'cl',on:{click:function(){impostaBusiness(r.business);}}},[E('td',{class:'nb'},E('button',{type:'button',class:'rl rl-in',title:'Mostra solo '+r.business,on:{click:function(ev){ev.stopPropagation();impostaBusiness(r.business);}}},[puntoBiz(r.business),E('b',{class:'nm',text:r.business})]))].concat(soldi?[E('td',{class:'n num',text:euro(r.fatturato_anno)})]:[]).concat([E('td',{class:'n num',text:num(r.ticket_aperti)})]));
   });
-  return E('div',null,[barra,E('table',{class:'tbl cmp'},[E('thead',null,E('tr',null,th)),E('tbody',null,corpo)])]);
+  return E('div',null,[barra,E('table',{class:'tbl cmp'},[E('caption',{class:'sr',text:'Clienti per attività'}),E('thead',null,E('tr',null,th)),E('tbody',null,corpo)])]);
 }
 function widgetClienti(r,f){
   var cl=r.clienti,multi=Boolean(r.per_attivita&&r.per_attivita.length>1),segW=E('span',{class:'seg-w'});
@@ -853,7 +856,7 @@ function caricamentoOggi(){
   var v=$('#vista');v.textContent='';
   var sx=!(S.me&&S.me.soldi);
   function sk(cls){return E('div',{class:'wg sk '+cls,'aria-hidden':'true'},[E('div',{class:'skel sk-t'}),E('div',{class:'skel sk-b'})]);}
-  var el=[E('div',{class:'oggi-h g-h','aria-hidden':'true'},E('div',{class:'skel sk-h'}))];
+  var el=[E('div',{class:'sr',role:'status',text:'Caricamento in corso'}),E('div',{class:'oggi-h g-h','aria-hidden':'true'},E('div',{class:'skel sk-h'}))];
   for(var i=0;i<(sx?2:4);i++)el.push(sk('g-t'));
   if(sx)el.push(sk('g-and'));else el.push(sk('g-fat'));
   el.push(sk('g-cd'));
@@ -986,7 +989,7 @@ function report(){
       ]));
       var th=['Attività','Clienti','Ticket aperti','SLA scaduti','Arrivati','Risolti','Prima risposta'].concat(S.me.soldi?['Fatture','Fatturato']:[]);
       pg.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h',text:'Confronto tra attività'}),E('div',{class:'b scroll'},bus.length?E('table',{class:'tbl'},[
-        E('thead',null,E('tr',null,th.map(function(h,i){return E('th',{class:i?'n':'',text:h});}))),
+        E('caption',{class:'sr',text:'Confronto tra attività'}),E('thead',null,E('tr',null,th.map(function(h,i){return E('th',{scope:'col',class:i?'n':'',text:h});}))),
         E('tbody',null,bus.map(function(x){return E('tr',null,[E('td',null,E('span',{class:'cm'},[av(x.business,'sq'),E('b',{text:x.business})])),E('td',{class:'n',text:num(x.clienti)}),E('td',{class:'n',text:num(x.backlog)}),E('td',{class:'n'},x.sla_scaduti?tag(String(x.sla_scaduti),'rosso'):'0'),E('td',{class:'n',text:num(x.arrivati)}),E('td',{class:'n',text:num(x.risolti)}),E('td',{class:'n',text:ore(x.prima_risposta_media_ore)})].concat(S.me.soldi?[E('td',{class:'n',text:num(x.fatture)}),E('td',{class:'n',text:euro(x.fatturato)})]:[]));}))
       ]):vuoto('Nessun dato','Compariranno quando i dati arrivano dalle integrazioni.','report'))]));
     }else if(fa2){

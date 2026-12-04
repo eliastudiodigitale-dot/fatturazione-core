@@ -42,15 +42,21 @@ function adatta(box,disegna){
 }
 
 // ---------------------------------------------------------------- tooltip condiviso (un solo nodo, posizionato via JS)
-var TIP=null;
+var TIP=null,TIP_T=null;
 function tipNodo(){
   if(!TIP){
     TIP=E('div',{class:'tip',role:'presentation','aria-hidden':'true'});document.body.appendChild(TIP);
+    // WCAG 1.4.13 (hoverable): il puntatore puo' passare dal grafico al tooltip senza che sparisca; sparisce quando lo lascia
+    TIP.addEventListener('pointerenter',tipTrattieni);TIP.addEventListener('pointerleave',tipRilascia);
     window.addEventListener('scroll',tipNascondi,true);window.addEventListener('hashchange',tipNascondi);
   }
   return TIP;
 }
-function tipNascondi(){if(TIP)TIP.classList.remove('on');}
+function tipTrattieni(){if(TIP_T){clearTimeout(TIP_T);TIP_T=null;}}
+/** Nasconde subito (Esc, scorrimento, cambio pagina, fuoco perso). */
+function tipNascondi(){tipTrattieni();if(TIP)TIP.classList.remove('on');}
+/** Nasconde dopo 300 ms (puntatore uscito dall'elemento): annullato se entra nel tooltip o in un altro elemento con tooltip. */
+function tipRilascia(){tipTrattieni();TIP_T=setTimeout(function(){TIP_T=null;if(TIP)TIP.classList.remove('on');},300);}
 /** c = {titolo, righe:[{classe, nome, valore, delta:{testo,classe}|null}], nota?: riga di spiegazione sotto i valori, invito?: riga finale ("Clic per aprire"), invitoTesto?: come si legge a voce} -> {nodi, testo}. */
 function tipDisegna(c){
   var nodi=[],testo=[];
@@ -68,9 +74,11 @@ function tipDisegna(c){
 /**
  * Mostra il tooltip accanto al punto (cx, cy) in coordinate della finestra; si ribalta quando tocca il bordo.
  * attorno = rettangolo da non coprire (left, right, top, bottom): il tooltip va sopra, centrato, o sotto se sopra non c'è posto.
+ * Con il fuoco da tastiera attorno e' il rettangolo dell'intero widget (non del solo grafico): cosi' il tooltip non copre mai il titolo e i controlli del widget.
  */
 function tipMostra(c,cx,cy,attorno){
   var t=tipNodo(),d=tipDisegna(c);
+  tipTrattieni();
   t.textContent='';d.nodi.forEach(function(n){t.appendChild(n);});
   var w=t.offsetWidth,h=t.offsetHeight,sx=cx+16,sy=cy-h/2;
   if(sx+w>window.innerWidth-8)sx=cx-16-w;
@@ -83,7 +91,7 @@ function tipMostra(c,cx,cy,attorno){
 /** Tooltip per un elemento qualsiasi (colonne, barre): titolo e una riga nome/valore. */
 function tipSu(el,titolo,nome,valore,classe){
   function mostra(ev){tipMostra({titolo:titolo,righe:[{classe:classe||'ch1',nome:nome,valore:valore}]},ev.clientX,ev.clientY);}
-  el.addEventListener('pointerenter',mostra);el.addEventListener('pointermove',mostra);el.addEventListener('pointerleave',tipNascondi);
+  el.addEventListener('pointerenter',mostra);el.addEventListener('pointermove',mostra);el.addEventListener('pointerleave',tipRilascia);
 }
 
 // ---------------------------------------------------------------- grafico a linee e aree
@@ -138,8 +146,8 @@ function lineChart(o){
   var radice=E('div',{class:'gx-c'}),box=E('div',{class:'chw'}),leg=E('div',{class:'leg gl',role:'group','aria-label':'Serie visibili'});
   var live=E('div',{class:'sr','aria-live':'polite','aria-atomic':'true'});
   box.style.setProperty('min-height',H+'px');
-  var tab=E('div',{class:'sr'},E('table',null,[E('caption',{text:o.titolo||'Dati del grafico'}),E('thead',null,E('tr',null,[E('th',{text:'Periodo'})].concat(serie.map(function(s){return E('th',{text:s.nome});})))),
-    E('tbody',null,o.x.map(function(x,i){return E('tr',null,[E('th',{text:titoli[i]})].concat(serie.map(function(s){return E('td',{text:s.valori[i]==null?'-':fmtTip(s.valori[i])});})));}))]));
+  var tab=E('div',{class:'sr'},E('table',null,[E('caption',{text:o.titolo||'Dati del grafico'}),E('thead',null,E('tr',null,[E('th',{scope:'col',text:'Periodo'})].concat(serie.map(function(s){return E('th',{scope:'col',text:s.nome});})))),
+    E('tbody',null,o.x.map(function(x,i){return E('tr',null,[E('th',{scope:'row',text:titoli[i]})].concat(serie.map(function(s){return E('td',{text:s.valori[i]==null?'-':fmtTip(s.valori[i])});})));}))]));
   if(o.legendaIn){o.legendaIn.textContent='';o.legendaIn.appendChild(leg);radice.appendChild(box);}
   else{radice.appendChild(leg);radice.appendChild(box);}
   radice.appendChild(live);radice.appendChild(tab);
@@ -278,12 +286,12 @@ function lineChart(o){
     var testo=tipMostra(contenuto(i),rc.left+X(i)*k,ev?ev.clientY:rc.top+(primoY==null?H/2:primoY)*k);
     return testo;
   }
-  function disattiva(){
+  function disattiva(ritarda){
     att=-1;
     if(!svg)return;
     cross.setAttribute('visibility','hidden');
     rec.forEach(function(r){if(r.dot)r.dot.setAttribute('visibility','hidden');});
-    tipNascondi();
+    if(ritarda===true)tipRilascia();else tipNascondi();
   }
   function iniziale(){
     for(var j=0;j<rec.length;j++){var r=rec[j];if(!vis[r.s.chiave])continue;return r.s.parziale!=null&&r.s.valori[r.s.parziale]!=null?r.s.parziale:Math.max(0,r.fin);}
@@ -330,7 +338,7 @@ function lineChart(o){
     primo=false;segnaSel();
     hit.addEventListener('pointermove',function(ev){var i=indiceDa(ev.clientX);attiva(i,ev);});
     hit.addEventListener('pointerdown',function(ev){attiva(indiceDa(ev.clientX),ev);});
-    hit.addEventListener('pointerleave',disattiva);
+    hit.addEventListener('pointerleave',function(){disattiva(true);});
     hit.addEventListener('click',function(ev){var i=indiceDa(ev.clientX);if(cliccaSu(i))o.onClick(i);});
     svg.addEventListener('focus',function(){if(att<0)sposta(iniziale());});
     svg.addEventListener('blur',disattiva);
@@ -340,7 +348,7 @@ function lineChart(o){
       else if(k==='ArrowLeft'){ev.preventDefault();sposta(cur-1);}
       else if(k==='Home'){ev.preventDefault();sposta(0);}
       else if(k==='End'){ev.preventDefault();sposta(n-1);}
-      else if(k==='Escape')disattiva();
+      else if(k==='Escape'){if(TIP&&TIP.classList.contains('on')){ev.stopPropagation();disattiva();}}
       else if((k==='Enter'||k===' ')&&att>=0&&cliccaSu(att)){ev.preventDefault();o.onClick(att);}
     });
     box.textContent='';box.appendChild(svg);
@@ -414,35 +422,37 @@ function donut(o){
   svg.appendChild(S2('circle',{cx:60,cy:60,r:R,fill:'none','stroke-width':14,stroke:'var(--gryS)'}));
   function perc(r){return Math.round(r.n/tot*100)+'%';}
   function attiva(i){arcs.forEach(function(a,j){a.setAttribute('stroke-width',j===i?18:14);a.setAttribute('opacity',j===i?1:0.35);});voc.forEach(function(v,j){v.classList.toggle('on',j===i);});}
-  function disattiva(){arcs.forEach(function(a){a.setAttribute('stroke-width',14);a.setAttribute('opacity',1);});voc.forEach(function(v){v.classList.remove('on');});tipNascondi();}
+  function disattiva(ritarda){arcs.forEach(function(a){a.setAttribute('stroke-width',14);a.setAttribute('opacity',1);});voc.forEach(function(v){v.classList.remove('on');});if(ritarda===true)tipRilascia();else tipNascondi();}
   var off=0;
   mostrate.forEach(function(r,i){
     var len=C*(r.n/tot);
     var c=S2('circle',{'class':'arc c'+i,cx:60,cy:60,r:R,fill:'none','stroke-width':14,'stroke-dasharray':Math.max(len-1.5,0.5)+' '+C,'stroke-dashoffset':-off,transform:'rotate(-90 60 60)'});
     var anello2=null;
     if(apri){
-      anello2=S2('circle',{'class':'foc',cx:60,cy:60,r:R,fill:'none','stroke-width':22,stroke:'var(--acc)','stroke-dasharray':Math.max(len-1.5,0.5)+' '+C,'stroke-dashoffset':-off,transform:'rotate(-90 60 60)',visibility:'hidden','pointer-events':'none'});
+      anello2=S2('circle',{'class':'foc',cx:60,cy:60,r:R,fill:'none','stroke-width':22,stroke:'var(--ink)','stroke-dasharray':Math.max(len-1.5,0.5)+' '+C,'stroke-dashoffset':-off,transform:'rotate(-90 60 60)',visibility:'hidden','pointer-events':'none'});
       svg.appendChild(anello2);
     }
     var nota=o.nota?o.nota(r):null;
     function contenuto(){return {titolo:'',righe:[{classe:DONUT_COL[i],nome:nome(r),valore:num(r.n)+' · '+perc(r)}],nota:nota,invito:apri?inv:null,invitoTesto:'Invio per aprire'};}
     function tip(ev){attiva(i);tipMostra(contenuto(),ev.clientX,ev.clientY);}
-    c.addEventListener('pointerenter',tip);c.addEventListener('pointermove',tip);c.addEventListener('pointerleave',disattiva);
+    c.addEventListener('pointerenter',tip);c.addEventListener('pointermove',tip);c.addEventListener('pointerleave',function(){disattiva(true);});
     if(apri){
       c.setAttribute('data-clic','1');c.setAttribute('role','button');c.setAttribute('tabindex',i===0?'0':'-1');
       c.setAttribute('aria-label',nome(r)+', '+num(r.n)+', '+perc(r)+'. '+(nota?nota+'. ':'')+'Invio per aprire');
       c.addEventListener('click',function(){o.onClick(r);});
-      // da tastiera: anello accent attorno all'arco (solo con :focus-visible) e tooltip sopra la ciambella
+      // da tastiera: anello scuro (var(--ink): l'accent confonderebbe la prima fetta, dello stesso blu) attorno all'arco (solo con :focus-visible) e tooltip
+      // sopra l'intero widget, o sotto se sopra non c'e' posto: non copre il titolo ne' la legenda
       c.addEventListener('focus',function(){
         attiva(i);
         if(anello2&&c.matches(':focus-visible'))anello2.setAttribute('visibility','visible');
-        var rc=svg.getBoundingClientRect();
-        tipMostra(contenuto(),0,0,rc);
+        var wgt=svg.closest&&svg.closest('.wg,.es-card');
+        tipMostra(contenuto(),0,0,(wgt||svg).getBoundingClientRect());
       });
       c.addEventListener('blur',function(){if(anello2)anello2.setAttribute('visibility','hidden');disattiva();});
       c.addEventListener('keydown',function(ev){
         var k=ev.key;
         if(k==='Enter'||k===' '){ev.preventDefault();o.onClick(r);return;}
+        if(k==='Escape'){if(TIP&&TIP.classList.contains('on')){ev.stopPropagation();disattiva();}return;}
         var j=k==='ArrowRight'||k==='ArrowDown'?(i+1)%arcs.length:k==='ArrowLeft'||k==='ArrowUp'?(i+arcs.length-1)%arcs.length:k==='Home'?0:k==='End'?arcs.length-1:-1;
         if(j<0)return;
         ev.preventDefault();
@@ -458,7 +468,7 @@ function donut(o){
   mostrate.forEach(function(r,i){
     var cont=[E('i'),nome(r),E('b',{text:num(r.n)})];
     var v=o.onClick?E('button',{type:'button',class:'c'+i,'aria-label':nome(r)+', '+num(r.n)+', '+perc(r),on:{click:function(){o.onClick(r);}}},cont):E('div',{class:'c'+i},cont);
-    v.addEventListener('pointerenter',function(){attiva(i);});v.addEventListener('pointerleave',disattiva);
+    v.addEventListener('pointerenter',function(){attiva(i);});v.addEventListener('pointerleave',function(){disattiva(true);});
     v.addEventListener('focus',function(){attiva(i);});v.addEventListener('blur',disattiva);
     voc.push(v);leg.appendChild(v);
   });

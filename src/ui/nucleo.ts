@@ -18,7 +18,7 @@ function add(n,k){
   if(Array.isArray(k)){k.forEach(function(x){add(n,x);});return;}
   n.appendChild(k.nodeType?k:T(k));
 }
-/** Crea un elemento. a: class, id, text, on:{evento:fn}, value, qualunque attributo; true = attributo senza valore, false/null = niente. */
+/** Crea un elemento. a: class, id, text, on:{evento:fn}, value, tasto:'link'|'button' (rende operabile da tastiera un blocco cliccabile), qualunque attributo; true = attributo senza valore, false/null = niente. */
 function E(tag,a,kids){
   var n=document.createElement(tag);
   if(a)Object.keys(a).forEach(function(k){
@@ -28,6 +28,10 @@ function E(tag,a,kids){
     else if(k==='text')n.textContent=v;
     else if(k==='on')Object.keys(v).forEach(function(ev){n.addEventListener(ev,v[ev]);});
     else if(k==='value')n.value=v;
+    else if(k==='tasto'){ // blocco cliccabile non nativo: raggiungibile con Tab e azionabile con Invio (e Spazio se e' un pulsante)
+      n.setAttribute('tabindex','0');n.setAttribute('role',v);
+      n.addEventListener('keydown',function(ev){if(ev.target===n&&(ev.key==='Enter'||(v==='button'&&ev.key===' '))){ev.preventDefault();n.click();}});
+    }
     else n.setAttribute(k,v===true?'':v);
   });
   add(n,kids);
@@ -36,10 +40,18 @@ function E(tag,a,kids){
 /** Icona Lucide (solo dall'elenco incorporato, mai dai dati). dim: 's' piccola, 'l' grande. */
 function I(n,dim){var s=document.createElement('span');s.innerHTML='<svg class="i'+(dim?' '+dim:'')+'" viewBox="0 0 24 24" aria-hidden="true">'+(ICONE[n]||'')+'</svg>';return s.firstChild;}
 var RIDOTTO=false;try{RIDOTTO=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;}catch(e){}
+// la preferenza puo' cambiare mentre la pagina e' aperta: le animazioni nuove la rispettano subito
+try{var mqRidotto=window.matchMedia('(prefers-reduced-motion: reduce)');if(mqRidotto.addEventListener)mqRidotto.addEventListener('change',function(ev){RIDOTTO=ev.matches;});}catch(e){}
+// ultimo dispositivo usato (tastiera o puntatore): i menu aperti da tastiera portano il fuoco sulla prima voce, quelli aperti con il mouse no
+var DA_TASTIERA=false;
+document.addEventListener('keydown',function(ev){if(ev.key==='Tab'||ev.key==='Enter'||ev.key===' '||ev.key.indexOf('Arrow')===0)DA_TASTIERA=true;},true);
+document.addEventListener('pointerdown',function(){DA_TASTIERA=false;},true);
 
 // ---------------------------------------------------------------- preferenze (solo di questo browser) e tema
 function pref(k,def){try{var v=localStorage.getItem('portale.'+k);return v==null?def:v;}catch(e){return def;}}
 function setPref(k,v){try{localStorage.setItem('portale.'+k,v);}catch(e){}}
+/** Le scorciatoie a un solo tasto (j k a x c r e f z / ? 0-4) sono accese salvo scelta contraria dell'utente. */
+function scorciatoieAttive(){return pref('scorciatoie','si')!=='no';}
 function applicaTema(){
   var t=pref('tema','auto'),d=pref('densita','comoda'),l=pref('lato','largo');
   var h=document.documentElement;
@@ -131,10 +143,18 @@ function prio(p){
   return E('span',{class:'pr '+p,title:'Priorità '+(PR[p]||p).toLowerCase()},[s,PR[p]||p]);
 }
 /** Pallino colorato che identifica un'attività: il colore deriva dal nome (stabile), mai scritto nel codice. */
-function puntoBiz(nome){return nome?E('i',{class:'bz c'+hashN(nome),title:nome}):null;}
-function av(nome,dim){if(!nome)return E('span',{class:'av vuoto'+(dim?' '+dim:''),title:'Non assegnato'},I('utente','s'));return E('span',{class:'av c'+hashN(nome)+(dim?' '+dim:''),title:nome,text:iniziali(nome)});}
+/** Il nome dell'attivita' e' sempre scritto accanto (o in un .sr): il pallino e' solo decorativo per i lettori di schermo. */
+function puntoBiz(nome){return nome?E('i',{class:'bz c'+hashN(nome),title:nome,'aria-hidden':'true'}):null;}
+/** Avatar: decorativo (aria-hidden), il nome e' sempre scritto accanto; solo con soloAvatar=true e' un'immagine col nome (avatar da solo). */
+function av(nome,dim,soloAvatar){
+  var a=soloAvatar?{role:'img','aria-label':nome||'Non assegnato'}:{'aria-hidden':'true'};
+  if(!nome)return E('span',Object.assign({class:'av vuoto'+(dim?' '+dim:''),title:'Non assegnato'},a),I('utente','s'));
+  return E('span',Object.assign({class:'av c'+hashN(nome)+(dim?' '+dim:''),title:nome,text:iniziali(nome)},a));
+}
 function vuoto(titolo,sotto,icona){return E('div',{class:'empty'},[E('div',{class:'ill'},I(icona||'inbox','l')),titolo?E('b',{text:titolo}):null,sotto?E('p',{text:sotto}):null]);}
-function btn(testo,fn,cls,icona){return E('button',{class:'btn '+(cls||''),type:'button',title:testo?null:(icona||null),'aria-label':testo?null:(icona||null),on:{click:fn}},[icona?I(icona,'s'):null,testo]);}
+var NOMI_ICONE={chiudi:'Chiudi',scarica:'Scarica',piu:'Aggiungi',altro:'Altre azioni',cerca:'Cerca',modifica:'Modifica',elimina:'Elimina',copia:'Copia',apri:'Apri',filtri:'Filtri',riapri:'Riapri',fatto:'Fatto'};
+/** Pulsante; senza testo (solo icona) il nome accessibile e' il 5° parametro, altrimenti quello generico dell'icona. */
+function btn(testo,fn,cls,icona,nome){var n=testo?null:(nome||NOMI_ICONE[icona]||icona||null);return E('button',{class:'btn '+(cls||''),type:'button',title:n,'aria-label':n,on:{click:fn}},[icona?I(icona,'s'):null,testo]);}
 function campo(testo,ctrl,cls){return E('label',{class:'f'+(cls?' '+cls:'')},[testo,ctrl]);}
 function inp(id,v,tipo,extra){var a={type:tipo||'text',value:v==null?'':v};if(id)a.id=id;if(extra)Object.keys(extra).forEach(function(k){a[k]=extra[k];});return E('input',a);}
 function sel(id,opz,corrente,tutte){
@@ -162,16 +182,38 @@ function chiudiPop(){
   var p=popAperto,dentro=p.contains(document.activeElement);
   if(p.parentNode)p.parentNode.removeChild(p);
   popAperto=null;
+  if(p.ancora)p.ancora.setAttribute('aria-expanded','false');
   if(dentro&&p.rendiFuoco)p.rendiFuoco();
 }
+/** Voci di un menu raggiungibili (non nascoste), nell'ordine in cui compaiono. */
+function vociDelMenu(p){return $$('[role=menuitem]',p);}
+/**
+ * Menu agganciato a un pulsante (ancora): aria-expanded sul pulsante; aperto da tastiera porta il fuoco sulla prima voce; frecce su e giu, Home e Fine
+ * scorrono le voci; Esc (nucleo) e Tab chiudono e riportano il fuoco sul pulsante. Chi vuole un altro ritorno del fuoco imposta p.rendiFuoco dopo la chiamata.
+ */
 function popover(ancora,contenuto,opz){
   chiudiPop();opz=opz||{};
-  var p=E('div',{class:'pop',role:'menu'},contenuto);document.body.appendChild(p);
+  var p=E('div',{class:'pop'},contenuto);document.body.appendChild(p);
+  var isMenu=!!$('[role=menuitem]',p);p.setAttribute('role',isMenu?'menu':'dialog');
   var r=ancora.getBoundingClientRect(),w=p.offsetWidth,h=p.offsetHeight;
   var left=opz.destra?r.right-w:r.left,top=opz.sopra?r.top-h-6:r.bottom+6;
   left=Math.max(8,Math.min(left,window.innerWidth-w-8));if(top+h>window.innerHeight-8&&!opz.sopra)top=Math.max(8,r.top-h-6);
   p.style.left=left+'px';p.style.top=top+'px';
-  popAperto=p;return p;
+  p.ancora=ancora;
+  ancora.setAttribute('aria-expanded','true');
+  ancora.setAttribute('aria-haspopup',isMenu?'menu':'dialog');
+  p.rendiFuoco=function(){if(p.ancora.isConnected)p.ancora.focus({preventScroll:true});};
+  p.addEventListener('keydown',function(ev){
+    var k=ev.key,v=vociDelMenu(p),i=v.indexOf(document.activeElement);
+    if(k==='Tab'){chiudiPop();return;}
+    if(!v.length||(k!=='ArrowDown'&&k!=='ArrowUp'&&k!=='Home'&&k!=='End'))return;
+    ev.preventDefault();
+    var n=k==='Home'?0:k==='End'?v.length-1:k==='ArrowDown'?(i+1)%v.length:(i<=0?v.length-1:i-1);
+    v[n].focus();
+  });
+  popAperto=p;
+  if(DA_TASTIERA){var primo=vociDelMenu(p)[0];if(primo)primo.focus({preventScroll:true});}
+  return p;
 }
 document.addEventListener('mousedown',function(ev){if(popAperto&&!popAperto.contains(ev.target)&&!(ev.target.closest&&ev.target.closest('[data-pop]')))chiudiPop();});
 /** Voci di un menu: {testo, icona, hint, on, fn, sep, titolo}. */
@@ -199,44 +241,83 @@ function chipRimovibile(etichetta,valore,onRimuovi){
 }
 
 // ---------------------------------------------------------------- messaggi, finestre, pannello laterale
-var tAvviso=null,annullaAvviso=null;
-function avviso(msg,err){annullaAvviso=null;var a=$('#avviso');a.textContent='';a.appendChild(I(err?'allarme':'ok','s'));a.appendChild(T(msg));a.className=err?'e':'';a.hidden=false;clearTimeout(tAvviso);tAvviso=setTimeout(function(){a.hidden=true;},err?7000:2800);}
+var tAvviso=null,annullaAvviso=null,msAvviso=0;
+/**
+ * Messaggi di stato per i lettori di schermo: due regioni sempre presenti nella pagina (#annuncio, role=status, e #allarme, role=alert), perche' una regione
+ * che compare insieme al suo testo spesso non viene letta. Prima si svuota, poi si scrive il testo (il lettore lo rilegge anche se uguale al precedente).
+ */
+function annuncia(testo,urgente){
+  var r=$(urgente?'#allarme':'#annuncio');if(!r)return;
+  r.textContent='';
+  setTimeout(function(){r.textContent=testo;},50);
+}
+/** Il toast resta finche' il mouse o il fuoco sono sopra di lui (WCAG 2.2.1): il tempo riparte quando se ne vanno. */
+function timerAvviso(ms){
+  var a=$('#avviso');clearTimeout(tAvviso);msAvviso=ms;
+  tAvviso=setTimeout(function(){a.hidden=true;annullaAvviso=null;},ms);
+}
+function fermaAvviso(){clearTimeout(tAvviso);}
+function riprendiAvviso(){var a=$('#avviso');if(!a.hidden&&!a.contains(document.activeElement))timerAvviso(Math.max(msAvviso,3000));}
+function avviso(msg,err){annullaAvviso=null;var a=$('#avviso');a.textContent='';a.appendChild(I(err?'allarme':'ok','s'));a.appendChild(T(msg));a.className=err?'e':'';a.hidden=false;annuncia(msg,Boolean(err));timerAvviso(err?7000:2800);}
 /** Avviso con un'azione (di solito Annulla) per ms millisecondi; il tasto z la esegue da tastiera. fn parte una sola volta. */
 function avvisoAzione(msg,etichetta,fn,ms){
   var a=$('#avviso');a.textContent='';
   a.appendChild(I('ok','s'));a.appendChild(T(msg));
   var vai0=function(){if(annullaAvviso!==vai0)return;annullaAvviso=null;clearTimeout(tAvviso);a.hidden=true;fn();};
-  a.appendChild(E('button',{type:'button',class:'av-az',title:etichetta+' (z)',on:{click:vai0}},[etichetta,E('kbd',{text:'Z'})]));
+  var tasti=scorciatoieAttive();
+  a.appendChild(tasti?E('button',{type:'button',class:'av-az',title:etichetta+' (z)','aria-keyshortcuts':'z',on:{click:vai0}},[etichetta,E('kbd',{text:'Z'})]):E('button',{type:'button',class:'av-az',on:{click:vai0}},etichetta));
   a.className='';a.hidden=false;annullaAvviso=vai0;
-  clearTimeout(tAvviso);tAvviso=setTimeout(function(){a.hidden=true;annullaAvviso=null;},ms||6000);
+  annuncia(tasti?msg+'. Premi Z per annullare.':msg+'. '+etichetta+' è disponibile.',false);
+  timerAvviso((ms||6000)*(tasti?1:2));
 }
+(function(){var a=$('#avviso');a.addEventListener('mouseenter',fermaAvviso);a.addEventListener('mouseleave',riprendiAvviso);a.addEventListener('focusin',fermaAvviso);a.addEventListener('focusout',riprendiAvviso);})();
 function fallita(e){avviso(e&&e.message?e.message:String(e),true);}
+/** Da dove si e' aperta una finestra (modale, palette, pannello laterale): alla chiusura il fuoco ci ritorna, se quell'elemento c'e' ancora. */
+var ORIG={modale:null,palette:null,dettaglio:null};
+function ricordaOrigine(k,contenitore){var a=document.activeElement;if(a&&a!==document.body&&!contenitore.contains(a))ORIG[k]=a;else if(contenitore.hidden)ORIG[k]=null;}
+function rendiOrigine(k,contenitore){
+  var a=document.activeElement,o=ORIG[k];ORIG[k]=null;
+  if(o&&o.isConnected&&(!a||a===document.body||contenitore.contains(a))){try{o.focus({preventScroll:true});}catch(e){}}
+}
+/** Tab dentro una finestra rimane dentro la finestra (focalizzabili e' in widget.ts). */
+function trappolaTab(ev,contenitore){
+  if(ev.key!=='Tab')return;
+  var f=focalizzabili(contenitore),i=f.indexOf(document.activeElement);
+  if(!f.length){ev.preventDefault();return;}
+  if(ev.shiftKey){if(i<=0){ev.preventDefault();f[f.length-1].focus();}}
+  else if(i<0||i===f.length-1){ev.preventDefault();f[0].focus();}
+}
 function modale(titolo,corpo,azioni){
-  var m=$('#modale');m.textContent='';
+  var m=$('#modale');ricordaOrigine('modale',m);m.textContent='';
   var az=E('div',{class:'az2'});
   (azioni||[]).forEach(function(a){az.appendChild(E('button',{class:'btn'+(a.pri?' pri':''),type:'button',on:{click:function(){if(a.fn)a.fn();else chiudiModale();}}},a.testo));});
-  m.appendChild(E('div',{class:'sc2',role:'dialog','aria-label':titolo},[E('h3',{text:titolo}),corpo,az]));
+  var dlg=E('div',{class:'sc2',role:'dialog','aria-modal':'true','aria-labelledby':'modale-t'},[E('h3',{id:'modale-t',text:titolo}),corpo,az]);
+  dlg.addEventListener('keydown',function(ev){trappolaTab(ev,dlg);});
+  m.appendChild(dlg);
   m.hidden=false;
-  var primo=$('input,select,textarea',m);if(primo)primo.focus();
+  var primo=$('input,select,textarea',m)||$('button',az);if(primo)primo.focus();
 }
-function chiudiModale(){var m=$('#modale');m.hidden=true;m.textContent='';}
+function chiudiModale(){var m=$('#modale');var era=!m.hidden;m.hidden=true;m.textContent='';if(era)rendiOrigine('modale',m);}
 function chiedi(titolo,testo,okTesto,fn){modale(titolo,E('p',{text:testo}),[{testo:'Annulla'},{testo:okTesto,pri:true,fn:function(){chiudiModale();fn();}}]);}
+/** Pannello laterale (dettaglio): non modale, ma e' una finestra con nome; il fuoco va sul titolo all'apertura e torna dov'era alla chiusura. */
 function drawer(titolo,corpo){
-  var d=$('#dettaglio');d.textContent='';
-  d.appendChild(E('div',{class:'hd'},[E('b',{text:titolo}),E('span',{class:'sp'}),btn('',chiudiDrawer,'ghost ic sm','chiudi')]));
+  var d=$('#dettaglio');ricordaOrigine('dettaglio',d);d.textContent='';
+  var t=E('h2',{class:'dr-t',id:'dettaglio-t',tabindex:'-1',text:titolo});
+  d.setAttribute('role','dialog');d.setAttribute('aria-labelledby','dettaglio-t');
+  d.appendChild(E('div',{class:'hd'},[t,E('span',{class:'sp'}),btn('',chiudiDrawer,'ghost ic sm','chiudi')]));
   d.appendChild(E('div',{class:'bd'},corpo));
-  d.hidden=false;
+  d.hidden=false;t.focus({preventScroll:true});
 }
-function chiudiDrawer(){$('#dettaglio').hidden=true;$('#dettaglio').textContent='';}
+function chiudiDrawer(){var d=$('#dettaglio');var era=!d.hidden;d.hidden=true;d.textContent='';if(era)rendiOrigine('dettaglio',d);}
 function caricamento(vistaOggi){
   if(vistaOggi){caricamentoOggi();return;}
-  var v=$('#vista');v.textContent='';
-  v.appendChild(E('div',{class:'pg'},[E('div',{class:'skel t'}),E('div',{class:'kpis'},[E('div',{class:'skel k'}),E('div',{class:'skel k'}),E('div',{class:'skel k'}),E('div',{class:'skel k'})]),E('div',{class:'skel b'})]));
+  var v=$('#vista');v.textContent='';v.setAttribute('aria-busy','true');
+  v.appendChild(E('div',{class:'pg'},[E('div',{class:'sr',role:'status',text:'Caricamento in corso'}),E('div',{class:'skel t','aria-hidden':'true'}),E('div',{class:'kpis','aria-hidden':'true'},[E('div',{class:'skel k'}),E('div',{class:'skel k'}),E('div',{class:'skel k'}),E('div',{class:'skel k'})]),E('div',{class:'skel b','aria-hidden':'true'})]));
 }
-function errVista(e){var v=$('#vista');v.textContent='';v.appendChild(E('div',{class:'err'},[I('allarme'),E('span',null,[E('b',{text:'Non riesco a caricare questa pagina. '}),e&&e.message?e.message:String(e)]),E('span',{class:'sp'}),btn('Riprova',carica,'sm')]));}
+function errVista(e){var v=$('#vista');v.textContent='';v.removeAttribute('aria-busy');v.appendChild(E('div',{class:'err',role:'alert'},[I('allarme'),E('span',null,[E('b',{text:'Non riesco a caricare questa pagina. '}),e&&e.message?e.message:String(e)]),E('span',{class:'sp'}),btn('Riprova',carica,'sm')]));}
 /** Pagina standard: contenitore con titolo, sottotitolo e azioni; restituisce il contenitore dove aggiungere il resto. */
 function pagina(titolo,azioni,sotto){
-  var v=$('#vista');v.textContent='';
+  var v=$('#vista');v.textContent='';v.removeAttribute('aria-busy');
   var pg=E('div',{class:'pg'},E('div',{class:'pg-h'},[E('div',null,[E('h1',{text:titolo}),sotto?E('div',{class:'sub',text:sotto}):null]),azioni?E('div',{class:'azioni'},azioni):null]));
   v.appendChild(pg);return pg;
 }
@@ -273,6 +354,28 @@ var VOCI=[
   {id:'impostazioni',nome:'Impostazioni',ic:'impostazioni',vai:'impostazioni/'}
 ];
 var NOMI_SEZ={oggi:'Oggi',ticket:'Ticket',crm:'CRM',fatture:'Fatturazione',report:'Report',impostazioni:'Impostazioni'};
+var SOTTO_NOMI={clienti:'Clienti',trattative:'Trattative',dafare:'Da fare',duplicati:'Duplicati',sla:'SLA',risposte:'Risposte rapide',personalizza:'Personalizza',ticket:'Ticket',clienti2:'Clienti',fatturato:'Fatturato'};
+var ULTIMO_TITOLO='';
+/** Titolo della pagina per la rotta corrente: dal particolare al generale, per esempio "Clienti · CRM · Gestione" (WCAG 2.4.2). */
+function titoloRotta(){
+  var R=rotta(),parti=[],sez=NOMI_SEZ[R.sez]||'Oggi';
+  if(R.sez==='oggi'&&R.sub==='w'){var def=ESPANSI[R.id];if(def)parti.push(def.titolo);}
+  else if(R.sez==='crm'&&R.id)parti.push('Scheda cliente');
+  else if(R.sub&&SOTTO_NOMI[R.sub]&&R.sez!=='fatture'&&R.sez!=='ticket'&&R.sez!=='oggi')parti.push(SOTTO_NOMI[R.sub]);
+  parti.push(sez);
+  return parti.join(' · ')+' · Gestione';
+}
+/** Aggiorna il titolo della scheda; con annuncio=true lo legge anche ai lettori di schermo quando cambia (la pagina cambia senza ricaricarsi). */
+function aggiornaTitolo(annuncio){
+  var t=titoloRotta();document.title=t;
+  if(annuncio&&ULTIMO_TITOLO&&t!==ULTIMO_TITOLO)annuncia(t.replace(/ · Gestione$/,''),false);
+  ULTIMO_TITOLO=t;
+}
+// "Vai al contenuto": il collegamento punta a #vista, ma il router vive nell'hash: si sposta solo il fuoco
+document.addEventListener('click',function(ev){
+  var a=ev.target.closest&&ev.target.closest('a.salta');if(!a)return;
+  ev.preventDefault();var v=$('#vista');v.focus();if(v.scrollIntoView)v.scrollIntoView({block:'start'});
+});
 function menuWs(ancora){
   var bus=S.opz.business||[];
   var voci=[{titolo:'Attività'},{testo:'Tutte le attività',icona:'livelli',on:!S.business,fn:function(){impostaBusiness('');}}].concat(bus.map(function(b){return {testo:b,punto:b,on:S.business===b,fn:function(){impostaBusiness(b);}};}));
@@ -294,34 +397,40 @@ function menuUtente(ancora){
   ]),{sopra:true});
 }
 function menu(){
-  var R=rotta(),l=$('#lato');l.textContent='';
-  var ws=E('button',{type:'button','data-pop':'1',class:'ws-sw',on:{click:function(e){menuWs(e.currentTarget);}}},[E('span',{class:'lg'},S.business?iniziali(S.business.replace(/\..*$/,'')):I('livelli')),E('span',{class:'tx'},[E('b',null,[S.business?puntoBiz(S.business):null,S.business||'Tutte le attività']),E('span',{text:'Attività'})]),I('su-giu','s')]);
+  var R=rotta(),l=$('#lato'),fa=document.activeElement,chiave=fa&&l.contains(fa)?fa.getAttribute('data-nav'):null;
+  var pa=popAperto&&popAperto.ancora&&l.contains(popAperto.ancora)?popAperto:null,chPop=pa?pa.ancora.getAttribute('data-nav'):null;
+  l.textContent='';
+  var ws=E('button',{type:'button','data-pop':'1','data-nav':'ws',class:'ws-sw','aria-label':'Attività: '+(S.business||'Tutte le attività'),on:{click:function(e){menuWs(e.currentTarget);}}},[E('span',{class:'lg'},S.business?iniziali(S.business.replace(/\..*$/,'')):I('livelli')),E('span',{class:'tx'},[E('b',null,[S.business?puntoBiz(S.business):null,S.business||'Tutte le attività']),E('span',{text:'Attività'})]),I('su-giu','s')]);
   l.appendChild(ws);
   VOCI.forEach(function(v){
     if(v.sec){l.appendChild(E('div',{class:'cap nav-sec',text:v.sec}));return;}
     if(v.perm&&!puo(v.perm))return;
     var vai0=v.sub?v.sub.filter(function(s){return !s[3]||puo(s[3]);})[0][0]:'';if(v.id==='impostazioni')vai0=puo('impostazioni')?'sla':'personalizza';
-    var b=E('button',{class:'nav-i'+(R.sez===v.id?' on':''),type:'button',title:v.nome,on:{click:function(){vai(v.id+(vai0?'/'+vai0:''));}}},[I(v.ic),E('span',{class:'t',text:v.nome})]);
+    var b=E('button',{class:'nav-i'+(R.sez===v.id?' on':''),type:'button','data-nav':'n:'+v.id,title:v.nome,'aria-label':v.nome+(v.badge&&S.badge[v.badge]?', '+S.badge[v.badge]+' da vedere':''),'aria-current':R.sez===v.id&&!(v.sub&&R.sub)?'page':null,on:{click:function(){vai(v.id+(vai0?'/'+vai0:''));}}},[I(v.ic),E('span',{class:'t',text:v.nome})]);
     if(v.badge&&S.badge[v.badge])b.appendChild(E('span',{class:'bd',text:S.badge[v.badge]}));
     l.appendChild(b);
     if(v.sub&&R.sez===v.id)v.sub.forEach(function(s){
       if(s[3]&&!puo(s[3]))return;
-      var sb=E('button',{class:'nav-i sub'+(R.sub===s[0]?' on':''),type:'button',on:{click:function(){vai(v.id+'/'+s[0]);}}},[E('span',{class:'t',text:s[1]})]);
+      var sb=E('button',{class:'nav-i sub'+(R.sub===s[0]?' on':''),type:'button','data-nav':'n:'+v.id+'/'+s[0],'aria-current':R.sub===s[0]?'page':null,'aria-label':s[1]+(s[2]&&S.badge[s[2]]?', '+S.badge[s[2]]+' scadute':''),on:{click:function(){vai(v.id+'/'+s[0]);}}},[E('span',{class:'t',text:s[1]})]);
       if(s[2]&&S.badge[s[2]])sb.appendChild(E('span',{class:'bd r',text:S.badge[s[2]]}));
       l.appendChild(sb);
     });
   });
-  l.appendChild(E('button',{type:'button','data-pop':'1',class:'user-card',on:{click:function(e){menuUtente(e.currentTarget);}}},[av(S.me.nome,'g'),E('span',{class:'tx'},[E('b',{text:S.me.nome}),E('span',{text:S.me.ruoli.join(', ')})]),I('su-giu','s')]));
+  l.appendChild(E('button',{type:'button','data-pop':'1','data-nav':'utente',class:'user-card','aria-label':'Menu utente: '+S.me.nome+', '+S.me.ruoli.join(', '),on:{click:function(e){menuUtente(e.currentTarget);}}},[av(S.me.nome,'g'),E('span',{class:'tx'},[E('b',{text:S.me.nome}),E('span',{text:S.me.ruoli.join(', ')})]),I('su-giu','s')]));
   aggiornaBriciole();
+  // il menu si ridisegna ad ogni cambio pagina e ogni minuto (badge): se il fuoco era qui dentro, resta sulla stessa voce
+  if(chiave){var tt=l.querySelector('[data-nav="'+chiave+'"]');if(tt)tt.focus({preventScroll:true});}
+  // un popover aperto sul selettore attivita' o sulla scheda utente resta agganciato al pulsante ridisegnato (stato e ritorno del fuoco)
+  if(pa&&chPop){var nu=l.querySelector('[data-nav="'+chPop+'"]');if(nu){nu.setAttribute('aria-expanded','true');nu.setAttribute('aria-haspopup',pa.ancora.getAttribute('aria-haspopup')||'menu');pa.ancora=nu;}else chiudiPop();}
 }
 function aggiornaBriciole(){
   var c=$('#crumb');if(!c)return;
   var R=rotta();c.textContent='';
+  c.hidden=R.sez==='oggi';
   if(R.sez==='oggi')return; // la pagina Oggi ha già il suo titolo: niente ripetizione nella barra
   var parti=[NOMI_SEZ[R.sez]||'Oggi'];
-  var sottoNomi={clienti:'Clienti',trattative:'Trattative',dafare:'Da fare',duplicati:'Duplicati',sla:'SLA',risposte:'Risposte rapide',personalizza:'Personalizza',ticket:'Ticket',clienti2:'Clienti',fatturato:'Fatturato'};
-  if(R.sub&&sottoNomi[R.sub]&&R.sez!=='fatture')parti.push(sottoNomi[R.sub]);
-  parti.forEach(function(p,i){if(i)c.appendChild(I('destra','s'));c.appendChild(i===parti.length-1?E('b',{text:p}):E('span',{text:p}));});
+  if(R.sub&&SOTTO_NOMI[R.sub]&&R.sez!=='fatture')parti.push(SOTTO_NOMI[R.sub]);
+  parti.forEach(function(p,i){if(i)c.appendChild(I('destra','s'));c.appendChild(i===parti.length-1?E('b',{text:p,'aria-current':'page'}):E('span',{text:p}));});
 }
 /** In Oggi (S.oggiVivo) un 401 non porta al login da qui: lo mostra la pagina con il suo invito (segnaScaduta, oggi.ts). Altrove resta il reindirizzamento. */
 function aggiornaBadge(){
@@ -342,23 +451,27 @@ function menuNuovo(ancora){
 }
 function disegnaBarra(){
   var b=$('#barra');b.textContent='';
-  b.appendChild(E('button',{class:'btn ghost ic sm',type:'button',title:'Comprimi o espandi il menu','aria-label':'Menu laterale',on:{click:function(){setPref('lato',pref('lato','largo')==='stretto'?'largo':'stretto');applicaTema();}}},I('pannello')));
-  b.appendChild(E('div',{class:'crumb',id:'crumb'}));
+  b.appendChild(E('button',{class:'btn ghost ic sm',type:'button',title:'Comprimi o espandi il menu','aria-label':'Comprimi o espandi il menu laterale','aria-pressed':pref('lato','largo')==='stretto'?'true':'false',on:{click:function(ev){var st=pref('lato','largo')==='stretto';setPref('lato',st?'largo':'stretto');applicaTema();ev.currentTarget.setAttribute('aria-pressed',st?'false':'true');}}},I('pannello')));
+  b.appendChild(E('nav',{class:'crumb',id:'crumb','aria-label':'Percorso'}));
   b.appendChild(E('span',{class:'sp'}));
   b.appendChild(E('button',{type:'button',class:'cmd',on:{click:function(){paletta();}},'aria-label':'Cerca o esegui un comando'},[I('cerca','s'),E('span',{class:'sp',text:'Cerca o esegui un comando'}),E('kbd',{text:'⌘K'})]));
-  if(puo('ticketScrive')||puo('crmScrive'))b.appendChild(E('button',{type:'button','data-pop':'1',class:'btn pri',on:{click:function(e){menuNuovo(e.currentTarget);}}},[I('piu','s'),'Nuovo']));
+  if(puo('ticketScrive')||puo('crmScrive'))b.appendChild(E('button',{type:'button','data-pop':'1',class:'btn pri','aria-label':'Nuovo',on:{click:function(e){menuNuovo(e.currentTarget);}}},[I('piu','s'),E('span',{class:'bt',text:'Nuovo'})]));
   aggiornaBriciole();
 }
 
 // ---------------------------------------------------------------- palette comandi (Cmd/Ctrl+K oppure /)
 function paletta(){
   chiudiPop();
-  var p=$('#palette');p.textContent='';p.hidden=false;
-  var inpP=E('input',{type:'text',placeholder:'Cerca ticket, clienti, documenti o scrivi un comando…',autocomplete:'off','aria-label':'Palette comandi'});
-  var rs=E('div',{class:'rs'});
-  p.appendChild(E('div',{class:'pl',role:'dialog','aria-label':'Palette comandi'},[E('div',{class:'in'},[I('cerca'),inpP,E('kbd',{text:'Esc'})]),rs,E('div',{class:'pf'},[E('span',null,'↑↓ per scorrere'),E('span',null,'Invio per aprire'),E('span',null,'Esc per chiudere')])]));
+  var p=$('#palette');ricordaOrigine('palette',p);p.textContent='';p.hidden=false;
+  // schema "combobox + listbox": il fuoco resta nel campo, la voce evidenziata e' indicata da aria-activedescendant
+  var inpP=E('input',{type:'text',placeholder:'Cerca ticket, clienti, documenti o scrivi un comando…',autocomplete:'off','aria-label':'Cerca o scrivi un comando',role:'combobox','aria-expanded':'true','aria-controls':'palette-ris','aria-autocomplete':'list'});
+  var rs=E('div',{class:'rs',id:'palette-ris',role:'listbox','aria-label':'Risultati'});
+  var esito=E('div',{class:'sr',role:'status','aria-live':'polite'});
+  var dlgP=E('div',{class:'pl',role:'dialog','aria-modal':'true','aria-label':'Palette comandi'},[E('div',{class:'in'},[I('cerca'),inpP,E('kbd',{text:'Esc'})]),rs,esito,E('div',{class:'pf'},[E('span',null,'↑↓ per scorrere'),E('span',null,'Invio per aprire'),E('span',null,'Esc per chiudere')])]);
+  dlgP.addEventListener('keydown',function(ev){trappolaTab(ev,dlgP);});
+  p.appendChild(dlgP);
   var voci=[],ix=0,tm=null,ultimi={ticket:[],clienti:[],documenti:[]};
-  function chiudi(){p.hidden=true;p.textContent='';}
+  function chiudi(){var era=!p.hidden;p.hidden=true;p.textContent='';if(era)rendiOrigine('palette',p);}
   function esegui(f){chiudi();f();}
   function comandi(){
     var c=[];
@@ -379,16 +492,21 @@ function paletta(){
     var q=inpP.value.trim().toLowerCase();rs.textContent='';voci=[];
     var gruppi={};
     comandi().filter(function(c){return !q||c[1].toLowerCase().indexOf(q)>=0;}).forEach(function(c){(gruppi[c[0]]=gruppi[c[0]]||[]).push(c);});
-    function intestazione(t){rs.appendChild(E('div',{class:'h cap',text:t}));}
-    function voce(icona,testo,sub,fn){var el=E('button',{type:'button',class:'pop-i',on:{click:function(){esegui(fn);},mousemove:function(){ix=voci.indexOf(el);evid();}}},[I(icona,'s'),E('span',null,testo),sub?E('span',{class:'hint',text:sub}):null]);rs.appendChild(el);voci.push(el);}
+    function intestazione(t){rs.appendChild(E('div',{class:'h cap',role:'presentation',text:t}));}
+    function voce(icona,testo,sub,fn){var el=E('button',{type:'button',class:'pop-i',role:'option',id:'palette-v'+voci.length,tabindex:'-1','aria-selected':'false',on:{click:function(){esegui(fn);},mousemove:function(){ix=voci.indexOf(el);evid();}}},[I(icona,'s'),E('span',null,testo),sub?E('span',{class:'hint',text:sub}):null]);rs.appendChild(el);voci.push(el);}
     if(ultimi.ticket.length){intestazione('Ticket');ultimi.ticket.forEach(function(x){voce('ticket',x.oggetto,x.cliente_nome||x.business,function(){S.t.vista='tutti';vai('ticket/'+enc(x.ref));});});}
     if(ultimi.clienti.length){intestazione('Clienti');ultimi.clienti.forEach(function(x){voce('azienda',x.nome,x.email||x.partita_iva||'',function(){vai('crm/clienti/'+enc(x.clickup_task_id));});});}
     if(ultimi.documenti.length){intestazione('Documenti');ultimi.documenti.forEach(function(x){voce('documento',(x.tipo==='fattura'?'Fattura ':'Proforma ')+x.numero+'/'+x.anno,x.cliente_nome||'',function(){vai('fatture/'+enc(x.ref));});});}
     Object.keys(gruppi).forEach(function(g){intestazione(g);gruppi[g].forEach(function(c){voce(c[2],c[1],'',c[3]);});});
     if(!voci.length)rs.appendChild(vuoto('Nessun risultato','Prova con il nome di un cliente, un oggetto o un numero di documento.','cerca'));
+    esito.textContent=voci.length?voci.length+(voci.length===1?' risultato':' risultati'):'Nessun risultato';
     ix=0;evid();
   }
-  function evid(){voci.forEach(function(el,i){el.classList.toggle('hv',i===ix);});if(voci[ix]&&voci[ix].scrollIntoView)voci[ix].scrollIntoView({block:'nearest'});}
+  function evid(){
+    voci.forEach(function(el,i){el.classList.toggle('hv',i===ix);el.setAttribute('aria-selected',i===ix?'true':'false');});
+    if(voci[ix]){inpP.setAttribute('aria-activedescendant',voci[ix].id);if(voci[ix].scrollIntoView)voci[ix].scrollIntoView({block:'nearest'});}
+    else inpP.removeAttribute('aria-activedescendant');
+  }
   inpP.addEventListener('input',function(){
     var q=inpP.value.trim();clearTimeout(tm);
     if(q.length<2){ultimi={ticket:[],clienti:[],documenti:[]};disegna();return;}
@@ -415,6 +533,7 @@ function aiuto(){
     corpo.push(E('div',{class:'h cap',text:sz[0]}));
     sz[1].forEach(function(r){corpo.push(E('div',{class:'row'},[E('kbd',{text:r[0]}),E('span',{class:'ink2',text:r[1]})]));});
   });
+  corpo.push(E('p',{class:'mut',text:'Le scorciatoie a un solo tasto si spengono in Impostazioni > Personalizza; ⌘K e Esc restano.'}));
   modale('Scorciatoie da tastiera',E('div',{class:'col'},corpo),[{testo:'Chiudi',pri:true}]);
 }
 document.addEventListener('keydown',function(ev){
@@ -422,6 +541,7 @@ document.addEventListener('keydown',function(ev){
   var scrive=tipo==='INPUT'||tipo==='TEXTAREA'||tipo==='SELECT'||(el&&el.isContentEditable);
   if((ev.metaKey||ev.ctrlKey)&&(ev.key==='k'||ev.key==='K')){ev.preventDefault();paletta();return;}
   if(ev.key==='Escape'){
+    tipNascondi(); // un tooltip mostrato dal fuoco si toglie con Esc (WCAG 1.4.13); Esc continua poi per il resto
     // priorità: menu aperto > pannello di espansione > finestra o pannello laterale. Un solo livello per volta.
     // chi gestisce Esc dopo di noi (S.tasti) sa se c'era qualcosa da chiudere: in quel caso Esc ha già fatto il suo lavoro
     if(popAperto){chiudiPop();if(S.tasti&&!espansoAperto())S.tasti(ev,true);return;}
@@ -430,6 +550,8 @@ document.addEventListener('keydown',function(ev){
     chiudiModale();chiudiDrawer();if(S.tasti)S.tasti(ev,chiuso);return;
   }
   if(scrive||ev.metaKey||ev.ctrlKey||ev.altKey)return;
+  // scorciatoie a un solo tasto: si possono spegnere in Impostazioni > Personalizza (WCAG 2.1.4); Esc e Cmd/Ctrl+K restano
+  if(!scorciatoieAttive())return;
   if(ev.key==='/'){ev.preventDefault();paletta();return;}
   if(ev.key==='?'){if(!espansoAperto())aiuto();return;}
   if((ev.key==='z'||ev.key==='Z')&&annullaAvviso&&$('#modale').hidden&&$('#palette').hidden){ev.preventDefault();annullaAvviso();return;}
