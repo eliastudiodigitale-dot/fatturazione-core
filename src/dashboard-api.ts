@@ -5,10 +5,14 @@ import type pg from 'pg';
 import type { Config } from './config.js';
 import type { Notificatore } from './notifiche.js';
 import { ErroreRichiesta, mezzanotteRoma, type ParteSync } from './api-crm.js';
-import { ambitoDiSessione, permessiDiSessione, type Permessi, type Sessione } from './dashboard-auth.js';
+import { attivitaConsentita, businessSchema, consenti, ctx, idNum, obj, testo, testoOVuoto } from './api-comune.js';
+import { registraImpostazioni } from './api-impostazioni.js';
+import { registraFatture } from './api-fatture.js';
+import { registraCrmOps } from './api-crm-ops.js';
+import { registraTicketOps } from './api-ticket-ops.js';
 import { elencoClienti } from './crm.js';
 import {
-  ErroreCrm, FASI_OPPORTUNITA, clienteVisibile, TIPI_ATTIVITA, aggiornaAttivita, aggiornaCliente, aggiornaContatto, aggiornaOpportunita, creaAttivita, creaCliente, creaContatto, creaNota, creaOpportunita,
+  FASI_OPPORTUNITA, clienteVisibile, TIPI_ATTIVITA, aggiornaAttivita, aggiornaCliente, aggiornaContatto, aggiornaOpportunita, creaAttivita, creaCliente, creaContatto, creaNota, creaOpportunita,
   creaVista, duplicati, eliminaAttivita, eliminaContatto, eliminaNota, eliminaVista, elencoAttivita, elencoOpportunita, elencoViste, impostaPianoCliente, inCsv, modificaNota, schedaCliente,
   utentiAssegnabili, type DepsCrmOps, type Fase,
 } from './crm-ops.js';
@@ -20,6 +24,10 @@ import type { Ambito } from './sql.js';
 import { aggiornaRisposta, cerca, conteggiViste, creaRisposta, eliminaRisposta, elencoRisposte } from './portale.js';
 import type { BackendTicket } from './ticket-backend.js';
 import { ErroreSla, impostazioniSla, salvaImpostazioniSla, type ImpostazioniSla, type SlaStore } from './sla.js';
+
+// Helper condivisi con i file api-*.ts delle sezioni (definiti in api-comune.ts, stesso comportamento di sempre).
+export { attivitaConsentita, consenti, ctx, obj } from './api-comune.js';
+export type { Guardie } from './api-comune.js';
 
 export interface DepsOperativo {
   pool: pg.Pool;
@@ -42,11 +50,6 @@ const numero = (s: string | undefined, nome: string): number | undefined => {
   if (!Number.isFinite(n)) throw new ErroreRichiesta(`${nome} non valido`);
   return n;
 };
-const idNum = (s: string): number => {
-  const n = Number(s);
-  if (!Number.isInteger(n) || n < 1) throw new ErroreRichiesta('id non valido');
-  return n;
-};
 const giorno = (s: string | undefined, nome: string, fine = false): string | undefined => {
   if (!s) return undefined;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) throw new ErroreRichiesta(`${nome} non valida (AAAA-MM-GG)`);
@@ -54,11 +57,7 @@ const giorno = (s: string | undefined, nome: string, fine = false): string | und
   return (fine ? new Date(mezzanotteRoma(new Date(d.getTime() + 36 * 3600_000).toISOString().slice(0, 10))) : d).toISOString();
 };
 
-const testo = (max: number) => ({ type: 'string', minLength: 1, maxLength: max });
-const testoOVuoto = (max: number) => ({ type: 'string', maxLength: max });
 const email = { type: 'string', maxLength: 254 };
-const businessSchema = { type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,63}$' };
-const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: 'object', additionalProperties: false, required, properties });
 const clienteDatiProps = {
   nome: testo(200),
   email: { anyOf: [email, { type: 'null' }] },
@@ -84,16 +83,6 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
   const lettura = [richiediSessione];
   const scrittura = [richiediSessione, csrf];
 
-  const ctx = (req: FastifyRequest): { s: Sessione; ambito: Ambito; p: Permessi; chi: string } => {
-    const s = req.sessione!;
-    return { s, ambito: ambitoDiSessione(s), p: permessiDiSessione(s), chi: s.email ?? s.nome };
-  };
-  const consenti = (ok: boolean, cosa: string) => {
-    if (!ok) throw new ErroreCrm(403, `il tuo ruolo non può ${cosa}`);
-  };
-  const attivitaConsentita = (ambito: Ambito, b: string) => {
-    if (ambito.business !== null && !ambito.business.includes(b)) throw new ErroreCrm(403, 'attività non consentita');
-  };
   /** Il ticket esiste ed è di un'attività visibile a chi chiede, altrimenti 404. */
   const ticketVisibile = async (ambito: Ambito, ref: string) => {
     const r = await pool.query<{ business: string }>('SELECT business FROM ticket WHERE ref = $1', [ref]);
@@ -529,6 +518,13 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
       .header('Cache-Control', 'no-store')
       .send(csv);
   });
+
+  // ------------------------------------------------------------ sezioni nuove (un file ciascuna, una riga ciascuna)
+  const guardie = { lettura, scrittura };
+  registraImpostazioni(app, d, guardie);
+  registraFatture(app, d, guardie);
+  registraCrmOps(app, d, guardie);
+  registraTicketOps(app, d, guardie);
 
   // ------------------------------------------------------------ sincronizzazione a richiesta
   app.post<{ Body: { parte?: ParteSync; completa?: boolean } }>(

@@ -97,12 +97,27 @@ export interface Permessi {
   sync: boolean;
   /** Sezione Impostazioni (SLA e altre regole che cambiano nel tempo). */
   impostazioni: boolean;
+  /** Impostazioni > Business, Variabili, Fatturazione, CRM; utenti e registro accessi (audit): solo owner (#58 D15). */
+  impostazioniBusiness: boolean;
+  impostazioniVariabili: boolean;
+  impostazioniFatturazione: boolean;
+  impostazioniCrm: boolean;
+  utenti: boolean;
+  audit: boolean;
+  /** Emettere e modificare documenti di fatturazione. */
+  fattureScrive: boolean;
+  /** Segnare e correggere i pagamenti delle fatture. */
+  fatturePagamenti: boolean;
 }
 export function permessiDiSessione(s: Sessione): Permessi {
   const o = s.ruoli.includes('owner');
   const am = s.ruoli.includes('amministrazione');
   const as = s.ruoli.includes('assistenza');
-  return { ticketScrive: o || as, crmScrive: o || am || as, crmAnagrafica: o || am, fatture: o || am, sync: o, impostazioni: o };
+  return {
+    ticketScrive: o || as, crmScrive: o || am || as, crmAnagrafica: o || am, fatture: o || am, sync: o, impostazioni: o,
+    impostazioniBusiness: o, impostazioniVariabili: o, impostazioniFatturazione: o, impostazioniCrm: o, utenti: o, audit: o,
+    fattureScrive: o || am, fatturePagamenti: o || am,
+  };
 }
 
 export function ambitoDiSessione(s: Sessione): Ambito {
@@ -157,6 +172,15 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
   let scoperta: { v: Scoperta; fino: number } | undefined;
   let chiavi: { v: Jwk[]; fino: number; ultimoAggiornamento: number } | undefined;
 
+  /** Il corpo dell'errore dice invalid_client (solo il codice dell'errore è letto, mai riportato nei messaggi). */
+  async function clienteRifiutato(r: Response): Promise<boolean> {
+    try {
+      return ((await r.json()) as { error?: unknown }).error === 'invalid_client';
+    } catch {
+      return false;
+    }
+  }
+
   async function json<T>(url: string, init?: RequestInit): Promise<T> {
     let r: Response;
     try {
@@ -164,8 +188,12 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
     } catch (e) {
       throw new ErroreServizioLogin(`Keycloak non raggiungibile (${(e as Error).name})`);
     }
-    // 5xx e 429 sono guasti di Keycloak; gli altri errori (es. 400 invalid_grant su un codice sbagliato) sono colpa di chi tenta.
-    if (!r.ok) throw new (r.status >= 500 || r.status === 429 ? ErroreServizioLogin : ErroreLogin)(`Keycloak ha risposto ${r.status}`);
+    // 5xx e 429 sono guasti di Keycloak; anche 401 e invalid_client (client del portale rifiutato: segreto o configurazione errati, #58) non dipendono
+    // da chi tenta l'accesso. Gli altri errori (es. 400 invalid_grant su un codice sbagliato) sono colpa di chi tenta e contano per il blocco.
+    if (!r.ok) {
+      const guasto = r.status >= 500 || r.status === 429 || r.status === 401 || (await clienteRifiutato(r));
+      throw new (guasto ? ErroreServizioLogin : ErroreLogin)(`Keycloak ha risposto ${r.status}`);
+    }
     try {
       return (await r.json()) as T;
     } catch {
