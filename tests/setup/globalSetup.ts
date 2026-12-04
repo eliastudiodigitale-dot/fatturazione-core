@@ -43,4 +43,6 @@ export default function setup() {
   if (process.env.SOLO_001_002 !== '1') psql('fatturazione', 'fatturazione', mig('004_data_riserva_ordinata.sql'));
   // 005: CRM e ticketing (cache ClickUp + ticket dalle fonti).
   psql('fatturazione', 'fatturazione', mig('005_crm_ticket.sql'));
+  // 006: impostazioni, business, segreti cifrati, audit, sessioni, pagamenti, colonne cifrate (bozza, non applicata sul VPS).
+  psql('fatturazione', 'fatturazione', mig('006_impostazioni_business_pagata.sql'));
 }
