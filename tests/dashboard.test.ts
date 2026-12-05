@@ -1061,6 +1061,10 @@ describe('accessibilità (P9, WCAG 2.2 AA)', () => {
     expect(mk(r('crm', 'clienti', 'c4'), {})()).toBe('Scheda cliente · CRM · Gestione');
     expect(mk(r('fatture', 'rif'), {})()).toBe('Fatturazione · Gestione');
     expect(mk(r('impostazioni', 'sla'), {})()).toBe('SLA · Impostazioni · Gestione');
+    expect(mk(r('impostazioni', 'variabili'), {})()).toBe('Variabili · Impostazioni · Gestione');
+    expect(mk(r('impostazioni', 'business'), {})()).toBe('Business · Impostazioni · Gestione');
+    expect(mk(r('impostazioni', 'utenti'), {})()).toBe('Utenti · Impostazioni · Gestione');
+    expect(mk(r('impostazioni', 'registro'), {})()).toBe('Registro attività · Impostazioni · Gestione');
     expect(mk(r('oggi', 'w', 'coda'), { coda: { titolo: 'Da fare adesso' } })()).toBe('Da fare adesso · Oggi · Gestione');
     const av = blocco('aggiornaTitolo');
     expect(av).toContain('document.title=t');

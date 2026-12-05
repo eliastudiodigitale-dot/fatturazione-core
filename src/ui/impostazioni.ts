@@ -1,15 +1,24 @@
-// Impostazioni: navigazione verticale a sinistra (SLA, Risposte rapide: solo owner; Personalizza: tutti).
+// Impostazioni: navigazione verticale a sinistra (SLA, Risposte rapide, Variabili, Business, Utenti, Registro attività: solo owner; Personalizza: tutti).
 export const IMPOSTAZIONI = String.raw`
 function impostazioni(){
   var R=rotta(),sub=R.sub||(puo('impostazioni')?'sla':'personalizza');
   var pg=pagina('Impostazioni',null,'regole che cambiano nel tempo e preferenze personali');
-  var voci=(puo('impostazioni')?[['sla','SLA','orologio'],['risposte','Risposte rapide','messaggio']]:[]).concat([['personalizza','Personalizza','schermo']]);
-  var nav=E('div',{class:'set-nav'},voci.map(function(v){return E('button',{type:'button',class:sub===v[0]?'on':'',on:{click:function(){vai('impostazioni/'+v[0]);}}},[I(v[2],'s'),v[1]]);}));
+  // Voci con permesso proprio (solo owner, #58 D15): chiave, titolo, icona, permesso, funzione (imp_*, nei file src/ui/imp-*.ts)
+  var extra=[
+    ['variabili','Variabili','lucchetto','impostazioniVariabili',function(c){return imp_variabili(c);}],
+    ['business','Business','azienda','impostazioniBusiness',function(c){return imp_business(c);}],
+    ['utenti','Utenti','utente','utenti',function(c){return imp_utenti(c);}],
+    ['registro','Registro attività','documento','audit',function(c){return imp_registro(c);}]
+  ].filter(function(x){return puo(x[3]);});
+  var voci=(puo('impostazioni')?[['sla','SLA','orologio'],['risposte','Risposte rapide','messaggio']]:[]).concat(extra).concat([['personalizza','Personalizza','schermo']]);
+  var nav=E('div',{class:'set-nav'},voci.map(function(v){return E('button',{type:'button',class:sub===v[0]?'on':'','aria-current':sub===v[0]?'page':null,on:{click:function(){vai('impostazioni/'+v[0]);}}},[I(v[2],'s'),v[1]]);}));
   var corpo=E('div',{class:'col'});
   pg.appendChild(E('div',{class:'set'},[nav,corpo]));
   S.tasti=null;
   if(sub==='personalizza'){personalizza(corpo);return Promise.resolve();}
-  if(!puo('impostazioni')){corpo.appendChild(vuoto('Non disponibile per il tuo ruolo','','lucchetto'));return Promise.resolve();}
+  var nuova=extra.filter(function(x){return x[0]===sub;})[0];
+  if(nuova)return nuova[4](corpo);
+  if(!puo('impostazioni')||sub==='variabili'||sub==='business'||sub==='utenti'||sub==='registro'){corpo.appendChild(vuoto('Non disponibile per il tuo ruolo','','lucchetto'));return Promise.resolve();}
   if(sub==='risposte')return risposteRapide(corpo);
   return slaImpostazioni(corpo);
 }

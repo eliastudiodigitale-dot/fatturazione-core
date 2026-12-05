@@ -11,6 +11,8 @@ import { TICKET } from './ui/ticket.js';
 import { CRM } from './ui/crm.js';
 import { FATTURE } from './ui/fatture.js';
 import { IMPOSTAZIONI } from './ui/impostazioni.js';
+import { IMP_VARIABILI } from './ui/imp-variabili.js';
+import { IMP_BUSINESS } from './ui/imp-business.js';
 
 const AVVIO = String.raw`
 /**
@@ -60,6 +62,7 @@ function avvia(){
     disegnaBarra();
     window.addEventListener('hashchange',function(){carica(true);});
     $('#modale').addEventListener('click',function(ev){if(ev.target===this)chiudiModale();});
+    ripristinaRitorno();
     carica();aggiornaBadge();piedePagina();
     setInterval(function(){if(!(S.oggiVivo&&sessioneScaduta()))aggiornaBadge();},60000); // con la sessione scaduta Oggi mostra l'invito ad accedere: niente reindirizzamento automatico
   }).catch(errVista);
@@ -67,7 +70,7 @@ function avvia(){
 avvia();
 `;
 
-const SCRIPT = ["'use strict';", NUCLEO, GRAFICI, WIDGET, OGGI, VISTE_ESPANSE, TICKET, CRM, FATTURE, IMPOSTAZIONI, AVVIO].join('\n');
+const SCRIPT = ["'use strict';", NUCLEO, GRAFICI, WIDGET, OGGI, VISTE_ESPANSE, TICKET, CRM, FATTURE, IMPOSTAZIONI, IMP_VARIABILI, IMP_BUSINESS, AVVIO].join('\n');
 
 /** Pagina completa; `nonce` è quello della Content-Security-Policy di questa risposta. */
 export function paginaDashboard(nonce: string): string {

@@ -88,7 +88,11 @@ function chiama(metodo,path,body,opz){
     if(r.status===401){
       fin();
       if(opz&&opz.senzaLogin){var e401=new Error('sessione scaduta');e401.status=401;throw e401;}
-      location.href='/dashboard/login';throw new Error('sessione scaduta');
+      // 401 con rifai_login: la sessione c'e' ma l'azione e' sensibile e serve un accesso recente (#58 D11). Niente reindirizzamento: l'errore porta i dati e chi chiama (fallita) apre riautentica.
+      return r.json().catch(function(){return {};}).then(function(j){
+        if(j&&j.rifai_login){var er=new Error(j.errore||'Conferma di nuovo l’accesso');er.status=401;er.dati=j;throw er;}
+        location.href='/dashboard/login';throw new Error('sessione scaduta');
+      });
     }
     return r.json().catch(function(){return {};}).then(function(j){fin();if(!r.ok){var e=new Error(j.errore||('errore '+r.status));e.dati=j;e.status=r.status;throw e;}return j;});
   },function(e){fin();throw e;});
@@ -96,6 +100,47 @@ function chiama(metodo,path,body,opz){
 function qs(p){var q=new URLSearchParams();Object.keys(p||{}).forEach(function(k){if(p[k]!==''&&p[k]!=null&&p[k]!==false)q.set(k,p[k]);});var s=q.toString();return s?'?'+s:'';}
 function api(path,p,opz){return chiama('GET',path+qs(p),undefined,opz);}
 function scarica(path,p){location.href='/dashboard/api'+path+qs(p);}
+/** Scarica un file con la sessione e, su 401 con rifai_login, apre riautentica invece di mostrare una pagina d'errore: va usato per i CSV delle azioni sensibili. Gli altri usano scarica. */
+function scaricaSicuro(path,p,nomeFile){
+  var o={method:'GET',credentials:'same-origin',headers:{Accept:'application/json'}};
+  return fetch('/dashboard/api'+path+qs(p),o).then(function(r){
+    if(r.ok){
+      return r.blob().then(function(b){
+        var u=URL.createObjectURL(b),a=E('a',{href:u,download:nomeFile||'esportazione.csv'});
+        document.body.appendChild(a);a.click();document.body.removeChild(a);
+        setTimeout(function(){URL.revokeObjectURL(u);},1000);
+      });
+    }
+    return r.json().catch(function(){return {};}).then(function(j){
+      var e=new Error((j&&j.errore)||('errore '+r.status));e.dati=j;e.status=r.status;
+      if(r.status===401){
+        if(j&&j.rifai_login){e.gestita=true;riautentica(j);}
+        else{location.href='/dashboard/login';e.message='sessione scaduta';}
+      }
+      throw e;
+    });
+  });
+}
+/** Dove tornare dopo la riautenticazione: solo la parte dopo # (mai un indirizzo), solo caratteri delle rotte del portale, per 10 minuti. */
+function salvaRitorno(){
+  try{
+    var h=location.hash;
+    if(/^#\/[A-Za-z0-9_\-\/?=&%.,+~]{0,300}$/.test(h))sessionStorage.setItem('portale.ritorno',JSON.stringify({h:h,t:Date.now()}));
+  }catch(e){}
+}
+function ripristinaRitorno(){
+  try{
+    var v=sessionStorage.getItem('portale.ritorno');sessionStorage.removeItem('portale.ritorno');
+    if(!v)return;
+    var x=JSON.parse(v);
+    if(x&&typeof x.h==='string'&&Date.now()-x.t<600000&&/^#\/[A-Za-z0-9_\-\/?=&%.,+~]{0,300}$/.test(x.h)&&(!location.hash||location.hash==='#'||location.hash==='#/'))history.replaceState(null,'',location.pathname+x.h);
+  }catch(e){}
+}
+/** Azione sensibile con accesso non recente (401 rifai_login): chiede di confermare di nuovo l'accesso. dati.url_login deve restare nel portale (/dashboard/login...). */
+function riautentica(dati){
+  var url=dati&&typeof dati.url_login==='string'&&dati.url_login.indexOf('/dashboard/login')===0?dati.url_login:'/dashboard/login?riautentica=1';
+  modale('Conferma di nuovo l’accesso',E('p',{text:'Per questa azione serve confermare di nuovo l’accesso. Tornerai a questa pagina, poi potrai ripetere l’azione.'}),[{testo:'Annulla'},{testo:'Conferma l’accesso',pri:true,fn:function(){salvaRitorno();location.href=url;}}]);
+}
 
 // ---------------------------------------------------------------- formati
 var nf=new Intl.NumberFormat('it-IT');
@@ -271,7 +316,11 @@ function avvisoAzione(msg,etichetta,fn,ms){
   timerAvviso((ms||6000)*(tasti?1:2));
 }
 (function(){var a=$('#avviso');a.addEventListener('mouseenter',fermaAvviso);a.addEventListener('mouseleave',riprendiAvviso);a.addEventListener('focusin',fermaAvviso);a.addEventListener('focusout',riprendiAvviso);})();
-function fallita(e){avviso(e&&e.message?e.message:String(e),true);}
+function fallita(e){
+  if(e&&e.gestita)return; // gia' mostrata (scaricaSicuro ha aperto riautentica)
+  if(e&&e.dati&&e.dati.rifai_login){riautentica(e.dati);return;}
+  avviso(e&&e.message?e.message:String(e),true);
+}
 /** Da dove si e' aperta una finestra (modale, palette, pannello laterale): alla chiusura il fuoco ci ritorna, se quell'elemento c'e' ancora. */
 var ORIG={modale:null,palette:null,dettaglio:null};
 function ricordaOrigine(k,contenitore){var a=document.activeElement;if(a&&a!==document.body&&!contenitore.contains(a))ORIG[k]=a;else if(contenitore.hidden)ORIG[k]=null;}
@@ -354,7 +403,7 @@ var VOCI=[
   {id:'impostazioni',nome:'Impostazioni',ic:'impostazioni',vai:'impostazioni/'}
 ];
 var NOMI_SEZ={oggi:'Oggi',ticket:'Ticket',crm:'CRM',fatture:'Fatturazione',report:'Report',impostazioni:'Impostazioni'};
-var SOTTO_NOMI={clienti:'Clienti',trattative:'Trattative',dafare:'Da fare',duplicati:'Duplicati',sla:'SLA',risposte:'Risposte rapide',personalizza:'Personalizza',ticket:'Ticket',clienti2:'Clienti',fatturato:'Fatturato'};
+var SOTTO_NOMI={clienti:'Clienti',trattative:'Trattative',dafare:'Da fare',duplicati:'Duplicati',sla:'SLA',risposte:'Risposte rapide',variabili:'Variabili',business:'Business',utenti:'Utenti',registro:'Registro attività',personalizza:'Personalizza',ticket:'Ticket',clienti2:'Clienti',fatturato:'Fatturato'};
 var ULTIMO_TITOLO='';
 /** Titolo della pagina per la rotta corrente: dal particolare al generale, per esempio "Clienti · CRM · Gestione" (WCAG 2.4.2). */
 function titoloRotta(){
