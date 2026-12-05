@@ -7,6 +7,8 @@ import type { Notificatore } from './notifiche.js';
 import { ErroreRichiesta, mezzanotteRoma, type ParteSync } from './api-crm.js';
 import { attivitaConsentita, businessSchema, consenti, ctx, idNum, obj, testo, testoOVuoto } from './api-comune.js';
 import { registraImpostazioni } from './api-impostazioni.js';
+import { registraBusiness } from './api-business.js';
+import { businessAttivi } from './business.js';
 import { registraFatture } from './api-fatture.js';
 import { registraCrmOps } from './api-crm-ops.js';
 import { registraTicketOps } from './api-ticket-ops.js';
@@ -37,6 +39,8 @@ export interface DepsOperativo {
   backends: Record<string, BackendTicket>;
   crm: DepsCrmOps;
   sincronizza?: (parte: ParteSync, completa: boolean) => Promise<Record<string, unknown> | 'occupato'>;
+  /** Modalità bloccata del servizio (SPEC 7): finché è attiva il portale non emette documenti (#4). Se manca, si considera bloccato. */
+  blocco?: { readonly bloccato: boolean };
 }
 
 type Q = Record<string, string | undefined>;
@@ -92,18 +96,21 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
 
   // ------------------------------------------------------------ me e utenti
   app.get(`${P}/utenti`, { preHandler: lettura }, async (req) => ({ utenti: await utentiAssegnabili(pool, ctx(req).ambito) }));
-  /** Attività che il portale conosce anche se non hanno ancora dati: fonti ticket, alias ClickUp, regole SLA. */
+  /** Attività che il portale conosce anche se non hanno ancora dati: fonti ticket, alias ClickUp, regole SLA e attività attive di Impostazioni > Business (le archiviate no). */
   const attivitaConfigurate = async () => {
-    const sla = await d.sla.get();
-    return [...new Set([...Object.values(cfg.ticket.fonti).map((f) => f.business), ...Object.values(cfg.crm?.alias ?? {}), ...Object.keys(sla.business)])].sort();
+    const [sla, attive] = await Promise.all([d.sla.get(), businessAttivi(pool)]);
+    return [...new Set([...Object.values(cfg.ticket.fonti).map((f) => f.business), ...Object.values(cfg.crm?.alias ?? {}), ...Object.keys(sla.business), ...attive])].sort();
   };
   /** Piani ammessi per attività (con "nessuno"), per i menu dei ticket e dei clienti. */
-  app.get(`${P}/piani-sla`, { preHandler: lettura }, async () => {
+  app.get(`${P}/piani-sla`, { preHandler: lettura }, async (req) => {
     const sla = await d.sla.get();
+    // Ognuno vede solo le attività del suo ambito (l'owner tutte).
+    const { ambito } = ctx(req);
+    const visibile = (b: string) => ambito.business === null || ambito.business.includes(b);
     return {
-      per_business: Object.fromEntries(Object.keys(sla.business).map((b) => [b, pianiAmmessi(sla, b)])),
-      predefiniti: Object.fromEntries(Object.entries(sla.business).filter(([, v]) => v.pianoPredefinito).map(([b, v]) => [b, v.pianoPredefinito])),
-      business: await attivitaConfigurate(),
+      per_business: Object.fromEntries(Object.keys(sla.business).filter(visibile).map((b) => [b, pianiAmmessi(sla, b)])),
+      predefiniti: Object.fromEntries(Object.entries(sla.business).filter(([b, v]) => v.pianoPredefinito && visibile(b)).map(([b, v]) => [b, v.pianoPredefinito])),
+      business: (await attivitaConfigurate()).filter(visibile),
     };
   });
 
@@ -522,6 +529,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
   // ------------------------------------------------------------ sezioni nuove (un file ciascuna, una riga ciascuna)
   const guardie = { lettura, scrittura };
   registraImpostazioni(app, d, guardie);
+  registraBusiness(app, d, guardie);
   registraFatture(app, d, guardie);
   registraCrmOps(app, d, guardie);
   registraTicketOps(app, d, guardie);

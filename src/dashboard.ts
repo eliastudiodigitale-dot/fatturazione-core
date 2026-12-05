@@ -23,6 +23,7 @@ export interface DepsDashboard {
   backends: Record<string, BackendTicket>;
   crm: DepsCrmOps;
   sincronizza?: DepsOperativo['sincronizza'];
+  blocco?: DepsOperativo['blocco'];
   /** Prove: finto Keycloak e orologio. */
   fetchFn?: typeof fetch;
   ora?: () => number;
@@ -148,5 +149,5 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
   });
 
   registraLetture(app, { pool: d.pool }, '/dashboard/api', [richiediSessione], (req) => ambitoDiSessione(req.sessione!));
-  registraOperativo(app, { pool: d.pool, cfg: d.appCfg, notif: d.notif, sla: d.sla, backends: d.backends, crm: d.crm, sincronizza: d.sincronizza }, richiediSessione, cfg.urlBase);
+  registraOperativo(app, { pool: d.pool, cfg: d.appCfg, notif: d.notif, sla: d.sla, backends: d.backends, crm: d.crm, sincronizza: d.sincronizza, blocco: d.blocco }, richiediSessione, cfg.urlBase);
 }

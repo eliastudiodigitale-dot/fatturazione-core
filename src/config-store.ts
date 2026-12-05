@@ -1,0 +1,412 @@
+// Impostazioni > Variabili (#54.1, #58 D7-D9): impostazioni non segrete nel DB in chiaro, segreti cifrati e di sola scrittura.
+// Modello: SlaStore (src/sla.ts). Solo le chiavi del catalogo sono ammesse: nessuna chiave libera.
+// Un segreto non si rilegge mai: l'API mostra solo "impostata il … da …"; leggiPerUso() serve al codice del servizio e non è esposto via API.
+// Nessun valore (nemmeno cifrato) finisce nei messaggi d'errore, nei log o nell'audit.
+import type pg from 'pg';
+import type { Config } from './config.js';
+import { scriviAudit } from './audit.js';
+import { creaCifratura, type Cifratura } from './cifratura.js';
+import { inTransazione } from './db.js';
+
+export type CodiceErroreConfig = 400 | 404 | 503;
+export class ErroreConfig extends Error {
+  constructor(
+    readonly codice: CodiceErroreConfig,
+    messaggio: string,
+  ) {
+    super(messaggio);
+    this.name = 'ErroreConfig';
+  }
+}
+
+export type TipoVoce = 'testo' | 'intero' | 'booleano' | 'enum' | 'url';
+
+export interface VoceCatalogo {
+  chiave: string;
+  descrizione: string;
+  gruppo: string;
+  segreto: boolean;
+  tipo: TipoVoce;
+  /** testo: lunghezza massima (default 500); segreti: lunghezza minima in `minLen` (default 8), massima 4096. */
+  maxLen?: number;
+  minLen?: number;
+  /** intero: estremi inclusi. */
+  min?: number;
+  max?: number;
+  /** enum: valori ammessi. */
+  valori?: readonly string[];
+  /** Controllo in più sul testo già verificato; restituisce il messaggio d'errore oppure undefined se va bene. Mai citare il valore. */
+  controllo?: (v: string) => string | undefined;
+}
+
+// ------------------------------------------------------------------ catalogo
+
+const RE_BUSINESS = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const RE_ID_CLICKUP = /^[A-Za-z0-9_-]{1,64}$/;
+const SENZA_CONTROLLO = /^[^\u0000-\u001f\u007f]*$/;
+
+const businessCtl = (v: string) => (RE_BUSINESS.test(v) ? undefined : 'nome attività non valido (minuscole, cifre, punto, trattino)');
+const idClickUp = (v: string) => (RE_ID_CLICKUP.test(v) ? undefined : 'identificatore non valido (lettere, cifre, - e _, max 64)');
+const coppie = (re: RegExp, formato: string) => (v: string) => {
+  const voci = v.split(',').map((x) => x.trim()).filter(Boolean);
+  if (voci.length === 0 || voci.length > 50 || voci.some((x) => !re.test(x))) return `formato non valido (${formato}, separati da virgola)`;
+  return undefined;
+};
+
+const testo = (chiave: string, gruppo: string, descrizione: string, extra: Partial<VoceCatalogo> = {}): VoceCatalogo => ({ chiave, gruppo, descrizione, segreto: false, tipo: 'testo', ...extra });
+const intero = (chiave: string, gruppo: string, descrizione: string, min: number, max: number): VoceCatalogo => ({ chiave, gruppo, descrizione, segreto: false, tipo: 'intero', min, max });
+const segreto = (chiave: string, gruppo: string, descrizione: string, extra: Partial<VoceCatalogo> = {}): VoceCatalogo => ({ chiave, gruppo, descrizione, segreto: true, tipo: 'testo', ...extra });
+
+const CAMPI_CLICKUP: [string, string][] = [
+  ['CLICKUP_CAMPO_CHIAVE_ID', 'Chiave documento'], ['CLICKUP_CAMPO_ANNO_ID', 'Anno'],
+  ['CLICKUP_CAMPO_NUMERO_FATTURA_ID', 'Numero fattura'], ['CLICKUP_CAMPO_NUMERO_PROFORMA_ID', 'Numero proforma'],
+  ['CLICKUP_CAMPO_FLAG_FATTURA_ID', 'Flag fattura'], ['CLICKUP_CAMPO_FLAG_PROFORMA_ID', 'Flag proforma'],
+  ['CLICKUP_CAMPO_TOTALE_FATTURA_ID', 'Totale fattura'], ['CLICKUP_CAMPO_TOTALE_PROFORMA_ID', 'Totale proforma'],
+  ['CLICKUP_CAMPO_DATA_DOCUMENTO_ID', 'Data documento'], ['CLICKUP_CAMPO_DATA_FATTURA_ID', 'Data fattura'],
+  ['CLICKUP_CAMPO_EMAIL_ID', 'Email'], ['CLICKUP_CAMPO_RAGIONE_ID', 'Ragione sociale'], ['CLICKUP_CAMPO_PROGETTO_ID', 'Progetto'],
+  ['CLICKUP_CAMPO_CLIENTE_ID', 'Cliente'], ['CLICKUP_CAMPO_PAGATA_ID', 'Pagata'], ['CLICKUP_CAMPO_DATA_INCASSO_ID', 'Data incasso'],
+  ['CLICKUP_CAMPO_AREA_ID', 'Area'], ['CLICKUP_CAMPO_METODO_ID', 'Metodo'], ['CLICKUP_CAMPO_RATA_ID', 'Rata'],
+  ['CLICKUP_CLIENTI_CAMPO_EMAIL_ID', 'Clienti: email'], ['CLICKUP_CLIENTI_CAMPO_PIVA_ID', 'Clienti: partita IVA'], ['CLICKUP_CLIENTI_CAMPO_CF_ID', 'Clienti: codice fiscale'],
+  ['CLICKUP_CLIENTI_CAMPO_TELEFONO_ID', 'Clienti: telefono'], ['CLICKUP_CLIENTI_CAMPO_BUSINESS_ID', 'Clienti: attività'],
+];
+
+/** Il suffisso delle variabili di una fonte ticket (come in config.ts). */
+const suffissoFonte = (fonte: string) => fonte.toUpperCase().replace(/-/g, '_');
+
+/**
+ * Chiavi ammesse in Impostazioni > Variabili, con nome della variabile d'ambiente corrispondente (stessi nomi di src/config.ts).
+ * Restano fuori di proposito le variabili di avvio, che servono prima che il DB sia raggiungibile o per proteggere il portale stesso:
+ * PG_*, APP_PG_*, PORT, KEYCLOAK_*, DASHBOARD_*, N8N_TOKEN, OWNER_TOKEN, CIFRATURA_*, FORZA_BLOCCO, AVVIO_SENZA_CLICKUP.
+ * TICKET_BACKEND_URL_<FONTE> esiste solo per le fonti già dichiarate in TICKET_FONTI; i token delle fonti restano nel Secret k8s (#58 D9).
+ */
+export function catalogoPer(cfg: Pick<Config, 'ticket'>): VoceCatalogo[] {
+  const v: VoceCatalogo[] = [
+    // Stripe
+    segreto('STRIPE_API_KEY', 'Stripe', 'Chiave API di Stripe (di organizzazione, solo lettura se possibile)', { minLen: 16 }),
+    segreto('STRIPE_WEBHOOK_SECRET', 'Stripe', 'Segreto di firma del webhook Stripe', { minLen: 8 }),
+    { chiave: 'STRIPE_LIVEMODE', gruppo: 'Stripe', descrizione: 'Eventi di produzione (sì) o di prova (no)', segreto: false, tipo: 'booleano' },
+    testo('STRIPE_BUSINESS_PREDEFINITO', 'Stripe', 'Attività di ripiego se l’account Stripe non è in mappa', { controllo: businessCtl, maxLen: 64 }),
+    testo('STRIPE_BUSINESS_PER_ACCOUNT', 'Stripe', 'Mappa account Stripe → attività (acct_…=attività, separati da virgola)', { controllo: coppie(/^acct_[A-Za-z0-9]+=[a-z0-9][a-z0-9._-]{0,63}$/, 'acct_…=attività'), maxLen: 2000 }),
+    { chiave: 'PAGAMENTI_TIPO_DOCUMENTO', gruppo: 'Pagamenti', descrizione: 'Documento generato dai pagamenti Stripe e GoCardless', segreto: false, tipo: 'enum', valori: ['fattura', 'proforma'] },
+    // GoCardless
+    segreto('GC_API_TOKEN', 'GoCardless', 'Token API di GoCardless'),
+    segreto('GC_WEBHOOK_SECRET', 'GoCardless', 'Segreto di firma del webhook GoCardless'),
+    { chiave: 'GC_TRIGGER_ACTION', gruppo: 'GoCardless', descrizione: 'Quando nasce la fattura (confirmed o paid_out)', segreto: false, tipo: 'enum', valori: ['confirmed', 'paid_out'] },
+    { chiave: 'GC_API_URL', gruppo: 'GoCardless', descrizione: 'Indirizzo dell’API di GoCardless', segreto: false, tipo: 'url' },
+    testo('GC_BUSINESS_PREDEFINITO', 'GoCardless', 'Attività servita da GoCardless', { controllo: businessCtl, maxLen: 64 }),
+    // Telegram
+    segreto('TELEGRAM_BOT_TOKEN', 'Telegram', 'Token del bot degli avvisi'),
+    testo('TELEGRAM_CHAT_ID', 'Telegram', 'Chat degli avvisi', { maxLen: 40, controllo: (x) => (/^(-?\d{1,20}|@[A-Za-z0-9_]{5,32})$/.test(x) ? undefined : 'identificativo di chat non valido') }),
+    // ClickUp
+    segreto('CLICKUP_TOKEN', 'ClickUp', 'Token API di ClickUp (limite 100 richieste al minuto condiviso)'),
+    { chiave: 'CLICKUP_API_URL', gruppo: 'ClickUp', descrizione: 'Indirizzo dell’API di ClickUp', segreto: false, tipo: 'url' },
+    intero('CLICKUP_RPM', 'ClickUp', 'Richieste al minuto usate dal servizio', 1, 10000),
+    testo('CLICKUP_LIST_ID_FATTURA', 'ClickUp', 'Lista delle fatture', { controllo: idClickUp, maxLen: 64 }),
+    testo('CLICKUP_LIST_ID_PROFORMA', 'ClickUp', 'Lista delle proforme', { controllo: idClickUp, maxLen: 64 }),
+    testo('CLICKUP_LIST_ID_CLIENTI', 'ClickUp', 'Lista dei clienti', { controllo: idClickUp, maxLen: 64 }),
+    ...CAMPI_CLICKUP.map(([k, nome]) => testo(k, 'ClickUp: campi', `Identificativo del campo «${nome}»`, { controllo: idClickUp, maxLen: 64 })),
+    // CRM
+    intero('CRM_SYNC_CLIENTI_MIN', 'CRM', 'Ogni quanti minuti si rileggono i clienti da ClickUp', 5, 1440),
+    { chiave: 'CRM_CREA_CLIENTI', gruppo: 'CRM', descrizione: 'Crea in ClickUp la scheda dei clienti pagati via Stripe o GoCardless', segreto: false, tipo: 'booleano' },
+    testo('CRM_BUSINESS_PREDEFINITO', 'CRM', 'Attività dei clienti senza attività indicata', { controllo: businessCtl, maxLen: 64 }),
+    testo('CRM_BUSINESS_ALIAS', 'CRM', 'Nomi delle attività in ClickUp (nome=attività, separati da virgola)', { controllo: coppie(/^[^=,]{1,64}=[a-z0-9][a-z0-9._-]{0,63}$/, 'nome=attività'), maxLen: 2000 }),
+    // Ticket, worker, riconciliazione
+    intero('TICKET_SYNC_MIN', 'Ticket', 'Ogni quanti minuti si rileggono i ticket dai backend', 1, 1440),
+    intero('WORKER_INTERNI_SEC', 'Worker', 'Intervallo del worker sui documenti interni (secondi)', 30, 3600),
+    intero('WORKER_ESTERNI_SEC', 'Worker', 'Intervallo del worker sui documenti esterni (secondi)', 60, 86400),
+    intero('WORKER_ATTESA_CLICKUP_MIN', 'Worker', 'Minuti di attesa della task creata da n8n prima di crearla', 0, 1440),
+    intero('RICONCILIAZIONE_ORA', 'Riconciliazione', 'Ora (Europe/Rome) della riconciliazione giornaliera', 0, 23),
+    intero('RISERVATO_MAX_ORE', 'Riconciliazione', 'Ore massime di un numero riservato senza documento', 1, 720),
+    // SMTP Brevo (email del CRM, #55): chiavi pronte, il modulo email non è ancora costruito
+    testo('BREVO_SMTP_HOST', 'Email (Brevo)', 'Server SMTP', { maxLen: 253, controllo: (x) => (/^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(x) ? undefined : 'nome del server non valido') }),
+    intero('BREVO_SMTP_PORT', 'Email (Brevo)', 'Porta SMTP', 1, 65535),
+    testo('BREVO_SMTP_UTENTE', 'Email (Brevo)', 'Utente SMTP', { maxLen: 254 }),
+    segreto('BREVO_SMTP_PASSWORD', 'Email (Brevo)', 'Password SMTP (chiave SMTP di Brevo)'),
+    testo('BREVO_MITTENTE_EMAIL', 'Email (Brevo)', 'Indirizzo del mittente', { maxLen: 254, controllo: (x) => (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x) ? undefined : 'indirizzo email non valido') }),
+    testo('BREVO_MITTENTE_NOME', 'Email (Brevo)', 'Nome del mittente', { maxLen: 120 }),
+  ];
+  for (const fonte of Object.keys(cfg.ticket.fonti)) {
+    const s = suffissoFonte(fonte);
+    // Solo l'URL: i token (TICKET_BACKEND_TOKEN_*, TICKET_TOKEN_*) restano nel Secret k8s finché non è pianificata la migrazione dei segreti (#58 D9).
+    v.push({ chiave: `TICKET_BACKEND_URL_${s}`, gruppo: 'Ticket', descrizione: `Indirizzo del backend ticket della fonte «${fonte}»`, segreto: false, tipo: 'url' });
+  }
+  return v;
+}
+
+// ------------------------------------------------------------------ validazione
+
+/** https; http solo dentro il cluster o su localhost; niente credenziali nell'URL (come config.ts per i backend). */
+function controlloUrl(x: string): string | undefined {
+  let u: URL;
+  try {
+    u = new URL(x);
+  } catch {
+    return 'indirizzo non valido';
+  }
+  const interno = u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname.endsWith('.svc.cluster.local') || u.hostname.endsWith('.svc');
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && interno)) return 'serve un indirizzo https (http solo dentro il cluster)';
+  if (u.username || u.password) return 'niente credenziali nell’indirizzo';
+  return undefined;
+}
+
+/**
+ * Controlla e normalizza un valore per la voce. Lancia ErroreConfig(400) senza mai citare il valore.
+ * Segreti: stringa, spazi ai lati tolti, niente caratteri di controllo.
+ */
+export function validaValore(voce: VoceCatalogo, valore: unknown): string | number | boolean {
+  const errore = (m: string): never => {
+    throw new ErroreConfig(400, `${voce.chiave}: ${m}`);
+  };
+  if (voce.segreto) {
+    if (typeof valore !== 'string') return errore('il valore deve essere un testo');
+    const s = valore.trim();
+    const min = voce.minLen ?? 8;
+    if (s.length < min) return errore(`valore troppo corto (almeno ${min} caratteri)`);
+    if (s.length > 4096) return errore('valore troppo lungo (al massimo 4096 caratteri)');
+    if (!SENZA_CONTROLLO.test(s)) return errore('il valore contiene caratteri non ammessi');
+    return s;
+  }
+  switch (voce.tipo) {
+    case 'booleano':
+      return typeof valore === 'boolean' ? valore : errore('il valore deve essere sì o no');
+    case 'intero': {
+      if (typeof valore !== 'number' || !Number.isInteger(valore)) return errore('il valore deve essere un numero intero');
+      if (valore < (voce.min ?? 0) || valore > (voce.max ?? Number.MAX_SAFE_INTEGER)) return errore(`il valore deve essere tra ${voce.min} e ${voce.max}`);
+      return valore;
+    }
+    case 'enum':
+      return typeof valore === 'string' && voce.valori?.includes(valore) ? valore : errore(`valori ammessi: ${voce.valori?.join(', ')}`);
+    case 'url':
+    case 'testo': {
+      if (typeof valore !== 'string') return errore('il valore deve essere un testo');
+      const s = valore.trim();
+      if (s === '') return errore('il valore non può essere vuoto (usa «rimuovi»)');
+      if (s.length > (voce.maxLen ?? 500)) return errore(`valore troppo lungo (al massimo ${voce.maxLen ?? 500} caratteri)`);
+      if (!SENZA_CONTROLLO.test(s)) return errore('il valore contiene caratteri non ammessi');
+      const c = voce.tipo === 'url' ? controlloUrl(s) : voce.controllo?.(s);
+      if (c) return errore(c);
+      return voce.tipo === 'url' ? s.replace(/\/+$/, '') : s;
+    }
+  }
+}
+
+// ------------------------------------------------------------------ store
+
+/** Chi compie l'azione, per il registro (audit_log, src/audit.ts): `chi` = sub, `ruolo` = ruoli, `rete` = IP o rete di chi chiede (scriviAudit la riduce a /24 o /48, D12; mai l'IP intero nel DB). */
+export interface Attore {
+  chi: string;
+  ruolo: string;
+  rete: string | null;
+}
+
+export interface MetaSegreto {
+  chiave: string;
+  impostata_il: Date;
+  /** Valore grezzo della colonna: `u:<sub>` (scrittura) o `r:<sub>` (revoca). Solo il prefisso decide lo stato; il nome mostrato è `da`. */
+  impostata_da: string;
+  kid: number;
+  /** Nome di chi ha agito (da utenti_dashboard tramite il sub; se manca, il sub). Solo per la visualizzazione, mai per decidere lo stato. */
+  da: string;
+}
+
+export interface ValoreImpostazione {
+  valore: unknown;
+  aggiornata_il: Date;
+  aggiornata_da: string | null;
+}
+
+/**
+ * Chi ha scritto, nelle colonne `impostata_da` / `aggiornato_da`: sempre un prefisso fisso più il SUB di Keycloak, mai nome o email
+ * (che l'utente può scegliere e quindi falsificare): `u:<sub>` per le scritture, `r:<sub>` per le revoche. Lo stato "revocato" si deduce
+ * SOLO dal prefisso `r:`. Il nome da mostrare si ricava con un join su utenti_dashboard tramite il sub.
+ */
+export const PREFISSO_SCRITTURA = 'u:';
+export const PREFISSO_REVOCA = 'r:';
+const daSub = (prefisso: string, sub: string) => `${prefisso}${sub}`;
+
+/**
+ * Marcatore del segreto revocato. Il DB non ha DELETE su `segreti` (migrazione 006) e il formato del valore è vincolato da un CHECK:
+ * revocare = riscrivere la riga con la cifratura di questo marcatore (nuovo iv, kid attivo) e `impostata_da` = `r:<sub>` (PREFISSO_REVOCA).
+ * Il valore precedente è così sovrascritto (restano solo le copie dei backup, illeggibili senza la chiave principale). Il marcatore
+ * contiene un carattere NUL: i valori che passano da validaValore() non possono coincidere.
+ */
+export const MARCATORE_REVOCA = '\u0000revocata';
+
+export interface OpzioniConfigStore {
+  pool: pg.Pool;
+  catalogo: VoceCatalogo[];
+  /** Assente = chiave principale non configurata: ogni operazione sui segreti risponde 503 (fail closed, #4); le non segrete funzionano. */
+  cifratura?: Cifratura;
+  ttlMs?: number;
+}
+
+export class ConfigStore {
+  private cache?: { valori: Map<string, ValoreImpostazione>; meta: Map<string, MetaSegreto>; scade: number };
+  private readonly voci: Map<string, VoceCatalogo>;
+  private readonly pool: pg.Pool;
+  private readonly cifratura?: Cifratura;
+  private readonly ttlMs: number;
+
+  constructor(opz: OpzioniConfigStore) {
+    this.pool = opz.pool;
+    this.cifratura = opz.cifratura;
+    this.ttlMs = opz.ttlMs ?? 5000;
+    this.voci = new Map(opz.catalogo.map((x) => [x.chiave, x]));
+  }
+
+  /** false = chiave principale mancante: le impostazioni non segrete funzionano, ogni operazione sui segreti risponde 503. */
+  get pronta(): boolean {
+    return this.cifratura !== undefined;
+  }
+  get catalogo(): VoceCatalogo[] {
+    return [...this.voci.values()];
+  }
+  voce(chiave: string): VoceCatalogo | undefined {
+    return this.voci.get(chiave);
+  }
+  /** La voce del catalogo, oppure ErroreConfig(400) se la chiave non è ammessa. */
+  private ammessa(chiave: string, segreto?: boolean): VoceCatalogo {
+    const v = this.voci.get(chiave);
+    if (!v) throw new ErroreConfig(400, 'chiave non ammessa');
+    if (segreto !== undefined && v.segreto !== segreto) throw new ErroreConfig(400, `${chiave}: ${v.segreto ? 'è un segreto' : 'non è un segreto'}`);
+    return v;
+  }
+  private serve(): Cifratura {
+    if (!this.cifratura) throw new ErroreConfig(503, 'cifratura non configurata');
+    return this.cifratura;
+  }
+
+  invalida() {
+    this.cache = undefined;
+  }
+
+  private async carica() {
+    if (this.cache && this.cache.scade > Date.now()) return this.cache;
+    const nonSegrete = [...this.voci.values()].filter((v) => !v.segreto).map((v) => v.chiave);
+    const segrete = [...this.voci.values()].filter((v) => v.segreto).map((v) => v.chiave);
+    const [a, b] = await Promise.all([
+      this.pool.query<{ chiave: string; valore: unknown; aggiornato_il: Date; da: string | null }>(
+        `SELECT i.chiave, i.valore, i.aggiornato_il, COALESCE(u.nome, substr(i.aggiornato_da, 3)) AS da
+           FROM impostazioni i LEFT JOIN utenti_dashboard u ON u.sub = substr(i.aggiornato_da, 3) WHERE i.chiave = ANY($1::text[])`,
+        [nonSegrete],
+      ),
+      this.pool.query<MetaSegreto>(
+        `SELECT m.chiave, m.kid, m.impostata_il, m.impostata_da, COALESCE(u.nome, substr(m.impostata_da, 3)) AS da
+           FROM segreti_meta m LEFT JOIN utenti_dashboard u ON u.sub = substr(m.impostata_da, 3) WHERE m.chiave = ANY($1::text[])`,
+        [segrete],
+      ),
+    ]);
+    const valori = new Map<string, ValoreImpostazione>();
+    // Un valore JSON null è "rimossa" (impostazioni non ha DELETE): equivale a non impostata.
+    for (const r of a.rows) if (r.valore !== null) valori.set(r.chiave, { valore: r.valore, aggiornata_il: r.aggiornato_il, aggiornata_da: r.da });
+    const meta = new Map(b.rows.map((r) => [r.chiave, r]));
+    this.cache = { valori, meta, scade: Date.now() + this.ttlMs };
+    return this.cache;
+  }
+
+  // ---------------------------------------------------------------- impostazioni non segrete
+
+  /** Valore salvato nel portale per una voce non segreta; undefined se non impostata. */
+  async get(chiave: string): Promise<unknown> {
+    this.ammessa(chiave, false);
+    return (await this.carica()).valori.get(chiave)?.valore;
+  }
+  /** Come get, con chi e quando. */
+  async dettaglio(chiave: string): Promise<ValoreImpostazione | undefined> {
+    this.ammessa(chiave, false);
+    return (await this.carica()).valori.get(chiave);
+  }
+
+  /** Salva il valore (controllato dal catalogo) e scrive l'audit nella stessa transazione. Restituisce il valore normalizzato. */
+  async set(chiave: string, valore: unknown, attore: Attore): Promise<unknown> {
+    const voce = this.ammessa(chiave, false);
+    const v = validaValore(voce, valore);
+    await inTransazione(this.pool, async (c) => {
+      await c.query(
+        `INSERT INTO impostazioni (chiave, valore, aggiornato_da) VALUES ($1, $2::jsonb, $3)
+         ON CONFLICT (chiave) DO UPDATE SET valore = EXCLUDED.valore, aggiornato_il = now(), aggiornato_da = EXCLUDED.aggiornato_da`,
+        [chiave, JSON.stringify(v), daSub(PREFISSO_SCRITTURA, attore.chi)],
+      );
+      await scriviAudit(c, { chi: attore.chi, ruolo: attore.ruolo, azione: 'impostazione.modificata', oggetto: chiave, rete: attore.rete, dettagli: { tipo: 'impostazione' } });
+    });
+    this.invalida();
+    return v;
+  }
+
+  /** "Rimuove" una voce non segreta: `impostazioni` non ha DELETE per l'app, quindi si scrive il JSON null (= non impostata, vale la variabile d'ambiente). */
+  async rimuovi(chiave: string, attore: Attore): Promise<void> {
+    this.ammessa(chiave, false);
+    await inTransazione(this.pool, async (c) => {
+      const r = await c.query(`UPDATE impostazioni SET valore = 'null'::jsonb, aggiornato_il = now(), aggiornato_da = $2 WHERE chiave = $1 AND valore <> 'null'::jsonb`, [chiave, daSub(PREFISSO_SCRITTURA, attore.chi)]);
+      if (r.rowCount === 0) throw new ErroreConfig(404, `${chiave}: nessun valore da rimuovere`);
+      await scriviAudit(c, { chi: attore.chi, ruolo: attore.ruolo, azione: 'impostazione.rimossa', oggetto: chiave, rete: attore.rete, dettagli: { tipo: 'impostazione' } });
+    });
+    this.invalida();
+  }
+
+  // ---------------------------------------------------------------- segreti (sola scrittura)
+
+  /** Cifra (AAD = 'segreti:'+chiave, kid attivo) e salva. Il valore non viene mai restituito né registrato. */
+  async imposta(chiave: string, valore: unknown, attore: Attore): Promise<void> {
+    const voce = this.ammessa(chiave, true);
+    const cif = this.serve();
+    const v = validaValore(voce, valore) as string;
+    const cifrato = cif.cifra(v, `segreti:${chiave}`);
+    await inTransazione(this.pool, async (c) => {
+      await c.query(
+        `INSERT INTO segreti (chiave, valore_cifrato, kid, impostata_da) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (chiave) DO UPDATE SET valore_cifrato = EXCLUDED.valore_cifrato, kid = EXCLUDED.kid, impostata_il = now(), impostata_da = EXCLUDED.impostata_da`,
+        [chiave, cifrato, cif.attiva, daSub(PREFISSO_SCRITTURA, attore.chi)],
+      );
+      await scriviAudit(c, { chi: attore.chi, ruolo: attore.ruolo, azione: 'segreto.impostato', oggetto: chiave, rete: attore.rete, dettagli: { tipo: 'segreto', kid: cif.attiva } });
+    });
+    this.invalida();
+  }
+
+  /** Revoca: vedi MARCATORE_REVOCA. 404 se non c'è un segreto attivo. */
+  async revoca(chiave: string, attore: Attore): Promise<void> {
+    this.ammessa(chiave, true);
+    const cif = this.serve();
+    const cifrato = cif.cifra(MARCATORE_REVOCA, `segreti:${chiave}`);
+    await inTransazione(this.pool, async (c) => {
+      const r = await c.query(
+        `UPDATE segreti SET valore_cifrato = $2, kid = $3, impostata_il = now(), impostata_da = $4 WHERE chiave = $1 AND left(impostata_da, 2) <> $5`,
+        [chiave, cifrato, cif.attiva, daSub(PREFISSO_REVOCA, attore.chi), PREFISSO_REVOCA],
+      );
+      if (r.rowCount === 0) throw new ErroreConfig(404, `${chiave}: nessun segreto da revocare`);
+      await scriviAudit(c, { chi: attore.chi, ruolo: attore.ruolo, azione: 'segreto.revocato', oggetto: chiave, rete: attore.rete, dettagli: { tipo: 'segreto', kid: cif.attiva } });
+    });
+    this.invalida();
+  }
+
+  /** Solo chiave, quando, da chi e kid, dalla vista segreti_meta: mai il valore. Le revocate hanno `revocata: true`. */
+  async elenco(): Promise<(MetaSegreto & { revocata: boolean })[]> {
+    const { meta } = await this.carica();
+    return [...meta.values()]
+      .map((m) => ({ ...m, revocata: m.impostata_da.startsWith(PREFISSO_REVOCA) }))
+      .sort((x, y) => x.chiave.localeCompare(y.chiave));
+  }
+  async metaDi(chiave: string): Promise<(MetaSegreto & { revocata: boolean }) | undefined> {
+    this.ammessa(chiave, true);
+    return (await this.elenco()).find((m) => m.chiave === chiave);
+  }
+
+  /**
+   * Il segreto in chiaro, SOLO per l'uso interno del servizio (mai esporlo via API, mai loggarlo). undefined se non impostato o revocato.
+   * Se la chiave del kid con cui è stato cifrato manca, o l'AAD non coincide, lancia ErroreCifratura (messaggio fisso).
+   */
+  async leggiPerUso(chiave: string): Promise<string | undefined> {
+    this.ammessa(chiave, true);
+    const cif = this.serve();
+    const r = await this.pool.query<{ valore_cifrato: string }>('SELECT valore_cifrato FROM segreti WHERE chiave = $1', [chiave]);
+    const riga = r.rows[0];
+    if (!riga) return undefined;
+    const chiaro = cif.decifra(riga.valore_cifrato, `segreti:${chiave}`);
+    return chiaro === MARCATORE_REVOCA ? undefined : chiaro;
+  }
+}
+
+/** Store del servizio: cifratura dalla configurazione (assente = 503 sulle funzioni Variabili) e catalogo ricavato dalla configurazione. */
+export function creaConfigStore(pool: pg.Pool, cfg: Pick<Config, 'ticket' | 'cifratura'>): ConfigStore {
+  return new ConfigStore({ pool, catalogo: catalogoPer(cfg), cifratura: cfg.cifratura ? creaCifratura(cfg.cifratura) : undefined });
+}

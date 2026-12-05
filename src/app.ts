@@ -4,8 +4,9 @@ import type { Config, Tipo } from './config.js';
 import { creaVerificaFonte, creaVerificaToken, type Chiamante } from './auth.js';
 import { creaRateLimit } from './ratelimit.js';
 import type { Blocco } from './blocco.js';
-import { avvisiBusta, canonico, controllaBusta, payloadDaBusta, schemaBusta, type Busta } from './busta.js';
-import { cambiaStato, elenco, ErroreStato, perRef, riepilogo, riserva, storico, vistaLeggera } from './documenti.js';
+import { avvisiBusta, controllaBusta, schemaBusta, type Busta } from './busta.js';
+import { cambiaStato, elenco, ErroreStato, perRef, riepilogo, storico, vistaLeggera } from './documenti.js';
+import { controllaRifProforma, rifiutaSeConvertita, riservaBusta } from './emissione.js';
 import type { Stato } from './stati.js';
 import type { Eventi } from './eventi.js';
 import type { StripeApi } from './stripe.js';
@@ -136,9 +137,8 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
       const errore = controllaBusta(b, req.chiamante!);
       if (errore) return reply.code(400).send({ errore, codice: 'busta_non_valida' });
       if (b.rif_proforma) {
-        const p = await perRef(pool, b.rif_proforma);
-        if (!p || p.tipo !== 'proforma') return reply.code(400).send({ errore: 'rif_proforma: proforma inesistente', codice: 'proforma_inesistente' });
-        if (p.stato === 'annullato') return reply.code(400).send({ errore: 'rif_proforma: proforma annullata', codice: 'proforma_annullata' });
+        const e = await controllaRifProforma(pool, b.rif_proforma);
+        if (e) return reply.code(400).send(e);
       }
       if (b.auto_versione) {
         // Prima ref non annullata tra base, |v2, |v3, ...: un nuovo "invia" dopo un NO prende un numero nuovo,
@@ -155,15 +155,13 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
         b.versione = scelta.versione;
         delete b.auto_versione;
       }
-      const payload = payloadDaBusta(b);
-      const d = await riserva(pool, { ref: b.ref, tipo: b.tipo, fonte: b.fonte, business: b.business, payload });
+      const esito = await riservaBusta(pool, b);
       // Stessa ref = stesso documento. Se i dati sono diversi non si sovrascrive nulla: lo si dice al chiamante.
-      if (d.tipo !== b.tipo || d.fonte !== b.fonte || canonico(d.payload) !== canonico(payload) || d.business !== b.business) {
-        req.log.warn({ ref: d.ref, numero: d.numero }, 'ref già usata con dati diversi');
-        return reply.code(409).send({ errore: 'ref già usata con dati diversi: il documento esistente non è stato modificato', codice: 'ref_con_dati_diversi', documento: vistaLeggera(d) });
+      if (!esito.ok) {
+        if (esito.codice === 'ref_con_dati_diversi') req.log.warn({ ref: esito.d.ref, numero: esito.d.numero }, 'ref già usata con dati diversi');
+        return reply.code(409).send({ errore: esito.errore, codice: esito.codice, documento: esito.documento });
       }
-      if (d.stato === 'annullato')
-        return reply.code(409).send({ errore: 'documento annullato: per rifarlo inviare la stessa busta con "versione" (2, 3, ...)', codice: 'ref_annullata', documento: vistaLeggera(d) });
+      const d = esito.d;
       req.log.info({ ref: d.ref, numero: d.numero, anno: d.anno, tipo: d.tipo }, 'riserva');
       return { ...vistaLeggera(d), avvisi: avvisiBusta(b) };
     },
@@ -254,7 +252,12 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
         if (d0.tipo !== 'proforma' || d0.fonte !== 'clickup' || d0.stato !== 'riservato')
           return reply.code(403).send({ errore: 'n8n può annullare solo proforme proprie non ancora create in ClickUp' });
       }
-      const d = await cambiaStato(pool, req.params.ref, 'annullato', { noteAnnullo: req.body.motivo, dettaglio: { da: req.chiamante } });
+      // Stessa regola del portale: una proforma già convertita in fattura non si annulla, controllato sotto il lock della proforma e nella stessa transazione.
+      const d = await cambiaStato(pool, req.params.ref, 'annullato', {
+        noteAnnullo: req.body.motivo,
+        dettaglio: { da: req.chiamante },
+        dopo: (c, doc) => (doc.tipo === 'proforma' ? rifiutaSeConvertita(c, doc.ref) : Promise.resolve()),
+      });
       req.log.info({ ref: d.ref, stato: d.stato }, 'annullo');
       return vistaLeggera(d);
     },
@@ -275,6 +278,7 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
       backends: deps.operativo?.backends ?? {},
       crm: { pool, ...deps.operativo?.crm },
       sincronizza: deps.sincronizza,
+      blocco,
       ...deps.dashboard,
     });
 

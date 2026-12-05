@@ -1,0 +1,520 @@
+// Emissione dal portale (#46): nuova fattura/proforma, conversione da proforma (#31), annullo della proforma (#9, #43).
+// Postgres reale; la sessione si firma col segreto di prova (il login Keycloak è coperto da dashboard.test.ts).
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { firma } from '../src/dashboard-auth.js';
+import { AUTH, admin, cfgTest, costruisci, poolApp, svuota } from './helpers.js';
+
+const pool = poolApp();
+afterAll(async () => {
+  await pool.end();
+  await admin.end();
+});
+// `business` non si svuota (seed della 006): il test dell'attività archiviata la ripristina sempre.
+const ripristinaBusiness = () => admin.query(`UPDATE business SET stato = 'attivo' WHERE stato <> 'attivo'`);
+beforeEach(async () => {
+  await svuota();
+  await ripristinaBusiness();
+});
+afterAll(ripristinaBusiness);
+
+const URL_BASE = 'https://gestione.example.org';
+const SEGRETO = 's'.repeat(40);
+const ENV_DASH = {
+  KEYCLOAK_ISSUER: 'https://kc.example.org/realms/business',
+  KEYCLOAK_CLIENT_ID: 'gestione',
+  KEYCLOAK_CLIENT_SECRET: 'segreto-keycloak-di-prova',
+  DASHBOARD_SESSION_SECRET: SEGRETO,
+  DASHBOARD_URL_BASE: URL_BASE,
+};
+
+type Ruolo = 'owner' | 'amministrazione' | 'assistenza';
+const cookie = (ruoli: Ruolo[], business: string[] | null = null, sub = 'u1') => ({
+  cookie: `dash_sess=${firma({ sub, nome: `Utente ${sub}`, email: `${sub}@example.org`, ruoli, business, exp: Math.floor(Date.now() / 1000) + 3600 }, SEGRETO)}`,
+});
+const scrive = { 'x-richiesta': 'portale', origin: URL_BASE };
+const OWNER = { ...cookie(['owner'], null, 'owner'), ...scrive };
+const AMM_HEY = { ...cookie(['amministrazione'], ['heyciar.it'], 'amm'), ...scrive };
+const ASS_HEY = { ...cookie(['assistenza'], ['heyciar.it'], 'ass'), ...scrive };
+
+async function portale(o: { sbloccato?: boolean } = {}) {
+  return costruisci({ pool, cfg: cfgTest(ENV_DASH), sbloccato: o.sbloccato });
+}
+type App = Awaited<ReturnType<typeof portale>>['app'];
+
+let seq = 0;
+const nuovoId = () => `richiesta-${Date.now()}-${++seq}`;
+const corpo = (extra: Record<string, unknown> = {}) => ({
+  id_richiesta: nuovoId(),
+  tipo: 'fattura',
+  business: 'heyciar.it',
+  cliente: { nome: 'Mario Rossi', email: 'mario.rossi@example.com', partita_iva: '12345678901' },
+  righe: [{ descrizione: 'Canone', importo: 100 }, { descrizione: 'Pacchetto ore', importo: 50.5 }],
+  ...extra,
+});
+const emetti = (app: App, payload: unknown, headers = OWNER) => app.inject({ method: 'POST', url: '/dashboard/api/documenti', headers, payload: payload as never });
+const url = (ref: string, azione: 'converti' | 'annulla') => `/dashboard/api/documenti/${encodeURIComponent(ref)}/${azione}`;
+const converti = (app: App, ref: string, headers = OWNER) => app.inject({ method: 'POST', url: url(ref, 'converti'), headers, payload: {} });
+const annulla = (app: App, ref: string, motivo: string | null = 'errore di battitura', headers = OWNER) =>
+  app.inject({ method: 'POST', url: url(ref, 'annulla'), headers, payload: motivo === null ? {} : { motivo } });
+const conteggio = async () => (await admin.query('SELECT count(*)::int AS n FROM documenti')).rows[0].n as number;
+
+describe('emissione dal portale: nuovo documento', () => {
+  it('numera in sequenza per tipo, con ref dashboard|<id>|<tipo> e fonte dashboard', async () => {
+    const { app } = await portale();
+    const f1 = corpo();
+    const r1 = await emetti(app, f1);
+    expect(r1.statusCode).toBe(200);
+    expect(r1.json()).toMatchObject({ ref: `dashboard|${f1.id_richiesta}|fattura`, numero: 1, tipo: 'fattura', stato: 'riservato' });
+    expect(r1.json().anno).toBe(new Date().getFullYear());
+    expect((await emetti(app, corpo())).json().numero).toBe(2);
+    const p = await emetti(app, corpo({ tipo: 'proforma' }));
+    expect(p.json()).toMatchObject({ numero: 1, tipo: 'proforma' });
+    const riga = (await admin.query(`SELECT fonte, business, payload FROM documenti WHERE ref = $1`, [`dashboard|${f1.id_richiesta}|fattura`])).rows[0];
+    expect(riga).toMatchObject({ fonte: 'dashboard', business: 'heyciar.it' });
+    expect(riga.payload.rata).toBe('unica');
+    expect(riga.payload.righe).toHaveLength(2);
+    expect(riga.payload.rif_proforma).toBeUndefined();
+    await app.close();
+  });
+
+  it('10 emissioni in parallelo: numeri unici e senza buchi', async () => {
+    const { app } = await portale();
+    const risposte = await Promise.all(Array.from({ length: 10 }, () => emetti(app, corpo())));
+    expect(risposte.map((r) => r.statusCode)).toEqual(Array(10).fill(200));
+    const numeri = risposte.map((r) => r.json().numero as number).sort((a, b) => a - b);
+    expect(numeri).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(await conteggio()).toBe(10);
+    await app.close();
+  });
+
+  it('idempotenza: lo stesso id dà lo stesso documento e non consuma numeri', async () => {
+    const { app } = await portale();
+    const c = corpo();
+    const a = await emetti(app, c);
+    const b = await emetti(app, c);
+    expect(b.statusCode).toBe(200);
+    expect(b.json()).toMatchObject({ ref: a.json().ref, numero: 1 });
+    expect(await conteggio()).toBe(1);
+    // stesso id, altro tipo: è un altro documento (il tipo fa parte del ref)
+    const p = await emetti(app, { ...c, tipo: 'proforma' });
+    expect(p.json()).toMatchObject({ numero: 1, tipo: 'proforma' });
+    // il prossimo documento prende il 2: nessun numero bruciato dai ritentativi
+    expect((await emetti(app, corpo())).json().numero).toBe(2);
+    await app.close();
+  });
+
+  it('stesso id con dati diversi: 409 e il documento esistente non cambia', async () => {
+    const { app } = await portale();
+    const c = corpo();
+    await emetti(app, c);
+    const r = await emetti(app, { ...c, righe: [{ descrizione: 'Altro', importo: 999 }] });
+    expect(r.statusCode).toBe(409);
+    expect(r.json()).toMatchObject({ codice: 'ref_con_dati_diversi', documento: { numero: 1 } });
+    const p = (await admin.query('SELECT payload FROM documenti')).rows[0].payload;
+    expect(p.righe).toHaveLength(2);
+    await app.close();
+  });
+
+  it('proforma annullata: lo stesso id non la riusa (409) e il nuovo prende il numero seguente (#43)', async () => {
+    const { app } = await portale();
+    const c = corpo({ tipo: 'proforma' });
+    const ref = (await emetti(app, c)).json().ref as string;
+    expect((await annulla(app, ref)).statusCode).toBe(200);
+    const r = await emetti(app, c);
+    expect(r.statusCode).toBe(409);
+    expect(r.json().codice).toBe('ref_annullata');
+    expect((await emetti(app, corpo({ tipo: 'proforma' }))).json().numero).toBe(2);
+    await app.close();
+  });
+
+  it('richiesta non valida: nessun numero consumato', async () => {
+    const { app } = await portale();
+    const casi = [
+      corpo({ id_richiesta: undefined }),
+      corpo({ id_richiesta: 'corto' }),
+      corpo({ id_richiesta: 'conv:1' }),
+      corpo({ tipo: 'nota' }),
+      corpo({ righe: [] }),
+      corpo({ righe: [{ descrizione: 'x', importo: 1.234 }] }), // più di 2 decimali
+      corpo({ righe: [{ descrizione: 'x', importo: -5 }] }), // totale non positivo
+      corpo({ cliente: { email: 'a@b.it' } }), // senza nome
+      corpo({ rif_proforma: 'dashboard|abc|proforma' }), // solo la conversione lo imposta
+      corpo({ extra: 1 }),
+    ];
+    for (const c of casi) expect((await emetti(app, c)).statusCode, JSON.stringify(c)).toBe(400);
+    expect(await conteggio()).toBe(0);
+    expect((await admin.query('SELECT count(*)::int AS n FROM contatori')).rows[0].n).toBe(0);
+    await app.close();
+  });
+
+  it('servizio bloccato: 503 e nessun numero (#4)', async () => {
+    const { app } = await portale({ sbloccato: false });
+    const r = await emetti(app, corpo());
+    expect(r.statusCode).toBe(503);
+    expect(r.json().codice).toBe('servizio_bloccato');
+    expect(await conteggio()).toBe(0);
+    await app.close();
+  });
+
+  it('fattura senza dati SDI: emessa, con gli avvisi', async () => {
+    const { app } = await portale();
+    const r = await emetti(app, corpo({ cliente: { nome: 'Mario' } }));
+    expect(r.statusCode).toBe(200);
+    expect(r.json().avvisi.length).toBeGreaterThan(0);
+    await app.close();
+  });
+});
+
+describe('emissione dal portale: attività, permessi, CSRF', () => {
+  it('amministrazione emette nella propria attività; altra attività 403; attività inventata o archiviata 400', async () => {
+    const { app } = await portale();
+    expect((await emetti(app, corpo(), AMM_HEY)).statusCode).toBe(200);
+    const altra = await emetti(app, corpo({ business: 'reti.gazzolaelia.it' }), AMM_HEY);
+    expect(altra.statusCode).toBe(403);
+    expect(altra.json().errore).toMatch(/attività non consentita/);
+    expect(await conteggio()).toBe(1);
+    // l'owner vede tutto, ma un'attività che non esiste non emette (#4)
+    const inventata = await emetti(app, corpo({ business: 'refuso.it' }), OWNER);
+    expect(inventata.statusCode).toBe(400);
+    expect(inventata.json().codice).toBe('business_non_valido');
+    await admin.query(`UPDATE business SET stato = 'archiviato' WHERE id = 'serrandasu.it'`);
+    expect((await emetti(app, corpo({ business: 'serrandasu.it' }), OWNER)).statusCode).toBe(400);
+    expect(await conteggio()).toBe(1);
+    await app.close();
+  });
+
+  it('assistenza 403 su emissione, conversione e annullo; nessuna modifica', async () => {
+    const { app } = await portale();
+    const ref = (await emetti(app, corpo({ tipo: 'proforma' }))).json().ref as string;
+    expect((await emetti(app, corpo(), ASS_HEY)).statusCode).toBe(403);
+    expect((await converti(app, ref, ASS_HEY)).statusCode).toBe(403);
+    expect((await annulla(app, ref, 'motivo valido', ASS_HEY)).statusCode).toBe(403);
+    expect(await conteggio()).toBe(1);
+    expect((await admin.query('SELECT stato FROM documenti')).rows[0].stato).toBe('riservato');
+    await app.close();
+  });
+
+  it('senza CSRF o con origine sbagliata 403; senza sessione 401; nessun numero consumato', async () => {
+    const { app } = await portale();
+    const sess = cookie(['owner'], null, 'owner');
+    expect((await emetti(app, corpo(), sess as never)).statusCode).toBe(403); // manca X-Richiesta
+    expect((await emetti(app, corpo(), { ...sess, 'x-richiesta': 'portale', origin: 'https://altro.example.org' })).statusCode).toBe(403);
+    expect((await emetti(app, corpo(), scrive as never)).statusCode).toBe(401); // nessun cookie
+    expect(await conteggio()).toBe(0);
+    const ref = (await emetti(app, corpo({ tipo: 'proforma' }))).json().ref as string;
+    expect((await app.inject({ method: 'POST', url: url(ref, 'converti'), headers: sess, payload: {} })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: url(ref, 'annulla'), headers: sess, payload: { motivo: 'prova annullo' } })).statusCode).toBe(403);
+    expect((await admin.query('SELECT stato FROM documenti')).rows[0].stato).toBe('riservato');
+    expect(await conteggio()).toBe(1);
+    await app.close();
+  });
+});
+
+describe('conversione da proforma a fattura (#31)', () => {
+  async function proforma(app: App, extra: Record<string, unknown> = {}) {
+    const c = corpo({ tipo: 'proforma', ...extra });
+    return { c, ref: (await emetti(app, c)).json().ref as string };
+  }
+
+  it('crea la fattura con righe, cliente e attività della proforma e rif_proforma', async () => {
+    const { app } = await portale();
+    const { c, ref } = await proforma(app);
+    const r = await converti(app, ref);
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ numero: 1, tipo: 'fattura', stato: 'riservato', rif_proforma: ref });
+    const f = (await admin.query(`SELECT * FROM documenti WHERE tipo = 'fattura'`)).rows[0];
+    expect(f).toMatchObject({ fonte: 'dashboard', business: 'heyciar.it' });
+    expect(f.payload).toMatchObject({ rif_proforma: ref, cliente: c.cliente, righe: c.righe, rata: 'unica' });
+    // la proforma resta com'è e tiene il suo numero
+    expect((await admin.query(`SELECT numero, stato FROM documenti WHERE ref = $1`, [ref])).rows[0]).toEqual({ numero: 1, stato: 'riservato' });
+    // la fattura successiva prende il numero seguente
+    expect((await emetti(app, corpo())).json().numero).toBe(2);
+    await app.close();
+  });
+
+  it('seconda conversione: 409 e nessun numero consumato', async () => {
+    const { app } = await portale();
+    const { ref } = await proforma(app);
+    const prima = (await converti(app, ref)).json();
+    const seconda = await converti(app, ref);
+    expect(seconda.statusCode).toBe(409);
+    expect(seconda.json()).toMatchObject({ codice: 'gia_convertita', documento: { ref: prima.ref, numero: 1 } });
+    expect((await admin.query(`SELECT count(*)::int AS n FROM documenti WHERE tipo = 'fattura'`)).rows[0].n).toBe(1);
+    await app.close();
+  });
+
+  it('conversioni in parallelo: una sola fattura', async () => {
+    const { app } = await portale();
+    const { ref } = await proforma(app);
+    const r = await Promise.all([converti(app, ref), converti(app, ref), converti(app, ref)]);
+    expect(r.map((x) => x.statusCode).sort()).toEqual([200, 409, 409]);
+    expect((await admin.query(`SELECT count(*)::int AS n FROM documenti WHERE tipo = 'fattura'`)).rows[0].n).toBe(1);
+    await app.close();
+  });
+
+  it('la conversione rispetta anche una fattura nata dal percorso /v1 con rif_proforma', async () => {
+    const { app } = await portale();
+    const { c, ref } = await proforma(app);
+    await admin.query(
+      `INSERT INTO documenti(ref, anno, tipo, numero, fonte, business, payload) VALUES ('dashboard|manuale|fattura', 2026, 'fattura', 77, 'dashboard', 'heyciar.it', $1)`,
+      [JSON.stringify({ cliente: c.cliente, righe: c.righe, rif_proforma: ref })],
+    );
+    expect((await converti(app, ref)).statusCode).toBe(409);
+    await app.close();
+  });
+
+  it('proforma annullata: 409; fattura o documento inesistente: 400/404; altra attività: 404', async () => {
+    const { app } = await portale();
+    const { ref } = await proforma(app);
+    await annulla(app, ref);
+    const r = await converti(app, ref);
+    expect(r.statusCode).toBe(409);
+    expect(r.json().codice).toBe('proforma_annullata');
+    const f = (await emetti(app, corpo())).json().ref as string;
+    expect((await converti(app, f)).statusCode).toBe(400);
+    expect((await converti(app, 'dashboard|non-esiste|proforma')).statusCode).toBe(404);
+    const reti = (await emetti(app, corpo({ tipo: 'proforma', business: 'reti.gazzolaelia.it' }))).json().ref as string;
+    expect((await converti(app, reti, AMM_HEY)).statusCode).toBe(404);
+    expect((await converti(app, reti, OWNER)).statusCode).toBe(200);
+    expect((await admin.query(`SELECT count(*)::int AS n FROM documenti WHERE tipo = 'fattura'`)).rows[0].n).toBe(2);
+    await app.close();
+  });
+
+  it('attività della proforma archiviata o fuori anagrafica: 400 business_non_valido, nessuna fattura (#4)', async () => {
+    const { app } = await portale();
+    const { ref } = await proforma(app);
+    await admin.query(`UPDATE business SET stato = 'archiviato' WHERE id = 'heyciar.it'`);
+    const r = await converti(app, ref);
+    expect(r.statusCode).toBe(400);
+    expect(r.json().codice).toBe('business_non_valido');
+    // proforma di un'attività che non è in tabella: resta bloccata
+    await admin.query(`INSERT INTO documenti(ref, anno, tipo, numero, fonte, business, payload) VALUES ('dashboard|fuori|proforma', 2026, 'proforma', 90, 'dashboard', 'sconosciuta.it', $1)`, [
+      JSON.stringify({ cliente: { nome: 'X' }, righe: [{ descrizione: 'a', importo: 10 }] }),
+    ]);
+    expect((await converti(app, 'dashboard|fuori|proforma')).statusCode).toBe(400);
+    expect((await admin.query(`SELECT count(*)::int AS n FROM documenti WHERE tipo = 'fattura'`)).rows[0].n).toBe(0);
+    // ripristinata, la conversione passa
+    await ripristinaBusiness();
+    expect((await converti(app, ref)).statusCode).toBe(200);
+    await app.close();
+  });
+
+  it('servizio bloccato: 503, nessuna fattura', async () => {
+    const { app, blocco } = await portale();
+    const { ref } = await proforma(app);
+    blocco.esito(['contatore sballato']);
+    expect((await converti(app, ref)).statusCode).toBe(503);
+    expect((await admin.query(`SELECT count(*)::int AS n FROM documenti WHERE tipo = 'fattura'`)).rows[0].n).toBe(0);
+    await app.close();
+  });
+});
+
+describe('annullo (#9, #43)', () => {
+  it('proforma già convertita: l\'annullo dà 409 "proforma già convertita in fattura" e non cambia nulla', async () => {
+    const { app } = await portale();
+    const ref = (await emetti(app, corpo({ tipo: 'proforma' }))).json().ref as string;
+    expect((await converti(app, ref)).statusCode).toBe(200);
+    const r = await annulla(app, ref);
+    expect(r.statusCode).toBe(409);
+    expect(r.json().errore).toBe('proforma già convertita in fattura');
+    expect((await admin.query(`SELECT stato, note_annullo FROM documenti WHERE ref = $1`, [ref])).rows[0]).toEqual({ stato: 'riservato', note_annullo: null });
+    expect((await admin.query(`SELECT count(*)::int AS n FROM storico WHERE a_stato = 'annullato'`)).rows[0].n).toBe(0);
+    expect((await admin.query(`SELECT azione FROM audit_log ORDER BY id`)).rows.map((x) => x.azione)).toEqual(['documento.emesso', 'documento.convertito']);
+    await app.close();
+  });
+
+  it('converti e annulla in parallelo: ne passa una sola, mai una proforma annullata con fattura collegata', async () => {
+    const { app } = await portale();
+    for (let i = 0; i < 8; i++) {
+      const ref = (await emetti(app, corpo({ tipo: 'proforma' }))).json().ref as string;
+      const [c, a] = await Promise.all([converti(app, ref), annulla(app, ref)]);
+      expect([c.statusCode, a.statusCode].sort(), `giro ${i}`).toEqual([200, 409]);
+      const stato = (await admin.query(`SELECT stato FROM documenti WHERE ref = $1`, [ref])).rows[0].stato;
+      const fatture = (await admin.query(`SELECT count(*)::int AS n FROM documenti WHERE tipo = 'fattura' AND payload->>'rif_proforma' = $1`, [ref])).rows[0].n;
+      expect({ stato, fatture }).toEqual(c.statusCode === 200 ? { stato: 'riservato', fatture: 1 } : { stato: 'annullato', fatture: 0 });
+    }
+    await app.close();
+  });
+
+  it('annulla una proforma con motivo, storico e nota; il numero non torna libero', async () => {
+    const { app } = await portale();
+    const ref = (await emetti(app, corpo({ tipo: 'proforma' }))).json().ref as string;
+    const r = await annulla(app, ref, 'cliente sbagliato');
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ ref, stato: 'annullato', numero: 1 });
+    const d = (await admin.query('SELECT stato, note_annullo FROM documenti')).rows[0];
+    expect(d).toEqual({ stato: 'annullato', note_annullo: 'cliente sbagliato' });
+    const s = (await admin.query('SELECT a_stato, dettaglio FROM storico ORDER BY id')).rows;
+    expect(s.map((x) => x.a_stato)).toEqual(['riservato', 'annullato']);
+    expect(s[1].dettaglio).toEqual({ da: 'dashboard', utente: 'owner' });
+    expect((await emetti(app, corpo({ tipo: 'proforma' }))).json().numero).toBe(2);
+    expect((await annulla(app, ref, 'ancora una volta')).statusCode).toBe(409);
+    await app.close();
+  });
+
+  it('il motivo è obbligatorio (almeno 5 caratteri) e non si consuma nulla', async () => {
+    const { app } = await portale();
+    const ref = (await emetti(app, corpo({ tipo: 'proforma' }))).json().ref as string;
+    expect((await annulla(app, ref, null)).statusCode).toBe(400);
+    expect((await annulla(app, ref, 'no')).statusCode).toBe(400);
+    expect((await admin.query('SELECT stato FROM documenti')).rows[0].stato).toBe('riservato');
+    await app.close();
+  });
+
+  it('una fattura non si annulla: 409 "le fatture si correggono con nota di credito"', async () => {
+    const { app } = await portale();
+    const ref = (await emetti(app, corpo())).json().ref as string;
+    const r = await annulla(app, ref);
+    expect(r.statusCode).toBe(409);
+    expect(r.json().errore).toBe('le fatture si correggono con nota di credito');
+    expect((await admin.query('SELECT stato FROM documenti')).rows[0].stato).toBe('riservato');
+    await app.close();
+  });
+
+  it('amministrazione annulla nella propria attività, 404 in un\'altra; documento inesistente 404', async () => {
+    const { app } = await portale();
+    const mia = (await emetti(app, corpo({ tipo: 'proforma' }))).json().ref as string;
+    const altra = (await emetti(app, corpo({ tipo: 'proforma', business: 'reti.gazzolaelia.it' }))).json().ref as string;
+    expect((await annulla(app, mia, 'errore cliente', AMM_HEY)).statusCode).toBe(200);
+    expect((await annulla(app, altra, 'errore cliente', AMM_HEY)).statusCode).toBe(404);
+    expect((await annulla(app, 'dashboard|non-esiste|proforma')).statusCode).toBe(404);
+    await app.close();
+  });
+});
+
+describe('registro delle attività', () => {
+  it('emissione, conversione e annullo lasciano una riga con sub, ruolo, rete ridotta e senza dati del cliente', async () => {
+    const { app } = await portale();
+    const p = (await emetti(app, corpo({ tipo: 'proforma' }), AMM_HEY)).json();
+    const f = (await converti(app, p.ref, AMM_HEY)).json();
+    // una proforma già convertita non si annulla (409): per l'annullo se ne emette un'altra
+    const q = (await emetti(app, corpo({ tipo: 'proforma' }), AMM_HEY)).json();
+    expect((await annulla(app, q.ref, 'chiusa senza seguito', AMM_HEY)).statusCode).toBe(200);
+    const righe = (await admin.query('SELECT chi, ruolo, azione, oggetto, business, dettagli, host(rete) AS rete, masklen(rete) AS maschera FROM audit_log ORDER BY id')).rows;
+    expect(righe.map((r) => r.azione)).toEqual(['documento.emesso', 'documento.convertito', 'documento.emesso', 'documento.annullato']);
+    expect(righe.map((r) => r.oggetto)).toEqual([p.ref, f.ref, q.ref, q.ref]);
+    for (const r of righe) expect(r).toMatchObject({ chi: 'amm', ruolo: 'amministrazione', business: 'heyciar.it', maschera: 24 });
+    expect(righe[1].dettagli).toMatchObject({ numero: 1, tipo: 'fattura', proforma: p.ref });
+    expect(JSON.stringify(righe)).not.toMatch(/mario|rossi|12345678901/i);
+    await app.close();
+  });
+
+  it('rifiuti (403, 409, 400) non scrivono nel registro', async () => {
+    const { app } = await portale();
+    await emetti(app, corpo(), ASS_HEY);
+    await emetti(app, corpo({ righe: [] }));
+    const f = (await emetti(app, corpo())).json().ref as string;
+    await annulla(app, f);
+    expect((await admin.query(`SELECT azione FROM audit_log`)).rows.map((r) => r.azione)).toEqual(['documento.emesso']);
+    await app.close();
+  });
+});
+
+describe('ritentativi con lo stesso id_richiesta', () => {
+  const righeAudit = async () => (await admin.query(`SELECT azione FROM audit_log WHERE azione = 'documento.emesso'`)).rows.length as number;
+
+  it('due chiamate in sequenza: un documento, una riga di audit, nuovo solo la prima volta', async () => {
+    const { app } = await portale();
+    const c = corpo();
+    const a = await emetti(app, c);
+    const b = await emetti(app, c);
+    expect([a.json().nuovo, b.json().nuovo]).toEqual([true, false]);
+    expect(b.json().numero).toBe(a.json().numero);
+    expect(await conteggio()).toBe(1);
+    expect(await righeAudit()).toBe(1);
+    await app.close();
+  });
+
+  it('chiamate concorrenti con lo stesso id: un documento, una riga di audit, un solo "nuovo"', async () => {
+    const { app } = await portale();
+    for (let i = 0; i < 5; i++) {
+      const c = corpo();
+      const r = await Promise.all([emetti(app, c), emetti(app, c), emetti(app, c)]);
+      expect(r.map((x) => x.statusCode)).toEqual([200, 200, 200]);
+      expect(new Set(r.map((x) => x.json().numero)).size).toBe(1);
+      expect(r.filter((x) => x.json().nuovo).length).toBe(1);
+    }
+    expect(await conteggio()).toBe(5);
+    expect(await righeAudit()).toBe(5);
+    expect((await admin.query(`SELECT numero FROM documenti ORDER BY numero`)).rows.map((x) => x.numero)).toEqual([1, 2, 3, 4, 5]);
+    await app.close();
+  });
+});
+
+describe('fail closed: se il registro o l\'anagrafica non rispondono, niente numeri né cambi di stato (#4)', () => {
+  /** Rinomina una tabella per la durata di `fn` e la rimette sempre a posto. */
+  async function senzaTabella<T>(tabella: string, fn: () => Promise<T>): Promise<T> {
+    await admin.query(`ALTER TABLE ${tabella} RENAME TO ${tabella}_fuori`);
+    try {
+      return await fn();
+    } finally {
+      await admin.query(`ALTER TABLE ${tabella}_fuori RENAME TO ${tabella}`);
+    }
+  }
+  const stato = async () => ({
+    contatori: (await admin.query('SELECT anno, tipo, ultimo FROM contatori ORDER BY anno, tipo')).rows,
+    documenti: (await admin.query('SELECT ref, stato, note_annullo FROM documenti ORDER BY id')).rows,
+    storico: (await admin.query('SELECT documento_id, da_stato, a_stato FROM storico ORDER BY id')).rows,
+  });
+
+  it('audit_log non scrivibile: emissione, conversione e annullo danno 500 e non cambiano contatori, documenti e storico', async () => {
+    const { app } = await portale();
+    const prima = await stato();
+    expect((await senzaTabella('audit_log', () => emetti(app, corpo()))).statusCode).toBe(500);
+    expect(await stato()).toEqual(prima); // nessun numero consumato
+    const ref = (await emetti(app, corpo({ tipo: 'proforma' }))).json().ref as string;
+    const conProforma = await stato();
+    expect(conProforma.contatori).toHaveLength(1);
+    expect((await senzaTabella('audit_log', () => converti(app, ref))).statusCode).toBe(500);
+    expect(await stato()).toEqual(conProforma); // nessun contatore fattura, nessuna fattura
+    expect((await senzaTabella('audit_log', () => annulla(app, ref))).statusCode).toBe(500);
+    expect(await stato()).toEqual(conProforma); // proforma ancora riservata, nessuna riga di storico
+    // ripristinato il registro, tutto funziona e i numeri ripartono senza buchi
+    expect((await annulla(app, ref)).statusCode).toBe(200);
+    expect((await emetti(app, corpo({ tipo: 'proforma' }))).json().numero).toBe(2);
+    expect((await emetti(app, corpo())).json().numero).toBe(1);
+    await app.close();
+  });
+
+  it('business non leggibile: emissione e conversione danno 500 e i contatori non cambiano', async () => {
+    const { app } = await portale();
+    const ref = (await emetti(app, corpo({ tipo: 'proforma' }))).json().ref as string;
+    const prima = await stato();
+    expect((await senzaTabella('business', () => emetti(app, corpo()))).statusCode).toBe(500);
+    expect((await senzaTabella('business', () => converti(app, ref))).statusCode).toBe(500);
+    expect(await stato()).toEqual(prima);
+    expect((await emetti(app, corpo())).json().numero).toBe(1);
+    await app.close();
+  });
+});
+
+describe('POST /v1/documenti/:ref/annulla: proforma già convertita', () => {
+  it('409 "proforma già convertita in fattura", nessun cambio di stato né storico', async () => {
+    const { app } = await portale();
+    const ref = (await emetti(app, corpo({ tipo: 'proforma' }))).json().ref as string;
+    expect((await converti(app, ref)).statusCode).toBe(200);
+    const r = await app.inject({ method: 'POST', url: `/v1/documenti/${encodeURIComponent(ref)}/annulla`, headers: AUTH.owner, payload: { motivo: 'prova annullo v1' } });
+    expect(r.statusCode).toBe(409);
+    expect(r.json().errore).toBe('proforma già convertita in fattura');
+    expect((await admin.query(`SELECT stato, note_annullo FROM documenti WHERE ref = $1`, [ref])).rows[0]).toEqual({ stato: 'riservato', note_annullo: null });
+    expect((await admin.query(`SELECT count(*)::int AS n FROM storico WHERE a_stato = 'annullato'`)).rows[0].n).toBe(0);
+    // una proforma non convertita si annulla ancora
+    const altra = (await emetti(app, corpo({ tipo: 'proforma' }))).json().ref as string;
+    expect((await app.inject({ method: 'POST', url: `/v1/documenti/${encodeURIComponent(altra)}/annulla`, headers: AUTH.owner, payload: { motivo: 'prova annullo v1' } })).statusCode).toBe(200);
+    await app.close();
+  });
+
+  it('v1 e conversione in parallelo: ne passa una sola', async () => {
+    const { app } = await portale();
+    for (let i = 0; i < 5; i++) {
+      const ref = (await emetti(app, corpo({ tipo: 'proforma' }))).json().ref as string;
+      const [c, a] = await Promise.all([
+        converti(app, ref),
+        app.inject({ method: 'POST', url: `/v1/documenti/${encodeURIComponent(ref)}/annulla`, headers: AUTH.owner, payload: { motivo: 'prova annullo v1' } }),
+      ]);
+      expect([c.statusCode, a.statusCode].sort(), `giro ${i}`).toEqual([200, 409]);
+    }
+    await app.close();
+  });
+});
+

@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import type { Tipo } from './config.js';
-import { inTransazione } from './db.js';
+import { inTransazione, type Interrogabile } from './db.js';
 import { transizioneValida, type Stato } from './stati.js';
 
 export interface Documento {
@@ -35,7 +35,7 @@ export function vistaLeggera(d: Pick<Documento, 'ref' | 'numero' | 'anno' | 'tip
 }
 
 export async function riserva(
-  pool: pg.Pool,
+  pool: Interrogabile,
   p: { ref: string; tipo: Tipo; fonte: string; business: string | null; payload: Payload },
 ): Promise<Documento> {
   const r = await pool.query<Documento>('SELECT * FROM riserva_numero($1, $2, $3, $4, $5)', [
@@ -50,7 +50,7 @@ export async function riserva(
   return d;
 }
 
-export async function perRef(pool: pg.Pool | pg.PoolClient, ref: string): Promise<Documento | undefined> {
+export async function perRef(pool: Interrogabile, ref: string): Promise<Documento | undefined> {
   const r = await pool.query<Documento>('SELECT * FROM documenti WHERE ref = $1', [ref]);
   return r.rows[0];
 }
@@ -85,7 +85,7 @@ export async function cambiaStato(
   pool: pg.Pool,
   ref: string,
   a: Stato,
-  extra: { clickupTaskId?: string; noteAnnullo?: string; dettaglio?: Record<string, unknown> } = {},
+  extra: { clickupTaskId?: string; noteAnnullo?: string; dettaglio?: Record<string, unknown>; dopo?: (c: pg.PoolClient, d: Documento) => Promise<void> } = {},
 ): Promise<Documento> {
   return inTransazione(pool, async (c) => {
     const r = await c.query<Documento>('SELECT * FROM documenti WHERE ref = $1 FOR UPDATE', [ref]);
@@ -105,6 +105,8 @@ export async function cambiaStato(
       a,
       extra.dettaglio ? JSON.stringify(extra.dettaglio) : null,
     ]);
+    // Es. riga di audit: nella stessa transazione, così il cambio di stato e il suo registro riescono o falliscono insieme.
+    if (extra.dopo) await extra.dopo(c, u.rows[0]!);
     return u.rows[0]!;
   });
 }

@@ -31,6 +31,8 @@ export interface Config {
   crm?: CrmConfig;
   /** Dashboard con login Keycloak: attiva solo con tutte le variabili impostate. */
   dashboard?: DashboardConfig;
+  /** Chiave di cifratura principale (#54, #58 D7): assente = Impostazioni > Variabili risponde 503 (fail closed), il servizio parte lo stesso. */
+  cifratura?: CifraturaConfig;
   riconciliazione: { oraRoma: number; riservatoMaxOre: number };
 }
 
@@ -74,6 +76,11 @@ export interface CrmConfig {
   businessPredefinito?: string;
   /** Nomi usati in ClickUp → nome attività del servizio (es. "reti" → "reti.gazzolaelia.it"). */
   alias: Record<string, string>;
+}
+/** Chiavi principali per la cifratura di campo e dei segreti del portale: kid -> 32 byte, e kid per le nuove scritture. Mai loggare né stampare. */
+export interface CifraturaConfig {
+  chiavi: Map<number, Buffer>;
+  attiva: number;
 }
 export interface DashboardConfig {
   issuer: string;
@@ -314,7 +321,44 @@ export function caricaConfig(env: Env = process.env): Config {
       amrAmmessi: [...new Set(amr)],
     };
   }
+  cfg.cifratura = leggiCifratura(env);
   return cfg;
+}
+
+const KID_MAX = 2 ** 31 - 1;
+/**
+ * CIFRATURA_CHIAVI="1:<base64>,2:<base64>" (ogni chiave: 32 byte casuali in base64) e CIFRATURA_KID_ATTIVO="2".
+ * Entrambe o nessuna. I messaggi d'errore non contengono mai i valori delle chiavi (solo la posizione della voce).
+ * Per generare una chiave: `openssl rand -base64 32`.
+ */
+function leggiCifratura(env: Env): CifraturaConfig | undefined {
+  const lista = opt(env, 'CIFRATURA_CHIAVI');
+  const attivaRaw = opt(env, 'CIFRATURA_KID_ATTIVO');
+  if (lista === undefined && attivaRaw === undefined) return undefined;
+  if (lista === undefined || attivaRaw === undefined) throw new Error('cifratura configurata a metà: servono CIFRATURA_CHIAVI e CIFRATURA_KID_ATTIVO');
+  const chiavi = new Map<number, Buffer>();
+  const viste = new Set<string>();
+  lista
+    .split(',')
+    .map((x) => x.trim())
+    .forEach((voce, i) => {
+      const n = i + 1;
+      const m = /^(0|[1-9]\d{0,9}):([A-Za-z0-9+/_-]{43}=?)$/.exec(voce);
+      if (!m || Number(m[1]) > KID_MAX) throw new Error(`valore non valido: CIFRATURA_CHIAVI, voce ${n} (formato kid:base64 di 32 byte)`);
+      const kid = Number(m[1]);
+      if (chiavi.has(kid)) throw new Error(`valore non valido: CIFRATURA_CHIAVI, kid ripetuto alla voce ${n}`);
+      const chiave = Buffer.from(m[2]!, 'base64');
+      if (chiave.length !== 32) throw new Error(`valore non valido: CIFRATURA_CHIAVI, voce ${n} (servono 32 byte)`);
+      // Una chiave casuale di 32 byte ha quasi sempre 29-32 byte distinti: con meno di 16 è un segnaposto o un valore ripetuto, non casuale.
+      if (new Set(chiave).size < 16) throw new Error(`valore non valido: CIFRATURA_CHIAVI, voce ${n} (chiave non casuale: servono almeno 16 byte distinti)`);
+      // Kid diversi con gli stessi byte: la rotazione non cambierebbe nulla. Il confronto è sui byte decodificati, non sul testo.
+      const hex = chiave.toString('hex');
+      if (viste.has(hex)) throw new Error(`valore non valido: CIFRATURA_CHIAVI, la voce ${n} ha la stessa chiave di un altro kid`);
+      viste.add(hex);
+      chiavi.set(kid, chiave);
+    });
+  if (!/^(0|[1-9]\d{0,9})$/.test(attivaRaw) || !chiavi.has(Number(attivaRaw))) throw new Error('valore non valido: CIFRATURA_KID_ATTIVO (deve essere uno dei kid di CIFRATURA_CHIAVI)');
+  return { chiavi, attiva: Number(attivaRaw) };
 }
 
 /** CRM_BUSINESS_ALIAS="reti=reti.gazzolaelia.it,visual=visual.gazzolaelia.it": come si chiamano le attività in ClickUp. */
@@ -357,6 +401,7 @@ export function riassuntoConfig(c: Config): Record<string, unknown> {
     backendTicket: Object.entries(c.ticket.fonti).filter(([, f]) => f.backend).map(([k]) => k),
     crm: c.crm ? { clienti: Boolean(c.crm.clientiListId), creaClienti: c.crm.creaClienti } : false,
     dashboard: Boolean(c.dashboard),
+    cifratura: Boolean(c.cifratura),
     clickup: Boolean(c.clickup),
     telegram: Boolean(c.telegram),
     pagamentiTipo: c.pagamentiTipo ?? null,
