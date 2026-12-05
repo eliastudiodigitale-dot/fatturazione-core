@@ -268,7 +268,22 @@ export interface FiltroTicket {
   aRischio?: boolean;
   da?: string;
   a?: string;
+  /** Assegnatari (confronto esatto, senza distinguere maiuscole); `NESSUNO` ("-") = ticket non assegnati. */
+  assegnatoA?: string[];
+  /** Email normalizzata del cliente del ticket (alternativa a `cliente`, che è l'id della scheda). */
+  clienteEmail?: string;
+  /** Intervalli (ISO, inizio incluso e fine esclusa) sulle tre date del ticket. */
+  apertoDa?: string;
+  apertoA?: string;
+  risoltoDa?: string;
+  risoltoA?: string;
+  aggiornatoDa?: string;
+  aggiornatoA?: string;
+  /** Stato dello SLA (più valori = uno qualsiasi). */
+  sla?: StatoSla[];
   ordine?: 'recenti' | 'vecchi' | 'scadenza' | 'priorita';
+  /** Ordinamento su più campi (whitelist in CAMPI_ORDINE); ha la precedenza su `ordine`. */
+  ordina?: VoceOrdine[];
   limite?: number;
   offset?: number;
 }
@@ -279,6 +294,50 @@ export const SLA_RISOLUZIONE_SCADUTA = `(risolto_il IS NULL AND scade_risoluzion
 /** Prossima scadenza SLA entro 4 ore e non ancora superata: serve per "a rischio". */
 export const SLA_A_RISCHIO = `(${APERTO} AND NOT (${SLA_RISPOSTA_SCADUTA} OR ${SLA_RISOLUZIONE_SCADUTA}) AND ((prima_risposta_il IS NULL AND scade_prima_risposta < now() + interval '4 hours') OR (risolto_il IS NULL AND scade_risoluzione < now() + interval '4 hours')))`;
 
+/** Valore speciale di `assegnatoA` (`assegnato_a=-`): ticket non assegnati. Non può essere il nome di una persona. */
+export const NESSUNO = '-';
+
+export const STATI_SLA = ['in_ritardo', 'a_rischio', 'ok', 'violato', 'senza'] as const;
+export type StatoSla = (typeof STATI_SLA)[number];
+const SLA_PRESENTE = `(scade_prima_risposta IS NOT NULL OR scade_risoluzione IS NOT NULL)`;
+const SLA_IN_RITARDO = `(${SLA_RISPOSTA_SCADUTA} OR ${SLA_RISOLUZIONE_SCADUTA})`;
+/** Ticket chiuso che ha rispettato le scadenze che aveva (un orario che manca non conta contro). */
+const SLA_CHIUSO_RISPETTATO = `(NOT (${APERTO}) AND (scade_risoluzione IS NULL OR risolto_il IS NULL OR risolto_il <= scade_risoluzione) AND (scade_prima_risposta IS NULL OR prima_risposta_il IS NULL OR prima_risposta_il <= scade_prima_risposta))`;
+/**
+ * Stati SLA, con le stesse definizioni di in ritardo / a rischio usate altrove:
+ * in_ritardo = scadenza già superata (ticket aperto); a_rischio = scadenza entro 4 ore; senza = nessuna scadenza (best effort);
+ * ok = ha scadenze e, se aperto, non è né in ritardo né a rischio, se chiuso le ha rispettate;
+ * violato = ticket chiuso che ha superato una scadenza (risposta o risoluzione dopo il termine).
+ */
+const SQL_SLA: Record<StatoSla, string> = {
+  in_ritardo: SLA_IN_RITARDO,
+  a_rischio: SLA_A_RISCHIO,
+  ok: `(${SLA_PRESENTE} AND ((${APERTO} AND NOT ${SLA_IN_RITARDO} AND NOT ${SLA_A_RISCHIO}) OR ${SLA_CHIUSO_RISPETTATO}))`,
+  // Con nessuna scadenza SLA_CHIUSO_RISPETTATO è vero: negarlo vuol dire che almeno una scadenza è stata superata.
+  violato: `(NOT (${APERTO}) AND NOT ${SLA_CHIUSO_RISPETTATO})`,
+  senza: `NOT ${SLA_PRESENTE}`,
+};
+
+export interface VoceOrdine {
+  campo: CampoOrdine;
+  dir: 'asc' | 'desc';
+}
+/** Campi su cui si può ordinare: il testo SQL viene solo da qui, mai dall'input. */
+export const CAMPI_ORDINE = {
+  aperto: 'aperto_il',
+  aggiornato: 'aggiornato_il',
+  risolto: 'risolto_il',
+  scadenza: `(CASE WHEN ${APERTO} THEN LEAST(CASE WHEN prima_risposta_il IS NULL THEN scade_prima_risposta END, scade_risoluzione) END)`,
+  priorita: `array_position(ARRAY['urgente','alta','normale','bassa'], priorita)`,
+  stato: `array_position(ARRAY['aperto','in_lavorazione','in_attesa_cliente','risolto','chiuso'], stato)`,
+  business: 'business',
+  assegnato: 'lower(assegnato_a)',
+  cliente: 'lower(cliente_nome)',
+  oggetto: 'lower(oggetto)',
+} as const;
+export type CampoOrdine = keyof typeof CAMPI_ORDINE;
+export const MAX_VOCI_ORDINE = 4;
+
 const COLONNE = `id, ref, fonte, origine, piano_sla, business, oggetto, priorita, stato, categoria, canale, cliente_nome, cliente_email, cliente_task_id, assegnato_a,
   aperto_il, prima_risposta_il, risolto_il, scade_prima_risposta, scade_risoluzione,
   ${SLA_RISPOSTA_SCADUTA} AS sla_risposta_scaduta, ${SLA_RISOLUZIONE_SCADUTA} AS sla_risoluzione_scaduta, ${SLA_A_RISCHIO} AS sla_a_rischio`;
@@ -286,7 +345,7 @@ const COLONNE = `id, ref, fonte, origine, piano_sla, business, oggetto, priorita
 const ORDINI: Record<NonNullable<FiltroTicket['ordine']>, string> = {
   recenti: 'aperto_il DESC, id DESC',
   vecchi: 'aperto_il ASC, id ASC',
-  scadenza: `(CASE WHEN ${APERTO} THEN LEAST(CASE WHEN prima_risposta_il IS NULL THEN scade_prima_risposta END, scade_risoluzione) END) ASC NULLS LAST, aperto_il ASC`,
+  scadenza: `${CAMPI_ORDINE.scadenza} ASC NULLS LAST, aperto_il ASC`,
   priorita: `array_position(ARRAY['urgente','alta','normale','bassa'], priorita), aperto_il ASC`,
 };
 
@@ -301,18 +360,35 @@ export function condizioniTicket(ambito: Ambito, f: FiltroTicket): Condizioni | 
   if (f.nonAssegnati) cond.fissa('assegnato_a IS NULL');
   if (f.piano?.length) cond.aggiungi(`COALESCE(piano_sla, 'standard') = ANY(?)`, f.piano);
   if (f.cliente) cond.aggiungi('cliente_task_id = ?', f.cliente);
+  if (f.clienteEmail) cond.aggiungi('lower(cliente_email) = ?', f.clienteEmail);
+  if (f.assegnatoA?.length) {
+    const nomi = f.assegnatoA.filter((x) => x !== NESSUNO).map((x) => x.toLowerCase());
+    const conNessuno = f.assegnatoA.includes(NESSUNO);
+    if (nomi.length && conNessuno) cond.aggiungi('(assegnato_a IS NULL OR lower(assegnato_a) = ANY(?))', nomi);
+    else if (nomi.length) cond.aggiungi('lower(assegnato_a) = ANY(?)', nomi);
+    else cond.fissa('assegnato_a IS NULL');
+  }
+  if (f.sla?.length) cond.fissa(`(${f.sla.map((x) => SQL_SLA[x]).join(' OR ')})`);
   if (f.q) cond.aggiungi(`(oggetto ILIKE ? OR cliente_nome ILIKE ? OR cliente_email ILIKE ? OR ref ILIKE ?)`, perIlike(f.q));
   if (f.scaduti) cond.fissa(`(${SLA_RISPOSTA_SCADUTA} OR ${SLA_RISOLUZIONE_SCADUTA})`);
   if (f.aRischio) cond.fissa(SLA_A_RISCHIO);
   if (f.da) cond.aggiungi('aperto_il >= ?::timestamptz', f.da);
   if (f.a) cond.aggiungi('aperto_il < ?::timestamptz', f.a);
+  if (f.apertoDa) cond.aggiungi('aperto_il >= ?::timestamptz', f.apertoDa);
+  if (f.apertoA) cond.aggiungi('aperto_il < ?::timestamptz', f.apertoA);
+  if (f.risoltoDa) cond.aggiungi('risolto_il >= ?::timestamptz', f.risoltoDa);
+  if (f.risoltoA) cond.aggiungi('risolto_il < ?::timestamptz', f.risoltoA);
+  if (f.aggiornatoDa) cond.aggiungi('aggiornato_il >= ?::timestamptz', f.aggiornatoDa);
+  if (f.aggiornatoA) cond.aggiungi('aggiornato_il < ?::timestamptz', f.aggiornatoA);
   return cond;
 }
 
 export async function elencoTicket(pool: Interrogabile, ambito: Ambito, f: FiltroTicket) {
   const cond = condizioniTicket(ambito, f)!;
   const { limite, offset } = limiteOffset(f.limite, f.offset);
-  const ordine = ORDINI[f.ordine ?? 'recenti'];
+  const ordine = f.ordina?.length
+    ? [...f.ordina.slice(0, MAX_VOCI_ORDINE).map((v) => `${CAMPI_ORDINE[v.campo]} ${v.dir === 'desc' ? 'DESC' : 'ASC'} NULLS LAST`), 'id DESC'].join(', ')
+    : ORDINI[f.ordine ?? 'recenti'];
   const r = await pool.query(
     `SELECT ${COLONNE}, count(*) OVER()::int AS totale FROM ticket ${cond.where} ORDER BY ${ordine} LIMIT ${cond.parametro(limite)} OFFSET ${cond.parametro(offset)}`,
     cond.params,

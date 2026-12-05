@@ -216,6 +216,10 @@ export class BackendFinto implements BackendTicket {
   msg = new Map<string, MessaggioRemoto[]>();
   chiamate: { op: string; id?: string; dati?: unknown }[] = [];
   giu = false;
+  /** Ritardo (ms) di ogni aggiorna(), per provare le chiamate in parallelo; `picco` = massimo di aggiorna() in corso insieme. */
+  ritardoMs = 0;
+  inCorso = 0;
+  picco = 0;
   ultimoDopo: Date | undefined;
   private seq = 0;
   private errore(): never {
@@ -240,7 +244,13 @@ export class BackendFinto implements BackendTicket {
   }
   async aggiorna(id: string, mod: ModificaRemota) {
     if (this.giu) this.errore();
-    this.chiamate.push({ op: 'aggiorna', id, dati: mod });
+    this.picco = Math.max(this.picco, ++this.inCorso);
+    try {
+      if (this.ritardoMs) await new Promise((r) => setTimeout(r, this.ritardoMs));
+      this.chiamate.push({ op: 'aggiorna', id, dati: mod });
+    } finally {
+      this.inCorso--;
+    }
   }
   async crea(n: unknown) {
     if (this.giu) this.errore();

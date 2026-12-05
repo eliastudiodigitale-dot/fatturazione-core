@@ -112,6 +112,43 @@ export async function kpiTicket(pool: Interrogabile, ambito: Ambito, f: FiltroKp
   };
 }
 
+/**
+ * KPI per assegnatario (#58): una riga per persona, senza distinguere maiuscole come nel filtro `assegnato_a` (il nome mostrato è il primo in ordine alfabetico tra le grafie trovate), e una per i ticket non assegnati (`assegnato_a` null), calcolata in SQL su tutti i ticket
+ * dell'ambito, senza tetto di righe. Stesse definizioni di kpiTicket: aperti ora = non risolti né chiusi; risolti nel periodo = `risolto_il` nel periodo;
+ * prima risposta (mediana) e SLA di risposta sui ticket arrivati nel periodo; valutati = hanno avuto risposta o hanno già superato la scadenza.
+ * Restano fuori chi non ha né ticket aperti né attività nel periodo.
+ */
+export async function kpiAssegnatari(pool: Interrogabile, ambito: Ambito, f: FiltroKpi) {
+  const { c, da, a } = perTicket(ambito, f);
+  const nel = (campo: string) => `${campo} >= ${da} AND ${campo} < ${a}`;
+  const r = await pool.query(
+    `SELECT min(assegnato_a) AS assegnato_a,
+       count(*) FILTER (WHERE stato NOT IN ('risolto','chiuso'))::int AS aperti_ora,
+       count(*) FILTER (WHERE ${nel('risolto_il')})::int AS risolti,
+       count(*) FILTER (WHERE ${nel('aperto_il')})::int AS arrivati,
+       extract(epoch FROM percentile_cont(0.5) WITHIN GROUP (ORDER BY prima_risposta_il - aperto_il) FILTER (WHERE prima_risposta_il IS NOT NULL AND ${nel('aperto_il')})) / 3600 AS prima_risposta_mediana_ore,
+       count(*) FILTER (WHERE ${nel('aperto_il')} AND scade_prima_risposta IS NOT NULL AND (prima_risposta_il IS NOT NULL OR scade_prima_risposta < now()))::int AS sla_risposta_valutati,
+       count(*) FILTER (WHERE ${nel('aperto_il')} AND prima_risposta_il IS NOT NULL AND prima_risposta_il <= scade_prima_risposta)::int AS sla_risposta_rispettati
+     FROM ticket ${c.where}
+     GROUP BY lower(assegnato_a)
+     HAVING count(*) FILTER (WHERE stato NOT IN ('risolto','chiuso') OR ${nel('risolto_il')} OR ${nel('aperto_il')}) > 0
+     ORDER BY (lower(assegnato_a) IS NULL), count(*) FILTER (WHERE ${nel('risolto_il')}) DESC, count(*) FILTER (WHERE stato NOT IN ('risolto','chiuso')) DESC, lower(assegnato_a)`,
+    c.params,
+  );
+  return {
+    assegnatari: r.rows.map((x) => ({
+      assegnato_a: (x.assegnato_a ?? null) as string | null,
+      aperti_ora: num(x.aperti_ora),
+      risolti: num(x.risolti),
+      arrivati: num(x.arrivati),
+      prima_risposta_mediana_ore: ore(x.prima_risposta_mediana_ore),
+      sla_risposta_valutati: num(x.sla_risposta_valutati),
+      sla_risposta_rispettati: num(x.sla_risposta_rispettati),
+      sla_risposta_pct: pct(num(x.sla_risposta_rispettati), num(x.sla_risposta_valutati)),
+    })),
+  };
+}
+
 /** KPI clienti. Chi non vede gli importi non ha il conteggio dei clienti attivi (si ricava dalle fatture). */
 export async function kpiClienti(pool: Interrogabile, ambito: Ambito, f: FiltroKpi) {
   const cl = perClienti(ambito, f);

@@ -6,8 +6,8 @@ import type { SlaStore } from './sla.js';
 import type { FonteAutenticata } from './auth.js';
 import { dettaglioCliente, elencoClienti, type FiltroClienti } from './crm.js';
 import { ErroreKpi, controllaPeriodo, distribuzioni, kpiClienti, kpiFatturato, kpiTicket, panoramica, perBusiness, serie, statoSync, type FiltroKpi, type Granularita } from './kpi.js';
-import { AMBITO_TOTALE, type Ambito } from './sql.js';
-import { PRIORITA, STATI_TICKET, aggiungiMessaggio, creaTicket, pianiAmmessi, dettaglioTicket, elencoTicket, type FiltroTicket, type Priorita, type StatoTicket } from './ticket.js';
+import { AMBITO_TOTALE, normalizzaEmail, type Ambito } from './sql.js';
+import { CAMPI_ORDINE, MAX_VOCI_ORDINE, PRIORITA, STATI_SLA, STATI_TICKET, aggiungiMessaggio, creaTicket, pianiAmmessi, dettaglioTicket, elencoTicket, type CampoOrdine, type FiltroTicket, type Priorita, type StatoSla, type StatoTicket, type VoceOrdine } from './ticket.js';
 
 /** Errore di una richiesta con parametri sbagliati: diventa un 400 con il messaggio. */
 export class ErroreRichiesta extends Error {}
@@ -51,14 +51,20 @@ export function mezzanotteRoma(giorno: string): Date {
   return new Date(utc - ora * 3600_000);
 }
 const SOLO_DATA = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_COMPLETA = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2})?$/;
 function dataParam(s: string | undefined, nome: string, fineGiorno = false): Date | undefined {
   if (s === undefined || s === '') return undefined;
   if (SOLO_DATA.test(s)) {
     const d = mezzanotteRoma(s);
-    if (Number.isNaN(d.getTime())) throw new ErroreRichiesta(`${nome} non valida`);
+    // Date.UTC "riavvolge" i giorni che non esistono (2026-13-45): si accetta solo la data che torna uguale.
+    const [y, m, g] = s.split('-').map(Number) as [number, number, number];
+    const reale = new Date(Date.UTC(y, m - 1, g));
+    if (Number.isNaN(d.getTime()) || reale.getUTCMonth() !== m - 1 || reale.getUTCDate() !== g) throw new ErroreRichiesta(`${nome} non valida`);
     // "a" con la sola data è inclusiva: arriva alla mezzanotte seguente.
     return fineGiorno ? mezzanotteRoma(new Date(d.getTime() + 36 * 3600_000).toISOString().slice(0, 10)) : d;
   }
+  // Solo ISO 8601 (il parser di Date accetta anche testo qualsiasi con dei numeri dentro).
+  if (!ISO_COMPLETA.test(s)) throw new ErroreRichiesta(`${nome} non valida (AAAA-MM-GG o data e ora ISO 8601)`);
   const d = new Date(s);
   if (Number.isNaN(d.getTime())) throw new ErroreRichiesta(`${nome} non valida`);
   return d;
@@ -79,11 +85,47 @@ function granularita(q: Query): Granularita {
   if (g !== 'giorno' && g !== 'settimana' && g !== 'mese') throw new ErroreRichiesta('granularita non valida (giorno, settimana, mese)');
   return g;
 }
+const ORDINI_LEGACY = ['recenti', 'vecchi', 'scadenza', 'priorita'];
+/** `ordine`: un nome storico da solo (recenti, vecchi, scadenza, priorita) oppure fino a 4 voci `campo` o `campo:asc|desc` separate da virgola. */
+function ordineTicket(s: string | undefined): { ordine?: FiltroTicket['ordine']; ordina?: VoceOrdine[] } {
+  const voci = s?.split(',').map((x) => x.trim()).filter(Boolean);
+  if (!voci?.length) return {};
+  if (voci.length === 1 && ORDINI_LEGACY.includes(voci[0]!)) return { ordine: voci[0] as FiltroTicket['ordine'] };
+  if (voci.length > MAX_VOCI_ORDINE) throw new ErroreRichiesta(`ordine: al massimo ${MAX_VOCI_ORDINE} campi`);
+  const ordina = voci.map((v): VoceOrdine => {
+    const [campo, dir, ...resto] = v.split(':');
+    if (resto.length || !campo || !Object.hasOwn(CAMPI_ORDINE, campo) || (dir !== undefined && dir !== 'asc' && dir !== 'desc')) throw new ErroreRichiesta('ordine non valido');
+    return { campo: campo as CampoOrdine, dir: dir ?? 'asc' };
+  });
+  return { ordina };
+}
+const ID_CLIENTE = /^[A-Za-z0-9_-]{1,64}$/;
+const iso = (d: Date | undefined) => d?.toISOString();
+/** Intervallo di date: "a" con la sola data è inclusivo; un inizio dopo la fine è un errore. */
+function intervallo(q: Query, da: string, a: string): { da?: string; a?: string } {
+  const d = dataParam(q[da], da);
+  const f = dataParam(q[a], a, true);
+  if (d && f && d >= f) throw new ErroreRichiesta(`${da} deve precedere ${a}`);
+  return { da: iso(d), a: iso(f) };
+}
 function filtroTicket(q: Query): FiltroTicket {
-  const ordine = q.ordine as FiltroTicket['ordine'] | undefined;
-  if (ordine && !['recenti', 'vecchi', 'scadenza', 'priorita'].includes(ordine)) throw new ErroreRichiesta('ordine non valido');
   const da = dataParam(q.da, 'da');
   const a = dataParam(q.a, 'a', true);
+  const apertoI = intervallo(q, 'aperto_da', 'aperto_a');
+  const risoltoI = intervallo(q, 'risolto_da', 'risolto_a');
+  const aggiornatoI = intervallo(q, 'aggiornato_da', 'aggiornato_a');
+  // cliente: id della scheda (ClickUp) oppure email; qualunque altra cosa è un errore, non un filtro che non trova nulla.
+  let cliente: string | undefined;
+  let clienteEmail: string | undefined;
+  if (q.cliente) {
+    if (q.cliente.includes('@')) {
+      clienteEmail = normalizzaEmail(q.cliente) ?? undefined;
+      if (!clienteEmail) throw new ErroreRichiesta('cliente: email non valida');
+    } else if (ID_CLIENTE.test(q.cliente)) cliente = q.cliente;
+    else throw new ErroreRichiesta('cliente non valido (id della scheda o email)');
+  }
+  const assegnatoA = lista(q.assegnato_a);
+  if (assegnatoA?.some((x) => x.length > 254)) throw new ErroreRichiesta('assegnato_a non valido');
   return {
     business: lista(q.business),
     fonte: lista(q.fonte),
@@ -91,14 +133,23 @@ function filtroTicket(q: Query): FiltroTicket {
     priorita: insieme<Priorita>(q.priorita, 'priorita', PRIORITA),
     assegnato: q.assegnato || undefined,
     nonAssegnati: q.non_assegnati === 'true',
+    assegnatoA,
     piano: lista(q.piano),
-    cliente: q.cliente || undefined,
+    cliente,
+    clienteEmail,
     q: q.q?.trim() || undefined,
     scaduti: q.scaduti === 'true',
     aRischio: q.a_rischio === 'true',
-    da: da?.toISOString(),
-    a: a?.toISOString(),
-    ordine,
+    sla: insieme<StatoSla>(q.sla, 'sla', STATI_SLA),
+    da: iso(da),
+    a: iso(a),
+    apertoDa: apertoI.da,
+    apertoA: apertoI.a,
+    risoltoDa: risoltoI.da,
+    risoltoA: risoltoI.a,
+    aggiornatoDa: aggiornatoI.da,
+    aggiornatoA: aggiornatoI.a,
+    ...ordineTicket(q.ordine),
     limite: intero(q.limite, 'limite', 1, 200),
     offset: intero(q.offset, 'offset', 0, 1_000_000),
   };
@@ -123,7 +174,7 @@ const schemaQuery = (nomi: string[]) => ({
   additionalProperties: false,
   properties: Object.fromEntries(nomi.map((n) => [n, { type: 'string', maxLength: 200 }])),
 });
-const QUERY_TICKET = schemaQuery(['business', 'fonte', 'stato', 'priorita', 'assegnato', 'non_assegnati', 'piano', 'cliente', 'q', 'scaduti', 'a_rischio', 'da', 'a', 'ordine', 'limite', 'offset']);
+const QUERY_TICKET = schemaQuery(['business', 'fonte', 'stato', 'priorita', 'assegnato', 'non_assegnati', 'piano', 'cliente', 'q', 'scaduti', 'a_rischio', 'da', 'a', 'ordine', 'limite', 'offset', 'assegnato_a', 'sla', 'aperto_da', 'aperto_a', 'risolto_da', 'risolto_a', 'aggiornato_da', 'aggiornato_a']);
 const QUERY_CLIENTI = schemaQuery(['business', 'q', 'stato', 'con_ticket_aperti', 'senza_fatture', 'ordine', 'limite', 'offset']);
 const QUERY_KPI = schemaQuery(['business', 'fonte', 'da', 'a', 'giorni', 'granularita']);
 
