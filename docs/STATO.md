@@ -1,6 +1,6 @@
 # STATO
 
-Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1 chiusi; decisioni #59-#63 registrate; moduli enterprise in corso). File sovrascritto a ogni chiusura (max 80 righe).
+Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1 chiusi; decisioni #59-#64 registrate; moduli enterprise in corso). File sovrascritto a ogni chiusura (max 80 righe).
 
 ## Fatto
 - Specifica: SPEC.md (fb69474). Memoria di progetto installata.
@@ -46,8 +46,7 @@ Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1 chiusi; decisioni #59-#
 - [DA VERIFICARE] `.env.example` da completare da Elia con KEYCLOAK_ACR_RICHIESTO e KEYCLOAK_AMR_AMMESSI; `docs/keycloak-mfa.md`: avviso sul namespace mancante (~66, ~322), "tutte obbligatorie" imprecisa.
 
 ## Decisioni aperte per Elia
-- Importi nel DB sì/no: #63 li lascia (punto 2) ma Elia ha detto "non voglio dati sul vps, nessuno" [da chiedere a Elia; il default attuale è tenerli].
-- Come intercettare "inviapf" senza webhook ClickUp (#32) [DA DEFINIRE]; ID della lista clienti ClickUp (lo fornisce Elia o lo trova lo script); note dei clienti in un campo testo, non nei commenti.
+- ID della lista clienti ClickUp (lo fornisce Elia o lo trova lo script); note dei clienti in un campo testo, non nei commenti.
 - Dati personali: decisa #59; restano residenza UE di ClickUp, utenti/IP, ticket nei backend. U-F2 (Nuova fattura, Converti) sospesa fino al piano di migrazione.
 - Testi secondari a 13 px e assi a 12 px dei grafici, sotto i 14 px della #57.
 - Provider SDI: ricerca in sessione dedicata (#25).
@@ -56,7 +55,7 @@ Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1 chiusi; decisioni #59-#
 - La futura 007 (RLS): la approva e la applica Elia (#54.7, #58); da rivedere dopo #59.
 
 ## Prossimo passo
-1. Lettura della struttura di ClickUp (script in sola lettura, solo struttura e mai valori, in preparazione; lo esegue Elia), poi i pezzi del piano #63: documenti senza n8n (#62), migrazione 007, ticket e eventi Stripe ridotti, limite ClickUp 40/min con corsia portale, pulizia n8n e dati storici (script eseguiti da Elia).
+1. Lettura della struttura di ClickUp (script in sola lettura, solo struttura e mai valori, in preparazione; lo esegue Elia), poi i pezzi del piano #63: flusso proforme nel servizio (sostituisce n8n, #62 e #64: controllo del campo proforma ogni 5 minuti, raggruppo per cliente, bozza su Telegram, OK, riserva, PDF, email, ClickUp; liste e campi per attività dal portale; logica n8n da leggere in `n8n/`), migrazione 007, ticket e eventi Stripe ridotti, limite ClickUp 40/min con corsia portale, pulizia n8n e dati storici (script eseguiti da Elia).
 2. U-F2 (Nuova fattura, Converti) dopo il piano.
 3. Il resto invariato: il servizio legge le Variabili dal portale; CRM su ClickUp (duplicati/import, UI); Ticket A-T2 e UI.
 4. Worker #31; sessioni lato server (D11); 007 RLS; 005 riscritta; DB di test per agente; testo della regola segreti per CLAUDE.md da proporre a Elia (D17).
