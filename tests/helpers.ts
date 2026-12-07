@@ -7,7 +7,7 @@ import { Blocco } from '../src/blocco.js';
 import { creaApp, opzioniLogger } from '../src/app.js';
 import { creaEventi, type Elaboratore } from '../src/eventi.js';
 import type { Notificatore } from '../src/notifiche.js';
-import { ErroreClickUp, leggiChiave, type CampoLista, type ClickUpApi, type NuovaTask, type TaskCrm, type TaskInfo } from '../src/clickup.js';
+import { ErroreClickUp, leggiChiave, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type NuovaTask, type Priorita, type TaskCrm, type TaskDettaglio, type TaskInfo } from '../src/clickup.js';
 import type { StripeApi } from '../src/stripe.js';
 import { ENV_TEST, PORTA } from './setup/env.js';
 
@@ -110,10 +110,32 @@ export class ClickUpFinto implements ClickUpApi {
   /** Liste che ClickUp rifiuta con 400 (ID sbagliato). */
   rifiutaLista = new Set<string>();
   chiamate = 0;
+  /** Richieste per corsia: `interattiva` se fatte da `interattivo()`, altrimenti `background`. */
+  perCategoria: Record<Priorita, number> = { interattiva: 0, background: 0 };
+  private corsia: Priorita = 'background';
   private seq = 0;
   private check() {
     this.chiamate++;
-    if (this.giu) throw new Error('ClickUp giù');
+    this.perCategoria[this.corsia]++;
+    if (this.giu) throw new ErroreClickUp(0, 'ClickUp giù');
+  }
+  /** Vista dello stesso finto che conta le richieste come interattive (stato e task sono condivisi). */
+  interattivo(): ClickUpApi {
+    return new Proxy(this, {
+      get: (t, k) => {
+        const v = Reflect.get(t, k, t) as unknown;
+        if (typeof v !== 'function') return v;
+        // check() è la prima istruzione di ogni metodo async: basta impostare la corsia per la parte sincrona.
+        return (...a: unknown[]) => {
+          t.corsia = 'interattiva';
+          try {
+            return (v as (...x: unknown[]) => unknown).apply(t, a);
+          } finally {
+            t.corsia = 'background';
+          }
+        };
+      },
+    });
   }
   async cercaPerChiave(listId: string, chiave: string) {
     this.check();
@@ -126,6 +148,7 @@ export class ClickUpFinto implements ClickUpApi {
     const id = `t${++this.seq}`;
     const chiave = String(t.campi.find((c) => c.id === 'campo-chiave')?.value ?? '');
     this.task.set(id, { lista: listId, chiave, t, collegati: [] });
+    if (t.parent) this.parentDi.set(id, t.parent);
     if (this.crashDopoCreazione) {
       this.crashDopoCreazione = false;
       throw new Error('processo interrotto');
@@ -157,9 +180,14 @@ export class ClickUpFinto implements ClickUpApi {
     this.crm.set(listId, [...(this.crm.get(listId) ?? []), completa]);
     return completa;
   }
-  async elencaTaskCrm(listId: string, o: { modificateDopo?: Date } = {}): Promise<TaskCrm[]> {
-    this.check();
-    this.ultimoFiltroData = o.modificateDopo;
+  /** Ultimi filtri ricevuti da elencaTask / elencaTaskCrm (per i test). */
+  ultimiFiltri: FiltriTask | undefined;
+  /** Task madre di ogni task (id figlio -> id madre): per i subtask creati con `parent` o impostati dal test. */
+  parentDi = new Map<string, string>();
+  archiviate = new Set<string>();
+  commentiDi = new Map<string, Commento[]>();
+  commentiAggiunti: { taskId: string; testo: string }[] = [];
+  private tutteCrm(listId: string): TaskCrm[] {
     // Le task create dal servizio in quella lista tornano come task CRM (come farebbe ClickUp).
     const create = [...this.task]
       .filter(([, v]) => v.lista === listId && v.t)
@@ -176,8 +204,53 @@ export class ClickUpFinto implements ClickUpApi {
         campi: Object.fromEntries(v.t!.campi.map((c) => [c.id, Array.isArray(c.value) ? (c.value as unknown[]).map(String) : String(c.value)])),
         ...this.modifiche.get(id),
       }));
-    const tutte = [...(this.crm.get(listId) ?? []), ...create];
-    return tutte.filter((t) => !o.modificateDopo || (t.modificata ?? new Date(0)) > o.modificateDopo);
+    return [...(this.crm.get(listId) ?? []), ...create];
+  }
+  async elencaTaskCrm(listId: string, o: FiltriTask = {}): Promise<TaskCrm[]> {
+    this.check();
+    this.ultimoFiltroData = o.modificateDopo;
+    this.ultimiFiltri = o;
+    return this.tutteCrm(listId).filter(
+      (t) =>
+        (!o.modificateDopo || (t.modificata ?? new Date(0)) > o.modificateDopo) &&
+        (!o.stati?.length || o.stati.includes(t.stato.nome)) &&
+        (!o.assegnatari?.length || t.assegnati.some((x) => o.assegnatari!.includes(x))) &&
+        (!o.tag?.length || t.tag.some((x) => o.tag!.includes(x))) &&
+        (o.campi ?? []).every((c) => t.campi[c.campoId] === String(c.valore)) &&
+        (o.archiviate !== false || !this.archiviate.has(t.id)),
+    );
+  }
+  async leggiTask(taskId: string): Promise<TaskDettaglio> {
+    this.check();
+    for (const lista of new Set([...this.crm.keys(), ...[...this.task.values()].map((v) => v.lista)])) {
+      const tutte = this.tutteCrm(lista);
+      const t = tutte.find((x) => x.id === taskId);
+      if (t) {
+        return { ...t, descrizione: '', parent: this.parentDi.get(taskId) ?? null, lista, archiviata: this.archiviate.has(taskId), sottotask: tutte.filter((x) => this.parentDi.get(x.id) === taskId) };
+      }
+    }
+    throw new ErroreClickUp(404, 'task non trovata');
+  }
+  async commenti(taskId: string): Promise<Commento[]> {
+    this.check();
+    return this.commentiDi.get(taskId) ?? [];
+  }
+  async aggiungiCommento(taskId: string, testo: string): Promise<string> {
+    this.check();
+    this.commentiAggiunti.push({ taskId, testo });
+    const lista = this.commentiDi.get(taskId) ?? this.commentiDi.set(taskId, []).get(taskId)!;
+    const id = `c${++this.seq}`;
+    lista.push({ id, testo, autore: 'servizio', data: new Date() });
+    return id;
+  }
+  /** Task con il campo uguale al valore (confronto esatto sul testo), non archiviate. */
+  async cercaPerCampo(listId: string, campoId: string, valore: string): Promise<TaskCrm[]> {
+    this.check();
+    return this.tutteCrm(listId).filter((t) => !this.archiviate.has(t.id) && t.campi[campoId] === valore);
+  }
+  async archiviaTask(taskId: string): Promise<void> {
+    this.check();
+    this.archiviate.add(taskId);
   }
   /** Scritture fatte dal portale sulle schede cliente. */
   aggiornamenti: { taskId: string; mod: { nome?: string; stato?: string } }[] = [];
@@ -190,10 +263,12 @@ export class ClickUpFinto implements ClickUpApi {
     this.check();
     this.campiImpostati.push({ taskId, campoId, valore });
   }
-  async elencaTask(listId: string): Promise<TaskInfo[]> {
+  async elencaTask(listId: string, filtri: FiltriTask = {}): Promise<TaskInfo[]> {
     this.check();
+    this.ultimiFiltri = filtri;
     return [...this.task]
       .filter(([, v]) => v.lista === listId)
+      .filter(([, v]) => (filtri.campi ?? []).every((c) => String(v.t?.campi.find((x) => x.id === c.campoId)?.value) === String(c.valore)))
       .map(([id, v]) => {
         const k = v.chiave ? leggiChiave(v.chiave) : undefined;
         return { id, chiave: v.chiave, numeri: k ? [k] : (v.numeri ?? []) };

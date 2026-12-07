@@ -21,8 +21,12 @@ export interface Config {
     token: string;
     apiUrl: string;
     rpm: number;
+    /** Raffica massima di richieste (secchiello di gettoni); la capacità effettiva la limita `capacitaRaffica`; il tetto di `rpm` richieste in ogni 60 s lo dà la finestra mobile. */
+    raffica: number;
     listId: Record<Tipo, string>;
     campi: CampiClickUp;
+    /** Cache in memoria dei dati letti da ClickUp per il portale (#59). Solo memoria: mai su disco. */
+    cache: { ttlMs: number; maxVecchioMs: number; maxElementi: number; ricaricaCompletaMs: number };
   };
   worker: { interniSec: number; esterniSec: number; attesaClickupMin: number };
   /** Ticket in arrivo dalle fonti (un token per fonte, legato a un'attività). Senza fonti non si accettano ticket esterni. */
@@ -250,6 +254,13 @@ export function caricaConfig(env: Env = process.env): Config {
       token: ct,
       apiUrl: opt(env, 'CLICKUP_API_URL') ?? 'https://api.clickup.com/api/v2',
       rpm: int(env, 'CLICKUP_RPM', 100, 1, 10000),
+      raffica: int(env, 'CLICKUP_RAFFICA', 8, 1, 100),
+      cache: {
+        ttlMs: int(env, 'CLICKUP_CACHE_TTL_SEC', 180, 1, 3600) * 1000,
+        maxVecchioMs: int(env, 'CLICKUP_CACHE_MAX_VECCHIO_SEC', 900, 1, 86_400) * 1000,
+        maxElementi: int(env, 'CLICKUP_CACHE_MAX_ELEMENTI', 5000, 10, 1_000_000),
+        ricaricaCompletaMs: int(env, 'CLICKUP_CACHE_RICARICA_COMPLETA_SEC', 600, 10, 86_400) * 1000,
+      },
       listId: { fattura: lf, proforma: lp },
       campi: {
         chiave: cc,

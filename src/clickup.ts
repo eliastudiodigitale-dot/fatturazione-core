@@ -19,6 +19,8 @@ export interface NuovaTask {
   nome: string;
   descrizione: string;
   campi: { id: string; value: ValoreCampo; value_options?: { time: boolean } }[];
+  /** ID della task madre: la nuova task diventa un subtask (POST /list/{id}/task con `parent`). */
+  parent?: string;
 }
 
 /** Task di una lista CRM (clienti o ticket) già normalizzata: i campi custom sono testo, per ID campo. */
@@ -36,6 +38,47 @@ export interface TaskCrm {
   campi: Record<string, string | string[] | null>;
 }
 
+/** Task letta per intero (GET /task/{id}): come una task CRM più descrizione, task madre, lista e subtask. */
+export interface TaskDettaglio extends TaskCrm {
+  descrizione: string;
+  parent: string | null;
+  lista: string | null;
+  archiviata: boolean;
+  sottotask: TaskCrm[];
+}
+
+/** Commento di una task. `testo` e `autore` sono dati personali: non vanno mai nei log. */
+export interface Commento {
+  id: string;
+  testo: string;
+  autore: string;
+  data: Date | null;
+}
+
+/** Filtri facoltativi per elencare le task di una lista (GET /list/{id}/task). */
+export interface FiltriTask {
+  /** Solo le task modificate dopo questa data (`date_updated_gt`). */
+  modificateDopo?: Date;
+  /** Nomi degli stati (`statuses[]`). */
+  stati?: string[];
+  /** ID numerici degli utenti ClickUp (`assignees[]`), non gli username. */
+  assegnatari?: string[];
+  /** Nomi dei tag (`tags[]`). */
+  tag?: string[];
+  /** Con `false` niente task archiviate (una sola passata). Default `true`: come prima, anche le archiviate. */
+  archiviate?: boolean;
+  /** Filtri sul valore di campi custom (`custom_fields`, tutti in AND), ad esempio un checkbox spuntato: `{ campoId, valore: true }`. */
+  campi?: FiltroCampo[];
+}
+
+/** Filtro su un campo custom: oggi solo l'operatore `=` (testo, numero o checkbox true/false). */
+export interface FiltroCampo {
+  campoId: string;
+  valore: string | number | boolean;
+}
+
+export type Priorita = 'interattiva' | 'background';
+
 export interface CampoLista {
   id: string;
   name: string;
@@ -48,15 +91,32 @@ export interface ClickUpApi {
   cercaPerChiave(listId: string, chiave: string): Promise<string[]>;
   creaTask(listId: string, t: NuovaTask): Promise<string>;
   collegaProgetto(taskId: string, campoRelationshipId: string, taskProgettoId: string): Promise<void>;
-  elencaTask(listId: string): Promise<TaskInfo[]>;
+  elencaTask(listId: string, filtri?: FiltriTask): Promise<TaskInfo[]>;
   /** Campi della lista con le opzioni dei menu a tendina (per scrivere AREA e metodo di pagamento per nome). */
   campiLista(listId: string): Promise<CampoLista[]>;
   /** Task di una lista CRM, anche chiuse e archiviate. Con `modificateDopo` solo quelle cambiate da quella data. */
-  elencaTaskCrm(listId: string, o?: { modificateDopo?: Date }): Promise<TaskCrm[]>;
+  elencaTaskCrm(listId: string, o?: FiltriTask): Promise<TaskCrm[]>;
   /** Cambia nome e/o stato (per nome) di una task: la scheda cliente modificata dal portale. */
   aggiornaTask(taskId: string, mod: { nome?: string; stato?: string }): Promise<void>;
   /** Imposta un campo custom della task; `null` lo svuota. */
   impostaCampo(taskId: string, campoId: string, valore: ValoreCampo | ValoreCampo[] | null): Promise<void>;
+
+  // --- Primitive per il portale (#59): ClickUp è l'unica fonte dei dati personali. ---
+  /** Task per intero, con custom field e subtask. */
+  leggiTask(taskId: string): Promise<TaskDettaglio>;
+  /** Commenti della task (al massimo 100, i più recenti). */
+  commenti(taskId: string): Promise<Commento[]>;
+  /** Aggiunge un commento; restituisce l'ID del commento. */
+  aggiungiCommento(taskId: string, testo: string): Promise<string>;
+  /** Task della lista con il campo custom uguale al valore (operatore `=`): una pagina (max 100), niente archiviate. */
+  cercaPerCampo(listId: string, campoId: string, valore: string): Promise<TaskCrm[]>;
+  /** Archivia la task (reversibile da ClickUp). Non esiste una cancellazione definitiva: il servizio non la usa mai. */
+  archiviaTask(taskId: string): Promise<void>;
+  /**
+   * Stessa API, ma le richieste passano davanti a worker, sync e riconciliazione nella coda (corsia interattiva, per il portale).
+   * L'API di partenza è la corsia background.
+   */
+  interattivo(): ClickUpApi;
 }
 
 export class ErroreClickUp extends Error {
@@ -65,6 +125,13 @@ export class ErroreClickUp extends Error {
     msg: string,
   ) {
     super(msg);
+  }
+}
+
+/** La corsia interattiva ha troppe richieste in attesa: si rifiuta subito invece di far aspettare il portale senza fine. */
+export class ErroreCodaClickUpPiena extends ErroreClickUp {
+  constructor() {
+    super(0, 'coda ClickUp piena: troppe richieste interattive in attesa');
   }
 }
 
@@ -188,23 +255,209 @@ export function taskCrm(t: RawTaskCrm): TaskCrm {
   };
 }
 
+type RawTaskDettaglio = RawTaskCrm & {
+  description?: string | null;
+  markdown_description?: string | null;
+  parent?: string | null;
+  list?: { id?: string } | null;
+  archived?: boolean;
+  subtasks?: RawTaskCrm[];
+};
+type RawCommento = { id?: string | number; comment_text?: string; user?: { username?: string; email?: string }; date?: string | number };
+
+export function taskDettaglio(t: RawTaskDettaglio): TaskDettaglio {
+  return {
+    ...taskCrm(t),
+    descrizione: t.markdown_description ?? t.description ?? '',
+    parent: t.parent ? String(t.parent) : null,
+    lista: t.list?.id ? String(t.list.id) : null,
+    archiviata: t.archived === true,
+    sottotask: (t.subtasks ?? []).map(taskCrm),
+  };
+}
+
+export function commento(c: RawCommento): Commento {
+  return { id: String(c.id ?? ''), testo: c.comment_text ?? '', autore: c.user?.username || c.user?.email || '', data: dataMs(c.date) };
+}
+
+/** Quanti commenti al massimo si leggono (ClickUp ne dà 25 a pagina). */
+const COMMENTI_PAGINA = 25;
+const COMMENTI_MAX = 100;
+
+/** Confronto tra il valore di un campo custom letto da ClickUp e quello del filtro: true e 'true' (checkbox) sono la stessa cosa. */
+export function valoreUguale(letto: unknown, atteso: string | number | boolean): boolean {
+  if (letto === undefined || letto === null) return false;
+  return String(letto).trim().toLowerCase() === String(atteso).trim().toLowerCase();
+}
+
+/** Parametri di filtro per GET /list/{id}/task: array nella forma `nome[]=valore` come da documentazione ClickUp. */
+function parametriFiltri(f: FiltriTask): string {
+  let q = '';
+  if (f.modificateDopo) q += `&date_updated_gt=${f.modificateDopo.getTime()}`;
+  for (const x of f.stati ?? []) q += `&statuses[]=${encodeURIComponent(x)}`;
+  for (const x of f.assegnatari ?? []) q += `&assignees[]=${encodeURIComponent(x)}`;
+  for (const x of f.tag ?? []) q += `&tags[]=${encodeURIComponent(x)}`;
+  if (f.campi?.length) q += `&custom_fields=${encodeURIComponent(JSON.stringify(f.campi.map((c) => ({ field_id: c.campoId, operator: '=', value: c.valore }))))}`;
+  return q;
+}
+
+/**
+ * Task CRM di più liste con gli stessi filtri, una lista dopo l'altra sulla stessa API: usata con l'API di default
+ * (corsia background) resta dentro il tetto di richieste condiviso con le altre attività in background.
+ */
+export async function elencaTaskListe(api: Pick<ClickUpApi, 'elencaTaskCrm'>, liste: string[], filtri: FiltriTask = {}): Promise<{ lista: string; task: TaskCrm[] }[]> {
+  const out: { lista: string; task: TaskCrm[] }[] = [];
+  for (const lista of [...new Set(liste)]) out.push({ lista, task: await api.elencaTaskCrm(lista, filtri) });
+  return out;
+}
+
+/** Sottoinsieme di un logger (pino): lo strato scrive solo id, conteggi e tempi, mai dati personali. */
+export interface LogClickUp {
+  debug(o: object, msg?: string): void;
+  warn(o: object, msg?: string): void;
+}
+
 const attendi = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
- * Client HTTP: richieste in coda una alla volta, distanziate per restare sotto `rpm`
- * (quota condivisa con n8n e con le altre app che usano lo stesso token), retry con backoff su 429, 5xx ed errori di rete.
+ * Attesa in ms chiesta da ClickUp con un 429: `X-RateLimit-Reset` (secondi epoch) e `Retry-After` (secondi o data HTTP).
+ * Valori non numerici, negativi o nel passato valgono 0: si usa allora solo il backoff.
  */
-export function creaClickUp(o: { token: string; apiUrl: string; rpm: number; campi: CampiClickUp; fetchFn?: typeof fetch }): ClickUpApi {
-  const f = o.fetchFn ?? fetch;
-  const intervallo = Math.ceil(60_000 / o.rpm);
-  let coda: Promise<unknown> = Promise.resolve();
-  let ultima = 0;
+export function attesaDaIntestazioni(h: Headers, adesso: number): number {
+  let ms = 0;
+  const reset = h.get('x-ratelimit-reset');
+  if (reset !== null && reset.trim() !== '') {
+    const n = Number(reset);
+    if (Number.isFinite(n)) ms = Math.max(ms, n * 1000 - adesso);
+  }
+  const ra = h.get('retry-after');
+  if (ra !== null && ra.trim() !== '') {
+    const sec = Number(ra);
+    if (Number.isFinite(sec)) ms = Math.max(ms, sec * 1000);
+    else {
+      const data = Date.parse(ra);
+      if (Number.isFinite(data)) ms = Math.max(ms, data - adesso);
+    }
+  }
+  return Number.isFinite(ms) ? Math.max(0, ms) : 0;
+}
 
-  async function una(metodo: string, path: string, body?: unknown): Promise<unknown> {
+/** Dopo quante richieste interattive consecutive si serve una richiesta in background, se ce n'è in attesa. */
+const INTERATTIVE_CONSECUTIVE_MAX = 3;
+/** Richieste interattive in attesa oltre le quali se ne rifiutano di nuove. */
+const CODA_INTERATTIVA_MAX = 50;
+
+/** Tentativi in più dopo il primo, per corsia: l'interattiva rinuncia presto (il portale non deve restare appeso). */
+const RITENTATIVI: Record<Priorita, number> = { background: 4, interattiva: 2 };
+
+/** Richieste al minuto che il token ClickUp può fare in tutto (#29: quota condivisa con n8n e le altre app). */
+export const LIMITE_RICHIESTE_CONDIVISO = 100;
+/** Gettoni che il background non tocca mai: restano per una raffica dell'utente (ridotti se la capacità è piccola). */
+export const RISERVA_BACKGROUND = 2;
+/** Raffica di partenza (CLICKUP_RAFFICA). */
+export const RAFFICA_DEFAULT = 8;
+
+/** Durata della finestra mobile su cui si conta il tetto di richieste. */
+const FINESTRA_MS = 60_000;
+/** Gettoni di partenza: dopo un riavvio del pod non si regala nessuna raffica (vedi `creaClickUp`). */
+const GETTONI_INIZIALI = 1;
+
+/**
+ * Capacità del secchiello (raffica ammessa subito): la raffica chiesta, ma mai oltre `rpm` e mai tanta da lasciare meno di
+ * una richiesta di quota condivisa (con `rpm` di 100 o più non resta raffica: 1 gettone, richieste distanziate).
+ * Il tetto vero lo dà la finestra mobile (`massimoInFinestra`): la raffica lo consuma in anticipo, non lo supera.
+ */
+export function capacitaRaffica(rpm: number, raffica: number = RAFFICA_DEFAULT): number {
+  return Math.max(1, Math.min(Math.floor(raffica), Math.floor(rpm), LIMITE_RICHIESTE_CONDIVISO - Math.floor(rpm)));
+}
+/**
+ * Limite esatto di richieste avviate in una qualsiasi finestra di 60 secondi: `rpm`, raffica compresa (finestra mobile sul
+ * registro dei tempi di avvio). Invariante: `massimoInFinestra(rpm) <= rpm`, per ogni `rpm >= 1`.
+ */
+export function massimoInFinestra(rpm: number): number {
+  return Math.max(1, Math.floor(rpm));
+}
+
+/**
+ * Client HTTP: una coda sola, una richiesta alla volta, con due controlli che valgono insieme:
+ * 1) un secchiello di gettoni (token bucket): capacità = raffica (default 8, CLICKUP_RAFFICA), ricarica a `rpm` al minuto;
+ * 2) una finestra mobile: al massimo `rpm` richieste avviate in qualunque finestra di 60 s (registro dei tempi di avvio).
+ * Il secchiello dà la raffica subito e il ritmo a regime; la finestra è il tetto assoluto (`massimoInFinestra(rpm) <= rpm`),
+ * quindi raffica + ricarica non possono mai fare più di `rpm` (#29: quota condivisa col token di altre app, il servizio ne usa 40).
+ * All'avvio il secchiello parte con 1 gettone e il registro vuoto: dopo un riavvio del pod non c'è nessuna raffica regalata.
+ * (Il registro non ricorda le richieste del pod precedente: con due pod vivi insieme per un attimo, durante un rinnovo, la
+ * quota si può sommare; con 1 gettone di partenza il rischio è di una richiesta in più, non di una raffica.)
+ * Retry con backoff su 429, 5xx ed errori di rete; ogni tentativo consuma un gettone e un posto nella finestra; un 429 azzera il
+ * secchiello e riparte da quell'istante (niente accredito del tempo trascorso).
+ * Due corsie nella stessa coda: le interattive (portale, `interattivo()`) passano davanti e possono usare tutta la raffica;
+ * il background prende un gettone alla volta e non porta mai il secchiello sotto la riserva di 2 gettoni, così l'utente trova
+ * sempre una raffica pronta. La quota anti-starvation (una background ogni 3 interattive di fila) può usare l'ultimo gettone.
+ * L'API restituita è la corsia background.
+ */
+export function creaClickUp(o: {
+  token: string;
+  apiUrl: string;
+  rpm: number;
+  campi: CampiClickUp;
+  fetchFn?: typeof fetch;
+  log?: LogClickUp;
+  /** Raffica massima in richieste (default 8); la capacità effettiva è `capacitaRaffica(rpm, raffica)`. */
+  raffica?: number;
+  /** Solo per le prove: base del backoff (default 1000 ms). */
+  backoffBaseMs?: number;
+}): ClickUpApi {
+  const f = o.fetchFn ?? fetch;
+  const backoffBaseMs = o.backoffBaseMs ?? 1000;
+  const capacita = capacitaRaffica(o.rpm, o.raffica);
+  const riserva = Math.min(RISERVA_BACKGROUND, capacita - 1);
+  const tetto = massimoInFinestra(o.rpm);
+  const perMs = o.rpm / FINESTRA_MS;
+  // Tempi del limitatore: orologio monotono (performance.now), che non salta con le correzioni dell'ora di sistema.
+  const adesso = () => performance.now();
+  let gettoni = Math.min(capacita, GETTONI_INIZIALI);
+  let ultimoRifornimento = adesso();
+  /** Istanti di avvio delle richieste nell'ultimo minuto (crescenti, al massimo `tetto` voci). */
+  const avvii: number[] = [];
+  let interattiveDiFila = 0;
+  const code: Record<Priorita, (() => Promise<void>)[]> = { interattiva: [], background: [] };
+  let inCorso = false;
+  let sveglia: ReturnType<typeof setTimeout> | undefined;
+
+  /**
+   * Ms da aspettare prima di poter prendere un gettone (0 = subito). L'interattiva ne vuole 1; il background ne vuole
+   * `riserva + 1` (così ne restano `riserva`), salvo con la quota anti-starvation che si accontenta di 1.
+   */
+  function attesaGettone(pri: Priorita, ora: number, quota = false): number {
+    gettoni = Math.min(capacita, gettoni + Math.max(0, ora - ultimoRifornimento) * perMs);
+    ultimoRifornimento = Math.max(ultimoRifornimento, ora);
+    const servono = pri === 'interattiva' || quota ? 1 : riserva + 1;
+    const mancano = servono - gettoni;
+    const attesaSecchiello = mancano <= 1e-9 ? 0 : Math.ceil(mancano / perMs);
+    // Finestra mobile: una richiesta avviata a `s` fa posto a una nuova solo da `s + 60 s` in poi.
+    while (avvii.length > 0 && avvii[0]! <= ora - FINESTRA_MS) avvii.shift();
+    const attesaFinestra = avvii.length < tetto ? 0 : Math.ceil(avvii[avvii.length - tetto]! + FINESTRA_MS - ora);
+    return Math.max(attesaSecchiello, attesaFinestra);
+  }
+  const prendiGettone = () => {
+    gettoni = Math.max(0, gettoni - 1);
+    avvii.push(adesso());
+  };
+  /** Per i tentativi successivi al primo (dentro il lavoro in corso): si aspetta il proprio gettone. */
+  async function aspettaGettone(pri: Priorita): Promise<void> {
+    for (;;) {
+      const att = attesaGettone(pri, adesso());
+      if (att <= 0) return prendiGettone();
+      await attendi(att);
+    }
+  }
+
+  async function una(pri: Priorita, metodo: string, path: string, body?: unknown): Promise<unknown> {
+    // Nel log e negli errori solo il percorso senza query: la query può contenere il valore cercato (email, P.IVA).
+    const percorso = path.split('?')[0]!;
+    const inizio = Date.now();
     for (let tentativo = 0; ; tentativo++) {
-      const attesa = ultima + intervallo - Date.now();
-      if (attesa > 0) await attendi(attesa);
-      ultima = Date.now();
+      // Il gettone del primo tentativo l'ha già preso `pompa`; i ritentativi ne prendono uno ciascuno.
+      if (tentativo > 0) await aspettaGettone(pri);
       let res: Response | undefined;
       try {
         res = await f(`${o.apiUrl}${path}`, {
@@ -216,81 +469,187 @@ export function creaClickUp(o: { token: string; apiUrl: string; rpm: number; cam
       } catch {
         res = undefined;
       }
-      if (res && res.ok) return res.status === 204 ? null : res.json();
+      if (res && res.ok) {
+        o.log?.debug({ evento: 'clickup', corsia: pri, metodo, percorso, status: res.status, tentativi: tentativo + 1, ms: Date.now() - inizio }, 'richiesta ClickUp');
+        return res.status === 204 ? null : res.json();
+      }
       const ritentabile = !res || res.status === 429 || res.status >= 500;
-      if (!ritentabile || tentativo >= 4) throw new ErroreClickUp(res?.status ?? 0, `ClickUp ${metodo} ${path.split('?')[0]} -> ${res?.status ?? 'rete'}`);
-      let ms = 1000 * 2 ** tentativo;
-      const reset = res?.headers.get('x-ratelimit-reset');
-      if (res?.status === 429 && reset) ms = Math.max(ms, Number(reset) * 1000 - Date.now());
+      if (!ritentabile || tentativo >= RITENTATIVI[pri]) {
+        o.log?.warn({ evento: 'clickup', corsia: pri, metodo, percorso, status: res?.status ?? 0, tentativi: tentativo + 1, ms: Date.now() - inizio }, 'richiesta ClickUp fallita');
+        throw new ErroreClickUp(res?.status ?? 0, `ClickUp ${metodo} ${percorso} -> ${res?.status ?? 'rete'}`);
+      }
+      let ms = backoffBaseMs * 2 ** tentativo;
+      if (res?.status === 429) {
+        gettoni = 0; // ClickUp dice che abbiamo esagerato: si riparte da zero, senza raffica...
+        ultimoRifornimento = adesso(); // ...e senza accreditare il tempo già trascorso
+        ms = Math.max(ms, attesaDaIntestazioni(res.headers, Date.now()));
+      }
       await attendi(Math.min(ms, 60_000));
     }
   }
-  function richiesta(metodo: string, path: string, body?: unknown): Promise<unknown> {
-    const p = coda.then(() => una(metodo, path, body));
-    coda = p.catch(() => undefined);
-    return p;
-  }
-
-  async function pagine(listId: string, extra: string): Promise<RawTask[]> {
-    const out: RawTask[] = [];
-    for (const archived of ['false', 'true']) {
-      for (let page = 0; page < 1000; page++) {
-        const r = (await richiesta('GET', `/list/${encodeURIComponent(listId)}/task?include_closed=true&subtasks=true&archived=${archived}&page=${page}${extra}`)) as {
-          tasks: RawTask[];
-          last_page?: boolean;
-        };
-        out.push(...r.tasks);
-        if (r.last_page !== false || r.tasks.length === 0) break;
-      }
+  /**
+   * Prossimo lavoro, quando c'è un gettone per lui. Prima la corsia interattiva, ma dopo 3 interattive di fila, se c'è del
+   * background in attesa, ne parte una di background (anche con l'ultimo gettone). Un lavoro alla volta.
+   * Se nessuna corsia può partire si programma una sveglia per quando arriva il gettone; una richiesta nuova la rimette in gioco.
+   */
+  function pompa(): void {
+    if (inCorso) return;
+    if (sveglia) {
+      clearTimeout(sveglia);
+      sveglia = undefined;
     }
-    return out;
+    const haI = code.interattiva.length > 0;
+    const haB = code.background.length > 0;
+    if (!haI && !haB) return;
+    const ora = adesso();
+    const quota = haB && interattiveDiFila >= INTERATTIVE_CONSECUTIVE_MAX;
+    const attI = haI ? attesaGettone('interattiva', ora) : Infinity;
+    const attB = haB ? attesaGettone('background', ora, quota) : Infinity;
+    let pri: Priorita | undefined;
+    if (quota && attB === 0) pri = 'background';
+    else if (attI === 0) pri = 'interattiva';
+    else if (attB === 0) pri = 'background';
+    if (!pri) {
+      sveglia = setTimeout(() => {
+        sveglia = undefined;
+        pompa();
+      }, Math.max(1, Math.min(attI, attB)));
+      sveglia.unref?.(); // la sveglia da sola non tiene vivo il processo
+      return;
+    }
+    prendiGettone();
+    interattiveDiFila = pri === 'interattiva' ? interattiveDiFila + 1 : 0;
+    const lavoro = code[pri].shift()!;
+    inCorso = true;
+    void lavoro().finally(() => {
+      inCorso = false;
+      pompa();
+    });
+  }
+  function richiesta(pri: Priorita, metodo: string, path: string, body?: unknown): Promise<unknown> {
+    return new Promise((ok, ko) => {
+      if (pri === 'interattiva' && code.interattiva.length >= CODA_INTERATTIVA_MAX) {
+        o.log?.warn({ evento: 'clickup_coda_piena', inAttesa: code.interattiva.length }, 'coda ClickUp piena');
+        ko(new ErroreCodaClickUpPiena());
+        return;
+      }
+      code[pri].push(async () => {
+        try {
+          ok(await una(pri, metodo, path, body));
+        } catch (e) {
+          ko(e);
+        }
+      });
+      pompa();
+    });
   }
 
   const cacheCampi = new Map<string, CampoLista[]>();
+  const corsie = {} as Record<Priorita, ClickUpApi>;
 
-  return {
-    async cercaPerChiave(listId, chiave) {
-      // Il campo può contenere più chiavi (proforma + fattura): si cerca tra le task con il campo compilato.
-      const filtro = encodeURIComponent(JSON.stringify([{ field_id: o.campi.chiave, operator: 'IS NOT NULL' }]));
-      const tasks = await pagine(listId, `&custom_fields=${filtro}`);
-      return tasks.filter((t) => contieneChiave(infoTask(t, o.campi).chiave, chiave)).map((t) => t.id);
-    },
-    async creaTask(listId, t) {
-      const r = (await richiesta('POST', `/list/${encodeURIComponent(listId)}/task`, {
-        name: t.nome,
-        markdown_description: t.descrizione,
-        custom_fields: t.campi,
-      })) as { id: string };
-      return r.id;
-    },
-    async elencaTaskCrm(listId, opz = {}) {
-      const dopo = opz.modificateDopo ? `&date_updated_gt=${opz.modificateDopo.getTime()}` : '';
-      return ((await pagine(listId, dopo)) as RawTaskCrm[]).map(taskCrm);
-    },
-    async aggiornaTask(taskId, mod) {
-      await richiesta('PUT', `/task/${encodeURIComponent(taskId)}`, { ...(mod.nome !== undefined ? { name: mod.nome } : {}), ...(mod.stato !== undefined ? { status: mod.stato } : {}) });
-    },
-    async impostaCampo(taskId, campoId, valore) {
-      const percorso = `/task/${encodeURIComponent(taskId)}/field/${encodeURIComponent(campoId)}`;
-      if (valore === null) await richiesta('DELETE', percorso);
-      // Le etichette (labels) si impostano con l'elenco degli ID; il menu a tendina con l'ID dell'opzione: il valore arriva già nella forma giusta.
-      else await richiesta('POST', percorso, { value: valore });
-    },
-    async collegaProgetto(taskId, campo, progetto) {
-      await richiesta('POST', `/task/${encodeURIComponent(taskId)}/field/${encodeURIComponent(campo)}`, { value: { add: [progetto], rem: [] } });
-    },
-    async elencaTask(listId) {
-      return (await pagine(listId, '')).map((t) => infoTask(t, o.campi));
-    },
-    async campiLista(listId) {
-      const c = cacheCampi.get(listId);
-      if (c) return c;
-      const r = (await richiesta('GET', `/list/${encodeURIComponent(listId)}/field`)) as {
-        fields: { id: string; name: string; type: string; type_config?: { options?: { id: string; name: string }[] } }[];
-      };
-      const campi = r.fields.map((x) => ({ id: x.id, name: x.name, type: x.type, options: (x.type_config?.options ?? []).map((op) => ({ id: op.id, name: op.name })) }));
-      cacheCampi.set(listId, campi);
-      return campi;
-    },
-  };
+  function costruisci(pri: Priorita): ClickUpApi {
+    const rich = (metodo: string, path: string, body?: unknown) => richiesta(pri, metodo, path, body);
+
+    async function pagine(listId: string, extra: string, archiviate = true, campi?: FiltroCampo[]): Promise<RawTask[]> {
+      const out: RawTask[] = [];
+      for (const archived of archiviate ? ['false', 'true'] : ['false']) {
+        for (let page = 0; page < 1000; page++) {
+          const r = (await rich('GET', `/list/${encodeURIComponent(listId)}/task?include_closed=true&subtasks=true&archived=${archived}&page=${page}${extra}`)) as {
+            tasks: RawTask[];
+            last_page?: boolean;
+          };
+          out.push(...r.tasks);
+          if (r.last_page !== false || r.tasks.length === 0) break;
+        }
+      }
+      // ClickUp può ignorare un filtro su un campo custom: si ricontrolla qui il valore, così un filtro ignorato non fa passare tutte le task.
+      return campi?.length ? out.filter((t) => campi.every((c) => valoreUguale(t.custom_fields?.find((x) => x.id === c.campoId)?.value, c.valore))) : out;
+    }
+
+    return {
+      async cercaPerChiave(listId, chiave) {
+        // Il campo può contenere più chiavi (proforma + fattura): si cerca tra le task con il campo compilato.
+        const filtro = encodeURIComponent(JSON.stringify([{ field_id: o.campi.chiave, operator: 'IS NOT NULL' }]));
+        const tasks = await pagine(listId, `&custom_fields=${filtro}`);
+        return tasks.filter((t) => contieneChiave(infoTask(t, o.campi).chiave, chiave)).map((t) => t.id);
+      },
+      async creaTask(listId, t) {
+        const r = (await rich('POST', `/list/${encodeURIComponent(listId)}/task`, {
+          name: t.nome,
+          markdown_description: t.descrizione,
+          custom_fields: t.campi,
+          ...(t.parent ? { parent: t.parent } : {}),
+        })) as { id: string };
+        return r.id;
+      },
+      async elencaTaskCrm(listId, opz = {}) {
+        return ((await pagine(listId, parametriFiltri(opz), opz.archiviate !== false, opz.campi)) as RawTaskCrm[]).map(taskCrm);
+      },
+      async aggiornaTask(taskId, mod) {
+        await rich('PUT', `/task/${encodeURIComponent(taskId)}`, { ...(mod.nome !== undefined ? { name: mod.nome } : {}), ...(mod.stato !== undefined ? { status: mod.stato } : {}) });
+      },
+      async impostaCampo(taskId, campoId, valore) {
+        const percorso = `/task/${encodeURIComponent(taskId)}/field/${encodeURIComponent(campoId)}`;
+        if (valore === null) await rich('DELETE', percorso);
+        // Le etichette (labels) si impostano con l'elenco degli ID; il menu a tendina con l'ID dell'opzione: il valore arriva già nella forma giusta.
+        else await rich('POST', percorso, { value: valore });
+      },
+      async collegaProgetto(taskId, campo, progetto) {
+        await rich('POST', `/task/${encodeURIComponent(taskId)}/field/${encodeURIComponent(campo)}`, { value: { add: [progetto], rem: [] } });
+      },
+      async elencaTask(listId, filtri = {}) {
+        return (await pagine(listId, parametriFiltri(filtri), filtri.archiviate !== false, filtri.campi)).map((t) => infoTask(t, o.campi));
+      },
+      async campiLista(listId) {
+        const c = cacheCampi.get(listId);
+        if (c) return c;
+        const r = (await rich('GET', `/list/${encodeURIComponent(listId)}/field`)) as {
+          fields: { id: string; name: string; type: string; type_config?: { options?: { id: string; name: string }[] } }[];
+        };
+        const campi = r.fields.map((x) => ({ id: x.id, name: x.name, type: x.type, options: (x.type_config?.options ?? []).map((op) => ({ id: op.id, name: op.name })) }));
+        cacheCampi.set(listId, campi);
+        return campi;
+      },
+
+      async leggiTask(taskId) {
+        const r = (await rich('GET', `/task/${encodeURIComponent(taskId)}?include_subtasks=true&include_markdown_description=true`)) as RawTaskDettaglio;
+        return taskDettaglio(r);
+      },
+      async commenti(taskId) {
+        const out: Commento[] = [];
+        const visti = new Set<string>();
+        let coda = '';
+        while (out.length < COMMENTI_MAX) {
+          const r = (await rich('GET', `/task/${encodeURIComponent(taskId)}/comment${coda}`)) as { comments?: RawCommento[] };
+          const pagina = r.comments ?? [];
+          // Le pagine possono ripetere un commento (si riparte dall'ultimo ricevuto): ogni id una volta sola.
+          const prima = out.length;
+          for (const c of pagina.map(commento)) if (!visti.has(c.id)) (visti.add(c.id), out.push(c));
+          // Pagina corta, o senza commenti nuovi (ClickUp ha ripetuto la stessa): finito, mai un giro infinito.
+          if (pagina.length < COMMENTI_PAGINA || out.length === prima) break;
+          // Pagina successiva: si riparte dall'ultimo commento ricevuto (data e ID).
+          const ultimo = pagina[pagina.length - 1]!;
+          coda = `?start=${encodeURIComponent(String(ultimo.date ?? ''))}&start_id=${encodeURIComponent(String(ultimo.id ?? ''))}`;
+        }
+        return out.slice(0, COMMENTI_MAX);
+      },
+      async aggiungiCommento(taskId, testo) {
+        const r = (await rich('POST', `/task/${encodeURIComponent(taskId)}/comment`, { comment_text: testo, notify_all: false })) as { id?: string | number };
+        return String(r.id ?? '');
+      },
+      async cercaPerCampo(listId, campoId, valore) {
+        const filtro = encodeURIComponent(JSON.stringify([{ field_id: campoId, operator: '=', value: valore }]));
+        const r = (await rich('GET', `/list/${encodeURIComponent(listId)}/task?include_closed=true&subtasks=true&archived=false&page=0&custom_fields=${filtro}`)) as { tasks: RawTaskCrm[] };
+        return r.tasks.map(taskCrm);
+      },
+      async archiviaTask(taskId) {
+        await rich('PUT', `/task/${encodeURIComponent(taskId)}`, { archived: true });
+      },
+      interattivo: () => corsie.interattiva,
+    };
+  }
+
+  corsie.background = costruisci('background');
+  corsie.interattiva = costruisci('interattiva');
+  return corsie.background;
 }

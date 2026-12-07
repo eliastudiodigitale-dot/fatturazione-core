@@ -20,6 +20,8 @@ import type { BackendTicket } from './ticket-backend.js';
 import { ErroreSla, SlaStore } from './sla.js';
 import { riduciRete } from './audit.js';
 import { registraDashboard, type DepsDashboard } from './dashboard.js';
+import { ErroreCodaClickUpPiena } from './clickup.js';
+import { ErroreClickUpNonDisponibile } from './clickup-cache.js';
 
 export interface DepsApp {
   cfg: Config;
@@ -119,6 +121,15 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
     if (traduciErrorePagamenti(err) instanceof ErroreMigrazioneMancante) {
       req.log.error({ err: { message: MESSAGGIO_MIGRAZIONE_006, pg: err.code } }, 'migrazione 006 non applicata');
       return reply.code(503).send({ errore: MESSAGGIO_MIGRAZIONE_006, codice: 'migrazione_006_mancante' });
+    }
+    // ClickUp non risponde o la coda del portale è piena: solo il codice nei log, mai il messaggio né il percorso richiesto (#59).
+    if (err instanceof ErroreClickUpNonDisponibile) {
+      req.log.warn({ evento: 'clickup_non_disponibile' }, 'ClickUp non disponibile');
+      return reply.code(502).send({ errore: 'clickup_non_disponibile' });
+    }
+    if (err instanceof ErroreCodaClickUpPiena) {
+      req.log.warn({ evento: 'clickup_coda_piena' }, 'coda ClickUp piena');
+      return reply.code(503).send({ errore: 'clickup_coda_piena' });
     }
     if (err instanceof ErroreStato || err instanceof ErroreTicket) return reply.code(err.codice).send({ errore: err.message });
     if (err instanceof ErroreCrm) return reply.code(err.codice).send({ errore: err.message, ...err.extra });
