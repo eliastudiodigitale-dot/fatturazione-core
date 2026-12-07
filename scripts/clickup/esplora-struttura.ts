@@ -34,6 +34,7 @@ export interface Opzioni {
   uscita: string;
   anonimizzaNomi: boolean;
   si: boolean;
+  diagnostica: boolean;
   workspace?: string;
   campione: number;
   rpm: number;
@@ -74,6 +75,7 @@ export function leggiArgomenti(argv: string[], env: Record<string, string | unde
     uscita: resolve('clickup-struttura'),
     anonimizzaNomi: false,
     si: false,
+    diagnostica: false,
     campione: CAMPIONE_COMMENTI_MASSIMO,
     rpm: RPM_MASSIMO,
     apiUrl: API_URL,
@@ -90,6 +92,7 @@ export function leggiArgomenti(argv: string[], env: Record<string, string | unde
     else if (a === '--uscita') o.uscita = resolve(valore());
     else if (a === '--anonimizza-nomi') o.anonimizzaNomi = true;
     else if (a === '--si') o.si = true;
+    else if (a === '--diagnostica') o.diagnostica = true;
     else if (a === '--workspace') o.workspace = valore();
     else if (a === '--campione') {
       const n = Number(valore());
@@ -110,11 +113,33 @@ Mappa la struttura del workspace ClickUp in sola lettura. Non estrae mai valori 
   --uscita <cartella>    dove scrivere struttura.json e riepilogo.md (default ./clickup-struttura/)
   --anonimizza-nomi      sostituisce i nomi di workspace, spazi, cartelle, liste e opzioni dei menu con un hash corto
   --si                   non chiede conferma dopo la stima
+  --diagnostica          una sola GET a /team: stampa stato HTTP, content-type e causa dell'errore (mai il corpo né il token) ed esce
   --workspace <id>       esplora solo quel workspace (team)
   --campione <n>         task per lista su cui contare i commenti (default e massimo ${CAMPIONE_COMMENTI_MASSIMO})
   --rpm <n>              richieste al minuto (default e massimo ${RPM_MASSIMO})
 
 Il token si legge da CLICKUP_API_TOKEN; se manca viene chiesto nascosto (senza eco).`;
+
+const sicuro = (v: unknown): string | null => (typeof v === 'string' && /^[A-Za-z0-9_.-]{1,60}$/.test(v) ? v : null);
+
+/** Causa tecnica di un errore di fetch, senza segreti: solo un codice (ENOTFOUND, ECONNRESET, CERT_*, UND_ERR_*...) o il nome dell'errore. Mai il messaggio, che può contenere il token. */
+export function causaRete(e: unknown): string {
+  const x = (e ?? {}) as J;
+  const codice = sicuro(x.cause?.code) ?? sicuro(x.cause?.errors?.[0]?.code) ?? sicuro(x.code);
+  if (codice) return codice;
+  if (x.name === 'TypeError' && /header|intestazion/i.test(String(x.message ?? ''))) return 'TypeError: valore di intestazione non valido (controlla i caratteri del token)';
+  if (x.name === 'TimeoutError' || x.name === 'AbortError') return 'timeout (20 s senza risposta)';
+  return sicuro(x.cause?.name) ?? sicuro(x.name) ?? 'sconosciuta';
+}
+
+/** Content-type ridotto al solo tipo (senza parametri), con caratteri ammessi. */
+export function tipoContenuto(res: Response): string {
+  const v = (res.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
+  return /^[a-z0-9.+/-]{1,60}$/.test(v) ? v : v ? 'non riconosciuto' : 'assente';
+}
+
+/** Il token personale ClickUp è ASCII stampabile senza spazi: altrimenti fetch rifiuta l'intestazione. */
+export const tokenFormaValida = (t: string) => /^[\x21-\x7e]+$/.test(t);
 
 /** Client: una richiesta alla volta, distanziate, 429 con Retry-After, retry su 5xx e rete. Solo GET. */
 export function creaClient(o: Opzioni, d: Dipendenze) {
@@ -126,6 +151,7 @@ export function creaClient(o: Opzioni, d: Dipendenze) {
   async function get(path: string): Promise<J> {
     let tentativi429 = 0;
     let tentativiAltri = 0;
+    let causa = 'rete';
     for (;;) {
       const attesa = ultima + intervallo - d.ora();
       if (attesa > 0) await d.dormi(attesa);
@@ -138,14 +164,18 @@ export function creaClient(o: Opzioni, d: Dipendenze) {
           headers: { Authorization: o.token, Accept: 'application/json' },
           signal: AbortSignal.timeout(20_000),
         });
-      } catch {
+      } catch (e) {
         res = undefined;
+        const c = causaRete(e);
+        causa = c.startsWith('TypeError:') ? `richiesta non valida (causa: ${c})` : `rete (causa: ${c})`;
       }
       if (res && res.ok) {
         try {
           return (await res.json()) as J;
         } catch {
-          res = undefined; // corpo non JSON o troncato: come un errore di rete (retry), senza mai riportare il testo del corpo
+          // corpo non JSON o troncato: come un errore di rete (retry), senza mai riportare il testo del corpo
+          causa = `risposta non JSON (HTTP ${res.status}, content-type ${tipoContenuto(res)})`;
+          res = undefined;
         }
       }
       const stato = res?.status ?? 0;
@@ -161,7 +191,7 @@ export function creaClient(o: Opzioni, d: Dipendenze) {
         continue;
       }
       if (stato === 0 || stato >= 500) {
-        if (++tentativiAltri > 3) throw new ErroreHttp(stato, pulisci(`ClickUp GET ${percorsoBreve} -> ${stato || 'rete'}`));
+        if (++tentativiAltri > 3) throw new ErroreHttp(stato, pulisci(`ClickUp GET ${percorsoBreve} -> ${stato || causa}`));
         await d.dormi(1000 * 2 ** tentativiAltri);
         continue;
       }
@@ -255,7 +285,32 @@ export interface Esito {
   richieste: number;
 }
 
+const ERRORE_TOKEN_FORMA = 'il token contiene spazi, a capo o caratteri non ammessi (copiato male?): ricontrolla di averlo incollato intero e senza virgolette (con --diagnostica vedi la lunghezza)';
+
+/** Una sola GET a /team, senza retry: stampa stato HTTP, content-type e causa dell'errore. Mai il corpo né il token. Ritorna 0 se tutto bene. */
+export async function diagnostica(o: Opzioni, d: Dipendenze): Promise<number> {
+  d.out(`Diagnostica: una sola GET ${o.apiUrl}/team (il corpo e il token non vengono mai mostrati).`);
+  d.out(`Token: lunghezza ${o.token.length}, inizia con pk_: ${o.token.startsWith('pk_') ? 'sì' : 'no'}, solo caratteri ammessi: ${tokenFormaValida(o.token) ? 'sì' : 'NO'}`);
+  let res: Response;
+  try {
+    res = await d.fetchFn(`${o.apiUrl}/team`, { method: 'GET', headers: { Authorization: o.token, Accept: 'application/json' }, signal: AbortSignal.timeout(20_000) });
+  } catch (e) {
+    d.out(`Errore nella chiamata, causa: ${causaRete(e)}`);
+    return 1;
+  }
+  d.out(`HTTP ${res.status}`);
+  d.out(`content-type: ${tipoContenuto(res)}`);
+  try {
+    const j = (await res.json()) as J;
+    d.out(`corpo JSON valido: sì${res.ok && Array.isArray(j.teams) ? `; workspace visibili: ${j.teams.length}` : ''}`);
+  } catch {
+    d.out('corpo JSON valido: no (risposta non JSON)');
+  }
+  return res.ok ? 0 : 1;
+}
+
 export async function esplora(o: Opzioni, d: Dipendenze): Promise<Esito | null> {
+  if (!tokenFormaValida(o.token)) throw new Error(ERRORE_TOKEN_FORMA);
   const { get, richieste, intervallo } = creaClient(o, d);
   const anon = creaAnonimizzatore(o.anonimizzaNomi);
   const errori: string[] = [];
@@ -516,11 +571,19 @@ function descriviLista(l: J): string[] {
 
 /** Token da CLICKUP_API_TOKEN, altrimenti chiesto nascosto. Mai stampato. */
 export async function ottieniToken(env: Record<string, string | undefined>, chiediNascosto: () => Promise<string>): Promise<string> {
-  const t = (env.CLICKUP_API_TOKEN ?? '').trim();
+  const t = pulisciToken(env.CLICKUP_API_TOKEN ?? '');
   if (t) return t;
-  const letto = (await chiediNascosto()).trim();
+  const letto = pulisciToken(await chiediNascosto());
   if (!letto) throw new Error('token vuoto');
   return letto;
+}
+
+/** Toglie spazi e a capo ai bordi, i marcatori di incolla del terminale (ESC[200~ / ESC[201~) e le virgolette che racchiudono tutto. Non stampa nulla. */
+export function pulisciToken(t: string): string {
+  let r = t.replace(/\u001b\[20[01]~/g, '').trim();
+  const m = r.match(/^(["'])(.*)\1$/);
+  if (m) r = m[2]!.trim();
+  return r;
 }
 
 /** Legge una riga dal terminale senza eco. Richiede un terminale interattivo. */
@@ -585,8 +648,8 @@ export async function main(argv: string[], env: Record<string, string | undefine
   try {
     token = await ottieniToken(env, chiediTokenNascosto);
     o.token = token;
-    const esito = await esplora(o, {
-      fetchFn: fetch,
+    const dip: Dipendenze = {
+      fetchFn: (u, i) => fetch(u, i),
       ora: () => Date.now(),
       dormi: (ms) => new Promise((r) => setTimeout(r, ms)),
       out: (riga) => console.log(riga),
@@ -595,7 +658,9 @@ export async function main(argv: string[], env: Record<string, string | undefine
       creaCartella: async (p) => {
         await mkdir(p, { recursive: true, mode: 0o700 });
       },
-    });
+    };
+    if (o.diagnostica) return await diagnostica(o, dip);
+    const esito = await esplora(o, dip);
     return esito ? 0 : 1;
   } catch (e) {
     const m = (e as Error).message ?? 'errore';

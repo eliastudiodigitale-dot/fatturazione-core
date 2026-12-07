@@ -21,7 +21,14 @@ Note:
 - In alternativa non impostare nulla: se `CLICKUP_API_TOKEN` manca, lo script chiede il token da solo, nascosto (senza eco), solo in un terminale interattivo.
 - Il token si legge solo dalla variabile d'ambiente o dal prompt nascosto, mai da un file; lo script non legge né scrive file `.env` e non accetta il token come opzione (finirebbe nella history).
 - `--anonimizza-nomi` (opzionale, non è nel comando principale: l'output è più leggibile senza) sostituisce i nomi di workspace, spazi, cartelle, liste e opzioni dei menu con un hash corto (`lista-3fa9c01b`, `opzione-91c2d0aa`), così se contengono nomi di clienti non escono. Gli id restano, quindi si può sempre ricondurre un hash alla lista aprendola in ClickUp. Aggiungila in fondo al comando se hai dubbi sui nomi.
-- Altre opzioni: `--si` (non chiede conferma), `--workspace <id>`, `--campione <n>` (task per lista su cui contare i commenti, massimo 20), `--uscita <cartella>` (default `./clickup-struttura/` nella cartella da cui lanci), `--help`.
+- Il token incollato viene ripulito (a capo e spazi ai bordi, virgolette che lo racchiudono, marcatori di incolla del terminale). Se dopo la pulizia contiene spazi, a capo o caratteri non ASCII, lo script si ferma prima di ogni richiesta con "il token contiene ... caratteri non ammessi", senza mostrarlo.
+- Se compare "Errore: ClickUp GET /team -> ...": con `rete (causa: CODICE)` il codice dice perché (per esempio ENOTFOUND = DNS, ECONNRESET, ETIMEDOUT, CERT_* o UNABLE_TO_VERIFY_* = certificato, UND_ERR_* = errore interno di Node); con `risposta non JSON (HTTP n, content-type ...)` ClickUp ha risposto con altro; con `HTTP 401/403` il token non è accettato. Per vedere subito la causa lancia questo comando sul Mac: fa una sola GET a /team e stampa lunghezza del token (non il token), stato HTTP, content-type e codice dell'errore, mai il corpo.
+
+```
+(cd /Users/elia/offline/REPO-locali/fatturazione-core && source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && read -rs "CLICKUP_API_TOKEN?Token ClickUp (non viene mostrato): " && echo && export CLICKUP_API_TOKEN && node scripts/clickup/esplora-struttura.ts --diagnostica)
+```
+
+- Altre opzioni: `--diagnostica` (una sola richiesta, vedi sopra), `--si` (non chiede conferma), `--workspace <id>`, `--campione <n>` (task per lista su cui contare i commenti, massimo 20), `--uscita <cartella>` (default `./clickup-struttura/` nella cartella da cui lanci), `--help`.
 
 ## Cosa fa
 

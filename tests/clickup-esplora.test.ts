@@ -1,6 +1,8 @@
 // Script di esplorazione della struttura ClickUp (scripts/clickup/esplora-struttura.ts): fetch finto, orologio finto, nessuna rete.
+import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
-import { esplora, leggiArgomenti, ottieniToken, ErroreHttp, creaAnonimizzatore, type Dipendenze, type Opzioni } from '../scripts/clickup/esplora-struttura.js';
+import { esplora, diagnostica, pulisciToken, causaRete, tipoContenuto, leggiArgomenti, ottieniToken, ErroreHttp, creaAnonimizzatore, type Dipendenze, type Opzioni } from '../scripts/clickup/esplora-struttura.js';
 
 const TOKEN = 'pk_TOKEN_FINTO_DI_PROVA_0123456789';
 // Valori che NON devono mai comparire nell'output
@@ -97,6 +99,7 @@ function ambiente(opzioni: { listeExtra?: number; rispostaSpeciale?: (path: stri
     uscita: '/finto/uscita',
     anonimizzaNomi: false,
     si: true,
+    diagnostica: false,
     campione: 20,
     rpm: 30,
     apiUrl: 'https://clickup.finto/api/v2',
@@ -246,6 +249,7 @@ describe('esplorazione ClickUp: risposte non valide', () => {
     expect((errore as ErroreHttp).stato).toBe(0);
     expect(errore!.message).not.toContain('SEGRETO-CORPO-ERRORE');
     expect(errore!.message).not.toContain('<html>');
+    expect(errore!.message).toContain('risposta non JSON (HTTP 200, content-type text/html)');
     expect(a.chiamate.filter((c) => c.path === '/team').length).toBe(4); // 1 + 3 tentativi
   });
 
@@ -316,5 +320,182 @@ describe('esplorazione ClickUp: stima, conferma, anonimizzazione', () => {
     expect(a1('lista', 'Mario')).toBe(a1('lista', 'Mario'));
     expect(a1('lista', 'Mario')).not.toBe(a2('lista', 'Mario'));
     expect(a1('lista', null)).toBeNull();
+  });
+});
+
+// ---- diagnostica degli errori di rete e correttezza della richiesta a /team ----
+
+const fetchVero: typeof fetch = (u, i) => fetch(u, i);
+
+interface ServerFinto { url: string; visti: { metodo: string; url: string; headers: IncomingHttpHeaders }[]; chiudi: () => Promise<void> }
+
+async function avviaServer(gestore: (url: string) => { stato: number; tipo: string; corpo: string }): Promise<ServerFinto> {
+  const visti: ServerFinto['visti'] = [];
+  const srv: Server = createServer((req, res) => {
+    visti.push({ metodo: req.method ?? '', url: req.url ?? '', headers: req.headers });
+    const r = gestore(req.url ?? '');
+    res.writeHead(r.stato, { 'content-type': r.tipo });
+    res.end(r.corpo);
+  });
+  await new Promise<void>((ok) => srv.listen(0, '127.0.0.1', ok));
+  const porta = (srv.address() as AddressInfo).port;
+  return { url: `http://127.0.0.1:${porta}/api/v2`, visti, chiudi: () => new Promise<void>((ok) => srv.close(() => ok())) };
+}
+
+const json = (o: unknown) => ({ stato: 200, tipo: 'application/json', corpo: JSON.stringify(o) });
+
+describe('esplorazione ClickUp: richiesta a /team e diagnostica', () => {
+  it('con il fetch vero: GET /api/v2/team, Authorization = token senza Bearer, Accept JSON; il JSON si legge', async () => {
+    const srv = await avviaServer((url) => {
+      if (url === '/api/v2/team') return json({ teams: [{ id: 'W1', name: 'W', members: [] }] });
+      if (url.startsWith('/api/v2/team/W1/space')) return json({ spaces: [] });
+      return { stato: 404, tipo: 'application/json', corpo: '{"err":"x"}' };
+    });
+    try {
+      const a = ambiente();
+      a.dip.fetchFn = fetchVero;
+      const esito = await esplora(a.opz({ apiUrl: srv.url }), a.dip);
+      expect(esito).not.toBeNull();
+      expect(esito!.json.workspace[0].id).toBe('W1');
+      const primo = srv.visti[0]!;
+      expect(primo.metodo).toBe('GET');
+      expect(primo.url).toBe('/api/v2/team');
+      expect(primo.headers.authorization).toBe(TOKEN);
+      expect(primo.headers.accept).toBe('application/json');
+      expect(srv.visti.every((v) => v.metodo === 'GET' && v.headers.authorization === TOKEN)).toBe(true);
+    } finally {
+      await srv.chiudi();
+    }
+  });
+
+  it.each([401, 403])('HTTP %i è riportato come HTTP, non come rete, e senza ritentare', async (stato) => {
+    const a = ambiente({ rispostaSpeciale: (path) => (path === '/team' ? risposta(stato, { err: `Token invalid ${TOKEN}`, ECODE: 'OAUTH_019' }) : undefined) });
+    const errore = await a.vai().then(() => null, (e: unknown) => e as ErroreHttp);
+    expect(errore).toBeInstanceOf(ErroreHttp);
+    expect(errore!.stato).toBe(stato);
+    expect(errore!.message).toContain(`-> ${stato}`);
+    expect(errore!.message).not.toContain('rete');
+    expect(errore!.message).not.toContain(TOKEN);
+    expect(a.chiamate.filter((c) => c.path === '/team').length).toBe(1);
+  });
+
+  it('errore di rete: il messaggio riporta il codice della causa (ENOTFOUND, ECONNRESET, CERT, UND_ERR), mai il messaggio originale', async () => {
+    const casi: [Error, string][] = [
+      [Object.assign(new TypeError(`fetch failed ${TOKEN}`), { cause: Object.assign(new Error(`getaddrinfo ${TOKEN}`), { code: 'ENOTFOUND' }) }), 'rete (causa: ENOTFOUND)'],
+      [Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('x'), { code: 'ECONNRESET' }) }), 'rete (causa: ECONNRESET)'],
+      [Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('x'), { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' }) }), 'rete (causa: UNABLE_TO_VERIFY_LEAF_SIGNATURE)'],
+      [Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('x'), { code: 'UND_ERR_CONNECT_TIMEOUT' }) }), 'rete (causa: UND_ERR_CONNECT_TIMEOUT)'],
+      [Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new AggregateError([Object.assign(new Error('x'), { code: 'ENETUNREACH' })]), { errors: [{ code: 'ENETUNREACH' }] }) }), 'rete (causa: ENETUNREACH)'],
+      [new TypeError(`Headers.append: "${TOKEN}\n" is an invalid header value`), 'richiesta non valida (causa: TypeError: valore di intestazione non valido'],
+      [new Error(`boom ${TOKEN}`), 'rete (causa: Error)'],
+    ];
+    for (const [err, atteso] of casi) {
+      const a = ambiente();
+      a.dip.fetchFn = (async () => {
+        throw err;
+      }) as typeof fetch;
+      const errore = await a.vai().then(() => null, (e: unknown) => e as ErroreHttp);
+      expect(errore).toBeInstanceOf(ErroreHttp);
+      expect(errore!.stato).toBe(0);
+      expect(errore!.message).toContain(atteso);
+      expect(errore!.message).not.toContain(TOKEN);
+      expect(errore!.message).not.toContain('getaddrinfo');
+    }
+  });
+
+  it('causaRete: valori non sicuri non passano; il timeout è riconosciuto', () => {
+    expect(causaRete({ cause: { code: 'ENOTFOUND; rm -rf' }, name: 'TypeError' })).toBe('TypeError');
+    expect(causaRete(new DOMException('x', 'TimeoutError'))).toContain('timeout');
+    expect(causaRete(undefined)).toBe('sconosciuta');
+    expect(tipoContenuto(new Response('x', { headers: { 'content-type': 'Text/HTML; charset=utf-8' } }))).toBe('text/html');
+    expect(tipoContenuto(new Response(null))).toBe('assente');
+  });
+
+  it('un token con caratteri non ammessi si rifiuta prima di ogni richiesta, senza stamparlo', async () => {
+    const cattivo = 'pk_con spazio\ne a capo';
+    const a = ambiente();
+    const errore = await a.vai(a.opz({ token: cattivo })).then(() => null, (e: unknown) => e as Error);
+    expect(errore!.message).toContain('caratteri non ammessi');
+    expect(errore!.message).not.toContain('spazio');
+    expect(a.chiamate.length).toBe(0);
+  });
+
+  it('token: a capo finale, spazi, virgolette e marcatori di incolla sono tolti; spazi o a capo interni sono rifiutati', async () => {
+    expect(pulisciToken(`${TOKEN}\n`)).toBe(TOKEN);
+    expect(pulisciToken(`  ${TOKEN}\r\n`)).toBe(TOKEN);
+    expect(pulisciToken(`\u001b[200~${TOKEN}\u001b[201~`)).toBe(TOKEN);
+    expect(pulisciToken(`"${TOKEN}"`)).toBe(TOKEN);
+    expect(await ottieniToken({ CLICKUP_API_TOKEN: `${TOKEN}\n` }, async () => '')).toBe(TOKEN);
+    expect(await ottieniToken({}, async () => `${TOKEN}\r\n`)).toBe(TOKEN);
+    for (const cattivo of ['pk_con spazio', 'pk_con\ninterno', 'pk_\u0007bel', 'pk_è_accentata']) {
+      const a = ambiente();
+      const errore = await a.vai(a.opz({ token: pulisciToken(cattivo) })).then(() => null, (e: unknown) => e as Error);
+      expect(errore!.message, cattivo).toContain('caratteri non ammessi');
+      expect(a.chiamate.length).toBe(0);
+    }
+  });
+
+  it('--diagnostica si riconosce e non ha valori', () => {
+    expect(leggiArgomenti(['--diagnostica'], {})).toMatchObject({ diagnostica: true });
+    expect(leggiArgomenti([], {})).toMatchObject({ diagnostica: false });
+  });
+
+  it('diagnostica: una sola GET a /team, stampa HTTP, content-type e causa; mai corpo né token', async () => {
+    const srv = await avviaServer(() => ({ stato: 401, tipo: 'text/html; charset=utf-8', corpo: `<html>SEGRETO-CORPO-DIAG ${TOKEN}</html>` }));
+    try {
+      const a = ambiente();
+      a.dip.fetchFn = fetchVero;
+      const codice = await diagnostica(a.opz({ apiUrl: srv.url }), a.dip);
+      const testo = a.righe.join('\n');
+      expect(codice).toBe(1);
+      expect(srv.visti.length).toBe(1);
+      expect(srv.visti[0]!.url).toBe('/api/v2/team');
+      expect(testo).toContain('HTTP 401');
+      expect(testo).toContain('content-type: text/html');
+      expect(testo).toContain('corpo JSON valido: no');
+      expect(testo).toContain(`lunghezza ${TOKEN.length}`);
+      expect(testo).not.toContain('SEGRETO-CORPO-DIAG');
+      expect(testo).not.toContain(TOKEN);
+    } finally {
+      await srv.chiudi();
+    }
+  });
+
+  it('diagnostica con risposta valida: 0 e numero di workspace, nessun nome', async () => {
+    const srv = await avviaServer(() => json({ teams: [{ id: '1', name: 'SEGRETO-NOME-TEAM' }, { id: '2', name: 'altro' }] }));
+    try {
+      const a = ambiente();
+      a.dip.fetchFn = fetchVero;
+      expect(await diagnostica(a.opz({ apiUrl: srv.url }), a.dip)).toBe(0);
+      const testo = a.righe.join('\n');
+      expect(testo).toContain('HTTP 200');
+      expect(testo).toContain('workspace visibili: 2');
+      expect(testo).not.toContain('SEGRETO-NOME-TEAM');
+    } finally {
+      await srv.chiudi();
+    }
+  });
+
+  it('diagnostica con connessione rifiutata (fetch vero su una porta chiusa): causa ECONNREFUSED', async () => {
+    const srv = await avviaServer(() => json({}));
+    const url = srv.url;
+    await srv.chiudi();
+    const a = ambiente();
+    a.dip.fetchFn = fetchVero;
+    expect(await diagnostica(a.opz({ apiUrl: url }), a.dip)).toBe(1);
+    const testo = a.righe.join('\n');
+    expect(testo).toContain('Errore nella chiamata, causa: ECONNREFUSED');
+    expect(testo).not.toContain(TOKEN);
+  });
+
+  it('diagnostica con token dal formato strano: lo dice e non lo stampa', async () => {
+    const a = ambiente();
+    a.dip.fetchFn = fetchVero;
+    const cattivo = 'pk_con\nacapo';
+    expect(await diagnostica(a.opz({ token: cattivo, apiUrl: 'http://127.0.0.1:9/api/v2' }), a.dip)).toBe(1);
+    const testo = a.righe.join('\n');
+    expect(testo).toContain('solo caratteri ammessi: NO');
+    expect(testo).toMatch(/Errore nella chiamata, causa: TypeError: valore di intestazione non valido/);
+    expect(testo).not.toContain('acapo');
   });
 });
