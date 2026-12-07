@@ -1,6 +1,6 @@
 # STATO
 
-Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1 chiusi; moduli enterprise in corso). File sovrascritto a ogni chiusura (max 80 righe).
+Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1 chiusi; decisioni #59-#61 registrate; moduli enterprise in corso). File sovrascritto a ogni chiusura (max 80 righe).
 
 ## Fatto
 - Specifica: SPEC.md (fb69474). Memoria di progetto installata.
@@ -9,9 +9,9 @@ Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1 chiusi; moduli enterpri
 - Stripe (#37): chiave di organizzazione nel Secret, mappa account in `STRIPE_BUSINESS_PER_ACCOUNT` (reti.gazzolaelia.it #39, serrandasu.it, heyciar.it), webhook unico `/webhooks/stripe`, imposte automatiche spente sui tre account (verificato 2026-11-08). Catalogo heyciar.it (4436c65, 9 prodotti, 17 prezzi, inclusive #40).
 - Backup offsite Backblaze B2 (#22) verificato con `rclone cryptcheck` (b6427ee). Riconciliazione: doppioni storici solo nel rapporto (a2a929a).
 - n8n: flusso "auto_pro-forma (servizio fatturazione)" acceso da Elia; il vecchio "auto_pro-forma (from clickup) +subtasks" è spento; "auto_invia copia fattura" attivo. Flusso proforme con bozza e OK su Telegram (#44) nel repo (de38db7), test OK; esecuzione reale in n8n [DA VERIFICARE].
-- Ticket (#47): vivono nel backend di ogni business, il servizio li richiama via API (`docs/ticket-backend-api.md`, `src/ticket-backend.ts`, `src/ticket-ops.ts`; sync ogni 5 min). Senza backend stanno nel DB del servizio.
+- Ticket (#47): vivono nel backend di ogni business, il servizio li richiama via API (`docs/ticket-backend-api.md`, `src/ticket-backend.ts`, `src/ticket-ops.ts`; sync ogni 5 min). Senza backend oggi stanno nel DB del servizio; con #59 andranno in ClickUp (da migrare).
 - SLA (#46, #48): regole nel DB (migrazione 005), `src/sla.ts`, configurabili dal portale. Heyciar 48h / 3g / 5g / 7g; altre attività 24/72 di partenza.
-- CRM (#42, #45): `src/crm-ops.ts`. Scheda cliente su ClickUp, poi copia in cache; contatti, note, attività, trattative, duplicati, viste nel DB.
+- CRM (#42, #45): `src/crm-ops.ts`. Scheda cliente su ClickUp, poi copia in cache; contatti, note, attività, trattative, duplicati, viste nel DB. Con #59 niente più copie persistenti (da migrare).
 - Avvio locale: `npm run locale` (Postgres Docker porta 55433, finti backend e ClickUp, dati demo; portale http://127.0.0.1:4380/dashboard senza Keycloak, servizio su 4381). `npm run locale:db` solo il database. `.nvmrc` = 24.
 - Orchestratore (2abc331): agenti in `.claude/agents/`, comandi /orchestra, /decidi, /chiudi. Che una nuova sessione parta davvero come orchestratore [DA VERIFICARE].
 - Portale `/dashboard` nel servizio, NON ancora rilasciato sul VPS: login Keycloak, ruoli owner / amministrazione / assistenza; menu Oggi, Ticket, CRM, Fatturazione (sola lettura, filtri, CSV), Report, Impostazioni (SLA, Risposte rapide, Personalizza). Moduli in `src/ui/` assemblati da `src/dashboard-ui.ts`; CSRF; nessuna risorsa esterna; IBM Plex Sans (#57).
@@ -31,14 +31,13 @@ Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1 chiusi; moduli enterpri
 - Non committati e da non aggiungere: `.DS_Store`, `n8n/.DS_Store`, `a7-shots.mjs`, `a7.out`.
 - [DA VERIFICARE] `.env.example` da completare da Elia anche con CIFRATURA_CHIAVI e CIFRATURA_KID_ATTIVO (solo i nomi).
 - [DA VERIFICARE] #31: la conversione da proforma a fattura crea una task ClickUp nuova invece di usare la stessa (worker da correggere).
-- [DA VERIFICARE] Payload cliente in chiaro nei documenti (D5 prevede i dati personali cifrati); nessun indice su `payload->>'rif_proforma'`: servirà una migrazione se i dati crescono.
-- [DA VERIFICARE] Ordine di rilascio: la 006 va applicata PRIMA del deploy 0.2.0, altrimenti Stripe e GoCardless non emettono documenti (fail closed).
-- [DA VERIFICARE] Nessun backfill delle fatture Stripe e GoCardless già emesse: risultano da incassare finché non si decide uno script (decide Elia).
-- [DA VERIFICARE] Etichette "Da incassare" (solo non scadute) e "Non pagate" da confermare con Elia; nella coda della home le scadute non mostrano la data di scadenza (`COLONNE_DOC` senza `d.scadenza`); avatar e grafici per attività ancora con i colori automatici.
+- [DA VERIFICARE] Payload cliente in chiaro nei documenti: con #59 i dati del cliente non si salvano nel payload (da correggere); nessun indice su `payload->>'rif_proforma'`: servirà una migrazione se i dati crescono.
+- Rilascio 0.2.0 (#61): la 006 va applicata prima del deploy (o insieme col Job), altrimenti Stripe e GoCardless non emettono (fail closed). Script per segnare pagate le fatture Stripe e GoCardless già emesse (data dell'incasso dal riferimento esterno): da scrivere, lo approva ed esegue Elia.
+- Etichette di Fatturazione decise (#60). [DA VERIFICARE] Nella coda della home le scadute non mostrano la data di scadenza (`COLONNE_DOC` senza `d.scadenza`); avatar e grafici per attività ancora con i colori automatici.
 - [DA VERIFICARE] `src/emissione.ts:90` non esclude le fatture annullate nel controllo del doppio collegamento.
 - [DA VERIFICARE] Le nuove schermate non sono mai state provate in un browser reale né con un lettore di schermo; in particolare la chiusura del dettaglio fattura (l'hash deve tornare a #/fatture).
 - [DA VERIFICARE] I valori delle Variabili salvati nel portale non sono ancora letti dal servizio.
-- Il codice non rispecchia ancora tutto #54-#58: CRM con ClickUp primaria, Fatturazione in sola lettura, RLS non attiva (A3 è solo l'interfaccia) [DA VERIFICARE].
+- Il codice non rispecchia ancora tutto #54-#59: CRM con ClickUp primaria, Fatturazione in sola lettura, RLS non attiva (A3 è solo l'interfaccia) [DA VERIFICARE].
 - [DA VERIFICARE] Lettori di schermo reali non provati (l'accessibilità è verificata solo da test e controlli automatici).
 - [DA VERIFICARE] Script `verifica-006` e `rollback-006` mai eseguiti sul VPS; i comandi kubectl della guida `docs/migrazione-006.md` sono scritti senza sudo.
 - [DA VERIFICARE] `docs/deploy.manifest.md` da aggiornare con le migrazioni 005 e 006.
@@ -48,19 +47,19 @@ Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1 chiusi; moduli enterpri
 - [DA VERIFICARE] `.env.example` da completare da Elia con KEYCLOAK_ACR_RICHIESTO e KEYCLOAK_AMR_AMMESSI; `docs/keycloak-mfa.md`: avviso sul namespace mancante (~66, ~322), "tutte obbligatorie" imprecisa.
 
 ## Decisioni aperte per Elia
-- Dati personali: Elia propone che nessun dato importante di persone o aziende stia nel DB o sul VPS, con ClickUp come unica fonte e il portale che lo legge e lo scrive; numerazione solo di passaggio; n8n da correggere. Contraddice #42, #45, #47, #54.2, #56, #58 D4/D5/D16 e le migrazioni 005/006. Opzioni proposte: A ClickUp unica fonte senza copie persistenti (consigliata), B copia cifrata temporanea, C stato attuale. Da chiarire: ClickUp è USA (residenza dati UE [DA VERIFICARE]), utenti/IP e ticket nei backend, cancellazione della cache. Emissione dal portale (U-F2, Nuova fattura e Converti) sospesa fino alla scelta.
+- Dati personali: decisa #59 (opzione A); restano: residenza UE di ClickUp, utenti/IP, ticket nei backend. L'emissione dal portale (U-F2, Nuova fattura e Converti) resta sospesa fino al piano di migrazione.
 - Testi secondari a 13 px e assi a 12 px dei grafici, sotto i 14 px della #57.
 - Provider SDI: ricerca in sessione dedicata (#25).
 - Piani SLA: confermare la prima risposta (metà termine, [ASSUNZIONE NON CONFERMATA]) e i valori per le altre attività.
 - jsdom come devDependency per i test dell'interfaccia: non approvata (dipendenza, decide Elia).
-- Migrazione 006 (bozza M1) e la futura 007 (RLS): le approva e le applica Elia (#54.7, #58).
+- La futura 007 (RLS): la approva e la applica Elia (#54.7, #58); da rivedere dopo #59.
 
 ## Prossimo passo
-1. Scelta di Elia sui dati (A/B/C), poi il piano.
-2. U-F2 (Nuova fattura, Converti) dopo la scelta.
-3. Il resto invariato: il servizio legge le Variabili dal portale; CRM (cifratura, duplicati/import, UI); Ticket A-T2 e UI.
+1. Piano di migrazione a #59 (ricognizione in corso).
+2. U-F2 (Nuova fattura, Converti) dopo il piano.
+3. Il resto invariato: il servizio legge le Variabili dal portale; CRM su ClickUp (duplicati/import, UI); Ticket A-T2 e UI.
 4. Worker #31; sessioni lato server (D11); 007 RLS; 005 riscritta; DB di test per agente; testo della regola segreti per CLAUDE.md da proporre a Elia (D17).
-5. Ordine dei moduli (#55): sicurezza e impostazioni, fatturazione completa (stato pagata, SDI con provider, nota di credito #24), CRM (anagrafica nel portale, SMTP Brevo), ticketing (API nei backend), telefonia 3CX e RustDesk.
+5. Ordine dei moduli (#55): sicurezza e impostazioni, fatturazione completa (stato pagata, SDI con provider, nota di credito #24), CRM (su ClickUp #59, SMTP Brevo), ticketing (API nei backend), telefonia 3CX e RustDesk.
 6. Rilascio 0.2.0 (package.json, package-lock e k8s/app.yaml ancora a 0.1.4): migrazioni 005/006 col Job; `scripts/vps/imposta-chiavi-crm.sh` e `k8s/ingress-crm.yaml`, la lista chiavi deve includere tutti i `TICKET_BACKEND_TOKEN_*` [DA VERIFICARE]. I comandi completi li prepara Claude a rilascio pronto; li esegue Elia.
 7. Altro: provare l'orchestratore in una nuova sessione; test reale del flusso n8n proforme (#44); numeri doppi storici in ClickUp.
 
