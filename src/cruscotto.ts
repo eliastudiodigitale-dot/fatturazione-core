@@ -1,10 +1,13 @@
 // Home del portale (#51): cruscotto unico con ciò che va risolto adesso e, in lettura, andamento del fatturato, clienti e ticket.
 // Una sola chiamata. Le parti economiche (fatturazione, fatturato, clienti attivi) escono solo se l'ambito vede gli importi.
-// La fatturazione con problemi si calcola solo con SQL: nessun dato inventato. "Non pagata" non esiste come dato: si dichiara il pagamento non tracciato.
+// La fatturazione con problemi si calcola solo con SQL: nessun dato inventato. "Non pagata" = fattura non annullata con data_pagamento nulla (A-F1, #54.6);
+// "scaduta" = non pagata con una scadenza già passata (la scadenza si imposta solo dal portale: senza scadenza non è mai scaduta).
+// La chiave `pagamento_non_tracciato` si chiama ancora così perché l'interfaccia la legge con questo nome: ora contiene le fatture non pagate.
 import type { Interrogabile } from './db.js';
 import { elencoOpportunita } from './crm-ops.js';
 import { kpiClienti, kpiTicket, perBusiness, type FiltroKpi } from './kpi.js';
 import { SLA_A_RISCHIO, SLA_RISOLUZIONE_SCADUTA, SLA_RISPOSTA_SCADUTA, condizioniTicket, elencoTicket } from './ticket.js';
+import { NON_PAGATA, SCADUTA } from './pagamenti.js';
 import { Condizioni, TOT_DOC, businessEffettivi, perIlike, type Ambito } from './sql.js';
 
 export const GIORNI_TRATTATIVE_FERME = 14;
@@ -13,8 +16,6 @@ export const GIORNI_PAGAMENTO_NON_TRACCIATO = 90;
 const ORE_EVENTO_IN_SOSPESO = 1;
 /** Le proforme più vecchie di un anno non si segnalano più: restano nel registro, ma non sono più "da fatturare" nel lavoro di tutti i giorni. */
 const GIORNI_PROFORMA_MAX = 365;
-/** Fonti dei pagamenti incassati (decisione #15): per queste la fattura nasce dal pagamento. */
-export const FONTI_INCASSO = ['stripe', 'gocardless'];
 const RIGHE = 5;
 const MESI_FINESTRA_STIMA = 3;
 export const GIORNI_AMMESSI = [7, 30, 90] as const;
@@ -208,30 +209,35 @@ async function fatturazioneDaRisolvere(pool: Interrogabile, ambito: Ambito, busi
        AND NOT EXISTS (SELECT 1 FROM documenti f WHERE f.tipo = 'fattura' AND f.payload->>'rif_proforma' = d.ref)`,
     params: [GIORNI_PROFORMA_DA_FATTURARE, GIORNI_PROFORMA_MAX],
   };
-  // il servizio non sa se una fattura è pagata: per Stripe e GoCardless la fattura nasce dall'incasso (#15), per le altre fonti il pagamento non è tracciato
-  const fNonTracciati: FiltroDoc = {
-    filtro: `d.tipo = 'fattura' AND d.stato <> 'annullato' AND d.fonte <> ALL($1::text[]) AND d.data_riserva > now() - make_interval(days => $2::int)`,
-    params: [FONTI_INCASSO, GIORNI_PAGAMENTO_NON_TRACCIATO],
+  // fatture non annullate senza data di pagamento, emesse negli ultimi 90 giorni (Stripe e GoCardless la segnano da sole all'incasso, #15; le altre si segnano dal portale).
+  // Le fatture emesse prima di questa funzione non sono state ricalcolate (nessun backfill): finché non si segnano, compaiono qui.
+  const fNonPagate: FiltroDoc = {
+    filtro: `${NON_PAGATA} AND d.data_riserva > now() - make_interval(days => $1::int)`,
+    params: [GIORNI_PAGAMENTO_NON_TRACCIATO],
   };
-  const [riservati, daFatturare, nonTracciati, buchi, eventi, docFatturazione, docPagamenti] = await Promise.all([
+  // scadute: non pagate con scadenza già passata, di qualunque età (la scadenza l'ha scelta una persona)
+  const fScadute: FiltroDoc = { filtro: SCADUTA, params: [] };
+  const [riservati, daFatturare, nonTracciati, scadute, buchi, eventi, docFatturazione, docPagamenti] = await Promise.all([
     listaDocumenti(pool, b, fRiservati, 'd.data_riserva, d.id'),
     listaDocumenti(pool, b, fDaFatturare, 'd.data_riserva, d.id'),
-    listaDocumenti(pool, b, fNonTracciati, 'd.data_riserva DESC, d.id DESC'),
+    listaDocumenti(pool, b, fNonPagate, 'd.data_riserva DESC, d.id DESC'),
+    listaDocumenti(pool, b, fScadute, 'd.scadenza, d.id'),
     // numeri ed eventi non appartengono a un'attività: si mostrano solo quando si guarda tutto
     b === null ? buchiNumerazione(pool, annoMeseRoma(adesso).anno) : Promise.resolve(null),
     b === null ? eventiInSospeso(pool) : Promise.resolve(null),
     documentiUnici(pool, b, [fRiservati, fDaFatturare]),
-    documentiUnici(pool, b, [fNonTracciati]),
+    documentiUnici(pool, b, [fNonPagate, fScadute]),
   ]);
   const fonti = await pool.query<{ f: string }>(
-    `SELECT DISTINCT d.fonte AS f FROM documenti d ${b !== null ? 'WHERE d.business = ANY($3::text[]) AND' : 'WHERE'} d.tipo = 'fattura' AND d.stato <> 'annullato' AND d.fonte <> ALL($1::text[]) AND d.data_riserva > now() - make_interval(days => $2::int) ORDER BY 1`,
-    b !== null ? [FONTI_INCASSO, GIORNI_PAGAMENTO_NON_TRACCIATO, b] : [FONTI_INCASSO, GIORNI_PAGAMENTO_NON_TRACCIATO],
+    `SELECT DISTINCT d.fonte AS f FROM documenti d ${b !== null ? 'WHERE d.business = ANY($2::text[]) AND' : 'WHERE'} ${NON_PAGATA} AND d.data_riserva > now() - make_interval(days => $1::int) ORDER BY 1`,
+    b !== null ? [GIORNI_PAGAMENTO_NON_TRACCIATO, b] : [GIORNI_PAGAMENTO_NON_TRACCIATO],
   );
   return {
     dati: {
       riservati_vecchi: { ...riservati, ore: riservatoMaxOre },
       da_fatturare: { ...daFatturare, giorni: GIORNI_PROFORMA_DA_FATTURARE },
-      pagamento_non_tracciato: { ...nonTracciati, giorni: GIORNI_PAGAMENTO_NON_TRACCIATO, fonti: fonti.rows.map((x) => x.f) },
+      pagamento_non_tracciato: { ...nonTracciati, giorni: GIORNI_PAGAMENTO_NON_TRACCIATO, fonti: fonti.rows.map((x) => x.f), scadute: scadute.n },
+      pagamenti_scaduti: scadute,
       buchi_numerazione: buchi,
       eventi_non_elaborati: eventi,
     },

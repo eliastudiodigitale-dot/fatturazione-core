@@ -1,14 +1,16 @@
 // API del portale: sezione fatture, scritture (#46). Registrato da registraOperativo (src/dashboard-api.ts).
 // Le letture (elenco, dettaglio, riepilogo, CSV) stanno ancora in dashboard-api.ts. Qui si emette: nuova fattura o proforma,
-// conversione da proforma a fattura (#31), annullo della proforma (#9, #43). Ogni scrittura: sessione + CSRF (guardie.scrittura),
+// conversione da proforma a fattura (#31), annullo della proforma (#9, #43), pagamenti e scadenze delle fatture (#54.6). Ogni scrittura: sessione + CSRF (guardie.scrittura),
 // permesso fattureScrive, attività consentita, e blocco del servizio rispettato come per POST /v1/documenti (#4).
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { DepsOperativo } from './dashboard-api.js';
 import { businessSchema, consenti, ctx, obj, testo, type Guardie } from './api-comune.js';
 import { schemaBusta, schemaCliente } from './busta.js';
 import { scriviAudit, type VoceAudit } from './audit.js';
 import { inTransazione } from './db.js';
 import { annullaProforma, convertiProforma, emettiDaPortale, type NuovoDocumento } from './emissione.js';
+import { richiediAccessoRecente } from './dashboard-auth.js';
+import { METODI_PORTALE, annullaPagata, impostaScadenza, registraPagamentoDaPortale, statoDocumento, type Metodo } from './pagamenti.js';
 
 /**
  * Registro delle attività (#54.5): scritto nella stessa transazione dell'emissione, quindi se il registro non si scrive il numero non si consuma.
@@ -20,6 +22,15 @@ const voce = (req: FastifyRequest, azione: Azione, d: { ref: string; numero: num
   const s = ctx(req).s;
   return { chi: s.sub, ruolo: s.ruoli.join(','), rete: req.ip, azione, oggetto: d.ref, business, dettagli: { numero: d.numero, anno: d.anno, tipo: d.tipo, ...extra } };
 };
+
+/** Azioni sui pagamenti nel registro (#54.5): solo ref, importo, metodo e date. Mai dati personali del cliente (#58 D5). */
+type AzionePagamento = 'pagamento.registrato' | 'pagamento.annullato' | 'scadenza.modificata';
+const vocePagamento = (req: FastifyRequest, azione: AzionePagamento, d: { ref: string; business: string | null }, dettagli: Record<string, unknown>): VoceAudit => {
+  const s = ctx(req).s;
+  return { chi: s.sub, ruolo: s.ruoli.join(','), rete: req.ip, azione, oggetto: d.ref, business: d.business, dettagli };
+};
+const MINUTI_ACCESSO_RECENTE = 15;
+const dataSchema = { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' };
 
 const corpoDocumento = obj(
   {
@@ -79,6 +90,64 @@ export function registraFatture(app: FastifyInstance, deps: DepsOperativo, guard
       const d = await annullaProforma(pool, ambito, req.params.ref, req.body.motivo, s.sub, (c, doc, business) => scriviAudit(c, voce(req, 'documento.annullato', doc, business)));
       req.log.info({ ref: d.ref, stato: d.stato }, 'annullo dal portale');
       return d;
+    },
+  );
+
+  // ------------------------------------------------------------ pagamenti (A-F1, #54.6): solo fatture non annullate, un pagamento copre tutto il documento
+  /** 401 con l'invito a confermare di nuovo l'accesso, se quello della sessione è più vecchio di 15 minuti (#58 D11). */
+  const accessoRecente = (req: FastifyRequest, reply: FastifyReply): FastifyReply | undefined => {
+    const r = richiediAccessoRecente(req.sessione!, MINUTI_ACCESSO_RECENTE);
+    return r ? reply.code(r.stato).send(r.corpo) : undefined;
+  };
+
+  app.post<{ Params: { ref: string }; Body: { data: string; metodo: Metodo; importo?: number } }>(
+    `${P}/:ref/pagamento`,
+    {
+      schema: {
+        body: obj(
+          // `importo` facoltativo (predefinito: il totale); `metodo` solo bonifico/contanti/altro (stripe e gocardless li registra il servizio); nessun altro campo (niente note).
+          { data: dataSchema, metodo: { type: 'string', enum: [...METODI_PORTALE] }, importo: { type: 'number', exclusiveMinimum: 0, maximum: 9_999_999_999.99 } },
+          ['data', 'metodo'],
+        ),
+      },
+      preHandler: guardie.scrittura,
+    },
+    async (req, reply) => {
+      const { ambito, p, s } = ctx(req);
+      consenti(p.fatturePagamenti, 'registrare i pagamenti');
+      const r = await inTransazione(pool, async (c) => {
+        const x = await registraPagamentoDaPortale(c, ambito, req.params.ref, { data: req.body.data, metodo: req.body.metodo, importo: req.body.importo, da: s.sub });
+        await scriviAudit(c, vocePagamento(req, 'pagamento.registrato', x.documento, { importo: x.importo, metodo: req.body.metodo, data: req.body.data }));
+        return { importo: x.importo, ...(await statoDocumento(c, req.params.ref)) };
+      });
+      req.log.info({ ref: req.params.ref, metodo: req.body.metodo }, 'pagamento registrato dal portale');
+      return reply.code(201).send(r);
+    },
+  );
+
+  app.delete<{ Params: { ref: string } }>(`${P}/:ref/pagamento`, { preHandler: guardie.scrittura }, async (req, reply) => {
+    const { ambito, p } = ctx(req);
+    consenti(p.fatturePagamenti, 'togliere i pagamenti');
+    if (accessoRecente(req, reply)) return reply; // togliere uno stato pagata è un'azione sensibile (#58 D11)
+    return inTransazione(pool, async (c) => {
+      const x = await annullaPagata(c, ambito, req.params.ref);
+      await scriviAudit(c, vocePagamento(req, 'pagamento.annullato', x.documento, { data: x.prima.data, metodo: x.prima.metodo }));
+      return statoDocumento(c, req.params.ref);
+    });
+  });
+
+  app.patch<{ Params: { ref: string }; Body: { scadenza: string | null } }>(
+    `${P}/:ref/scadenza`,
+    { schema: { body: obj({ scadenza: { anyOf: [dataSchema, { type: 'null' }] } }, ['scadenza']) }, preHandler: guardie.scrittura },
+    async (req) => {
+      const { ambito, p } = ctx(req);
+      consenti(p.fatturePagamenti, 'modificare le scadenze');
+      return inTransazione(pool, async (c) => {
+        const x = await impostaScadenza(c, ambito, req.params.ref, req.body.scadenza);
+        // Se la scadenza è già quella richiesta non si scrive nulla, nemmeno nel registro.
+        if (x.cambiata) await scriviAudit(c, vocePagamento(req, 'scadenza.modificata', x.documento, { prima: x.prima, dopo: req.body.scadenza }));
+        return statoDocumento(c, req.params.ref);
+      });
     },
   );
 }

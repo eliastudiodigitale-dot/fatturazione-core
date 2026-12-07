@@ -1,4 +1,5 @@
 import type { Interrogabile } from './db.js';
+import { NON_PAGATA, SCADUTA } from './pagamenti.js';
 import { SLA_RISOLUZIONE_SCADUTA, SLA_RISPOSTA_SCADUTA } from './ticket.js';
 import { Condizioni, DOC_DI_CLIENTE, EMAIL_DOC, PIVA_DOC, TOT_DOC, businessEffettivi, type Ambito } from './sql.js';
 
@@ -197,6 +198,23 @@ export async function kpiFatturato(pool: Interrogabile, ambito: Ambito, f: Filtr
   const per_business = per.rows.map((x) => ({ business: x.business as string, fatture: num(x.fatture), fatturato: euro(x.fatturato), proforme: num(x.proforme), proforme_importo: euro(x.proforme_importo) }));
   const fatture = per_business.reduce((s, x) => s + x.fatture, 0);
   const fatturato = Math.round(per_business.reduce((s, x) => s + x.fatturato, 0) * 100) / 100;
+  // Stato di pagamento delle fatture emesse nel periodo (A-F1): pagate = con data di pagamento; da incassare = non pagate (comprese le scadute); scadute = non pagate con scadenza passata.
+  const pag = await pool.query(
+    `SELECT count(*) FILTER (WHERE d.tipo = 'fattura' AND d.data_pagamento IS NOT NULL)::int AS pagate_n,
+            COALESCE(sum(${TOT_DOC}) FILTER (WHERE d.tipo = 'fattura' AND d.data_pagamento IS NOT NULL), 0) AS pagate_importo,
+            count(*) FILTER (WHERE ${NON_PAGATA})::int AS da_incassare_n,
+            COALESCE(sum(${TOT_DOC}) FILTER (WHERE ${NON_PAGATA}), 0) AS da_incassare_importo,
+            count(*) FILTER (WHERE ${SCADUTA})::int AS scadute_n,
+            COALESCE(sum(${TOT_DOC}) FILTER (WHERE ${SCADUTA}), 0) AS scadute_importo
+       FROM documenti d ${c.where}`,
+    c.params,
+  );
+  const x = pag.rows[0] ?? {};
+  const pagamenti = {
+    pagate: { n: num(x.pagate_n), importo: euro(x.pagate_importo) },
+    da_incassare: { n: num(x.da_incassare_n), importo: euro(x.da_incassare_importo) },
+    scadute: { n: num(x.scadute_n), importo: euro(x.scadute_importo) },
+  };
   const top = new Condizioni();
   const b = businessEffettivi(ambito, f.business);
   if (b !== null) top.aggiungi('d.business = ANY(?)', b);
@@ -214,6 +232,7 @@ export async function kpiFatturato(pool: Interrogabile, ambito: Ambito, f: Filtr
     fatturato,
     media_fattura: fatture ? Math.round((fatturato / fatture) * 100) / 100 : null,
     per_business,
+    pagamenti,
     top_clienti: t.rows.map((x) => ({ nome: x.nome as string, fatture: num(x.fatture), fatturato: euro(x.fatturato) })),
   };
 }

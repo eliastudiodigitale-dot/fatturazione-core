@@ -32,12 +32,14 @@ async function ticket(ref: string, business: string, o: { stato?: string; assegn
 }
 
 /** Documento con data e stato forzati; `fonte` e `rif` per i casi di fatturazione. */
-async function documento(ref: string, tipo: 'fattura' | 'proforma', business: string | null, importi: number[], o: { giorniFa?: number; stato?: string; fonte?: string; rif?: string } = {}) {
+async function documento(ref: string, tipo: 'fattura' | 'proforma', business: string | null, importi: number[], o: { giorniFa?: number; stato?: string; fonte?: string; rif?: string; pagata?: boolean } = {}) {
   const d = await riserva(pool, {
     ref, tipo, fonte: o.fonte ?? 'clickup', business,
     payload: { cliente: { nome: `Cliente ${ref}`, email: `${ref.replace(/\W/g, '')}@cliente.it` }, righe: importi.map((importo, i) => ({ descrizione: `r${i}`, importo })), ...(o.rif ? { rif_proforma: o.rif } : {}) },
   });
   await admin.query(`UPDATE documenti SET data_riserva = now() - make_interval(days => $2), stato = $3 WHERE id = $1`, [d.id, o.giorniFa ?? 1, o.stato ?? 'creato']);
+  // Come dopo i webhook di Stripe e GoCardless (A-F1): l'incasso registra la data di pagamento.
+  if (o.pagata) await admin.query(`UPDATE documenti SET data_pagamento = current_date, metodo_pagamento = $2, pagato_registrato_da = $3 WHERE id = $1`, [d.id, o.fonte ?? 'altro', `servizio:${o.fonte ?? 'x'}`]);
 }
 
 /** Fattura inserita direttamente con data fissa (per le prove sul fatturato mensile). */
@@ -75,11 +77,11 @@ async function scenario() {
   await documento('rv-recente', 'proforma', 'heyciar.it', [10], { stato: 'riservato', giorniFa: 0 });
   await documento('pf-da-fatturare', 'proforma', 'heyciar.it', [100], { giorniFa: 40 });
   await documento('pf-fatturata', 'proforma', 'heyciar.it', [100], { giorniFa: 41 });
-  await documento('fa-da-proforma', 'fattura', 'heyciar.it', [100], { giorniFa: 20, fonte: 'stripe', rif: 'pf-fatturata' });
+  await documento('fa-da-proforma', 'fattura', 'heyciar.it', [100], { giorniFa: 20, fonte: 'stripe', rif: 'pf-fatturata', pagata: true });
   await documento('pf-annullata', 'proforma', 'heyciar.it', [100], { giorniFa: 42, stato: 'annullato' });
   await documento('pf-serranda', 'proforma', 'serrandasu.it', [250], { giorniFa: 45 });
-  await documento('fa-stripe', 'fattura', 'heyciar.it', [50], { giorniFa: 5, fonte: 'stripe' });
-  await documento('fa-gc', 'fattura', 'reti.gazzolaelia.it', [60], { giorniFa: 6, fonte: 'gocardless' });
+  await documento('fa-stripe', 'fattura', 'heyciar.it', [50], { giorniFa: 5, fonte: 'stripe', pagata: true });
+  await documento('fa-gc', 'fattura', 'reti.gazzolaelia.it', [60], { giorniFa: 6, fonte: 'gocardless', pagata: true });
   await documento('fa-clickup', 'fattura', 'heyciar.it', [70], { giorniFa: 7, fonte: 'clickup' });
   await documento('fa-clickup-vecchia', 'fattura', 'heyciar.it', [70], { giorniFa: 200, fonte: 'clickup' }); // fuori dai 90 giorni
   await documento('fa-dashboard', 'fattura', 'serrandasu.it', [80], { giorniFa: 8, fonte: 'dashboard' });
@@ -109,12 +111,25 @@ describe('cruscotto: da risolvere', () => {
     expect(f.riservati_vecchi.righe.map((x) => x.ref).sort()).toEqual(['rv-vecchio', 'rv-vecchio-40g']);
     // proforme non annullate, senza fattura collegata, oltre 30 giorni: la fatturata, l'annullata e le recenti non contano; la riservata da 3 giorni no (è più giovane di 30 giorni)
     expect(f.da_fatturare.righe.map((x) => x.ref).sort()).toEqual(['pf-da-fatturare', 'pf-serranda']);
-    // fatture di fonti diverse da Stripe e GoCardless negli ultimi 90 giorni
+    // fatture non pagate (senza data di pagamento) negli ultimi 90 giorni: Stripe e GoCardless si segnano pagate da sole, le altre no
     expect(f.pagamento_non_tracciato.righe.map((x) => x.ref).sort()).toEqual(['fa-clickup', 'fa-dashboard']);
     expect(f.pagamento_non_tracciato.fonti).toEqual(['clickup', 'dashboard']);
     expect(f.eventi_non_elaborati!.n).toBe(1);
     expect(f.eventi_non_elaborati!.righe[0]!.evento_id).toBe('evt_fermo');
     expect(f.buchi_numerazione!.n).toBe(0);
+  });
+
+  it('fatture scadute: non pagate con scadenza passata, anche oltre i 90 giorni; pagate, annullate e senza scadenza no', async () => {
+    await scenario();
+    await admin.query(`UPDATE documenti SET scadenza = current_date - 3 WHERE ref IN ('fa-clickup', 'fa-clickup-vecchia', 'fa-stripe')`); // fa-stripe è pagata
+    await admin.query(`UPDATE documenti SET scadenza = current_date + 3 WHERE ref = 'fa-dashboard'`);
+    const f = (await cruscotto(pool, AMBITO_TOTALE, opz())).da_risolvere.fatturazione!;
+    expect(f.pagamenti_scaduti.n).toBe(2);
+    expect(f.pagamenti_scaduti.righe.map((x) => x.ref).sort()).toEqual(['fa-clickup', 'fa-clickup-vecchia']);
+    expect(f.pagamento_non_tracciato.scadute).toBe(2);
+    expect(f.pagamento_non_tracciato.n).toBe(2); // fa-clickup e fa-dashboard: la vecchia è fuori dai 90 giorni
+    // distinti: fa-clickup, fa-dashboard, fa-clickup-vecchia
+    expect((await cruscotto(pool, AMBITO_TOTALE, opz())).da_risolvere.gruppi.pagamenti).toEqual({ n_unici: 3 });
   });
 
   it('filtro per attività: solo le sue cose; eventi e buchi (non appartengono a un\'attività) spariscono', async () => {

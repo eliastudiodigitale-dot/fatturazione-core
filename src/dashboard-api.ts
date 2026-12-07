@@ -20,6 +20,7 @@ import {
 } from './crm-ops.js';
 import { cruscotto } from './cruscotto.js';
 import { dettaglioDocumento, elencoDocumenti, riepilogoMensile, type FiltroDocumenti } from './fatture.js';
+import { STATI_PAGAMENTO, giornoValido, type StatoPagamento } from './pagamenti.js';
 import { PRIORITA, STATI_TICKET, ErroreTicket, elencoTicket, pianiAmmessi, type Priorita, type StatoTicket } from './ticket.js';
 import { conversazione, creaDaPortale, modifica, rispondi, type DepsOps } from './ticket-ops.js';
 import type { Ambito } from './sql.js';
@@ -59,6 +60,26 @@ const giorno = (s: string | undefined, nome: string, fine = false): string | und
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) throw new ErroreRichiesta(`${nome} non valida (AAAA-MM-GG)`);
   const d = mezzanotteRoma(s);
   return (fine ? new Date(mezzanotteRoma(new Date(d.getTime() + 36 * 3600_000).toISOString().slice(0, 10))) : d).toISOString();
+};
+
+/** Un parametro ripetuto (?x=1&x=2) arriva come array: 400, mai 500. */
+const unico = (v: unknown, nome: string): string | undefined => {
+  if (v === undefined) return undefined;
+  if (typeof v !== 'string') throw new ErroreRichiesta(`${nome} non valido (parametro ripetuto)`);
+  return v;
+};
+/** Giorno di calendario AAAA-MM-GG (colonne `date`: scadenza), senza fuso orario; estremi inclusi. */
+const giornoCalendario = (v: unknown, nome: string): string | undefined => {
+  const s = unico(v, nome);
+  if (!s) return undefined;
+  if (!giornoValido(s)) throw new ErroreRichiesta(`${nome} non valida (AAAA-MM-GG)`);
+  return s;
+};
+/** pagamento=pagata,scaduta,da_pagare (uno o più, separati da virgola). */
+const statiPagamento = (v: unknown): StatoPagamento[] | undefined => {
+  const l = lista(unico(v, 'pagamento'));
+  for (const x of l ?? []) if (!(STATI_PAGAMENTO as readonly string[]).includes(x)) throw new ErroreRichiesta(`pagamento non valido: ${x} (pagata, scaduta, da_pagare)`);
+  return l as StatoPagamento[] | undefined;
 };
 
 const email = { type: 'string', maxLength: 254 };
@@ -460,7 +481,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
     return { ok: true };
   });
 
-  // ------------------------------------------------------------ fatturazione (sola lettura)
+  // ------------------------------------------------------------ fatturazione: letture (le scritture sono in api-fatture.ts)
   const filtroDocumenti = (q: Q): FiltroDocumenti => {
     const ordine = q.ordine as FiltroDocumenti['ordine'] | undefined;
     if (ordine && !['recenti', 'vecchi', 'importo', 'numero'].includes(ordine)) throw new ErroreRichiesta('ordine non valido');
@@ -468,6 +489,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
     return {
       tipo: lista(q.tipo), stato: lista(q.stato), fonte: lista(q.fonte), business: lista(q.business), anno, q: q.q?.trim() || undefined, cliente: q.cliente || undefined,
       da: giorno(q.da, 'da'), a: giorno(q.a, 'a', true), importoMin: numero(q.importo_min, 'importo_min'), importoMax: numero(q.importo_max, 'importo_max'), ordine,
+      pagamento: statiPagamento(q.pagamento), scadenzaDa: giornoCalendario(q.scadenza_da, 'scadenza_da'), scadenzaA: giornoCalendario(q.scadenza_a, 'scadenza_a'),
       limite: numero(q.limite, 'limite'), offset: numero(q.offset, 'offset'),
     };
   };
@@ -491,6 +513,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
       csv = inCsv(r.documenti, [
         { chiave: 'ref', titolo: 'Rif' }, { chiave: 'tipo', titolo: 'Tipo' }, { chiave: 'anno', titolo: 'Anno' }, { chiave: 'numero', titolo: 'Numero' }, { chiave: 'data_riserva', titolo: 'Data' },
         { chiave: 'stato', titolo: 'Stato' }, { chiave: 'business', titolo: 'Attività' }, { chiave: 'cliente_nome', titolo: 'Cliente' }, { chiave: 'partita_iva', titolo: 'P.IVA' }, { chiave: 'totale', titolo: 'Importo' },
+        { chiave: 'data_pagamento', titolo: 'Pagata il' }, { chiave: 'scadenza', titolo: 'Scadenza' }, { chiave: 'metodo_pagamento', titolo: 'Metodo' },
       ]);
     } else if (req.params.cosa === 'ticket') {
       const righe: Record<string, unknown>[] = [];

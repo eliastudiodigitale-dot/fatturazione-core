@@ -15,6 +15,7 @@ import type { Notificatore } from './notifiche.js';
 import { AMBITO_TOTALE, ErroreKpi, ErroreRichiesta, registraLetture, registraScritture, type ParteSync } from './api-crm.js';
 import { ErroreTicket } from './ticket.js';
 import { ErroreCrm, type DepsCrmOps } from './crm-ops.js';
+import { ErroreMigrazioneMancante, MESSAGGIO_MIGRAZIONE_006, traduciErrorePagamenti } from './pagamenti.js';
 import type { BackendTicket } from './ticket-backend.js';
 import { ErroreSla, SlaStore } from './sla.js';
 import { registraDashboard, type DepsDashboard } from './dashboard.js';
@@ -80,6 +81,11 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
   });
 
   app.setErrorHandler((err: Error & { statusCode?: number; validation?: unknown; code?: string }, req, reply) => {
+    // Migrazione 006 non applicata (colonne o tabella dei pagamenti mancanti): 503 con un messaggio chiaro, in qualunque rotta.
+    if (traduciErrorePagamenti(err) instanceof ErroreMigrazioneMancante) {
+      req.log.error({ err: { message: MESSAGGIO_MIGRAZIONE_006, pg: err.code } }, 'migrazione 006 non applicata');
+      return reply.code(503).send({ errore: MESSAGGIO_MIGRAZIONE_006, codice: 'migrazione_006_mancante' });
+    }
     if (err instanceof ErroreStato || err instanceof ErroreTicket) return reply.code(err.codice).send({ errore: err.message });
     if (err instanceof ErroreCrm) return reply.code(err.codice).send({ errore: err.message, ...err.extra });
     if (err instanceof ErroreRichiesta || err instanceof ErroreKpi || err instanceof ErroreSla) return reply.code(400).send({ errore: err.message });

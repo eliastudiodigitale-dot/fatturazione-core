@@ -2,7 +2,9 @@ import Stripe from 'stripe';
 import type pg from 'pg';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Tipo } from './config.js';
-import { riserva } from './documenti.js';
+import { inTransazione } from './db.js';
+import { riserva, type Payload } from './documenti.js';
+import { avvisaMigrazioneMancante, oggiRoma, registraPagamento, traduciErrorePagamenti, ErroreMigrazioneMancante } from './pagamenti.js';
 import { Rifiuto, type Elaboratore } from './eventi.js';
 import type { Notificatore } from './notifiche.js';
 
@@ -14,7 +16,7 @@ type Obj = Record<string, any>;
 /** Ciò che serve da Stripe (chiave ristretta in sola lettura). Nei test si sostituisce. */
 export interface StripeApi {
   /** Verifica la firma sul body grezzo e restituisce l'evento; lancia se non valida. */
-  verifica(body: Buffer, firma: string): Promise<{ id: string; type: string; livemode?: boolean; account?: string; context?: string; data: { object: unknown } }>;
+  verifica(body: Buffer, firma: string): Promise<{ id: string; type: string; created?: number; livemode?: boolean; account?: string; context?: string; data: { object: unknown } }>;
   // `ctx` = account dell'organizzazione su cui leggere (Stripe-Context), obbligatorio con la chiave di organizzazione.
   /** true se il payment_intent è collegato a una invoice (allora vale solo invoice.paid). */
   piHaFattura(piId: string, ctx?: string): Promise<boolean>;
@@ -65,6 +67,8 @@ export function clienteDaPagamento(ch: Obj, cust?: Obj | null) {
   };
 }
 
+const numeroOnullo = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
+
 export function creaStripe(apiKey: string, webhookSecret: string): StripeApi {
   const s = new Stripe(apiKey, { maxNetworkRetries: 2, timeout: 15_000 });
   const opz = (ctx?: string) => (ctx ? { stripeContext: ctx } : {});
@@ -113,8 +117,31 @@ export function elaboratoreStripe(deps: {
   chiaveOrganizzazione?: boolean;
 }): Elaboratore {
   const euro = (c: number) => c / 100;
+  /** Riserva il numero e, se il documento è una fattura (#15), registra l'incasso nella stessa transazione: o c'è tutto o niente, e un ritentativo non duplica (riferimento_esterno). */
+  async function riservaEIncassa(r: { ref: string; business: string; payload: Payload }, incasso: { riferimento: string; importo: number; secondi?: number; evento: string }) {
+    let esito;
+    try {
+      esito = await inTransazione(deps.pool, async (c) => {
+        const d = await riserva(c, { ref: r.ref, tipo: deps.tipo, fonte: 'stripe', business: r.business, payload: r.payload });
+        if (d.tipo !== 'fattura') return undefined; // le proforme non si pagano (PAGAMENTI_TIPO_DOCUMENTO=proforma: nessun incasso da segnare)
+        if (d.stato === 'annullato') return 'annullato' as const;
+        // Data dell'incasso a Roma: l'istante in cui Stripe ha segnato il pagamento, altrimenti quello dell'evento, altrimenti oggi.
+        return registraPagamento(c, d.id, { importo: incasso.importo, data: oggiRoma(incasso.secondi ? new Date(incasso.secondi * 1000) : new Date()), metodo: 'stripe', riferimento: incasso.riferimento, da: 'servizio:stripe' });
+      });
+    } catch (e) {
+      // Se qualcosa va storto la transazione torna indietro: il numero non resta bruciato e l'evento si ritenta (fail closed, #4).
+      const t = traduciErrorePagamenti(e);
+      if (t instanceof ErroreMigrazioneMancante) avvisaMigrazioneMancante(deps.notif, { fonte: 'stripe', evento: incasso.evento });
+      throw t;
+    }
+    // Il documento esiste ma è annullato: l'incasso non si registra. Va guardato a mano.
+    if (esito === 'annullato') deps.notif.anomalia('stripe_incasso_su_documento_annullato', { evento: incasso.evento, riferimento: incasso.riferimento });
+    // Già pagata in altro modo (es. segnata dal portale prima del webhook): l'incasso è registrato ma lo stato resta com'è. Da guardare a mano.
+    else if (esito?.inserito && !esito.aggiornato) deps.notif.anomalia('stripe_incasso_su_fattura_gia_pagata', { evento: incasso.evento, riferimento: incasso.riferimento });
+  }
+
   return async (raw) => {
-    const ev = raw as { id: string; type: string; livemode?: boolean; account?: string; context?: string; data: { object: Obj } };
+    const ev = raw as { id: string; type: string; created?: number; livemode?: boolean; account?: string; context?: string; data: { object: Obj } };
     const o = ev.data.object;
     const ctx = ev.context;
     const perAccount = ctx ? deps.businessPerAccount?.[ctx] : undefined;
@@ -171,13 +198,14 @@ export function elaboratoreStripe(deps: {
         ...idFiscaliStripe(o.customer_tax_ids),
         stripe_customer: typeof o.customer === 'string' ? o.customer : undefined,
       };
-      await riserva(deps.pool, {
-        ref: `stripe|${o.id}|${deps.tipo}`,
-        tipo: deps.tipo,
-        fonte: 'stripe',
-        business,
-        payload: { cliente, righe: righe.map((r) => ({ descrizione: r.descrizione, importo: euro(r.centesimi) })), dati_fonte: { stripe: { invoice_id: o.id, numero_stripe: o.number ?? null, account: ctx ?? null } } },
-      });
+      await riservaEIncassa(
+        {
+          ref: `stripe|${o.id}|${deps.tipo}`,
+          business,
+          payload: { cliente, righe: righe.map((r) => ({ descrizione: r.descrizione, importo: euro(r.centesimi) })), dati_fonte: { stripe: { invoice_id: o.id, numero_stripe: o.number ?? null, account: ctx ?? null } } },
+        },
+        { riferimento: `stripe:${o.id}`, importo: euro(o.amount_paid), secondi: numeroOnullo(o.status_transitions?.paid_at) ?? numeroOnullo(ev.created), evento: ev.id },
+      );
       return 'fatto';
     }
 
@@ -191,13 +219,14 @@ export function elaboratoreStripe(deps: {
       const charge = typeof o.latest_charge === 'string' ? o.latest_charge : o.latest_charge?.id;
       if (!charge) throw new Rifiuto('stripe_charge_mancante', { payment_intent: o.id });
       const cliente = await deps.api.clienteDaCharge(charge, ctx);
-      await riserva(deps.pool, {
-        ref: `stripe|${o.id}|${deps.tipo}`,
-        tipo: deps.tipo,
-        fonte: 'stripe',
-        business,
-        payload: { cliente, righe: [{ descrizione: o.description ?? 'Pagamento', importo: euro(o.amount_received) }], dati_fonte: { stripe: { payment_intent_id: o.id, account: ctx ?? null } } },
-      });
+      await riservaEIncassa(
+        {
+          ref: `stripe|${o.id}|${deps.tipo}`,
+          business,
+          payload: { cliente, righe: [{ descrizione: o.description ?? 'Pagamento', importo: euro(o.amount_received) }], dati_fonte: { stripe: { payment_intent_id: o.id, account: ctx ?? null } } },
+        },
+        { riferimento: `stripe:${o.id}`, importo: euro(o.amount_received), secondi: numeroOnullo(ev.created), evento: ev.id },
+      );
       return 'fatto';
     }
     return 'fatto'; // altri tipi di evento: ignorati

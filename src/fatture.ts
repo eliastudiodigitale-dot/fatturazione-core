@@ -1,6 +1,7 @@
-// Sezione Fatturazione del portale (#46): solo lettura, filtrabile. Chi non vede gli importi (ruolo assistenza) non ha questa sezione.
+// Sezione Fatturazione del portale (#46): letture filtrabili (le scritture stanno in api-fatture.ts e pagamenti.ts). Chi non vede gli importi (ruolo assistenza) non ha questa sezione.
 import type { Interrogabile } from './db.js';
 import { ErroreCrm } from './crm-ops.js';
+import { COLONNE_PAGAMENTO, STATO_PAGAMENTO, type StatoPagamento } from './pagamenti.js';
 import { TOT_DOC, Condizioni, businessEffettivi, limiteOffset, perIlike, type Ambito } from './sql.js';
 
 export interface FiltroDocumenti {
@@ -15,6 +16,11 @@ export interface FiltroDocumenti {
   a?: string;
   importoMin?: number;
   importoMax?: number;
+  /** Stato di pagamento (solo fatture non annullate): una o più tra pagata, scaduta, da_pagare. */
+  pagamento?: StatoPagamento[];
+  /** Intervallo di scadenza, estremi inclusi (AAAA-MM-GG). Le fatture senza scadenza non rientrano mai. */
+  scadenzaDa?: string;
+  scadenzaA?: string;
   ordine?: 'recenti' | 'vecchi' | 'importo' | 'numero';
   limite?: number;
   offset?: number;
@@ -61,10 +67,13 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
   }
   if (f.importoMin !== undefined) cond.aggiungi(`${TOT_DOC} >= ?`, f.importoMin);
   if (f.importoMax !== undefined) cond.aggiungi(`${TOT_DOC} <= ?`, f.importoMax);
+  if (f.pagamento?.length) cond.aggiungi(`${STATO_PAGAMENTO} = ANY(?)`, f.pagamento);
+  if (f.scadenzaDa) cond.aggiungi('d.scadenza >= ?::date', f.scadenzaDa);
+  if (f.scadenzaA) cond.aggiungi('d.scadenza <= ?::date', f.scadenzaA);
   const { limite, offset } = esporta ? { limite: 5000, offset: 0 } : limiteOffset(f.limite, f.offset);
   const r = await pool.query(
     `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.data_riserva, d.clickup_task_id, ${NOME_CLIENTE} AS cliente_nome,
-            d.payload->'cliente'->>'partita_iva' AS partita_iva, d.payload->'cliente'->>'email' AS email, d.payload->>'rif_proforma' AS rif_proforma,
+            d.payload->'cliente'->>'partita_iva' AS partita_iva, d.payload->'cliente'->>'email' AS email, d.payload->>'rif_proforma' AS rif_proforma, ${COLONNE_PAGAMENTO},
             ${TOT_DOC} AS totale, count(*) OVER()::int AS n_totale,
             COALESCE(sum(${TOT_DOC}) FILTER (WHERE d.stato <> 'annullato') OVER(), 0) AS somma_totale
        FROM documenti d ${cond.where} ORDER BY ${ORDINI[f.ordine ?? 'recenti']} LIMIT ${cond.parametro(limite)} OFFSET ${cond.parametro(offset)}`,
@@ -86,20 +95,25 @@ export async function dettaglioDocumento(pool: Interrogabile, ambito: Ambito, re
   const b = businessEffettivi(ambito);
   if (b !== null) cond.aggiungi('d.business = ANY(?)', b);
   const r = await pool.query(
-    `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.data_riserva, d.clickup_task_id, d.note_annullo, d.payload, ${TOT_DOC} AS totale FROM documenti d ${cond.where}`,
+    `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.data_riserva, d.clickup_task_id, d.note_annullo, d.payload, ${COLONNE_PAGAMENTO}, ${TOT_DOC} AS totale FROM documenti d ${cond.where}`,
     cond.params,
   );
   const d = r.rows[0] as { payload: { cliente?: { partita_iva?: string; email?: string } } } | undefined;
   if (!d) return undefined;
-  const [storico, cliente] = await Promise.all([
+  const [storico, pagamenti, cliente] = await Promise.all([
     pool.query('SELECT s.quando, s.da_stato, s.a_stato FROM storico s JOIN documenti d ON d.id = s.documento_id WHERE d.ref = $1 ORDER BY s.id', [ref]),
+    // Gli incassi registrati (restano anche dopo che lo stato pagata è stato tolto: la tabella è append-only). `registrato_da` è un sub, non un nome.
+    pool.query(
+      `SELECT p.importo, to_char(p.data, 'YYYY-MM-DD') AS data, p.metodo, p.registrato_da, p.creato_il FROM pagamenti p JOIN documenti d ON d.id = p.documento_id WHERE d.ref = $1 ORDER BY p.id`,
+      [ref],
+    ),
     pool.query(
       `SELECT clickup_task_id, nome FROM crm_clienti c WHERE NOT eliminato AND ((c.partita_iva IS NOT NULL AND c.partita_iva = NULLIF(regexp_replace(upper($1::text), '^IT(?=[0-9]{11}$)', ''), ''))
          OR (c.email IS NOT NULL AND lower(c.email) = NULLIF(lower($2::text), ''))) LIMIT 1`,
       [d.payload.cliente?.partita_iva ?? null, d.payload.cliente?.email ?? null],
     ),
   ]);
-  return { ...d, storico: storico.rows, scheda_cliente: cliente.rows[0] ?? null };
+  return { ...d, storico: storico.rows, pagamenti: pagamenti.rows, scheda_cliente: cliente.rows[0] ?? null };
 }
 
 /** Totali per mese e tipo, per la barra di riepilogo della sezione (non annullati). */

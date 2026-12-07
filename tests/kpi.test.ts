@@ -124,6 +124,13 @@ describe('KPI fatturato e clienti', () => {
       { business: 'heyciar.it', fatture: 1, fatturato: 150, proforme: 1, proforme_importo: 70 },
     ]);
     expect(f.top_clienti.map((c) => [c.nome, c.fatturato])).toEqual([['Bianchi', 200], ['Rossi Srl', 150]]);
+    // stato di pagamento (A-F1): nessuna fattura pagata, due da incassare, nessuna scaduta (nessuna scadenza impostata)
+    expect(f.pagamenti).toEqual({ pagate: { n: 0, importo: 0 }, da_incassare: { n: 2, importo: 350 }, scadute: { n: 0, importo: 0 } });
+    await admin.query(`UPDATE documenti SET data_pagamento = current_date, metodo_pagamento = 'bonifico', pagato_registrato_da = 'u' WHERE ref = 'p1|fattura|unica'`);
+    await admin.query(`UPDATE documenti SET scadenza = current_date - 1 WHERE ref = 'p2|fattura|unica'`);
+    const g = (await kpiFatturato(pool, AMBITO_TOTALE, periodo30()))!;
+    expect(g.pagamenti).toEqual({ pagate: { n: 1, importo: 150 }, da_incassare: { n: 1, importo: 200 }, scadute: { n: 1, importo: 200 } });
+    expect(g.fatturato).toBe(350); // il fatturato non dipende dal pagamento
   });
 
   it('chi non vede gli importi non ottiene fatturato', async () => {

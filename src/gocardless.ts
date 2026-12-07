@@ -2,7 +2,9 @@ import { createHmac } from 'node:crypto';
 import type pg from 'pg';
 import type { GcTrigger, Tipo } from './config.js';
 import { hmacUguale } from './auth.js';
+import { inTransazione } from './db.js';
 import { riserva } from './documenti.js';
+import { ErroreMigrazioneMancante, avvisaMigrazioneMancante, giornoValido, oggiRoma, registraPagamento, traduciErrorePagamenti } from './pagamenti.js';
 import { Rifiuto, type Elaboratore } from './eventi.js';
 import type { Notificatore } from './notifiche.js';
 
@@ -67,6 +69,13 @@ export function refGc(paymentId: string, tipo: Tipo) {
   return `gocardless|${paymentId}|${tipo}`;
 }
 
+/** Data dell'incasso (Europe/Rome): quella dell'evento paid_out; per gli eventi sintetici della riconciliazione la data di addebito del pagamento; altrimenti oggi. */
+function dataIncasso(eventoCreatoIl: unknown, dataAddebito: unknown): string {
+  if (typeof eventoCreatoIl === 'string' && !Number.isNaN(Date.parse(eventoCreatoIl))) return oggiRoma(new Date(eventoCreatoIl));
+  if (giornoValido(dataAddebito)) return dataAddebito;
+  return oggiRoma();
+}
+
 export function elaboratoreGc(deps: { pool: pg.Pool; api: GcApi; tipo: Tipo; trigger: GcTrigger; notif: Notificatore; businessPredefinito?: string }): Elaboratore {
   return async (raw) => {
     const ev = raw as Obj;
@@ -94,22 +103,35 @@ export function elaboratoreGc(deps: { pool: pg.Pool; api: GcApi; tipo: Tipo; tri
     business = business ?? m.metadata?.business ?? c.metadata?.business ?? deps.businessPredefinito ?? null;
     if (!business) throw new Rifiuto('gc_business_mancante', { pagamento: pid, azione: 'aggiungere metadata.business o GC_BUSINESS_PREDEFINITO' });
     const nome = c.company_name || [c.given_name, c.family_name].filter(Boolean).join(' ') || undefined;
-    await riserva(deps.pool, {
-      ref: refGc(pid, deps.tipo),
-      tipo: deps.tipo,
-      fonte: 'gocardless',
-      business,
-      payload: {
-        cliente: {
-          [c.company_name ? 'ragione_sociale' : 'nome']: nome,
-          email: c.email ?? undefined,
-          indirizzo: { via: [c.address_line1, c.address_line2].filter(Boolean).join(', ') || undefined, citta: c.city ?? undefined, cap: c.postal_code ?? undefined, paese: c.country_code ?? undefined },
-          gc_customer: c.id,
-        },
-        righe: [{ descrizione: p.description ?? 'Pagamento', importo: p.amount / 100 }],
-        dati_fonte: { gocardless: { payment_id: pid, subscription_id: p.links?.subscription ?? null } },
+    const payload = {
+      cliente: {
+        [c.company_name ? 'ragione_sociale' : 'nome']: nome,
+        email: c.email ?? undefined,
+        indirizzo: { via: [c.address_line1, c.address_line2].filter(Boolean).join(', ') || undefined, citta: c.city ?? undefined, cap: c.postal_code ?? undefined, paese: c.country_code ?? undefined },
+        gc_customer: c.id,
       },
-    });
+      righe: [{ descrizione: p.description ?? 'Pagamento', importo: p.amount / 100 }],
+      dati_fonte: { gocardless: { payment_id: pid, subscription_id: p.links?.subscription ?? null } },
+    };
+    // Lo stato "pagata" si segna solo all'incasso reale, cioè al versamento (paid_out, #26): con un altro trigger (es. confirmed) il denaro non è ancora arrivato
+    // e la fattura resta non pagata. Documento e incasso nella stessa transazione: un ritentativo (o la riconciliazione) non duplica niente (riferimento_esterno).
+    let esito;
+    try {
+      esito = await inTransazione(deps.pool, async (db) => {
+        const d = await riserva(db, { ref: refGc(pid, deps.tipo), tipo: deps.tipo, fonte: 'gocardless', business, payload });
+        if (deps.trigger !== 'paid_out' || d.tipo !== 'fattura') return undefined;
+        if (d.stato === 'annullato') return 'annullato' as const;
+        return registraPagamento(db, d.id, { importo: p.amount / 100, data: dataIncasso(ev.created_at, p.charge_date), metodo: 'gocardless', riferimento: `gocardless:${pid}`, da: 'servizio:gocardless' });
+      });
+    } catch (e) {
+      // Se qualcosa va storto la transazione torna indietro: il numero non resta bruciato e l'evento si ritenta (fail closed, #4).
+      const t = traduciErrorePagamenti(e);
+      if (t instanceof ErroreMigrazioneMancante) avvisaMigrazioneMancante(deps.notif, { fonte: 'gocardless', evento: String(ev.id) });
+      throw t;
+    }
+    if (esito === 'annullato') deps.notif.anomalia('gc_incasso_su_documento_annullato', { evento: String(ev.id), pagamento: pid });
+    // Già pagata in altro modo (es. segnata dal portale prima del webhook): l'incasso è registrato ma lo stato resta com'è. Da guardare a mano.
+    else if (esito?.inserito && !esito.aggiornato) deps.notif.anomalia('gc_incasso_su_fattura_gia_pagata', { evento: String(ev.id), pagamento: pid });
     return 'fatto';
   };
 }
