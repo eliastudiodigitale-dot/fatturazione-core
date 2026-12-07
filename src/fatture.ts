@@ -35,6 +35,14 @@ const ORDINI = {
 
 const NOME_CLIENTE = `COALESCE(NULLIF(d.payload->'cliente'->>'ragione_sociale', ''), NULLIF(d.payload->'cliente'->>'nome', ''), d.payload->'cliente'->>'email')`;
 
+/**
+ * Per le proforme: la fattura nata dalla conversione (#31) come { ref, numero, anno }, altrimenti null (anche per le fatture).
+ * Si cerca per payload->>'rif_proforma' sulla stessa attività della proforma, quindi non rivela mai documenti di altre attività; le fatture annullate non contano.
+ * Senza indice sul payload è una scansione per ogni proforma restituita: va bene per una pagina di elenco o un dettaglio, non per l'esportazione (dove non si calcola).
+ */
+const FATTURA_COLLEGATA = `(SELECT jsonb_build_object('ref', f.ref, 'numero', f.numero, 'anno', f.anno) FROM documenti f
+   WHERE d.tipo = 'proforma' AND f.tipo = 'fattura' AND f.stato <> 'annullato' AND f.business IS NOT DISTINCT FROM d.business AND f.payload->>'rif_proforma' = d.ref ORDER BY f.id LIMIT 1)`;
+
 function richiedi(ambito: Ambito) {
   if (!ambito.soldi) throw new ErroreCrm(403, 'la sezione Fatturazione non è disponibile per questo ruolo');
 }
@@ -74,7 +82,7 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
   const r = await pool.query(
     `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.data_riserva, d.clickup_task_id, ${NOME_CLIENTE} AS cliente_nome,
             d.payload->'cliente'->>'partita_iva' AS partita_iva, d.payload->'cliente'->>'email' AS email, d.payload->>'rif_proforma' AS rif_proforma, ${COLONNE_PAGAMENTO},
-            ${TOT_DOC} AS totale, count(*) OVER()::int AS n_totale,
+            ${esporta ? 'NULL::jsonb' : FATTURA_COLLEGATA} AS fattura_collegata, ${TOT_DOC} AS totale, count(*) OVER()::int AS n_totale,
             COALESCE(sum(${TOT_DOC}) FILTER (WHERE d.stato <> 'annullato') OVER(), 0) AS somma_totale
        FROM documenti d ${cond.where} ORDER BY ${ORDINI[f.ordine ?? 'recenti']} LIMIT ${cond.parametro(limite)} OFFSET ${cond.parametro(offset)}`,
     cond.params,
@@ -95,7 +103,7 @@ export async function dettaglioDocumento(pool: Interrogabile, ambito: Ambito, re
   const b = businessEffettivi(ambito);
   if (b !== null) cond.aggiungi('d.business = ANY(?)', b);
   const r = await pool.query(
-    `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.data_riserva, d.clickup_task_id, d.note_annullo, d.payload, ${COLONNE_PAGAMENTO}, ${TOT_DOC} AS totale FROM documenti d ${cond.where}`,
+    `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.data_riserva, d.clickup_task_id, d.note_annullo, d.payload, ${COLONNE_PAGAMENTO}, ${FATTURA_COLLEGATA} AS fattura_collegata, ${TOT_DOC} AS totale FROM documenti d ${cond.where}`,
     cond.params,
   );
   const d = r.rows[0] as { payload: { cliente?: { partita_iva?: string; email?: string } } } | undefined;

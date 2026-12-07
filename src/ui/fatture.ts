@@ -1,6 +1,6 @@
-// Fatturazione: sola lettura, filtri, somma sulla selezione, importi per mese, dettaglio, CSV.
+// Fatturazione: filtri (anche per pagamento), somma sulla selezione, importi per mese, dettaglio con stato pagata (azioni in fat-pagamenti.ts), CSV. L'emissione dal portale è di U-F2.
 export const FATTURE = String.raw`
-function parametriFatture(){var f=S.f;return {business:bz(),q:f.q,tipo:f.tipo,stato:f.stato,fonte:f.fonte,anno:f.anno,da:f.da,a:f.a,importo_min:f.min,importo_max:f.max,ordine:f.ordine||'recenti'};}
+function parametriFatture(){var f=S.f;return {business:bz(),q:f.q,tipo:f.tipo,stato:f.stato,fonte:f.fonte,anno:f.anno,da:f.da,a:f.a,importo_min:f.min,importo_max:f.max,pagamento:f.pagamento,scadenza_da:f.scadenza_da,scadenza_a:f.scadenza_a,ordine:f.ordine||'recenti'};}
 /** Colonne verticali per mese (12 valori). */
 function colonneMesi(mesi){return adatta(E('div',{class:'chw'}),function(W){return disegnaColonne(W,mesi);});}
 function disegnaColonne(W,mesi){
@@ -28,7 +28,9 @@ function fatture(){
   return Promise.all([api('/documenti',Object.assign(parametriFatture(),{limite:PAG,offset:f.offset||0})),api('/documenti-riepilogo',{business:bz(),anno:f.anno}),api('/viste',{sezione:'fatture'}).catch(function(){return {viste:[]};})]).then(function(r){
     var d=r[0],mesi=r[1].mesi;S.viste=r[2].viste;
     f.righe=(f.offset?(f.righe||[]):[]).concat(d.documenti);
-    var pg=pagina('Fatturazione',[btn('Esporta',function(){var p=parametriFatture();delete p.ordine;scarica('/export/documenti',p);},'','scarica')],'sola lettura: la numerazione la assegna il servizio');
+    // Azioni della pagina: array estendibile. U-F2 vi aggiunge "Nuova fattura / proforma" (con puo('fattureScrive')) prima di pagina().
+    var azioniPagina=[btn('Esporta',function(){var p=parametriFatture();delete p.ordine;scarica('/export/documenti',p);},'','scarica')];
+    var pg=pagina('Fatturazione',azioniPagina,'la numerazione la assegna il servizio');
     var annoTot=mesi.filter(function(x){return x.tipo==='fattura';}).reduce(function(s,x){return s+Number(x.totale);},0);
     var nFatt=mesi.filter(function(x){return x.tipo==='fattura';}).reduce(function(s,x){return s+x.n;},0);
     pg.appendChild(E('div',{class:'kpis'},[
@@ -39,8 +41,8 @@ function fatture(){
     var rifai=function(){f.offset=0;carica();};
     var q=E('input',{type:'search',id:'f-q',value:f.q||'',placeholder:'Cliente, P.IVA, numero, riferimento','aria-label':'Cerca documenti'});
     q.addEventListener('keydown',function(e){if(e.key==='Enter'){f.q=q.value.trim();rifai();}});
-    var altri=btn('Date e importi'+((f.da||f.a||f.min||f.max)?' •':''),function(){
-      modale('Date e importi',E('div',{class:'campi'},[campo('Dal',inp('f-da',f.da,'date')),campo('Al',inp('f-a',f.a,'date')),campo('Importo da (€)',inp('f-min',f.min,'number',{step:'1'})),campo('Importo fino a (€)',inp('f-max',f.max,'number',{step:'1'}))]),[{testo:'Azzera',fn:function(){f.da=f.a=f.min=f.max='';chiudiModale();rifai();}},{testo:'Applica',pri:true,fn:function(){f.da=val('f-da');f.a=val('f-a');f.min=val('f-min');f.max=val('f-max');chiudiModale();rifai();}}]);
+    var altri=btn('Date e importi'+((f.da||f.a||f.min||f.max||f.scadenza_da||f.scadenza_a)?' •':''),function(){
+      modale('Date e importi',E('div',{class:'campi'},[campo('Dal',inp('f-da',f.da,'date')),campo('Al',inp('f-a',f.a,'date')),campo('Scadenza dal',inp('f-sd',f.scadenza_da,'date')),campo('Scadenza al',inp('f-sa',f.scadenza_a,'date')),campo('Importo da (€)',inp('f-min',f.min,'number',{step:'1'})),campo('Importo fino a (€)',inp('f-max',f.max,'number',{step:'1'}))]),[{testo:'Azzera',fn:function(){f.da=f.a=f.min=f.max=f.scadenza_da=f.scadenza_a='';chiudiModale();rifai();}},{testo:'Applica',pri:true,fn:function(){f.da=val('f-da');f.a=val('f-a');f.scadenza_da=val('f-sd');f.scadenza_a=val('f-sa');f.min=val('f-min');f.max=val('f-max');chiudiModale();rifai();}}]);
     },'sm','calendario');
     var corpo=E('tbody');
     f.righe.forEach(function(x){
@@ -48,14 +50,16 @@ function fatture(){
         E('td',{class:'nb'},E('b',null,E('button',{type:'button',class:'rl',text:(x.tipo==='fattura'?'Fattura ':'Proforma ')+x.numero+'/'+x.anno,on:{click:function(ev){ev.stopPropagation();dettaglioDocumento(x.ref);}}}))),E('td',{class:'mut',text:giorno(x.data_riserva)}),
         E('td',null,E('span',{class:'cm'},[av(x.cliente_nome||'?'),E('span',null,[E('b',{text:x.cliente_nome||'-'}),x.partita_iva?E('span',{class:'s',text:'P.IVA '+x.partita_iva}):null])])),
         E('td',{text:x.business||''}),E('td',null,tag(x.fonte)),E('td',null,E('span',{class:'dot '+(x.stato==='annullato'?'rosso':x.stato==='consegnato'?'verde':x.stato==='inviato_sdi'?'blu':''),text:DOCST[x.stato]||x.stato})),
+        E('td',{class:'nb'},fat_cellaPagamento(x)),
         E('td',{class:'n num',text:euro2(Number(x.totale))})
       ]));
     });
-    var tab=E('table',{class:'tbl'},[E('caption',{class:'sr',text:'Documenti emessi'}),E('thead',null,E('tr',null,['Documento','Data','Cliente','Attività','Origine','Stato'].map(function(h){return E('th',{scope:'col',text:h});}).concat([E('th',{scope:'col',class:'n',text:'Importo'})]))),corpo]);
+    var tab=E('table',{class:'tbl'},[E('caption',{class:'sr',text:'Documenti emessi'}),E('thead',null,E('tr',null,['Documento','Data','Cliente','Attività','Origine','Stato','Pagamento'].map(function(h){return E('th',{scope:'col',text:h});}).concat([E('th',{scope:'col',class:'n',text:'Importo'})]))),corpo]);
     var pn=E('div',{class:'card sp0'},[
       E('div',{class:'fbar'},[q,
         fchip('Tipo',[['fattura','Fatture'],['proforma','Proforme']],f.tipo,function(v){f.tipo=v;rifai();}),
         fchip('Stato',Object.keys(DOCST).map(function(k){return [k,DOCST[k]];}),f.stato,function(v){f.stato=v;rifai();}),
+        fchip('Pagamento',FAT_PAGAMENTO_OPZ,f.pagamento,function(v){f.pagamento=v;rifai();}),
         fchip('Origine',[['stripe','Stripe'],['gocardless','GoCardless'],['clickup','ClickUp'],['dashboard','Portale'],['n8n','n8n']],f.fonte,function(v){f.fonte=v;rifai();}),
         fchip('Anno',anni,f.anno,function(v){f.anno=v||String(new Date().getFullYear());rifai();}),
         altri,
@@ -73,19 +77,37 @@ function fatture(){
     if(R.sub)dettaglioDocumento(R.sub);
   });
 }
+/** Cella "Pagamento" dell'elenco: tag dello stato e, sotto, la scadenza (o la data di incasso se pagata). Proforme e annullati: niente. */
+function fat_cellaPagamento(x){
+  var t=fat_tagPagamento(x.stato_pagamento);
+  if(!t)return null;
+  var d=x.stato_pagamento==='pagata'?(x.data_pagamento?'il '+fat_giorno(x.data_pagamento):''):(x.scadenza?'scade il '+fat_giorno(x.scadenza):'');
+  return E('span',{class:'cm'},E('span',null,[t,d?E('span',{class:'s',text:d}):null]));
+}
+/** Riga "Fattura" del dettaglio di una proforma già convertita: il link apre il dettaglio di quella fattura. */
+function fat_collegata(fc){
+  if(!fc)return null;
+  return ['Fattura',E('a',{href:'#/fatture/'+enc(fc.ref),text:'Convertita in fattura '+fc.numero+'/'+fc.anno,on:{click:function(ev){ev.preventDefault();dettaglioDocumento(fc.ref);}}})];
+}
 function dettaglioDocumento(ref){
   return api('/documenti/'+enc(ref)).then(function(d){
     var p=d.payload||{},c=p.cliente||{},ind=c.indirizzo||{};
     var corpo=E('div',{class:'col'},[
-      E('div',{class:'row w'},[E('span',{class:'dot '+(d.stato==='annullato'?'rosso':'verde'),text:DOCST[d.stato]||d.stato}),tag(d.business||'-','blu'),tag(d.fonte)]),
+      E('div',{class:'row w'},[E('span',{class:'dot '+(d.stato==='annullato'?'rosso':'verde'),text:DOCST[d.stato]||d.stato}),fat_tagPagamento(d.stato_pagamento),tag(d.business||'-','blu'),tag(d.fonte)]),
       kv([['Riferimento',d.ref],['Data',data(d.data_riserva)],['Cliente',[c.ragione_sociale||c.nome||'-',d.scheda_cliente?[' · ',E('a',{href:'#/crm/clienti/'+enc(d.scheda_cliente.clickup_task_id),text:'scheda cliente',on:{click:chiudiDrawer}})]:null]],
         ['P.IVA / CF',(c.partita_iva||'-')+' / '+(c.codice_fiscale||'-')],['Email',c.email||'-'],['Indirizzo',[ind.via,ind.cap,ind.citta,ind.provincia].filter(Boolean).join(' ')||'-'],
-        p.rif_proforma?['Da proforma',p.rif_proforma]:null,d.note_annullo?['Annullo',d.note_annullo]:null]),
+        p.rif_proforma?['Da proforma',p.rif_proforma]:null,fat_collegata(d.fattura_collegata),d.note_annullo?['Annullo',d.note_annullo]:null]),
+      fat_blocco(d),
       E('div',{class:'card sp0'},E('table',{class:'tbl'},[E('caption',{class:'sr',text:'Righe del documento'}),E('thead',null,E('tr',null,[E('th',{scope:'col',text:'Righe'}),E('th',{scope:'col',class:'n',text:'Importo'})])),E('tbody',null,(p.righe||[]).map(function(r){return E('tr',null,[E('td',{text:r.descrizione}),E('td',{class:'n num',text:euro2(r.importo)})]);}).concat([E('tr',null,[E('td',null,E('b',{text:'Totale (prima del bollo)'})),E('td',{class:'n num'},E('b',{text:euro2(Number(d.totale))}))])]))])),
       p.note?E('div',null,[E('div',{class:'cap',text:'Note'}),p.note]):null,
       E('div',null,[E('div',{class:'cap',text:'Storico stati'}),d.storico.length?d.storico.map(function(s){return E('div',{class:'mut',text:data(s.quando)+' · '+(s.da_stato||'—')+' → '+s.a_stato});}):'Nessun passaggio.'])
     ]);
-    drawer((d.tipo==='fattura'?'Fattura ':'Proforma ')+d.numero+'/'+d.anno,corpo);
-  }).catch(fallita);
+    drawer(fat_nomeDoc(d),corpo);
+    fat_hash(d.ref);fat_osservaChiusura();
+  }).catch(function(e){
+    // Un indirizzo con un riferimento che non si apre (documento inesistente o fuori ambito) non deve restare nella barra.
+    if(rotta().sez==='fatture'&&rotta().sub===ref)history.replaceState(null,'','#/fatture');
+    fallita(e);
+  });
 }
 `;
