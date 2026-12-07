@@ -1,0 +1,8 @@
+# 2026-12-08 · Strato ClickUp e lettura della struttura
+
+- Fatto: script in sola lettura `scripts/clickup/esplora-struttura.ts` (7b4b140, 3d40048), lanciato da Elia il 2026-12-07: 138 richieste, nessun errore, output sul Mac in `/Users/elia/clickup-struttura/` (solo struttura, nessun valore). Strato ClickUp S1 (4f87426): cache in memoria di 3 minuti con single-flight, limitatore entro 40 richieste in qualunque minuto con precedenza al portale, 502/503 chiari. Revisore OK: 805 test su 805, typecheck, typecheck:test e build OK; non in produzione.
+- Decisioni: #65 (cache e reattività), #66-#69 (attività = spazi ClickUp con P.Iva centro comune, clienti e CRM in P.Iva col campo Business, proforme per attività, ricerca ticketing prima di costruire, FINOPS per ultima).
+- Perché: il workspace ClickUp (piano Core, 0 webhook, spazi Studio 3D & Render, Wisp-Internet, P.Iva) si presta a fare degli spazi le attività del portale; il piano senza webhook impone controllo ogni 5 minuti e limite di richieste condiviso.
+- Problemi: il primo errore dello script era un carattere invisibile nella chiave incollata; risolto leggendola dagli appunti ripulita. La lettura contava 9 subtask nei contatti, Elia dice che non ce ne sono (forse archiviate) [DA VERIFICARE].
+- Non verificato: id dello spazio heyciar.it e della cartella CRM in P.Iva (da rileggere); default CLICKUP_RPM ancora 100 in `src/config.ts`; con la coda piena e dati in cache il portale risponde 502 invece di 503; rolling update con due pod può sommare la quota (meglio una replica, Recreate).
+- Prossimo: nuova sessione /orchestra: ricerca ticketing, M1 (005/006 riscritte, 007), S2 documenti senza dati del cliente, script del campo Business, S3 CRM, flusso proforme, ticketing e UI.
