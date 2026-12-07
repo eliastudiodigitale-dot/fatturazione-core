@@ -31,6 +31,9 @@ function vista(v: VoceCatalogo, valore: ValoreImpostazione | undefined, meta: Me
     tipo: v.tipo,
     ...(v.valori ? { valori: v.valori } : {}),
     ...(v.min !== undefined ? { min: v.min, max: v.max } : {}),
+    // Limiti di lunghezza che il servizio applica davvero, perché l'interfaccia controlli prima di inviare (mai il valore).
+    ...(v.segreto ? { lunghezza_min: v.minLen ?? 8 } : {}),
+    ...(!v.segreto && (v.tipo === 'testo' || v.tipo === 'url') ? { lunghezza_max: v.maxLen ?? 500 } : {}),
   };
   if (v.segreto) {
     // Senza chiave di cifratura non si può dire nulla dei segreti: lo stato è esplicito.

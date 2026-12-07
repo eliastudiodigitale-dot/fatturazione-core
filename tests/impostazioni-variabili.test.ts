@@ -352,6 +352,46 @@ describe('segreti: sola scrittura', () => {
   });
 });
 
+describe('limiti di lunghezza esposti alla pagina', () => {
+  it('segreti: lunghezza_min (quella della voce, 8 se non indicata); testo e url: lunghezza_max (500 se non indicata); altri tipi nessuno', async () => {
+    const { app } = await portale();
+    const get = await app.inject({ method: 'GET', url: P, headers: OWNER });
+    const voci = get.json().voci as Record<string, unknown>[];
+    const v = (k: string) => voci.find((x) => x.chiave === k)!;
+    expect(v('STRIPE_API_KEY')).toMatchObject({ lunghezza_min: 16 });
+    expect(v('STRIPE_WEBHOOK_SECRET')).toMatchObject({ lunghezza_min: 8 });
+    expect(v('GC_API_TOKEN')).toMatchObject({ lunghezza_min: 8 });
+    expect(v('TELEGRAM_CHAT_ID')).toMatchObject({ lunghezza_max: 40 });
+    expect(v('STRIPE_BUSINESS_PER_ACCOUNT')).toMatchObject({ lunghezza_max: 2000 });
+    expect(v('CLICKUP_API_URL')).toMatchObject({ lunghezza_max: 500 });
+    expect(v('BREVO_SMTP_UTENTE')).toMatchObject({ lunghezza_max: 254 });
+    for (const x of voci) {
+      expect('lunghezza_min' in x, x.chiave as string).toBe(x.segreta === true);
+      expect('lunghezza_max' in x, x.chiave as string).toBe(x.segreta !== true && (x.tipo === 'testo' || x.tipo === 'url'));
+    }
+    // il valore dichiarato è davvero quello applicato: un segreto più corto del minimo viene rifiutato, uno lungo quanto il minimo no
+    const h = { ...OWNER, ...scrive };
+    const corto = await app.inject({ method: 'PUT', url: `${P}/STRIPE_API_KEY`, headers: h, payload: { valore: 'a'.repeat(15) } });
+    expect(corto.statusCode).toBe(400);
+    expect(corto.body).toContain('almeno 16');
+    const giusto = await app.inject({ method: 'PUT', url: `${P}/STRIPE_API_KEY`, headers: h, payload: { valore: 'a'.repeat(16) } });
+    expect(giusto.statusCode).toBe(200);
+    expect(giusto.json()).toMatchObject({ lunghezza_min: 16 });
+    const lungo = await app.inject({ method: 'PUT', url: `${P}/TELEGRAM_CHAT_ID`, headers: h, payload: { valore: '1'.repeat(41) } });
+    expect(lungo.statusCode).toBe(400);
+    expect(lungo.body).toContain('al massimo 40');
+    await app.close();
+  });
+
+  it('senza chiave di cifratura i segreti restano con il loro minimo', async () => {
+    const { app } = await costruisci({ pool, cfg: cfgTest(ENV_DASH) }); // nessuna CIFRATURA_*
+    const get = await app.inject({ method: 'GET', url: P, headers: OWNER });
+    const voci = get.json().voci as Record<string, unknown>[];
+    expect(voci.find((x) => x.chiave === 'STRIPE_API_KEY')).toMatchObject({ stato: 'cifratura non configurata', lunghezza_min: 16 });
+    await app.close();
+  });
+});
+
 describe('chi ha scritto: prefisso fisso e sub, mai il nome', () => {
   const casi: { sub: string; nome: string; email: string }[] = [
     { sub: 'sub-qualunque-9', nome: 'revocata:finto', email: 'revocata:finto@example.org' }, // nome che imita il vecchio marcatore
