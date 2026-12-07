@@ -1,6 +1,6 @@
 # STATO
 
-Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2 chiusi; moduli enterprise in corso). File sovrascritto a ogni chiusura (max 80 righe).
+Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1 chiusi; moduli enterprise in corso). File sovrascritto a ogni chiusura (max 80 righe).
 
 ## Fatto
 - Specifica: SPEC.md (fb69474). Memoria di progetto installata.
@@ -22,21 +22,21 @@ Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2 chiusi; moduli enterprise in corso
 - P9 8f31095: accessibilità WCAG 2.2 AA (tastiera, focus, regioni live, contrasti nei due temi, reflow 320 px, tooltip hoverable, scorciatoie spegnibili); guida `docs/accessibilita.md`. Esiti reali: 370 test su 370, typecheck OK, typecheck:test OK, build OK. `tests/dashboard.test.ts` contiene anche i test di S0.
 - A-T1 884a83d: ticket con filtri e ordinamenti avanzati, azioni su più ticket con audit, KPI per assegnatario in SQL.
 - A-I1 + A-I2 + A-F2 1bcf0f6 (revisore OK, 496 test su 496, typecheck, typecheck:test e build OK; NON in produzione): Impostazioni > Variabili (`src/config-store.ts`, segreti cifrati e mai rileggibili, CIFRATURA_CHIAVI e CIFRATURA_KID_ATTIVO in `src/config.ts`); Business/Utenti/Registro (`src/api-business.ts`, `src/business.ts`, `src/audit.ts`); emissione documenti dal portale (`src/emissione.ts`, `src/api-fatture.ts`) con lock e 409 su proforma già convertita. La UI di Variabili, Business, Utenti e Registro è in U-I1 e U-I2 (sotto).
-- U-0 f65f2d2: basi Impostazioni, riautenticazione guidata sul 401 `rifai_login`, `scaricaSicuro`, ritorno alla rotta.
-- A-F1 fa19969: stato pagata, incassi Stripe e GoCardless nella stessa transazione del numero, 503 chiaro se manca la 006.
+- U-0 f65f2d2: basi Impostazioni, riautenticazione guidata sul 401 `rifai_login`, `scaricaSicuro`, ritorno alla rotta. A-F1 fa19969: stato pagata, incassi Stripe e GoCardless nella stessa transazione del numero, 503 chiaro se manca la 006.
 - U-I2 a2df2a8: UI Business (colore, archivia con conferma), Utenti (sola lettura), Registro (filtri, CSV). U-I1 1ab28a3: UI Variabili (segreti di sola scrittura, revoca e ripristino).
-- Esiti sull'integrazione: 633 test su 633 (28 file); typecheck, typecheck:test e build OK. Non in produzione.
+- U-H 8898114: home con fatture da incassare e pagamenti scaduti (filtro di pagamento nei link), colore delle attività da `/filtri` (`colori_business`).
+- U-F1 12a60bd: Fatturazione con stato pagata nel portale (filtro, colonna, blocco pagamento con storico, Segna pagata, Togli pagata, Scadenza) e `fattura_collegata` sulle proforme (`docs/portale-convenzioni.md`). Esiti sull'integrazione con main: 690 test su 690 (31 file); typecheck, typecheck:test e build OK. Non in produzione.
 
 ## In corso
 - Non committati e da non aggiungere: `.DS_Store`, `n8n/.DS_Store`, `a7-shots.mjs`, `a7.out`.
 - [DA VERIFICARE] `.env.example` da completare da Elia anche con CIFRATURA_CHIAVI e CIFRATURA_KID_ATTIVO (solo i nomi).
 - [DA VERIFICARE] #31: la conversione da proforma a fattura crea una task ClickUp nuova invece di usare la stessa (worker da correggere).
-- [DA VERIFICARE] Payload cliente in chiaro nei documenti (D5 prevede i dati personali cifrati); nessun indice su `payload->>'rif_proforma'`.
+- [DA VERIFICARE] Payload cliente in chiaro nei documenti (D5 prevede i dati personali cifrati); nessun indice su `payload->>'rif_proforma'`: servirà una migrazione se i dati crescono.
 - [DA VERIFICARE] Ordine di rilascio: la 006 va applicata PRIMA del deploy 0.2.0, altrimenti Stripe e GoCardless non emettono documenti (fail closed).
 - [DA VERIFICARE] Nessun backfill delle fatture Stripe e GoCardless già emesse: risultano da incassare finché non si decide uno script (decide Elia).
-- [DA VERIFICARE] Home: `oggi.ts:70` ed `espansi.ts:159` devono aggiungere il filtro pagamento=da_pagare,scaduta; l'etichetta "Pagamento non tracciato" è imprecisa; `pagamenti_scaduti` non è mostrato.
-- [DA VERIFICARE] Il colore dell'attività si vede solo in Impostazioni > Business, la home usa ancora `puntoBiz`.
-- [DA VERIFICARE] Le nuove schermate non sono mai state provate in un browser reale né con un lettore di schermo.
+- [DA VERIFICARE] Etichette "Da incassare" (solo non scadute) e "Non pagate" da confermare con Elia; nella coda della home le scadute non mostrano la data di scadenza (`COLONNE_DOC` senza `d.scadenza`); avatar e grafici per attività ancora con i colori automatici.
+- [DA VERIFICARE] `src/emissione.ts:90` non esclude le fatture annullate nel controllo del doppio collegamento.
+- [DA VERIFICARE] Le nuove schermate non sono mai state provate in un browser reale né con un lettore di schermo; in particolare la chiusura del dettaglio fattura (l'hash deve tornare a #/fatture).
 - [DA VERIFICARE] I valori delle Variabili salvati nel portale non sono ancora letti dal servizio.
 - Il codice non rispecchia ancora tutto #54-#58: CRM con ClickUp primaria, Fatturazione in sola lettura, RLS non attiva (A3 è solo l'interfaccia) [DA VERIFICARE].
 - [DA VERIFICARE] Lettori di schermo reali non provati (l'accessibilità è verificata solo da test e controlli automatici).
@@ -48,6 +48,7 @@ Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2 chiusi; moduli enterprise in corso
 - [DA VERIFICARE] `.env.example` da completare da Elia con KEYCLOAK_ACR_RICHIESTO e KEYCLOAK_AMR_AMMESSI; `docs/keycloak-mfa.md`: avviso sul namespace mancante (~66, ~322), "tutte obbligatorie" imprecisa.
 
 ## Decisioni aperte per Elia
+- Dati personali: Elia propone che nessun dato importante di persone o aziende stia nel DB o sul VPS, con ClickUp come unica fonte e il portale che lo legge e lo scrive; numerazione solo di passaggio; n8n da correggere. Contraddice #42, #45, #47, #54.2, #56, #58 D4/D5/D16 e le migrazioni 005/006. Opzioni proposte: A ClickUp unica fonte senza copie persistenti (consigliata), B copia cifrata temporanea, C stato attuale. Da chiarire: ClickUp è USA (residenza dati UE [DA VERIFICARE]), utenti/IP e ticket nei backend, cancellazione della cache. Emissione dal portale (U-F2, Nuova fattura e Converti) sospesa fino alla scelta.
 - Testi secondari a 13 px e assi a 12 px dei grafici, sotto i 14 px della #57.
 - Provider SDI: ricerca in sessione dedicata (#25).
 - Piani SLA: confermare la prima risposta (metà termine, [ASSUNZIONE NON CONFERMATA]) e i valori per le altre attività.
@@ -55,14 +56,16 @@ Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2 chiusi; moduli enterprise in corso
 - Migrazione 006 (bozza M1) e la futura 007 (RLS): le approva e le applica Elia (#54.7, #58).
 
 ## Prossimo passo
-1. UI Fatturazione (stato pagata, Nuova fattura, Converti) e correzione dei link della home; il servizio legge le Variabili dal portale; CRM (cifratura, duplicati/import, UI); Ticket A-T2 e UI.
-2. Worker #31; sessioni lato server (D11); 007 RLS; 005 riscritta; DB di test per agente; testo della regola segreti per CLAUDE.md da proporre a Elia (D17).
-3. Ordine dei moduli (#55): sicurezza e impostazioni, fatturazione completa (stato pagata, SDI con provider, nota di credito #24), CRM (anagrafica nel portale, SMTP Brevo), ticketing (API nei backend), telefonia 3CX e RustDesk.
-4. Rilascio 0.2.0 (package.json, package-lock e k8s/app.yaml ancora a 0.1.4): migrazioni 005/006 col Job; `scripts/vps/imposta-chiavi-crm.sh` e `k8s/ingress-crm.yaml`, la lista chiavi deve includere tutti i `TICKET_BACKEND_TOKEN_*` [DA VERIFICARE]. I comandi completi li prepara Claude a rilascio pronto; li esegue Elia.
-5. Altro: provare l'orchestratore in una nuova sessione; test reale del flusso n8n proforme (#44); numeri doppi storici in ClickUp.
+1. Scelta di Elia sui dati (A/B/C), poi il piano.
+2. U-F2 (Nuova fattura, Converti) dopo la scelta.
+3. Il resto invariato: il servizio legge le Variabili dal portale; CRM (cifratura, duplicati/import, UI); Ticket A-T2 e UI.
+4. Worker #31; sessioni lato server (D11); 007 RLS; 005 riscritta; DB di test per agente; testo della regola segreti per CLAUDE.md da proporre a Elia (D17).
+5. Ordine dei moduli (#55): sicurezza e impostazioni, fatturazione completa (stato pagata, SDI con provider, nota di credito #24), CRM (anagrafica nel portale, SMTP Brevo), ticketing (API nei backend), telefonia 3CX e RustDesk.
+6. Rilascio 0.2.0 (package.json, package-lock e k8s/app.yaml ancora a 0.1.4): migrazioni 005/006 col Job; `scripts/vps/imposta-chiavi-crm.sh` e `k8s/ingress-crm.yaml`, la lista chiavi deve includere tutti i `TICKET_BACKEND_TOKEN_*` [DA VERIFICARE]. I comandi completi li prepara Claude a rilascio pronto; li esegue Elia.
+7. Altro: provare l'orchestratore in una nuova sessione; test reale del flusso n8n proforme (#44); numeri doppi storici in ClickUp.
 
 ## Bloccanti e note
-- Push: 14 commit locali non pushati, questo STATO compreso (13 più questo; da f65f2d2, a2df2a8, 1ab28a3 e i precedenti 7475200 … 96697c0), contati con `git log --oneline @{u}..HEAD` senza fetch (il fetch da qui fallisce per chiave SSH) [DA VERIFICARE con `git fetch` dal Mac]. Il push lo esegue Elia (comando proposto da /chiudi).
+- Push: 3 commit locali non pushati, questo STATO compreso (8898114, 12a60bd e questo), contati con `git log --oneline @{u}..HEAD` senza fetch (il fetch da qui fallisce per chiave SSH) [DA VERIFICARE con `git fetch` dal Mac]. Il push lo esegue Elia (comando proposto da /chiudi).
 - La 005 (CRM, ticket, SLA) non è applicata sul VPS; grant a `fatturazione_app` sulle tabelle nuove [DA VERIFICARE]. #30: stato dell'avvio con i numeri storici [DA VERIFICARE con `scripts/rilascio/verifica.sh`]. Permesso n8n di annullare (#44) da confermare.
 - Numeri doppi storici in ClickUp (fattura 2026 n.3 x3; proforma 9 e 10 x3): da controllare col commercialista.
 - Chiave Stripe di organizzazione: oggi in lettura; per lo script meglio una chiave ristretta [DA VERIFICARE].
