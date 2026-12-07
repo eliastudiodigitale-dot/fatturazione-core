@@ -11,13 +11,14 @@ import type { Stato } from './stati.js';
 import type { Eventi } from './eventi.js';
 import type { StripeApi } from './stripe.js';
 import { firmaGcValida } from './gocardless.js';
-import type { Notificatore } from './notifiche.js';
+import { senzaEmail, type Notificatore } from './notifiche.js';
 import { AMBITO_TOTALE, ErroreKpi, ErroreRichiesta, registraLetture, registraScritture, type ParteSync } from './api-crm.js';
 import { ErroreTicket } from './ticket.js';
 import { ErroreCrm, type DepsCrmOps } from './crm-ops.js';
 import { ErroreMigrazioneMancante, MESSAGGIO_MIGRAZIONE_006, traduciErrorePagamenti } from './pagamenti.js';
 import type { BackendTicket } from './ticket-backend.js';
 import { ErroreSla, SlaStore } from './sla.js';
+import { riduciRete } from './audit.js';
 import { registraDashboard, type DepsDashboard } from './dashboard.js';
 
 export interface DepsApp {
@@ -44,17 +45,50 @@ declare module 'fastify' {
   }
 }
 
-/** Toglie dall'URL registrato i parametri del callback di login (codice e state OAuth, monouso ma da non lasciare nei log). */
-export function urlPerLog(url: string): string {
-  return url.replace(/([?&])(code|state|session_state)=[^&#]*/g, '$1$2=[rimosso]');
+/** Percorso senza email, scritta con "@" o con "%40" (anche in parametri di percorso come ";a=mario@e.it"). */
+function percorsoPulito(percorso: string): string {
+  // Segmento per segmento, così l'email sostituita non si porta via il resto del percorso.
+  return percorso
+    .split('/')
+    .map((segmento) => {
+      let decodificato = segmento;
+      try {
+        decodificato = decodeURIComponent(segmento);
+      } catch {
+        // "%" non valido: si controlla solo la forma grezza.
+      }
+      if (senzaEmail(segmento) === segmento && senzaEmail(decodificato) === decodificato) return segmento;
+      // C'è un'email: si registra la forma decodificata con l'email sostituita.
+      return senzaEmail(decodificato);
+    })
+    .join('/');
+}
+
+/**
+ * URL da registrare (#59): solo il percorso, mai la query string (le ricerche ?q= contengono nomi ed email) né il frammento.
+ * I NOMI dei parametri vanno a parte (`parametri`), mai i valori.
+ */
+export function urlPerRegistro(url: string): { url: string; parametri?: string[] } {
+  const cut = url.search(/[?#]/);
+  const percorso = percorsoPulito(cut < 0 ? url : url.slice(0, cut));
+  if (cut < 0 || url[cut] === '#') return { url: percorso };
+  const query = url.slice(cut + 1).split('#')[0] ?? '';
+  const nomi = query
+    .split('&')
+    .map((p) => p.split('=')[0] ?? '')
+    // Solo nomi che sembrano nomi di parametro: una query senza "=" (?mario@esempio.it) non deve finire nel log come "nome".
+    .filter((n) => /^[A-Za-z0-9_.[\]-]{1,40}$/.test(n));
+  const parametri = [...new Set(nomi)].slice(0, 20);
+  return parametri.length ? { url: percorso, parametri } : { url: percorso };
 }
 
 export const opzioniLogger = {
   level: process.env.LOG_LEVEL ?? 'info',
-  // Mai segreti né PII: niente header di autorizzazione/firma, niente body, niente code/state del login nell'URL.
+  // Mai segreti né PII (#59): niente header di autorizzazione/firma, niente body, niente query string (solo i nomi dei parametri),
+  // IP ridotto a /24 (IPv4) o /48 (IPv6) come nel registro (#58 D12).
   redact: { paths: ['req.headers.authorization', 'req.headers["stripe-signature"]', 'req.headers["webhook-signature"]'], remove: true },
   serializers: {
-    req: (r: FastifyRequest) => ({ method: r.method, url: urlPerLog(r.url), host: r.host, remoteAddress: r.ip, remotePort: r.socket?.remotePort }),
+    req: (r: FastifyRequest) => ({ method: r.method, ...urlPerRegistro(r.url), host: r.host, remoteAddress: riduciRete(r.ip) ?? undefined, remotePort: r.socket?.remotePort }),
   },
 };
 

@@ -81,7 +81,7 @@ async function controllo() {
     for (const p of problemi) notif.anomalia('contatore', { dettaglio: p });
   } catch (e) {
     blocco.esito([`controllo non eseguibile: ${(e as Error).message}`]);
-    notif.anomalia('avvio_bloccato', { motivo: 'controllo contatori non eseguibile (DB o ClickUp non raggiungibili)' });
+    notif.anomalia('avvio_bloccato', { causa: 'controllo contatori non eseguibile (DB o ClickUp non raggiungibili)' });
     app.log.error({ err: (e as Error).message }, 'controllo contatori fallito: resto bloccato');
   }
 }

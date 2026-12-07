@@ -478,6 +478,20 @@ describe('MFA e avvisi sugli accessi (#54.5)', () => {
     for (const vietato of ['elia@example.org', 'id_token', CLIENT_SECRET, ENV_DASH.DASHBOARD_SESSION_SECRET]) expect(testo).not.toContain(vietato);
     await app.close();
   });
+
+  it('login rifiutato: nel log resta la rete ridotta, mai l\'IP intero (#58 D12, #59)', async () => {
+    const { righe, logger } = logCatturato();
+    const { app } = await costruisciDash(undefined, { logger });
+    const r = await app.inject({ method: 'GET', url: '/dashboard/callback?error=x&state=abc', remoteAddress: '203.0.113.77' });
+    expect(r.statusCode).toBe(403);
+    await app.close();
+    const testo = righe.join('');
+    expect(testo).not.toContain('203.0.113.77');
+    const log = righe.map((l) => JSON.parse(l) as Record<string, unknown>);
+    const voce = log.find((l) => l.evento === 'login' && l.esito === 'rifiutato');
+    expect(voce).toMatchObject({ motivo: 'errore_da_keycloak', rete: '203.0.113.0/24' });
+    expect(voce).not.toHaveProperty('ip');
+  });
 });
 
 describe('permessi per ruolo (#58 D15)', () => {

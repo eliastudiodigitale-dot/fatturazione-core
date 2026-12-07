@@ -100,7 +100,7 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
     }
     // Ogni rifiuto conta per il blocco; il quinto in 10 minuti blocca l'IP e fa partire l'avviso.
     const negato = (codice: number, msg: string, motivo: string, chi: { sub?: string; ruolo?: string } = {}) => {
-      req.log.warn({ evento: 'login', esito: 'rifiutato', motivo, rete, ip: req.ip, ...chi }, 'login dashboard rifiutato');
+      req.log.warn({ evento: 'login', esito: 'rifiutato', motivo, rete, ...chi }, 'login dashboard rifiutato');
       if (bloccoCallback.rifiuto(req.ip)) {
         req.log.warn({ evento: 'login', esito: 'ip_bloccato', rete }, 'login dashboard: IP bloccato per 15 minuti');
         d.notif.accesso?.({ motivo: 'tentativi_ripetuti', ip: req.ip });

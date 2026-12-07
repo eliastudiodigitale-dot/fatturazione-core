@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import type { Config, SlaConfig } from './config.js';
-import type { Notificatore } from './notifiche.js';
+import { senzaEmail, type Notificatore } from './notifiche.js';
 import { ErroreBackend, type BackendTicket, type ModificaRemota, type TicketRemoto } from './ticket-backend.js';
 import { ErroreTicket, aggiornaTicket, aggiungiMessaggio, creaTicket, messaggiLocali, pianiAmmessi, ticketPerRef, type ModificaTicket, type NuovoTicket, type Priorita, type Ticket } from './ticket.js';
 import { conLockCrm, segna } from './sync.js';
@@ -17,6 +17,15 @@ export interface DepsOps {
   /** Un backend per fonte (solo le fonti che ne hanno uno configurato). */
   backends: Record<string, BackendTicket>;
   notif: Notificatore;
+}
+
+/**
+ * Errore del backend per log, avvisi e stato della sincronizzazione (#59): mai il messaggio grezzo.
+ * Restano lo status HTTP (0 = rete) e un testo di al massimo 120 caratteri, ripulito dagli indirizzi email.
+ */
+export function descriviErroreBackend(e: unknown): string {
+  const testo = senzaEmail(String((e as Error)?.message ?? e)).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 120);
+  return e instanceof ErroreBackend ? `HTTP ${e.status}: ${testo}` : testo;
 }
 
 const comeErrore = (e: unknown): never => {
@@ -164,7 +173,7 @@ export async function sincronizzaFonte(d: DepsOps, fonte: string, o: { completa?
     await segna(d.pool, nome, inizio, { ok: true, dettaglio: { ...out, completa: !dopo } });
     return out;
   } catch (e) {
-    await segna(d.pool, nome, inizio, { ok: false, errore: (e as Error).message });
+    await segna(d.pool, nome, inizio, { ok: false, errore: descriviErroreBackend(e) });
     throw e;
   }
 }
@@ -177,8 +186,9 @@ export async function giroTicketRemoti(d: DepsOps, o: { completa?: boolean } = {
       try {
         out[fonte] = await sincronizzaFonte(d, fonte, o);
       } catch (e) {
-        out[fonte] = { errore: (e as Error).message };
-        d.notif.anomalia('ticket_backend_non_risponde', { fonte, errore: (e as Error).message });
+        const errore = descriviErroreBackend(e);
+        out[fonte] = { errore };
+        d.notif.anomalia('ticket_backend_non_risponde', { fonte, errore });
       }
     }
     return out;

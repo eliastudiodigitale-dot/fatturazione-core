@@ -3,7 +3,9 @@ import { potaTesta } from './ratelimit.js';
 
 /**
  * Canale delle anomalie (decisione #21): sempre nei log con tag ANOMALIA e, se configurato, su Telegram.
- * Mai PII nei dettagli: solo ID, conteggi, stati. La stessa anomalia non si ripete prima di `finestraMs`.
+ * Mai PII nei dettagli (#59): `anomalia` lascia passare solo le chiavi tecniche di CHIAVI_DETTAGLIO_AMMESSE (e numeri/booleani,
+ * cioè conteggi); le altre chiavi diventano "[omesso]", sia nel log sia su Telegram. I valori ammessi sono ripuliti dagli indirizzi email.
+ * La stessa anomalia non si ripete prima di `finestraMs`.
  */
 export interface Notificatore {
   anomalia(codice: string, dettagli: Record<string, string | number | boolean | null>): void;
@@ -19,7 +21,7 @@ export interface EventoAccesso {
   /** Nome visualizzato. */
   nome?: string;
   ruolo?: string;
-  /** IP del client: nel messaggio Telegram e nel log di questo avviso compare solo la rete (/24 per IPv4, /48 per IPv6). L'IP intero resta solo nel log del callback di login (req.log), per il rifiuto normale. */
+  /** IP del client: nel messaggio Telegram e nel log di questo avviso compare solo la rete (/24 per IPv4, /48 per IPv6). L'IP intero non viene più registrato da nessuna parte (#58 D12, #59). */
   ip?: string;
 }
 
@@ -34,6 +36,36 @@ export function reteDi(ip: string | undefined): string {
   const b = ip.includes('::') && coda ? coda.split(':') : [];
   const gruppi = ip.includes('::') ? [...a, ...Array<string>(Math.max(0, 8 - a.length - b.length)).fill('0'), ...b] : a;
   return gruppi.length === 8 ? `${gruppi.slice(0, 3).map((g) => g.toLowerCase().replace(/^0+(?=.)/, '')).join(':')}::/48` : 'sconosciuta';
+}
+
+/** Chiavi dei dettagli di un'anomalia che possono portare testo: identificativi e descrizioni tecniche scritte dal codice. */
+export const CHIAVI_DETTAGLIO_AMMESSE = new Set([
+  'ref', 'business', 'evento', 'pagamento', 'id', 'codice', 'tipo', 'numero', 'anno', 'rete',
+  'fonte', 'riferimento', 'tipo_evento', 'id_oggetto', 'causa', 'invoice', 'payment_intent', 'account', 'attivita', 'errori',
+  'risorsa', 'azione', 'azione_gc', 'stato', 'status', 'task', 'chiave', 'dettaglio', 'errore',
+]);
+
+const RE_EMAIL = /[^\s@<>()"',;:]+@[^\s@<>()"',;]+\.[^\s@<>()"',;]+/g;
+/** Toglie gli indirizzi email da un testo. */
+export const senzaEmail = (testo: string): string => testo.replace(RE_EMAIL, '[email]');
+
+/** Lunghezza massima di un valore testuale di un'anomalia. */
+const MAX_VALORE_ANOMALIA = 120;
+/** Testo di un dettaglio: senza caratteri di controllo, senza email (prima del taglio, così un indirizzo non resta a metà), al massimo 120 caratteri. */
+const valorePulito = (x: unknown): string => senzaEmail(String(x).replace(/[\u0000-\u001f\u007f]+/g, ' ')).trim().slice(0, MAX_VALORE_ANOMALIA);
+
+/**
+ * Dettagli dell'anomalia ripuliti: chiavi non ammesse -> "[omesso]"; i testi ammessi senza email, caratteri di controllo e oltre 120 caratteri
+ * (un array, come `errori`, si pulisce elemento per elemento e si unisce con " | "). Numeri, booleani e null (conteggi) passano.
+ */
+export function dettagliAnonimi(dettagli: Record<string, unknown>): Record<string, string | number | boolean | null> {
+  const out: Record<string, string | number | boolean | null> = {};
+  for (const [k, v] of Object.entries(dettagli)) {
+    if (v === null || v === undefined || typeof v === 'number' || typeof v === 'boolean') out[k] = v ?? null;
+    else if (!CHIAVI_DETTAGLIO_AMMESSE.has(k)) out[k] = '[omesso]';
+    else out[k] = Array.isArray(v) ? v.map(valorePulito).join(' | ') : valorePulito(v);
+  }
+  return out;
 }
 
 /** Tetto di utenti/reti ricordati per la deduplica degli avvisi sugli accessi. */
@@ -71,7 +103,8 @@ export function creaNotificatore(
       .catch(() => log.error('Telegram non raggiungibile'));
   };
   return {
-    anomalia(codice, dettagli) {
+    anomalia(codice, dettagliGrezzi) {
+      const dettagli = dettagliAnonimi(dettagliGrezzi);
       const k = `${codice}|${JSON.stringify(dettagli)}`;
       const t = Date.now();
       const prima = ultime.get(k);

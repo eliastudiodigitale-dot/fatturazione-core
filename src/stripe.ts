@@ -156,7 +156,7 @@ export function elaboratoreStripe(deps: {
       return 'fatto';
     }
     if (EVENTI_CORREZIONE.has(ev.type)) {
-      deps.notif.anomalia('stripe_correzione_da_fare', { evento: ev.id, tipo_evento: ev.type, oggetto: String(o.id ?? ''), azione: 'valutare nota di credito' });
+      deps.notif.anomalia('stripe_correzione_da_fare', { evento: ev.id, tipo_evento: ev.type, id_oggetto: String(o.id ?? ''), azione: 'valutare nota di credito' });
       return 'fatto';
     }
 

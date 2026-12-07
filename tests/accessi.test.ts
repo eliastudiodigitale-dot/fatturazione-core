@@ -4,7 +4,7 @@ import { caricaConfig } from '../src/config.js';
 import { URL_RIAUTENTICAZIONE, richiediAccessoRecente, type Sessione } from '../src/dashboard-auth.js';
 import { creaNotificatore, reteDi } from '../src/notifiche.js';
 import { creaBloccoRifiuti, creaRateLimit } from '../src/ratelimit.js';
-import { urlPerLog } from '../src/app.js';
+import { urlPerRegistro } from '../src/app.js';
 import { ENV_TEST } from './setup/env.js';
 import { logMuto } from './helpers.js';
 
@@ -144,10 +144,11 @@ describe('memoria dei limiti: potatura e tetto', () => {
 });
 
 describe('URL nei log', () => {
-  it('urlPerLog toglie code, state e session_state e lascia il resto', () => {
-    expect(urlPerLog('/dashboard/callback?state=abc&session_state=s1&code=xyz&iss=https%3A%2F%2Fkc')).toBe('/dashboard/callback?state=[rimosso]&session_state=[rimosso]&code=[rimosso]&iss=https%3A%2F%2Fkc');
-    expect(urlPerLog('/v1/documenti?stato=creato&limite=5')).toBe('/v1/documenti?stato=creato&limite=5');
-    expect(urlPerLog('/dashboard/callback?code=a#frag')).toBe('/dashboard/callback?code=[rimosso]#frag');
+  it('urlPerRegistro: del callback di login restano solo il percorso e i nomi dei parametri, mai code né state', () => {
+    const r = urlPerRegistro('/dashboard/callback?state=abc&session_state=s1&code=xyz&iss=https%3A%2F%2Fkc');
+    expect(r).toEqual({ url: '/dashboard/callback', parametri: ['state', 'session_state', 'code', 'iss'] });
+    expect(JSON.stringify(r)).not.toMatch(/abc|xyz|s1|kc/);
+    expect(urlPerRegistro('/dashboard/callback?code=a#frag')).toEqual({ url: '/dashboard/callback', parametri: ['code'] });
   });
 });
 
