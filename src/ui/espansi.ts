@@ -156,7 +156,8 @@ function estendiCoda(Q,D){
       sost(F2,'riservati_vecchi',r.documenti.filter(function(d){return Date.parse(d.data_riserva)<lim;}));
     }));
     var nt=F.pagamento_non_tracciato;
-    if(manca(nt)&&nt.fonti&&nt.fonti.length)lav.push(api('/documenti',{business:b,tipo:'fattura',stato:STATI_FATTURATI,fonte:nt.fonti.join(','),da:giorniFa(nt.giorni),ordine:'recenti',limite:50}).then(function(r){sost(F2,'pagamento_non_tracciato',r.documenti);}));
+    if(manca(nt))lav.push(api('/documenti',{business:b,tipo:'fattura',pagamento:'da_pagare,scaduta',da:giorniFa(nt.giorni),ordine:'recenti',limite:50}).then(function(r){sost(F2,'pagamento_non_tracciato',r.documenti);}));
+    if(manca(F.pagamenti_scaduti))lav.push(api('/documenti',{business:b,tipo:'fattura',pagamento:'scaduta',ordine:'vecchi',limite:50}).then(function(r){sost(F2,'pagamenti_scaduti',r.documenti);}));
     D2.fatturazione=F2;
   }
   Q.esteso=Promise.all(lav.map(function(p){return p.catch(function(){});})).then(function(){

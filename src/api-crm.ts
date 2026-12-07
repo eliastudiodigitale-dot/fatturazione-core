@@ -196,7 +196,21 @@ export async function opzioniFiltri(pool: Interrogabile, ambito: Ambito) {
     pool.query(`SELECT DISTINCT stato AS v FROM crm_clienti WHERE stato IS NOT NULL AND NOT eliminato AND ($1::text[] IS NULL OR businesses && $1::text[]) ORDER BY 1`, [b]),
   ]);
   const v = (r: { rows: { v: string }[] }) => r.rows.map((x) => x.v);
-  return { business: v(bu), fonti: v(fo), assegnati: v(as), categorie: v(ca), stati_cliente: v(st), stati_ticket: STATI_TICKET, priorita: PRIORITA };
+  return { business: v(bu), fonti: v(fo), assegnati: v(as), categorie: v(ca), stati_cliente: v(st), stati_ticket: STATI_TICKET, priorita: PRIORITA, colori_business: await coloriBusiness(pool, b) };
+}
+
+/** Colore scelto in Impostazioni > Business, per le attività dell'ambito (archiviate comprese); solo i colori impostati. Senza tabella (006 non applicata): mappa vuota. */
+async function coloriBusiness(pool: Interrogabile, b: string[] | null): Promise<Record<string, string>> {
+  try {
+    const r = await pool.query<{ id: string; colore: string }>(
+      `SELECT id, colore FROM business WHERE colore IS NOT NULL AND ($1::text[] IS NULL OR id = ANY($1::text[])) ORDER BY id`,
+      [b],
+    );
+    return Object.fromEntries(r.rows.map((x) => [x.id, x.colore]));
+  } catch (e) {
+    if ((e as { code?: string }).code === '42P01') return {};
+    throw e;
+  }
 }
 
 // ------------------------------------------------------------------ letture (condivise tra API a token e dashboard)

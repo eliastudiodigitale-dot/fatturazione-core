@@ -398,6 +398,7 @@ div.cd-m{cursor:default}
 /* pallini delle attività: otto tonalità sobrie, scelte dal nome */
 .bz{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px;flex:none;vertical-align:1px;background:var(--gry)}
 .rip i.bz{width:auto;height:100%;border-radius:0;margin:0}
+.bz.bzs{background:none;border-radius:0}
 .bz.c0{background:var(--bz0)}.bz.c1{background:var(--bz1)}.bz.c2{background:var(--bz2)}.bz.c3{background:var(--bz3)}.bz.c4{background:var(--bz4)}.bz.c5{background:var(--bz5)}.bz.c6{background:var(--bz6)}.bz.c7{background:var(--bz7)}
 :root,html[data-tema="chiaro"]{--bz0:#5577c9;--bz1:#3a9a90;--bz2:#b98a35;--bz3:#7f6cc4;--bz4:#c0668a;--bz5:#4592c0;--bz6:#8f9a38;--bz7:#a8735a}
 html[data-tema="scuro"]{--bz0:#7a9ce0;--bz1:#4cc0b4;--bz2:#d9a850;--bz3:#a08ee6;--bz4:#e08aab;--bz5:#6bb5e0;--bz6:#b4c053;--bz7:#cc9378}

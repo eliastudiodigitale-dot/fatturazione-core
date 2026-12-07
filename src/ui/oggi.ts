@@ -67,7 +67,9 @@ function vociOggi(D){
     voce('fat','mancanti',F.buchi_numerazione?F.buchi_numerazione.n:0,'red','numeri mancanti','mancanti','Numeri saltati dal servizio');
     voce('fat','eventi',F.eventi_non_elaborati?F.eventi_non_elaborati.n:0,'amb','eventi in sospeso','in sospeso','Eventi non elaborati, fermi da oltre '+(F.eventi_non_elaborati?F.eventi_non_elaborati.ore:1)+' ora');
     voce('fat','fatturare',df.n,'amb','da fatturare','da fatturare','Proforme senza fattura da oltre '+df.giorni+' giorni',function(){vaiFatture({tipo:'proforma',stato:'creato,inviato_sdi,consegnato',da:giorniFa(365),a:giorniFa(df.giorni),ordine:'vecchi'});});
-    voce('pag','verificare',nt.n,'amb','da verificare','da verificare','Pagamento non tracciato: fatture degli ultimi '+nt.giorni+' giorni',function(){vaiFatture({tipo:'fattura',fonte:nt.fonti.join(','),da:giorniFa(nt.giorni),ordine:'recenti'});});
+    var ps=F.pagamenti_scaduti||{n:0};
+    voce('pag','incassare',nt.n,'amb','da incassare','da incassare','Fatture da incassare: ultimi '+nt.giorni+' giorni',function(){vaiFatture({tipo:'fattura',pagamento:'da_pagare,scaduta',da:giorniFa(nt.giorni),ordine:'recenti'});});
+    voce('pag','scadute',ps.n,'red','scadute','scadute','Pagamenti scaduti',function(){vaiFatture({tipo:'fattura',pagamento:'scaduta',ordine:'vecchi'});});
   }
   return v;
 }
@@ -196,7 +198,8 @@ function codaOggi(D){
     lista(F.buchi_numerazione,'fat:mancanti',function(x){return {k:'B'+x.tipo+x.anno+'-'+x.numero,tipo:'info',come:{titolo:'Numero mancante',testo:COME_BUCO},grav:0,quando:null,icona:'attenzione',titolo:(x.tipo==='fattura'?'Fattura ':'Proforma ')+x.anno+', numero '+x.numero+' mancante',cliente:'',scad:'numerazione',scadTono:'rosso',business:'',vai:function(){vaiFatture({tipo:x.tipo,anno:String(x.anno)});}};});
     lista(F.eventi_non_elaborati,'fat:eventi',function(x){return {k:'E'+x.fonte+x.evento_id,tipo:'info',come:{titolo:'Evento non elaborato',testo:COME_EVENTO},grav:1,quando:new Date(x.ricevuto_il).getTime(),icona:'attenzione',titolo:'Evento '+x.fonte+' non elaborato',cliente:'',scad:'ricevuto '+fa(x.ricevuto_il),scadTono:'',business:'',vai:null};});
     lista(F.da_fatturare,'fat:fatturare',doc(1,'documento',function(d){return 'emessa '+fa(d.data_riserva);}));
-    lista(F.pagamento_non_tracciato,'pag:verificare',doc(1,'euro',function(d){return d.fonte+' · '+giorno(d.data_riserva);}));
+    lista(F.pagamenti_scaduti,'pag:scadute',doc(0,'euro',function(d){return 'scaduta · '+d.fonte+' · '+giorno(d.data_riserva);}));
+    lista(F.pagamento_non_tracciato,'pag:incassare',doc(1,'euro',function(d){return d.fonte+' · '+giorno(d.data_riserva);}));
   }
   righe.forEach(function(r){if(r.voceFissa)r.voci=[r.voceFissa];});
   return ordinaRighe(righe);
@@ -573,6 +576,7 @@ function tabellaAttivita(righe,soldi,anno){
   righe.forEach(function(r){
     if(!(r[chiave]>0))return;
     var i=E('i',{class:'bz c'+hashN(r.business),title:r.business+': '+(soldi?euro(r[chiave]):num(r[chiave]))});
+    var cb=coloreBiz(r.business);if(cb)i.style.background=cb;
     i.style.flexGrow=r[chiave];i.style.flexBasis='0';barra.appendChild(i);
   });
   var th=[E('th',{scope:'col',text:'Attività'})].concat(soldi?[E('th',{scope:'col',class:'n',text:String(anno)})]:[]).concat([E('th',{scope:'col',class:'n',text:'Ticket'})]);
@@ -881,7 +885,7 @@ function oggiCostruisci(r,g,q,sel){
     var Q={voci:{},gr:{},gruppi:[],righe:[]};
     voci.forEach(function(x){Q.voci[x.id]=x;});
     // il numero grande di ogni gruppo e' quello senza doppioni calcolato dall'API (D.gruppi.*.n_unici); in mancanza, la somma delle voci
-    Q.gruppi=[['tk','Ticket e SLA'],['att','Attività']].concat(D.fatturazione?[['fat','Fatturazione'],['pag','Pagamenti']]:[]).map(function(x){
+    Q.gruppi=[['tk','Ticket e SLA'],['att','Attività']].concat(D.fatturazione?[['fat','Fatturazione'],['pag','Fatture da incassare']]:[]).map(function(x){
       var vv=voci.filter(function(y){return y.g===x[0];}),u=D.gruppi&&D.gruppi[GRUPPO_API[x[0]]];
       var gr={id:x[0],nome:x[1],corto:x[0]==='tk'?'Ticket':x[1],voci:vv,n:u&&u.n_unici!=null?u.n_unici:vv.reduce(function(s,y){return s+y.n;},0)};
       Q.gr[gr.id]=gr;return gr;

@@ -234,6 +234,31 @@ describe('accesso', () => {
     await app.close();
   });
 
+  it('/filtri: colori_business solo delle attività dell\'ambito (archiviate comprese) e solo i colori impostati', async () => {
+    const { app, kc } = await costruisciDash();
+    await datiDiProva();
+    await admin.query(`UPDATE business SET colore = '#2f6fed' WHERE id = 'heyciar.it'`);
+    await admin.query(`UPDATE business SET colore = '#0f9a93' WHERE id = 'serrandasu.it'`);
+    await admin.query(`INSERT INTO business (id, nome, etichetta, stato, colore, aggiornato_da) VALUES ('arch-colori.it', 'Archiviata', 'Arch', 'archiviato', '#c97a1f', 'test')`);
+    try {
+      const ass = await accedi(app, kc, (nonce) => claimsBase({ realm_access: { roles: ['assistenza'] }, business: ['heyciar.it'] }, nonce));
+      const f1 = (await app.inject({ method: 'GET', url: '/dashboard/api/filtri', headers: { cookie: ass.sessione! } })).json();
+      // un'assistenza con una sola attività non vede i colori delle altre
+      expect(f1.colori_business).toEqual({ 'heyciar.it': '#2f6fed' });
+      // owner: tutte le attività con un colore, archiviate comprese; quelle senza colore non compaiono
+      const own = await accedi(app, kc, (nonce) => claimsBase({ realm_access: { roles: ['owner'] } }, nonce));
+      const f2 = (await app.inject({ method: 'GET', url: '/dashboard/api/filtri', headers: { cookie: own.sessione! } })).json();
+      expect(f2.colori_business).toEqual({ 'arch-colori.it': '#c97a1f', 'heyciar.it': '#2f6fed', 'serrandasu.it': '#0f9a93' });
+      // i campi esistenti non cambiano
+      expect(f2.stati_ticket).toContain('aperto');
+      expect(f1.business).toEqual(['heyciar.it']);
+    } finally {
+      await admin.query(`DELETE FROM business WHERE id = 'arch-colori.it'`);
+      await admin.query(`UPDATE business SET colore = NULL WHERE id IN ('heyciar.it', 'serrandasu.it')`);
+    }
+    await app.close();
+  });
+
   it('amministrazione con attività in un solo claim testuale: vede gli importi, solo delle sue attività', async () => {
     const { app, kc } = await costruisciDash();
     await datiDiProva();

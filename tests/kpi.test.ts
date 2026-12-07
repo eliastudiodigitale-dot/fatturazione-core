@@ -268,6 +268,8 @@ describe('API KPI e clienti', () => {
     expect(filtri.business).toEqual(['heyciar.it', 'reti.gazzolaelia.it', 'serrandasu.it']);
     expect(filtri.fonti).toEqual(['heyciar', 'reti', 'serrandasu']);
     expect(filtri.stati_ticket).toContain('in_attesa_cliente');
+    // campo additivo: mappa attività -> colore (solo i colori impostati; il seed non ne ha)
+    expect(filtri.colori_business).toEqual({});
     await app.close();
   });
 

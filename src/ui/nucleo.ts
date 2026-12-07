@@ -187,9 +187,25 @@ function prio(p){
   [[1,8,3],[5.5,5,6],[10,1,12]].forEach(function(b,i){var r=document.createElementNS(NS,'rect');r.setAttribute('x',b[0]);r.setAttribute('y',14-b[2]);r.setAttribute('width',3);r.setAttribute('height',b[2]);r.setAttribute('rx',1);r.setAttribute('class',i<n?'o':'a');s.appendChild(r);});
   return E('span',{class:'pr '+p,title:'Priorità '+(PR[p]||p).toLowerCase()},[s,PR[p]||p]);
 }
-/** Pallino colorato che identifica un'attività: il colore deriva dal nome (stabile), mai scritto nel codice. */
-/** Il nome dell'attivita' e' sempre scritto accanto (o in un .sr): il pallino e' solo decorativo per i lettori di schermo. */
-function puntoBiz(nome){return nome?E('i',{class:'bz c'+hashN(nome),title:nome,'aria-hidden':'true'}):null;}
+/** Colore scelto per un'attività in Impostazioni > Business (S.opz.colori_business, da /filtri): solo un esadecimale #rrggbb valido, altrimenti null (colore automatico). */
+var COLORE_BZ=/^#[0-9a-fA-F]{6}$/;
+function coloreBiz(nome){
+  var m=S.opz&&S.opz.colori_business;
+  if(!nome||!m||typeof m!=='object'||!Object.prototype.hasOwnProperty.call(m,nome))return null;
+  var c=m[nome];
+  return typeof c==='string'&&COLORE_BZ.test(c)?c:null;
+}
+/** Pallino colorato che identifica un'attività: il colore scelto in Impostazioni (cerchio SVG con fill) oppure, se manca o non è valido, quello automatico che deriva dal nome (stabile). */
+/** Il nome dell'attivita' e' sempre scritto accanto (o in un .sr): il pallino e' solo decorativo per i lettori di schermo. Il contorno (stroke con currentColor) tiene il contrasto non testuale anche sul fondo scuro. */
+function puntoBiz(nome){
+  if(!nome)return null;
+  var c=coloreBiz(nome);
+  if(!c)return E('i',{class:'bz c'+hashN(nome),title:nome,'aria-hidden':'true'});
+  var s=S2('svg',{class:'bz bzs',width:8,height:8,viewBox:'0 0 8 8','aria-hidden':'true',focusable:'false'});
+  s.appendChild(S2('title',{},nome));
+  s.appendChild(S2('circle',{cx:4,cy:4,r:3.5,fill:c,stroke:'currentColor','stroke-width':1,'stroke-opacity':0.4}));
+  return s;
+}
 /** Avatar: decorativo (aria-hidden), il nome e' sempre scritto accanto; solo con soloAvatar=true e' un'immagine col nome (avatar da solo). */
 function av(nome,dim,soloAvatar){
   var a=soloAvatar?{role:'img','aria-label':nome||'Non assegnato'}:{'aria-hidden':'true'};
