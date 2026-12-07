@@ -1,6 +1,6 @@
 # STATO
 
-Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1 chiusi; decisioni #59-#61 registrate; moduli enterprise in corso). File sovrascritto a ogni chiusura (max 80 righe).
+Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1 chiusi; decisioni #59-#63 registrate; moduli enterprise in corso). File sovrascritto a ogni chiusura (max 80 righe).
 
 ## Fatto
 - Specifica: SPEC.md (fb69474). Memoria di progetto installata.
@@ -8,7 +8,7 @@ Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1 chiusi; decisioni #59-#
 - Migrazioni `migrations/001`-`004` applicate sul VPS da Elia. Contatori 2026: fattura 8, proforma 15; prossimi numeri fattura 9, proforma 16.
 - Stripe (#37): chiave di organizzazione nel Secret, mappa account in `STRIPE_BUSINESS_PER_ACCOUNT` (reti.gazzolaelia.it #39, serrandasu.it, heyciar.it), webhook unico `/webhooks/stripe`, imposte automatiche spente sui tre account (verificato 2026-11-08). Catalogo heyciar.it (4436c65, 9 prodotti, 17 prezzi, inclusive #40).
 - Backup offsite Backblaze B2 (#22) verificato con `rclone cryptcheck` (b6427ee). Riconciliazione: doppioni storici solo nel rapporto (a2a929a).
-- n8n: flusso "auto_pro-forma (servizio fatturazione)" acceso da Elia; il vecchio "auto_pro-forma (from clickup) +subtasks" è spento; "auto_invia copia fattura" attivo. Flusso proforme con bozza e OK su Telegram (#44) nel repo (de38db7), test OK; esecuzione reale in n8n [DA VERIFICARE].
+- n8n (oggi): flusso "auto_pro-forma (servizio fatturazione)" acceso; il vecchio "+subtasks" è spento; "auto_invia copia fattura" attivo; flusso proforme con bozza e OK su Telegram nel repo (de38db7). Con #62 il servizio lo sostituisce (bozza, OK Telegram, riserva, PDF Gotenberg, email, ClickUp, tutto in memoria) e n8n non tratta più dati dei clienti né importi; da costruire.
 - Ticket (#47): vivono nel backend di ogni business, il servizio li richiama via API (`docs/ticket-backend-api.md`, `src/ticket-backend.ts`, `src/ticket-ops.ts`; sync ogni 5 min). Senza backend oggi stanno nel DB del servizio; con #59 andranno in ClickUp (da migrare).
 - SLA (#46, #48): regole nel DB (migrazione 005), `src/sla.ts`, configurabili dal portale. Heyciar 48h / 3g / 5g / 7g; altre attività 24/72 di partenza.
 - CRM (#42, #45): `src/crm-ops.ts`. Scheda cliente su ClickUp, poi copia in cache; contatti, note, attività, trattative, duplicati, viste nel DB. Con #59 niente più copie persistenti (da migrare).
@@ -35,10 +35,9 @@ Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1 chiusi; decisioni #59-#
 - Rilascio 0.2.0 (#61): la 006 va applicata prima del deploy (o insieme col Job), altrimenti Stripe e GoCardless non emettono (fail closed). Script per segnare pagate le fatture Stripe e GoCardless già emesse (data dell'incasso dal riferimento esterno): da scrivere, lo approva ed esegue Elia.
 - Etichette di Fatturazione decise (#60). [DA VERIFICARE] Nella coda della home le scadute non mostrano la data di scadenza (`COLONNE_DOC` senza `d.scadenza`); avatar e grafici per attività ancora con i colori automatici.
 - [DA VERIFICARE] `src/emissione.ts:90` non esclude le fatture annullate nel controllo del doppio collegamento.
-- [DA VERIFICARE] Le nuove schermate non sono mai state provate in un browser reale né con un lettore di schermo; in particolare la chiusura del dettaglio fattura (l'hash deve tornare a #/fatture).
+- [DA VERIFICARE] Le nuove schermate non sono mai state provate in un browser reale né con un lettore di schermo (l'accessibilità è verificata solo da test automatici); in particolare la chiusura del dettaglio fattura (l'hash deve tornare a #/fatture).
 - [DA VERIFICARE] I valori delle Variabili salvati nel portale non sono ancora letti dal servizio.
 - Il codice non rispecchia ancora tutto #54-#59: CRM con ClickUp primaria, Fatturazione in sola lettura, RLS non attiva (A3 è solo l'interfaccia) [DA VERIFICARE].
-- [DA VERIFICARE] Lettori di schermo reali non provati (l'accessibilità è verificata solo da test e controlli automatici).
 - [DA VERIFICARE] Script `verifica-006` e `rollback-006` mai eseguiti sul VPS; i comandi kubectl della guida `docs/migrazione-006.md` sono scritti senza sudo.
 - [DA VERIFICARE] `docs/deploy.manifest.md` da aggiornare con le migrazioni 005 e 006.
 - [DA VERIFICARE] La grafica della home va approvata da Elia sugli screenshot (banner e popover di P8); il polling non è mai stato provato con backend reali.
@@ -47,7 +46,9 @@ Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1 chiusi; decisioni #59-#
 - [DA VERIFICARE] `.env.example` da completare da Elia con KEYCLOAK_ACR_RICHIESTO e KEYCLOAK_AMR_AMMESSI; `docs/keycloak-mfa.md`: avviso sul namespace mancante (~66, ~322), "tutte obbligatorie" imprecisa.
 
 ## Decisioni aperte per Elia
-- Dati personali: decisa #59 (opzione A); restano: residenza UE di ClickUp, utenti/IP, ticket nei backend. L'emissione dal portale (U-F2, Nuova fattura e Converti) resta sospesa fino al piano di migrazione.
+- Importi nel DB sì/no: #63 li lascia (punto 2) ma Elia ha detto "non voglio dati sul vps, nessuno" [da chiedere a Elia; il default attuale è tenerli].
+- Come intercettare "inviapf" senza webhook ClickUp (#32) [DA DEFINIRE]; ID della lista clienti ClickUp (lo fornisce Elia o lo trova lo script); note dei clienti in un campo testo, non nei commenti.
+- Dati personali: decisa #59; restano residenza UE di ClickUp, utenti/IP, ticket nei backend. U-F2 (Nuova fattura, Converti) sospesa fino al piano di migrazione.
 - Testi secondari a 13 px e assi a 12 px dei grafici, sotto i 14 px della #57.
 - Provider SDI: ricerca in sessione dedicata (#25).
 - Piani SLA: confermare la prima risposta (metà termine, [ASSUNZIONE NON CONFERMATA]) e i valori per le altre attività.
@@ -55,17 +56,17 @@ Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1 chiusi; decisioni #59-#
 - La futura 007 (RLS): la approva e la applica Elia (#54.7, #58); da rivedere dopo #59.
 
 ## Prossimo passo
-1. Piano di migrazione a #59 (ricognizione in corso).
+1. Lettura della struttura di ClickUp (script in sola lettura, solo struttura e mai valori, in preparazione; lo esegue Elia), poi i pezzi del piano #63: documenti senza n8n (#62), migrazione 007, ticket e eventi Stripe ridotti, limite ClickUp 40/min con corsia portale, pulizia n8n e dati storici (script eseguiti da Elia).
 2. U-F2 (Nuova fattura, Converti) dopo il piano.
 3. Il resto invariato: il servizio legge le Variabili dal portale; CRM su ClickUp (duplicati/import, UI); Ticket A-T2 e UI.
 4. Worker #31; sessioni lato server (D11); 007 RLS; 005 riscritta; DB di test per agente; testo della regola segreti per CLAUDE.md da proporre a Elia (D17).
 5. Ordine dei moduli (#55): sicurezza e impostazioni, fatturazione completa (stato pagata, SDI con provider, nota di credito #24), CRM (su ClickUp #59, SMTP Brevo), ticketing (API nei backend), telefonia 3CX e RustDesk.
 6. Rilascio 0.2.0 (package.json, package-lock e k8s/app.yaml ancora a 0.1.4): migrazioni 005/006 col Job; `scripts/vps/imposta-chiavi-crm.sh` e `k8s/ingress-crm.yaml`, la lista chiavi deve includere tutti i `TICKET_BACKEND_TOKEN_*` [DA VERIFICARE]. I comandi completi li prepara Claude a rilascio pronto; li esegue Elia.
-7. Altro: provare l'orchestratore in una nuova sessione; test reale del flusso n8n proforme (#44); numeri doppi storici in ClickUp.
+7. Altro: provare l'orchestratore in una nuova sessione; numeri doppi storici in ClickUp.
 
 ## Bloccanti e note
-- Push: 3 commit locali non pushati, questo STATO compreso (8898114, 12a60bd e questo), contati con `git log --oneline @{u}..HEAD` senza fetch (il fetch da qui fallisce per chiave SSH) [DA VERIFICARE con `git fetch` dal Mac]. Il push lo esegue Elia (comando proposto da /chiudi).
-- La 005 (CRM, ticket, SLA) non è applicata sul VPS; grant a `fatturazione_app` sulle tabelle nuove [DA VERIFICARE]. #30: stato dell'avvio con i numeri storici [DA VERIFICARE con `scripts/rilascio/verifica.sh`]. Permesso n8n di annullare (#44) da confermare.
+- Push: 2 commit locali non pushati, questo STATO compreso (b32769b e questo), contati con `git log --oneline @{u}..HEAD` senza fetch (il fetch da qui fallisce per chiave SSH) [DA VERIFICARE con `git fetch` dal Mac]. Il push lo esegue Elia (comando proposto da /chiudi).
+- La 005 (CRM, ticket, SLA) non è applicata sul VPS; grant a `fatturazione_app` sulle tabelle nuove [DA VERIFICARE]. #30: stato dell'avvio con i numeri storici [DA VERIFICARE con `scripts/rilascio/verifica.sh`]. Permesso di annullare (#44) da rivedere senza n8n.
 - Numeri doppi storici in ClickUp (fattura 2026 n.3 x3; proforma 9 e 10 x3): da controllare col commercialista.
 - Chiave Stripe di organizzazione: oggi in lettura; per lo script meglio una chiave ristretta [DA VERIFICARE].
 - `docs/VPS.md` riflette il 2026-11-07 (0.1.2); `docs/wiki/stack.md` e #11 parlano ancora di dashboard Next.js, il portale è nel servizio [DA VERIFICARE con Elia].
