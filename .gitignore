@@ -8,3 +8,6 @@ dist/
 !.env.example
 # flusso n8n generato dall'export di Elia (contiene i suoi dati aziendali): si rigenera, non si committa
 n8n/auto-proforma-servizio.json
+
+# output dello script di esplorazione ClickUp (struttura del workspace, da cancellare dopo l uso)
+clickup-struttura/
