@@ -1,6 +1,6 @@
 # STATO
 
-Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1 chiusi; decisioni #59-#64 registrate; moduli enterprise in corso). File sovrascritto a ogni chiusura (max 80 righe).
+Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1, L1 chiusi; decisioni #59-#65 registrate; moduli enterprise in corso). File sovrascritto a ogni chiusura (max 80 righe).
 
 ## Fatto
 - Specifica: SPEC.md (fb69474). Memoria di progetto installata.
@@ -26,6 +26,7 @@ Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1 chiusi; decisioni #59-#
 - U-I2 a2df2a8: UI Business (colore, archivia con conferma), Utenti (sola lettura), Registro (filtri, CSV). U-I1 1ab28a3: UI Variabili (segreti di sola scrittura, revoca e ripristino).
 - U-H 8898114: home con fatture da incassare e pagamenti scaduti (filtro di pagamento nei link), colore delle attività da `/filtri` (`colori_business`).
 - U-F1 12a60bd: Fatturazione con stato pagata nel portale (filtro, colonna, blocco pagamento con storico, Segna pagata, Togli pagata, Scadenza) e `fattura_collegata` sulle proforme (`docs/portale-convenzioni.md`). Esiti sull'integrazione con main: 690 test su 690 (31 file); typecheck, typecheck:test e build OK. Non in produzione.
+- L1 3f528ac: log e avvisi senza dati personali (URL senza valori di query e senza email, IP ridotto, whitelist e pulizia dei dettagli delle anomalie, errori dei backend troncati; #59, #58 D12). Esiti: 706 test su 706, typecheck, typecheck:test e build OK. Non in produzione.
 
 ## In corso
 - Non committati e da non aggiungere: `.DS_Store`, `n8n/.DS_Store`, `a7-shots.mjs`, `a7.out`.
@@ -38,15 +39,15 @@ Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1 chiusi; decisioni #59-#
 - [DA VERIFICARE] Le nuove schermate non sono mai state provate in un browser reale né con un lettore di schermo (l'accessibilità è verificata solo da test automatici); in particolare la chiusura del dettaglio fattura (l'hash deve tornare a #/fatture).
 - [DA VERIFICARE] I valori delle Variabili salvati nel portale non sono ancora letti dal servizio.
 - Il codice non rispecchia ancora tutto #54-#59: CRM con ClickUp primaria, Fatturazione in sola lettura, RLS non attiva (A3 è solo l'interfaccia) [DA VERIFICARE].
-- [DA VERIFICARE] Script `verifica-006` e `rollback-006` mai eseguiti sul VPS; i comandi kubectl della guida `docs/migrazione-006.md` sono scritti senza sudo.
-- [DA VERIFICARE] `docs/deploy.manifest.md` da aggiornare con le migrazioni 005 e 006.
+- [DA VERIFICARE] Script `verifica-006` e `rollback-006` mai eseguiti sul VPS; i comandi kubectl di `docs/migrazione-006.md` sono senza sudo; `docs/deploy.manifest.md` da aggiornare con le migrazioni 005 e 006.
+- [DA VERIFICARE] #65 su k3s: swap e dump di memoria spenti, container non root e file system in sola lettura.
 - [DA VERIFICARE] La grafica della home va approvata da Elia sugli screenshot (banner e popover di P8); il polling non è mai stato provato con backend reali.
 - [DA VERIFICARE] Testi "Come risolvere" scritti dall'agente; "Assegna a me" compare anche su ticket già assegnati ad altri; "proforme da fatturare" segnala anche proforme fatturate a mano finché #31 non collega `rif_proforma`.
 - [DA VERIFICARE] `trustProxy` e `X-Forwarded-For` di Traefik (il blocco per IP dipende dall'IP reale); login mai provato con Keycloak reale; portale mai provato contro ClickUp o backend ticket veri.
 - [DA VERIFICARE] `.env.example` da completare da Elia con KEYCLOAK_ACR_RICHIESTO e KEYCLOAK_AMR_AMMESSI; `docs/keycloak-mfa.md`: avviso sul namespace mancante (~66, ~322), "tutte obbligatorie" imprecisa.
 
 ## Decisioni aperte per Elia
-- ID della lista clienti ClickUp (lo fornisce Elia o lo trova lo script); note dei clienti in un campo testo, non nei commenti.
+- ID della lista clienti ClickUp (lo fornisce Elia o lo trova lo script).
 - Dati personali: decisa #59; restano residenza UE di ClickUp, utenti/IP, ticket nei backend. U-F2 (Nuova fattura, Converti) sospesa fino al piano di migrazione.
 - Testi secondari a 13 px e assi a 12 px dei grafici, sotto i 14 px della #57.
 - Provider SDI: ricerca in sessione dedicata (#25).
@@ -57,14 +58,14 @@ Aggiornato: 2026-12-07 (U-0, A-F1, U-I1, U-I2, U-H, U-F1 chiusi; decisioni #59-#
 ## Prossimo passo
 1. Lettura della struttura di ClickUp (script in sola lettura, solo struttura e mai valori, in preparazione; lo esegue Elia), poi i pezzi del piano #63: flusso proforme nel servizio (sostituisce n8n, #62 e #64: controllo del campo proforma ogni 5 minuti, raggruppo per cliente, bozza su Telegram, OK, riserva, PDF, email, ClickUp; liste e campi per attività dal portale; logica n8n da leggere in `n8n/`), migrazione 007, ticket e eventi Stripe ridotti, limite ClickUp 40/min con corsia portale, pulizia n8n e dati storici (script eseguiti da Elia).
 2. U-F2 (Nuova fattura, Converti) dopo il piano.
-3. Il resto invariato: il servizio legge le Variabili dal portale; CRM su ClickUp (duplicati/import, UI); Ticket A-T2 e UI.
+3. Reattività del portale (#65: raffica con precedenza, modifiche ottimistiche, memoria nella pagina, precaricamento). Il resto invariato: il servizio legge le Variabili dal portale; CRM su ClickUp (duplicati/import, UI); Ticket A-T2 e UI.
 4. Worker #31; sessioni lato server (D11); 007 RLS; 005 riscritta; DB di test per agente; testo della regola segreti per CLAUDE.md da proporre a Elia (D17).
 5. Ordine dei moduli (#55): sicurezza e impostazioni, fatturazione completa (stato pagata, SDI con provider, nota di credito #24), CRM (su ClickUp #59, SMTP Brevo), ticketing (API nei backend), telefonia 3CX e RustDesk.
 6. Rilascio 0.2.0 (package.json, package-lock e k8s/app.yaml ancora a 0.1.4): migrazioni 005/006 col Job; `scripts/vps/imposta-chiavi-crm.sh` e `k8s/ingress-crm.yaml`, la lista chiavi deve includere tutti i `TICKET_BACKEND_TOKEN_*` [DA VERIFICARE]. I comandi completi li prepara Claude a rilascio pronto; li esegue Elia.
 7. Altro: provare l'orchestratore in una nuova sessione; numeri doppi storici in ClickUp.
 
 ## Bloccanti e note
-- Push: 2 commit locali non pushati, questo STATO compreso (b32769b e questo), contati con `git log --oneline @{u}..HEAD` senza fetch (il fetch da qui fallisce per chiave SSH) [DA VERIFICARE con `git fetch` dal Mac]. Il push lo esegue Elia (comando proposto da /chiudi).
+- Push: 6 commit locali non pushati, questo STATO compreso (b32769b, 020e6ca, bda6fa3, f2c2819, 3f528ac e questo), contati con `git log --oneline @{u}..HEAD` senza fetch (il fetch da qui fallisce per chiave SSH) [DA VERIFICARE con `git fetch` dal Mac]. Il push lo esegue Elia (comando proposto da /chiudi).
 - La 005 (CRM, ticket, SLA) non è applicata sul VPS; grant a `fatturazione_app` sulle tabelle nuove [DA VERIFICARE]. #30: stato dell'avvio con i numeri storici [DA VERIFICARE con `scripts/rilascio/verifica.sh`]. Permesso di annullare (#44) da rivedere senza n8n.
 - Numeri doppi storici in ClickUp (fattura 2026 n.3 x3; proforma 9 e 10 x3): da controllare col commercialista.
 - Chiave Stripe di organizzazione: oggi in lettura; per lo script meglio una chiave ristretta [DA VERIFICARE].
