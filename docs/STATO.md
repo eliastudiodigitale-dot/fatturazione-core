@@ -35,7 +35,7 @@ Aggiornato: 2026-12-08 (S1 e script ClickUp chiusi, struttura ClickUp letta, M1a
 
 ## Decisioni aperte per Elia
 - Provider SDI: ricerca in sessione dedicata (#25).
-- Piani SLA: confermare la prima risposta (metà termine, [ASSUNZIONE NON CONFERMATA]) e i valori per le altre attività. Testi a 13 px e assi a 12 px sotto i 14 px della #57. jsdom come devDependency: non approvata.
+- Piani SLA: valori per le altre attività (heyciar confermata, #79). Testi a 13 px e assi a 12 px sotto i 14 px della #57. jsdom come devDependency: non approvata.
 - IP ridotti nel log accessi (default: restano; utenti: vedi #76). La 007 (documenti) e la 008 (RLS) le approva e la applica Elia (#54.7); da rivedere dopo #59 e #66. U-F2 (Nuova fattura, Converti) sospesa fino al piano di migrazione.
 
 ## Prossimo passo
