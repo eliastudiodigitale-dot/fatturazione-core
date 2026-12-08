@@ -67,5 +67,5 @@ export function normalizzaEmail(s: string | null | undefined): string | null {
 /** Frammenti SQL per collegare un documento (alias d) a una scheda cliente (alias c) per partita IVA o email. */
 export const PIVA_DOC = `NULLIF(regexp_replace(upper(d.payload->'cliente'->>'partita_iva'), '^IT(?=[0-9]{11}$)', ''), '')`;
 export const EMAIL_DOC = `NULLIF(lower(d.payload->'cliente'->>'email'), '')`;
-/** Importo di un documento (alias d): somma delle righe, prima del bollo. */
-export const TOT_DOC = `(SELECT COALESCE(sum((r->>'importo')::numeric), 0) FROM jsonb_array_elements(d.payload->'righe') r)`;
+/** Importo di un documento (alias d): colonna `totale` (migrazione 007), somma delle righe calcolata dal servizio all'emissione, prima del bollo. */
+export const TOT_DOC = `d.totale`;

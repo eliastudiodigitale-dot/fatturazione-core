@@ -2,7 +2,7 @@
 // Postgres reale; la sessione si firma col segreto di prova (il login Keycloak è coperto da dashboard.test.ts).
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { firma } from '../src/dashboard-auth.js';
-import { AUTH, admin, cfgTest, costruisci, poolApp, svuota } from './helpers.js';
+import { AUTH, admin, cfgTest, costruisci, poolApp, svuota, totaleDi } from './helpers.js';
 
 const pool = poolApp();
 afterAll(async () => {
@@ -33,8 +33,8 @@ const cookie = (ruoli: Ruolo[], business: string[] | null = null, sub = 'u1') =>
 });
 const scrive = { 'x-richiesta': 'portale', origin: URL_BASE };
 const OWNER = { ...cookie(['owner'], null, 'owner'), ...scrive };
-const AMM_HEY = { ...cookie(['amministrazione'], ['heyciar.it'], 'amm'), ...scrive };
-const ASS_HEY = { ...cookie(['assistenza'], ['heyciar.it'], 'ass'), ...scrive };
+const AMM_HEY = { ...cookie(['amministrazione'], ['1201170000006998'], 'amm'), ...scrive };
+const ASS_HEY = { ...cookie(['assistenza'], ['1201170000006998'], 'ass'), ...scrive };
 
 async function portale(o: { sbloccato?: boolean } = {}) {
   return costruisci({ pool, cfg: cfgTest(ENV_DASH), sbloccato: o.sbloccato });
@@ -46,7 +46,7 @@ const nuovoId = () => `richiesta-${Date.now()}-${++seq}`;
 const corpo = (extra: Record<string, unknown> = {}) => ({
   id_richiesta: nuovoId(),
   tipo: 'fattura',
-  business: 'heyciar.it',
+  business: '1201170000006998',
   cliente: { nome: 'Mario Rossi', email: 'mario.rossi@example.com', partita_iva: '12345678901' },
   righe: [{ descrizione: 'Canone', importo: 100 }, { descrizione: 'Pacchetto ore', importo: 50.5 }],
   ...extra,
@@ -70,7 +70,7 @@ describe('emissione dal portale: nuovo documento', () => {
     const p = await emetti(app, corpo({ tipo: 'proforma' }));
     expect(p.json()).toMatchObject({ numero: 1, tipo: 'proforma' });
     const riga = (await admin.query(`SELECT fonte, business, payload FROM documenti WHERE ref = $1`, [`dashboard|${f1.id_richiesta}|fattura`])).rows[0];
-    expect(riga).toMatchObject({ fonte: 'dashboard', business: 'heyciar.it' });
+    expect(riga).toMatchObject({ fonte: 'dashboard', business: '1201170000006998' });
     expect(riga.payload.rata).toBe('unica');
     expect(riga.payload.righe).toHaveLength(2);
     expect(riga.payload.rif_proforma).toBeUndefined();
@@ -169,7 +169,7 @@ describe('emissione dal portale: attività, permessi, CSRF', () => {
   it('amministrazione emette nella propria attività; altra attività 403; attività inventata o archiviata 400', async () => {
     const { app } = await portale();
     expect((await emetti(app, corpo(), AMM_HEY)).statusCode).toBe(200);
-    const altra = await emetti(app, corpo({ business: 'reti.gazzolaelia.it' }), AMM_HEY);
+    const altra = await emetti(app, corpo({ business: '901510121735' }), AMM_HEY);
     expect(altra.statusCode).toBe(403);
     expect(altra.json().errore).toMatch(/attività non consentita/);
     expect(await conteggio()).toBe(1);
@@ -177,8 +177,8 @@ describe('emissione dal portale: attività, permessi, CSRF', () => {
     const inventata = await emetti(app, corpo({ business: 'refuso.it' }), OWNER);
     expect(inventata.statusCode).toBe(400);
     expect(inventata.json().codice).toBe('business_non_valido');
-    await admin.query(`UPDATE business SET stato = 'archiviato' WHERE id = 'serrandasu.it'`);
-    expect((await emetti(app, corpo({ business: 'serrandasu.it' }), OWNER)).statusCode).toBe(400);
+    await admin.query(`UPDATE business SET stato = 'archiviato' WHERE id = '900000000001'`);
+    expect((await emetti(app, corpo({ business: '900000000001' }), OWNER)).statusCode).toBe(400);
     expect(await conteggio()).toBe(1);
     await app.close();
   });
@@ -223,7 +223,7 @@ describe('conversione da proforma a fattura (#31)', () => {
     expect(r.statusCode).toBe(200);
     expect(r.json()).toMatchObject({ numero: 1, tipo: 'fattura', stato: 'riservato', rif_proforma: ref });
     const f = (await admin.query(`SELECT * FROM documenti WHERE tipo = 'fattura'`)).rows[0];
-    expect(f).toMatchObject({ fonte: 'dashboard', business: 'heyciar.it' });
+    expect(f).toMatchObject({ fonte: 'dashboard', business: '1201170000006998' });
     expect(f.payload).toMatchObject({ rif_proforma: ref, cliente: c.cliente, righe: c.righe, rata: 'unica' });
     // la proforma resta com'è e tiene il suo numero
     expect((await admin.query(`SELECT numero, stato FROM documenti WHERE ref = $1`, [ref])).rows[0]).toEqual({ numero: 1, stato: 'riservato' });
@@ -256,8 +256,8 @@ describe('conversione da proforma a fattura (#31)', () => {
     const { app } = await portale();
     const { c, ref } = await proforma(app);
     await admin.query(
-      `INSERT INTO documenti(ref, anno, tipo, numero, fonte, business, payload) VALUES ('dashboard|manuale|fattura', 2026, 'fattura', 77, 'dashboard', 'heyciar.it', $1)`,
-      [JSON.stringify({ cliente: c.cliente, righe: c.righe, rif_proforma: ref })],
+      `INSERT INTO documenti(ref, anno, tipo, numero, fonte, business, payload, totale) VALUES ('dashboard|manuale|fattura', 2026, 'fattura', 77, 'dashboard', '1201170000006998', $1, $2)`,
+      [JSON.stringify({ cliente: c.cliente, righe: c.righe, rif_proforma: ref }), totaleDi({ righe: c.righe })],
     );
     expect((await converti(app, ref)).statusCode).toBe(409);
     await app.close();
@@ -273,7 +273,7 @@ describe('conversione da proforma a fattura (#31)', () => {
     const f = (await emetti(app, corpo())).json().ref as string;
     expect((await converti(app, f)).statusCode).toBe(400);
     expect((await converti(app, 'dashboard|non-esiste|proforma')).statusCode).toBe(404);
-    const reti = (await emetti(app, corpo({ tipo: 'proforma', business: 'reti.gazzolaelia.it' }))).json().ref as string;
+    const reti = (await emetti(app, corpo({ tipo: 'proforma', business: '901510121735' }))).json().ref as string;
     expect((await converti(app, reti, AMM_HEY)).statusCode).toBe(404);
     expect((await converti(app, reti, OWNER)).statusCode).toBe(200);
     expect((await admin.query(`SELECT count(*)::int AS n FROM documenti WHERE tipo = 'fattura'`)).rows[0].n).toBe(2);
@@ -296,12 +296,12 @@ describe('conversione da proforma a fattura (#31)', () => {
   it('attività della proforma archiviata o fuori anagrafica: 400 business_non_valido, nessuna fattura (#4)', async () => {
     const { app } = await portale();
     const { ref } = await proforma(app);
-    await admin.query(`UPDATE business SET stato = 'archiviato' WHERE id = 'heyciar.it'`);
+    await admin.query(`UPDATE business SET stato = 'archiviato' WHERE id = '1201170000006998'`);
     const r = await converti(app, ref);
     expect(r.statusCode).toBe(400);
     expect(r.json().codice).toBe('business_non_valido');
     // proforma di un'attività che non è in tabella: resta bloccata
-    await admin.query(`INSERT INTO documenti(ref, anno, tipo, numero, fonte, business, payload) VALUES ('dashboard|fuori|proforma', 2026, 'proforma', 90, 'dashboard', 'sconosciuta.it', $1)`, [
+    await admin.query(`INSERT INTO documenti(ref, anno, tipo, numero, fonte, business, payload, totale) VALUES ('dashboard|fuori|proforma', 2026, 'proforma', 90, 'dashboard', 'sconosciuta.it', $1, 10)`, [
       JSON.stringify({ cliente: { nome: 'X' }, righe: [{ descrizione: 'a', importo: 10 }] }),
     ]);
     expect((await converti(app, 'dashboard|fuori|proforma')).statusCode).toBe(400);
@@ -387,7 +387,7 @@ describe('annullo (#9, #43)', () => {
   it('amministrazione annulla nella propria attività, 404 in un\'altra; documento inesistente 404', async () => {
     const { app } = await portale();
     const mia = (await emetti(app, corpo({ tipo: 'proforma' }))).json().ref as string;
-    const altra = (await emetti(app, corpo({ tipo: 'proforma', business: 'reti.gazzolaelia.it' }))).json().ref as string;
+    const altra = (await emetti(app, corpo({ tipo: 'proforma', business: '901510121735' }))).json().ref as string;
     expect((await annulla(app, mia, 'errore cliente', AMM_HEY)).statusCode).toBe(200);
     expect((await annulla(app, altra, 'errore cliente', AMM_HEY)).statusCode).toBe(404);
     expect((await annulla(app, 'dashboard|non-esiste|proforma')).statusCode).toBe(404);
@@ -406,7 +406,7 @@ describe('registro delle attività', () => {
     const righe = (await admin.query('SELECT chi, ruolo, azione, oggetto, business, dettagli, host(rete) AS rete, masklen(rete) AS maschera FROM audit_log ORDER BY id')).rows;
     expect(righe.map((r) => r.azione)).toEqual(['documento.emesso', 'documento.convertito', 'documento.emesso', 'documento.annullato']);
     expect(righe.map((r) => r.oggetto)).toEqual([p.ref, f.ref, q.ref, q.ref]);
-    for (const r of righe) expect(r).toMatchObject({ chi: 'amm', ruolo: 'amministrazione', business: 'heyciar.it', maschera: 24 });
+    for (const r of righe) expect(r).toMatchObject({ chi: 'amm', ruolo: 'amministrazione', business: '1201170000006998', maschera: 24 });
     expect(righe[1].dettagli).toMatchObject({ numero: 1, tipo: 'fattura', proforma: p.ref });
     expect(JSON.stringify(righe)).not.toMatch(/mario|rossi|12345678901/i);
     await app.close();

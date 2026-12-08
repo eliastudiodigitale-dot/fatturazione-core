@@ -11,7 +11,7 @@ Descrive ciò che il repo documenta al 2026-11-07. Il servizio **non è mai stat
 | NetworkPolicy | `k8s/networkpolicy.yaml` | Default deny; etichette dei pod [DA VERIFICARE] |
 | Ingress | `k8s/ingress.yaml` | `gestione.gazzolaelia.it`, solo `/webhooks/stripe` e `/webhooks/gocardless`; certificato TLS [DA VERIFICARE] |
 | Job di migrazione | `k8s/migrazione-job.yaml` | Applica UN file di `migrations/` col ruolo owner `fatturazione` (decisione #10) |
-| Migrazioni | `migrations/` | 001 e 002 già applicate sul VPS; 003 e 004 approvate (#13, #14) e non ancora applicate |
+| Migrazioni | `migrations/` | 001-004 applicate sul VPS (STATO 2026-12-08). 005, 006 e 007 sono BOZZE non applicate: vanno applicate in questo ordine col Job, una alla volta, PRIMA del rilascio 0.2.0; la 007 in particolare è l'ultima, subito prima del deploy (vedi sotto). Guide: `docs/migrazione-006.md`, `docs/migrazione-007.md` |
 | Backup e pulizia | `k8s/backup-cronjob.yaml`, `k8s/pulizia-cronjob.yaml` | Dichiarati applicati sul VPS da SPEC sez. 2, non letti dal server (VPS.md: sync MAI) [DA VERIFICARE]. Copia ricostruita, [NON VERIFICATO] byte per byte |
 | Riallineamento contatore | `scripts/riallinea-contatore.sql` | Solo dopo un ripristino del DB (SPEC 7), manuale, ruolo owner |
 | Ricognizione | `scripts/vps/ricognizione.sh` | Sola lettura, raccoglie i dati del VPS |
@@ -45,7 +45,7 @@ Non esiste nel repo. Gli unici ambienti di prova sono il Postgres locale dei tes
 ## Prod
 - **Deploy** (dai file del repo, non ancora eseguito):
   1. Elia crea il Secret `fatturazione-api-secrets` con `scripts/vps/crea-secret.sh api`.
-  2. Migrazioni 003 e 004 col Job, una alla volta: `scripts/rilascio/migra.sh <file>`.
+  2. Migrazioni col Job, una alla volta e in ordine: `scripts/rilascio/migra.sh <file>`. Per il rilascio 0.2.0: `005_sla_risposte_utenti.sql`, poi `006_impostazioni_business_pagata.sql` (verifica: `scripts/rilascio/verifica-006.sh`), poi `007_documenti_totale_attivita.sql` (verifica: `scripts/rilascio/verifica-007.sh`). La 007 elimina `riserva_numero` a 5 parametri: il codice 0.1.4 non riserva più numeri dopo di lei, quindi si applica subito prima del deploy del codice nuovo, con i nuovi valori di `STRIPE_BUSINESS_PER_ACCOUNT` e `GC_BUSINESS_PREDEFINITO` (id degli spazi ClickUp, li imposta Elia) pronti nello stesso rilascio. Solo descrizione: il rilascio lo esegue Elia.
   3. Riallineamento del contatore ai numeri già usati: `scripts/rilascio/riallinea.sh <anno> fattura|proforma <ultimo>`. Senza, il servizio resta bloccato (vede i numeri storici in ClickUp).
   4. Import dell'immagine in k3s e apply dei manifest: `scripts/rilascio/rilascia.sh <tag>` (fa anche test e build in locale). L'import chiede la password di sudo (sul VPS sudo non è senza password).
   5. Backup fuori VPS: `scripts/vps/crea-secret.sh offsite`, poi `kubectl apply -f k8s/backup-offsite-cronjob.yaml`.
@@ -59,10 +59,11 @@ Non esiste nel repo. Gli unici ambienti di prova sono il Postgres locale dei tes
 
 ## Rollback
 - **Applicazione:** `kubectl -n platform rollout undo deployment/fatturazione-core`, oppure `set image` sul tag precedente, che deve essere ancora importato in k3s.
-- **Migrazioni:** nessuna procedura di rollback documentata [DA VERIFICARE]. 003 è un GRANT (inverso: REVOKE SELECT). 004 sostituisce la funzione `riserva_numero`: per tornare indietro serve il corpo di 001 (blocco `CREATE FUNCTION riserva_numero` in `migrations/001_schema.sql`) riapplicato a mano come `CREATE OR REPLACE`, con `SECURITY DEFINER` di 002. Il file 001 intero non si può rieseguire (CREATE TABLE già esistenti) [DA VERIFICARE].
+- **Migrazioni 006 e 007:** script manuali `scripts/rilascio/rollback-006.sh` e `rollback-007.sh` (solo su richiesta di Elia, dopo un pg_dump; mai provati sul VPS). La 007 si annulla riportando gli id alle etichette vecchie, togliendo le tre righe di `business` e la colonna `totale` e ripristinando `riserva_numero` a 5 parametri.
+- **Migrazioni 003-005:** nessuna procedura di rollback documentata [DA VERIFICARE]. 003 è un GRANT (inverso: REVOKE SELECT). 004 sostituisce la funzione `riserva_numero`: per tornare indietro serve il corpo di 001 (blocco `CREATE FUNCTION riserva_numero` in `migrations/001_schema.sql`) riapplicato a mano come `CREATE OR REPLACE`, con `SECURITY DEFINER` di 002. Il file 001 intero non si può rieseguire (CREATE TABLE già esistenti) [DA VERIFICARE].
 
 ## Effetti collaterali e rischi
-- **Migrazioni:** girano come owner sul DB di produzione e ogni file è in una transazione (`psql -1`). 001 e 002 sono rifiutate dal Job. 004 cambia la funzione che assegna i numeri fiscali.
+- **Migrazioni:** girano come owner sul DB di produzione e ogni file è in una transazione (`psql -1`). 001 e 002 sono rifiutate dal Job. 004 cambia la funzione che assegna i numeri fiscali; la 007 la sostituisce con una nuova firma (aggiunge il totale) ed elimina la vecchia, convertendo `documenti.business` dalle etichette agli id degli spazi ClickUp (i documenti con altre etichette restano come sono).
 - **Riavvio:** il servizio parte sempre in modalità bloccata e si sblocca solo se il controllo contatori passa. Se ClickUp è configurato e non è raggiungibile all'avvio resta bloccato: niente riserve, i webhook vengono accettati e messi in coda.
 - **`FORZA_BLOCCO=true`** nella ConfigMap tiene il servizio bloccato. Si usa dopo un ripristino del DB.
 - **Valori obbligatori nella ConfigMap:**

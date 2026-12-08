@@ -8,8 +8,8 @@ Stato: scritta e provata solo sul Postgres Docker di prova. **Non applicata sul 
 1. La 006 NON dipende dalla 005 (SLA, risposte rapide, utenti: `migrations/005_sla_risposte_utenti.sql`, riscritta) e viceversa: bastano 001-004. Si applicano entrambe prima del rilascio 0.2.0, con un Job ciascuna; l'ordine tra le due non conta (qui sotto prima la 005). Nessuna delle due è applicata sul VPS.
 2. Applicare PRIMA del rilascio del codice che usa le tabelle nuove. Il codice attuale (0.1.4) non le conosce e continua a funzionare.
 3. **Non rieseguire una 006 già applicata**: il file non è idempotente (CREATE TABLE senza IF NOT EXISTS) e la seconda esecuzione fallirebbe (senza danni, è una sola transazione). Dopo l'applicazione si verifica e basta.
-4. La Row Level Security non è qui: è in una 008 dedicata (#58 D2). La 007 è la migrazione dei documenti senza dati del cliente (#74, pezzo M1b), non ancora scritta.
-5. `business` parte VUOTA (#73): le righe con gli id degli spazi ClickUp e la conversione di `documenti.business` arrivano con una migrazione separata, con gli id forniti da Elia. Finché la tabella è vuota, l'emissione dal portale non trova attività attive e non emette (fail closed).
+4. La Row Level Security non è qui: è in una 008 dedicata (#58 D2). La 007 (totale nei documenti, id degli spazi, conversione di `documenti.business`) è scritta in bozza: `docs/migrazione-007.md`; si applica dopo la 006.
+5. `business` parte VUOTA (#73): le righe con gli id degli spazi ClickUp e la conversione di `documenti.business` arrivano con la 007 (`docs/migrazione-007.md`). Finché la tabella è vuota, l'emissione dal portale non trova attività attive e non emette (fail closed).
 
 ## Cosa cambia
 Tabelle nuove:

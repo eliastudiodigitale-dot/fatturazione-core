@@ -37,7 +37,7 @@ const cookie = (ruoli: Ruolo[], o: { accesso?: number | null; business?: string[
   const accesso = o.accesso === undefined ? 30 : o.accesso;
   return {
     cookie: `dash_sess=${firma(
-      { sub: o.sub ?? 'sub-owner-1', nome: o.nome ?? 'Elia Prova', email: o.email ?? 'elia@example.org', ruoli, business: o.business ?? (ruoli.includes('owner') ? null : ['heyciar.it']), exp: adesso + 3600, ...(accesso === null ? {} : { auth_time: adesso - accesso }) },
+      { sub: o.sub ?? 'sub-owner-1', nome: o.nome ?? 'Elia Prova', email: o.email ?? 'elia@example.org', ruoli, business: o.business ?? (ruoli.includes('owner') ? null : ['1201170000006998']), exp: adesso + 3600, ...(accesso === null ? {} : { auth_time: adesso - accesso }) },
       SEGRETO_SESSIONE,
     )}`,
   };
@@ -516,7 +516,7 @@ describe('impostazioni non segrete', () => {
     expect((await put('STRIPE_LIVEMODE', false)).json().valore).toBe(false);
     expect((await put('GC_TRIGGER_ACTION', 'paid_out')).json().valore).toBe('paid_out');
     expect((await put('CLICKUP_API_URL', 'https://api.clickup.com/api/v2/')).json().valore).toBe('https://api.clickup.com/api/v2');
-    expect((await put('STRIPE_BUSINESS_PER_ACCOUNT', 'acct_1ABC=heyciar.it, acct_2DEF=serrandasu.it')).json().valore).toContain('acct_2DEF');
+    expect((await put('STRIPE_BUSINESS_PER_ACCOUNT', 'acct_1ABC=1201170000006998, acct_2DEF=900000000001')).json().valore).toContain('acct_2DEF');
     expect((await put('TICKET_BACKEND_URL_HEYCIAR', 'http://heyciar-backend.platform.svc.cluster.local:8080/api/ticket')).statusCode).toBe(200);
 
     const rifiutati: [string, unknown][] = [

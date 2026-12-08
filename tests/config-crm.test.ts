@@ -16,7 +16,7 @@ describe('fonti ticket', () => {
   it('ogni fonte ha il suo token e la sua attività', () => {
     const c = cfg();
     expect(Object.keys(c.ticket.fonti)).toEqual(['heyciar', 'serrandasu', 'reti']);
-    expect(c.ticket.fonti.reti!.business).toBe('reti.gazzolaelia.it');
+    expect(c.ticket.fonti.reti!.business).toBe('901510121735');
   });
   it('senza TICKET_FONTI nessuna fonte esterna', () => {
     expect(cfg({ TICKET_FONTI: undefined }).ticket.fonti).toEqual({});
@@ -29,8 +29,8 @@ describe('fonti ticket', () => {
   });
   it('formato errato o fonte riservata: errore', () => {
     expect(() => cfg({ TICKET_FONTI: 'heyciar' })).toThrow('TICKET_FONTI');
-    expect(() => cfg({ TICKET_FONTI: 'stripe:heyciar.it', TICKET_TOKEN_STRIPE: 'x'.repeat(40) })).toThrow('TICKET_FONTI');
-    expect(() => cfg({ TICKET_FONTI: 'Heyciar:heyciar.it' })).toThrow('TICKET_FONTI');
+    expect(() => cfg({ TICKET_FONTI: 'stripe:1201170000006998', TICKET_TOKEN_STRIPE: 'x'.repeat(40) })).toThrow('TICKET_FONTI');
+    expect(() => cfg({ TICKET_FONTI: 'Heyciar:1201170000006998' })).toThrow('TICKET_FONTI');
   });
 });
 
@@ -38,7 +38,7 @@ describe('CRM con ClickUp', () => {
   it('attivo con ClickUp e almeno una lista; alias e tempi letti', () => {
     const c = cfg().crm!;
     expect(c).toMatchObject({ clientiListId: 'lista-clienti', syncClientiMin: 60, creaClienti: false });
-    expect(c.alias).toEqual({ reti: 'reti.gazzolaelia.it', heyciar: 'heyciar.it' });
+    expect(c.alias).toEqual({ reti: '901510121735', heyciar: '1201170000006998' });
     expect(cfg({ CRM_CREA_CLIENTI: 'true', CRM_SYNC_CLIENTI_MIN: '5' }).crm).toMatchObject({ creaClienti: true, syncClientiMin: 5 });
   });
   it('spento senza lista Clienti (anche con ClickUp configurato)', () => {

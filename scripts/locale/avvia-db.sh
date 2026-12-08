@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Postgres LOCALE per provare il portale sul Mac (mai il VPS, mai i dati veri).
 # Container Docker separato da quello dei test (che ricrea il DB a ogni esecuzione): nome fatturazione-locale-pg, porta 55433,
-# dati in un volume Docker (restano tra un avvio e l'altro). Crea i ruoli e applica le migrazioni 001-006 una sola volta.
+# dati in un volume Docker (restano tra un avvio e l'altro). Crea i ruoli e applica le migrazioni 001-007 una sola volta.
 # Valori di prova locali (non sono segreti: il DB ascolta solo su 127.0.0.1).
 #
 # Per cancellare tutto e ricominciare:  docker rm -f fatturazione-locale-pg && docker volume rm fatturazione-locale-dati
@@ -50,7 +50,7 @@ if [ "$ESISTE" = "1" ]; then
   echo "DROP DATABASE fatturazione WITH (FORCE); DROP ROLE IF EXISTS fatturazione_app; DROP ROLE IF EXISTS fatturazione;" | psql_in postgres postgres
 fi
 
-echo "Creo ruoli e DB e applico le migrazioni (come in produzione: 001 owner, 002 superutente, 003-006 owner)…"
+echo "Creo ruoli e DB e applico le migrazioni (come in produzione: 001 owner, 002 superutente, 003-007 owner)…"
 echo "CREATE ROLE fatturazione LOGIN PASSWORD 'owner_locale'; CREATE DATABASE fatturazione OWNER fatturazione;" | psql_in postgres postgres
 psql_in fatturazione fatturazione < migrations/001_schema.sql
 psql_in postgres fatturazione pw=app_locale < migrations/002_permessi.sql
@@ -58,5 +58,6 @@ psql_in fatturazione fatturazione < migrations/003_lettura_contatori.sql
 psql_in fatturazione fatturazione < migrations/004_data_riserva_ordinata.sql
 psql_in fatturazione fatturazione < migrations/005_sla_risposte_utenti.sql
 psql_in fatturazione fatturazione < migrations/006_impostazioni_business_pagata.sql
+psql_in fatturazione fatturazione < migrations/007_documenti_totale_attivita.sql
 echo "COMMENT ON DATABASE fatturazione IS 'migrazioni:$IMPRONTA';" | psql_in postgres postgres
 echo "DB locale pronto."

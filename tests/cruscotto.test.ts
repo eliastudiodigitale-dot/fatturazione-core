@@ -16,8 +16,8 @@ beforeEach(svuota);
 
 const ORE = 3600_000;
 const CHI = 'owner@example.org';
-const SOLO_SERRANDA: Ambito = { business: ['serrandasu.it'], soldi: false };
-const AMMINISTRAZIONE_HEYCIAR: Ambito = { business: ['heyciar.it'], soldi: true };
+const SOLO_SERRANDA: Ambito = { business: ['900000000001'], soldi: false };
+const AMMINISTRAZIONE_HEYCIAR: Ambito = { business: ['1201170000006998'], soldi: true };
 const opz = (extra: Record<string, unknown> = {}) => ({ chi: CHI, riservatoMaxOre: 24, ...extra });
 
 /** Documento con data e stato forzati; `fonte` e `rif` per i casi di fatturazione. */
@@ -33,28 +33,28 @@ async function documento(ref: string, tipo: 'fattura' | 'proforma', business: st
 
 /** Fattura inserita direttamente con data fissa (per le prove sul fatturato mensile). */
 let progressivo = 0;
-async function fatturaIl(data: string, importo: number, business = 'heyciar.it') {
+async function fatturaIl(data: string, importo: number, business = '1201170000006998') {
   const anno = Number(data.slice(0, 4));
   await admin.query(
-    `INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, stato, payload, data_riserva) VALUES ($1,$2,'fattura',$3,'stripe',$4,'creato',$5,$6::timestamptz)`,
-    [`f${++progressivo}`, anno, 1000 + progressivo, business, JSON.stringify({ cliente: { nome: 'X' }, righe: [{ descrizione: 'r', importo }] }), `${data}T10:00:00Z`],
+    `INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, stato, payload, data_riserva, totale) VALUES ($1,$2,'fattura',$3,'stripe',$4,'creato',$5,$6::timestamptz,$7)`,
+    [`f${++progressivo}`, anno, 1000 + progressivo, business, JSON.stringify({ cliente: { nome: 'X' }, righe: [{ descrizione: 'r', importo }] }), `${data}T10:00:00Z`, importo],
   );
 }
 
 async function scenario() {
-  await documento('rv-vecchio', 'proforma', 'heyciar.it', [10], { stato: 'riservato', giorniFa: 3 });
-  await documento('rv-vecchio-40g', 'proforma', 'heyciar.it', [10], { stato: 'riservato', giorniFa: 40 }); // riservata da 40 giorni: è bloccata, non "da fatturare"
-  await documento('rv-recente', 'proforma', 'heyciar.it', [10], { stato: 'riservato', giorniFa: 0 });
-  await documento('pf-da-fatturare', 'proforma', 'heyciar.it', [100], { giorniFa: 40 });
-  await documento('pf-fatturata', 'proforma', 'heyciar.it', [100], { giorniFa: 41 });
-  await documento('fa-da-proforma', 'fattura', 'heyciar.it', [100], { giorniFa: 20, fonte: 'stripe', rif: 'pf-fatturata', pagata: true });
-  await documento('pf-annullata', 'proforma', 'heyciar.it', [100], { giorniFa: 42, stato: 'annullato' });
-  await documento('pf-serranda', 'proforma', 'serrandasu.it', [250], { giorniFa: 45 });
-  await documento('fa-stripe', 'fattura', 'heyciar.it', [50], { giorniFa: 5, fonte: 'stripe', pagata: true });
-  await documento('fa-gc', 'fattura', 'reti.gazzolaelia.it', [60], { giorniFa: 6, fonte: 'gocardless', pagata: true });
-  await documento('fa-clickup', 'fattura', 'heyciar.it', [70], { giorniFa: 7, fonte: 'clickup' });
-  await documento('fa-clickup-vecchia', 'fattura', 'heyciar.it', [70], { giorniFa: 200, fonte: 'clickup' }); // fuori dai 90 giorni
-  await documento('fa-dashboard', 'fattura', 'serrandasu.it', [80], { giorniFa: 8, fonte: 'dashboard' });
+  await documento('rv-vecchio', 'proforma', '1201170000006998', [10], { stato: 'riservato', giorniFa: 3 });
+  await documento('rv-vecchio-40g', 'proforma', '1201170000006998', [10], { stato: 'riservato', giorniFa: 40 }); // riservata da 40 giorni: è bloccata, non "da fatturare"
+  await documento('rv-recente', 'proforma', '1201170000006998', [10], { stato: 'riservato', giorniFa: 0 });
+  await documento('pf-da-fatturare', 'proforma', '1201170000006998', [100], { giorniFa: 40 });
+  await documento('pf-fatturata', 'proforma', '1201170000006998', [100], { giorniFa: 41 });
+  await documento('fa-da-proforma', 'fattura', '1201170000006998', [100], { giorniFa: 20, fonte: 'stripe', rif: 'pf-fatturata', pagata: true });
+  await documento('pf-annullata', 'proforma', '1201170000006998', [100], { giorniFa: 42, stato: 'annullato' });
+  await documento('pf-serranda', 'proforma', '900000000001', [250], { giorniFa: 45 });
+  await documento('fa-stripe', 'fattura', '1201170000006998', [50], { giorniFa: 5, fonte: 'stripe', pagata: true });
+  await documento('fa-gc', 'fattura', '901510121735', [60], { giorniFa: 6, fonte: 'gocardless', pagata: true });
+  await documento('fa-clickup', 'fattura', '1201170000006998', [70], { giorniFa: 7, fonte: 'clickup' });
+  await documento('fa-clickup-vecchia', 'fattura', '1201170000006998', [70], { giorniFa: 200, fonte: 'clickup' }); // fuori dai 90 giorni
+  await documento('fa-dashboard', 'fattura', '900000000001', [80], { giorniFa: 8, fonte: 'dashboard' });
   // eventi: uno fermo da due ore, uno appena arrivato, uno elaborato
   await admin.query(`INSERT INTO eventi_ricevuti (fonte, evento_id, ricevuto_il, elaborato, raw) VALUES
     ('stripe','evt_fermo', now() - interval '2 hours', false, '{}'), ('stripe','evt_nuovo', now() - interval '5 minutes', false, '{}'), ('stripe','evt_ok', now() - interval '3 hours', true, '{}')`);
@@ -96,7 +96,7 @@ describe('cruscotto: da risolvere', () => {
 
   it('filtro per attività: solo le sue cose; eventi e buchi (non appartengono a un\'attività) spariscono', async () => {
     await scenario();
-    const c = await cruscotto(pool, AMBITO_TOTALE, opz({ business: ['serrandasu.it'] }));
+    const c = await cruscotto(pool, AMBITO_TOTALE, opz({ business: ['900000000001'] }));
     expect(c.da_risolvere.ticket_da_prendere.n).toBe(0);
     expect(c.da_risolvere.fatturazione!.da_fatturare.righe.map((x) => x.ref)).toEqual(['pf-serranda']);
     expect(c.da_risolvere.fatturazione!.riservati_vecchi.n).toBe(0);
@@ -112,7 +112,7 @@ describe('cruscotto: da risolvere', () => {
     expect(c.fatturato).toBeNull();
     expect(c.clienti.attivi_12m).toBeNull();
     expect(c.da_risolvere.ticket_da_prendere.n).toBe(0);
-    expect(c.per_attivita!.map((x) => x.business)).toEqual(['serrandasu.it']);
+    expect(c.per_attivita!.map((x) => x.business)).toEqual(['900000000001']);
     expect(c.per_attivita![0]!.fatturato_anno).toBeNull();
     expect(JSON.stringify(c)).not.toMatch(/"totale"|fatturato_anno":[1-9]/);
   });
@@ -126,18 +126,18 @@ describe('cruscotto: da risolvere', () => {
     expect(f.eventi_non_elaborati).toBeNull();
     expect(f.buchi_numerazione).toBeNull();
     expect(c.fatturato).not.toBeNull();
-    expect(c.per_attivita!.map((x) => x.business)).toEqual(['heyciar.it']);
+    expect(c.per_attivita!.map((x) => x.business)).toEqual(['1201170000006998']);
   });
 
   it('amministrazione di un\'attività: fatturato, totale da inizio anno e ripartizione contano solo la sua attività', async () => {
     const adesso = new Date('2026-06-15T12:00:00Z');
-    await fatturaIl('2026-03-10', 100, 'heyciar.it');
-    await fatturaIl('2026-03-12', 5000, 'serrandasu.it'); // altra attività, stesso mese: non deve entrare
+    await fatturaIl('2026-03-10', 100, '1201170000006998');
+    await fatturaIl('2026-03-12', 5000, '900000000001'); // altra attività, stesso mese: non deve entrare
     const c = await cruscotto(pool, AMMINISTRAZIONE_HEYCIAR, opz({ adesso }));
     expect(c.fatturato!.anni[2]!.mesi[2]).toBe(100);
     expect(c.fatturato!.da_inizio_anno.corrente).toBe(100);
     expect(c.per_attivita!).toHaveLength(1);
-    expect(c.per_attivita![0]!.business).toBe('heyciar.it');
+    expect(c.per_attivita![0]!.business).toBe('1201170000006998');
     expect(c.per_attivita![0]!.fatturato_anno).toBe(100);
     // con ambito totale ci sono entrambe
     const t = await cruscotto(pool, AMBITO_TOTALE, opz({ adesso }));
@@ -147,7 +147,7 @@ describe('cruscotto: da risolvere', () => {
   it('buchi di numerazione: solo i numeri mancanti dal primo emesso al contatore; le annullate non sono buchi', async () => {
     const anno = new Date().getFullYear();
     const ins = (n: number, stato = 'creato') =>
-      admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, stato, payload) VALUES ($1,$2,'fattura',$3,'stripe','heyciar.it',$4,'{"cliente":{},"righe":[]}')`, [`n${n}`, anno, n, stato]);
+      admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, stato, payload, totale) VALUES ($1,$2,'fattura',$3,'stripe','1201170000006998',$4,'{"cliente":{},"righe":[]}',0)`, [`n${n}`, anno, n, stato]);
     // 1-4 fatti a mano (riallineamento: il servizio parte dal 5), 6 mancante, 7 annullata, 9 mancante
     await ins(5);
     await ins(7, 'annullato');
@@ -177,7 +177,7 @@ describe('cruscotto: da risolvere', () => {
   });
 
   it('totali per gruppo: contano tutte le righe, non solo le prime 5 mostrate', async () => {
-    for (let i = 0; i < 8; i++) await documento(`rv-${i}`, 'proforma', 'heyciar.it', [10], { stato: 'riservato', giorniFa: 3 });
+    for (let i = 0; i < 8; i++) await documento(`rv-${i}`, 'proforma', '1201170000006998', [10], { stato: 'riservato', giorniFa: 3 });
     const c = await cruscotto(pool, AMBITO_TOTALE, opz());
     expect(c.da_risolvere.fatturazione!.riservati_vecchi.righe).toHaveLength(5);
     expect(c.da_risolvere.gruppi.fatturazione!.n_unici).toBe(8);
@@ -185,7 +185,7 @@ describe('cruscotto: da risolvere', () => {
 
   it('totali per gruppo con filtro attività e con ambito ristretto', async () => {
     await scenario();
-    const f = await cruscotto(pool, AMBITO_TOTALE, opz({ business: ['serrandasu.it'] }));
+    const f = await cruscotto(pool, AMBITO_TOTALE, opz({ business: ['900000000001'] }));
     // fatturazione: pf-serranda, senza eventi né buchi; pagamenti: fa-dashboard
     expect(f.da_risolvere.gruppi).toEqual({ ticket: { n_unici: 0 }, attivita: { n_unici: 0 }, fatturazione: { n_unici: 1 }, pagamenti: { n_unici: 1 } });
     const a = await cruscotto(pool, AMMINISTRAZIONE_HEYCIAR, opz());
@@ -223,7 +223,7 @@ describe('cruscotto: in lettura', () => {
     await fatturaIl('2025-07-10', 900); // dopo il 15 giugno: non entra nel confronto "stesso periodo"
     for (const [m, v] of [['01', 100], ['02', 200], ['03', 300], ['04', 400], ['05', 500]] as const) await fatturaIl(`2026-${m}-10`, v);
     await fatturaIl('2026-06-10', 50); // mese in corso, parziale
-    await documento('annullata', 'fattura', 'heyciar.it', [9999], { stato: 'annullato', giorniFa: 3 }); // non conta mai
+    await documento('annullata', 'fattura', '1201170000006998', [9999], { stato: 'annullato', giorniFa: 3 }); // non conta mai
     const f = (await cruscotto(pool, AMBITO_TOTALE, opz({ adesso }))).fatturato!;
     expect(f.anno).toBe(2026);
     expect(f.mese_corrente).toBe(6);
@@ -256,11 +256,11 @@ describe('cruscotto: in lettura', () => {
     expect(c.clienti.attivi_12m).toBeGreaterThan(0); // dalle fatture dei documenti
     expect(c.ticket.aperti).toBe(0);
     expect(c.ticket.per_stato).toEqual([]);
-    expect(c.per_attivita!.map((x) => x.business)).toEqual(['heyciar.it', 'reti.gazzolaelia.it', 'serrandasu.it']);
-    const heyciar = c.per_attivita!.find((x) => x.business === 'heyciar.it')!;
+    expect(c.per_attivita!.map((x) => x.business)).toEqual(['1201170000006998', '900000000001', '901510121735']);
+    const heyciar = c.per_attivita!.find((x) => x.business === '1201170000006998')!;
     expect(heyciar.ticket_aperti).toBe(0);
     expect(typeof heyciar.fatturato_anno).toBe('number');
-    expect((await cruscotto(pool, AMBITO_TOTALE, opz({ business: ['heyciar.it'] }))).per_attivita).toBeNull();
+    expect((await cruscotto(pool, AMBITO_TOTALE, opz({ business: ['1201170000006998'] }))).per_attivita).toBeNull();
   });
 });
 
@@ -327,12 +327,12 @@ describe('rotta /dashboard/api/oggi', () => {
     expect(owner.json().da_risolvere.fatturazione).not.toBeNull();
     expect(owner.json().da_risolvere.sla_scaduti.n).toBe(0);
 
-    const filtrato = await app.inject({ method: 'GET', url: `${url}?business=serrandasu.it`, headers: cookie(['owner']) });
+    const filtrato = await app.inject({ method: 'GET', url: `${url}?business=900000000001`, headers: cookie(['owner']) });
     expect(filtrato.json().da_risolvere.sla_scaduti.n).toBe(0);
     expect(filtrato.json().per_attivita).toBeNull();
 
     // assistenza: solo le sue attività e nessun importo, anche se chiede un'attività che non è sua
-    const assistenza = await app.inject({ method: 'GET', url: `${url}?business=heyciar.it`, headers: cookie(['assistenza'], ['serrandasu.it']) });
+    const assistenza = await app.inject({ method: 'GET', url: `${url}?business=1201170000006998`, headers: cookie(['assistenza'], ['900000000001']) });
     expect(assistenza.statusCode).toBe(200);
     const j = assistenza.json();
     expect(j.da_risolvere.fatturazione).toBeNull();
@@ -340,7 +340,7 @@ describe('rotta /dashboard/api/oggi', () => {
     expect(j.da_risolvere.ticket_da_prendere.n).toBe(0);
     expect(j.ticket.aperti).toBe(0);
 
-    const amm = await app.inject({ method: 'GET', url, headers: cookie(['amministrazione'], ['heyciar.it']) });
+    const amm = await app.inject({ method: 'GET', url, headers: cookie(['amministrazione'], ['1201170000006998']) });
     expect(amm.json().da_risolvere.fatturazione.da_fatturare.righe.map((x: { ref: string }) => x.ref)).toEqual(['pf-da-fatturare']);
     expect(amm.json().da_risolvere.fatturazione.eventi_non_elaborati).toBeNull();
 
@@ -369,7 +369,7 @@ describe('rotta /dashboard/api/oggi', () => {
     }
 
     // assistenza: i parametri non allargano né l'ambito né gli importi
-    const ass = await app.inject({ method: 'GET', url: `${url}?giorni=90&anni=4&business=heyciar.it`, headers: cookie(['assistenza'], ['serrandasu.it']) });
+    const ass = await app.inject({ method: 'GET', url: `${url}?giorni=90&anni=4&business=1201170000006998`, headers: cookie(['assistenza'], ['900000000001']) });
     expect(ass.statusCode).toBe(200);
     expect(ass.json().fatturato).toBeNull();
     expect(ass.json().da_risolvere.fatturazione).toBeNull();

@@ -6,7 +6,7 @@ import { scadenze, PIANO_NESSUNO } from '../src/ticket.js';
 import { leggiSla } from '../src/sla.js';
 import { inCsv } from '../src/crm-ops.js';
 import { creaBackendHttp } from '../src/ticket-backend.js';
-import { admin, cfgTest, costruisci, poolApp, svuota } from './helpers.js';
+import { admin, cfgTest, costruisci, poolApp, svuota, totaleDi } from './helpers.js';
 import { ENV_TEST } from './setup/env.js';
 
 const pool = poolApp();
@@ -28,8 +28,8 @@ const ENV_DASH = {
   TICKET_BACKEND_TOKEN_HEYCIAR: 'backend-heyciar-token-di-prova-almeno-32-caratteri',
 };
 
-/** Come in produzione: heyciar.it senza piano a pagamento è senza SLA (best effort). */
-const senzaSlaPerHeyciar = () => admin.query(`UPDATE sla_business SET piano_predefinito = 'nessuno' WHERE business = 'heyciar.it'`);
+/** Come in produzione: 1201170000006998 senza piano a pagamento è senza SLA (best effort). */
+const senzaSlaPerHeyciar = () => admin.query(`UPDATE sla_business SET piano_predefinito = 'nessuno' WHERE business = '1201170000006998'`);
 type Ruolo = 'owner' | 'amministrazione' | 'assistenza';
 const cookie = (ruoli: Ruolo[], business: string[] | null = null, sub = 'u1') => ({
   cookie: `dash_sess=${firma({ sub, nome: `Utente ${sub}`, email: `${sub}@example.org`, ruoli, business, exp: Math.floor(Date.now() / 1000) + 3600 }, SEGRETO)}`,
@@ -52,25 +52,25 @@ describe('SLA a piani (#46)', () => {
 
   it('heyciar: piani 48h, 3g, 5g, 7g; il piano ha termini fissi e la priorità non li cambia', async () => {
     const c = await sla();
-    expect(Object.keys(c.business['heyciar.it']!.piani).sort()).toEqual(['3g', '48h', '5g', '7g']);
-    const normale = scadenze(c, 'heyciar.it', 'normale', t0, '48h');
-    const urgente = scadenze(c, 'heyciar.it', 'urgente', t0, '48h');
+    expect(Object.keys(c.business['1201170000006998']!.piani).sort()).toEqual(['3g', '48h', '5g', '7g']);
+    const normale = scadenze(c, '1201170000006998', 'normale', t0, '48h');
+    const urgente = scadenze(c, '1201170000006998', 'urgente', t0, '48h');
     expect(normale.risoluzione!.toISOString()).toBe('2026-11-03T10:00:00.000Z');
     expect(urgente.risoluzione!.toISOString()).toBe(normale.risoluzione!.toISOString());
-    expect(scadenze(c, 'heyciar.it', 'normale', t0, '7g').risoluzione!.toISOString()).toBe('2026-11-08T10:00:00.000Z');
+    expect(scadenze(c, '1201170000006998', 'normale', t0, '7g').risoluzione!.toISOString()).toBe('2026-11-08T10:00:00.000Z');
     expect(normale.piano).toBe('48h');
   });
   it('senza piano a pagamento (nessuno) non ci sono scadenze: best effort', async () => {
     const c = await sla();
-    expect(scadenze(c, 'heyciar.it', 'normale', t0)).toEqual({ primaRisposta: null, risoluzione: null, piano: PIANO_NESSUNO });
-    expect(scadenze(c, 'heyciar.it', 'urgente', t0, 'nessuno').risoluzione).toBeNull();
+    expect(scadenze(c, '1201170000006998', 'normale', t0)).toEqual({ primaRisposta: null, risoluzione: null, piano: PIANO_NESSUNO });
+    expect(scadenze(c, '1201170000006998', 'urgente', t0, 'nessuno').risoluzione).toBeNull();
   });
   it('le altre attività: SLA di partenza 24/72 scalato dalla priorità; i loro piani sono solo i propri', async () => {
     const c = await sla();
-    expect(scadenze(c, 'reti.gazzolaelia.it', 'normale', t0).piano).toBeNull();
-    expect(scadenze(c, 'reti.gazzolaelia.it', 'normale', t0).primaRisposta!.toISOString()).toBe('2026-11-02T10:00:00.000Z');
-    expect(() => scadenze(c, 'heyciar.it', 'normale', t0, '9g')).toThrow('9g');
-    expect(() => scadenze(c, 'reti.gazzolaelia.it', 'normale', t0, '48h')).toThrow('48h');
+    expect(scadenze(c, '901510121735', 'normale', t0).piano).toBeNull();
+    expect(scadenze(c, '901510121735', 'normale', t0).primaRisposta!.toISOString()).toBe('2026-11-02T10:00:00.000Z');
+    expect(() => scadenze(c, '1201170000006998', 'normale', t0, '9g')).toThrow('9g');
+    expect(() => scadenze(c, '901510121735', 'normale', t0, '48h')).toThrow('48h');
   });
   it('configurazione: backend https (http solo nel cluster) con token; le regole SLA non sono più nelle variabili', () => {
     expect(() => cfgTest({ ...ENV_DASH, TICKET_BACKEND_URL_HEYCIAR: 'http://example.org/api' })).toThrow('https');
@@ -83,29 +83,29 @@ describe('SLA a piani (#46)', () => {
 
 describe('impostazioni SLA dal portale (#46)', () => {
   const url = '/dashboard/api/impostazioni/sla';
-  const heyciar = { business: 'heyciar.it', standard: null, piano_predefinito: 'nessuno', piani: [{ piano: '48h', prima_risposta_ore: 24, risoluzione_ore: 48 }, { piano: '3g', prima_risposta_ore: 36, risoluzione_ore: 72 }] };
-  const reti = (extra: Record<string, unknown> = {}) => ({ business: 'reti.gazzolaelia.it', standard: { prima_risposta_ore: 8, risoluzione_ore: 24 }, piano_predefinito: null, piani: [{ piano: 'oro', prima_risposta_ore: 2, risoluzione_ore: 4 }], ...extra });
+  const heyciar = { business: '1201170000006998', standard: null, piano_predefinito: 'nessuno', piani: [{ piano: '48h', prima_risposta_ore: 24, risoluzione_ore: 48 }, { piano: '3g', prima_risposta_ore: 36, risoluzione_ore: 72 }] };
+  const reti = (extra: Record<string, unknown> = {}) => ({ business: '901510121735', standard: { prima_risposta_ore: 8, risoluzione_ore: 24 }, piano_predefinito: null, piani: [{ piano: 'oro', prima_risposta_ore: 2, risoluzione_ore: 4 }], ...extra });
   const put = (app: Awaited<ReturnType<typeof portale>>['app'], body: unknown, h: Record<string, string> = { ...OWNER, ...scrive }) => app.inject({ method: 'PUT', url, headers: h, payload: body as never });
 
   it('lettura: valori di partenza, piani di heyciar e anche le attività senza regole', async () => {
     const { app } = await portale();
     const r = (await app.inject({ method: 'GET', url, headers: OWNER })).json();
     expect(r.predefinito).toEqual({ prima_risposta_ore: 24, risoluzione_ore: 72 });
-    const h = r.business.find((b: { business: string }) => b.business === 'heyciar.it');
+    const h = r.business.find((b: { business: string }) => b.business === '1201170000006998');
     expect(h.piano_predefinito).toBe('nessuno');
     expect(h.piani.map((p: { piano: string }) => p.piano).sort()).toEqual(['3g', '48h', '5g', '7g']);
-    expect(r.business.map((b: { business: string }) => b.business)).toEqual(expect.arrayContaining(['heyciar.it', 'serrandasu.it', 'reti.gazzolaelia.it']));
+    expect(r.business.map((b: { business: string }) => b.business)).toEqual(expect.arrayContaining(['1201170000006998', '900000000001', '901510121735']));
     await app.close();
   });
 
   it('una modifica vale subito, senza riavviare', async () => {
     const { app } = await portale();
     const t0 = new Date('2026-11-01T10:00:00Z');
-    expect(scadenze(await leggiSla(pool), 'reti.gazzolaelia.it', 'normale', t0).piano).toBeNull();
+    expect(scadenze(await leggiSla(pool), '901510121735', 'normale', t0).piano).toBeNull();
     const r = await put(app, { predefinito: { prima_risposta_ore: 24, risoluzione_ore: 72 }, business: [heyciar, reti({ piano_predefinito: 'oro' })] });
     expect(r.statusCode).toBe(200);
-    expect(r.json().business.find((b: { business: string }) => b.business === 'reti.gazzolaelia.it').piano_predefinito).toBe('oro');
-    const dopo = scadenze(await leggiSla(pool), 'reti.gazzolaelia.it', 'normale', t0);
+    expect(r.json().business.find((b: { business: string }) => b.business === '901510121735').piano_predefinito).toBe('oro');
+    const dopo = scadenze(await leggiSla(pool), '901510121735', 'normale', t0);
     expect(dopo.piano).toBe('oro');
     expect(dopo.risoluzione!.toISOString()).toBe('2026-11-01T14:00:00.000Z');
     await app.close();
@@ -114,7 +114,7 @@ describe('impostazioni SLA dal portale (#46)', () => {
   it('SLA standard di un\'attività: sostituisce il valore di partenza ed è scalato dalla priorità', async () => {
     const { app } = await portale();
     await put(app, { predefinito: { prima_risposta_ore: 24, risoluzione_ore: 72 }, business: [heyciar, reti()] });
-    const t = scadenze(await leggiSla(pool), 'reti.gazzolaelia.it', 'urgente', new Date('2026-11-01T10:00:00Z'));
+    const t = scadenze(await leggiSla(pool), '901510121735', 'urgente', new Date('2026-11-01T10:00:00Z'));
     // 24 ore di risoluzione standard x 0,25 per l'urgente = 6 ore
     expect(t.risoluzione!.toISOString()).toBe('2026-11-01T16:00:00.000Z');
     await app.close();
@@ -125,12 +125,12 @@ describe('impostazioni SLA dal portale (#46)', () => {
     const r = await put(app, { predefinito: { prima_risposta_ore: 24, risoluzione_ore: 72 }, business: [{ ...heyciar, piani: [{ piano: '3g', prima_risposta_ore: 36, risoluzione_ore: 72 }] }] });
     expect(r.statusCode).toBe(200);
     const sla = await leggiSla(pool);
-    expect((await admin.query(`SELECT piano, attivo FROM sla_piani WHERE business = 'heyciar.it' ORDER BY piano`)).rows).toEqual([
+    expect((await admin.query(`SELECT piano, attivo FROM sla_piani WHERE business = '1201170000006998' ORDER BY piano`)).rows).toEqual([
       { piano: '3g', attivo: true }, { piano: '48h', attivo: false }, { piano: '5g', attivo: false }, { piano: '7g', attivo: false },
     ]);
-    expect(() => scadenze(sla, 'heyciar.it', 'normale', new Date(), '48h')).toThrow('48h');
+    expect(() => scadenze(sla, '1201170000006998', 'normale', new Date(), '48h')).toThrow('48h');
     await put(app, { predefinito: { prima_risposta_ore: 24, risoluzione_ore: 72 }, business: [heyciar] });
-    expect((await admin.query(`SELECT attivo FROM sla_piani WHERE business = 'heyciar.it' AND piano = '48h'`)).rows[0].attivo).toBe(true);
+    expect((await admin.query(`SELECT attivo FROM sla_piani WHERE business = '1201170000006998' AND piano = '48h'`)).rows[0].attivo).toBe(true);
     await app.close();
   });
 
@@ -151,7 +151,7 @@ describe('impostazioni SLA dal portale (#46)', () => {
       expect(r.body).toContain(testo);
     }
     for (const corpo of [{ ...base, business: [reti({ standard: { prima_risposta_ore: 0, risoluzione_ore: 5 } })] }, { ...base, business: [reti({ extra: 1 })] }, { business: [] }]) expect((await put(app, corpo)).statusCode).toBe(400);
-    expect((await admin.query(`SELECT count(*)::int AS n FROM sla_business WHERE business = 'reti.gazzolaelia.it'`)).rows[0].n).toBe(0);
+    expect((await admin.query(`SELECT count(*)::int AS n FROM sla_business WHERE business = '901510121735'`)).rows[0].n).toBe(0);
     await app.close();
   });
 
@@ -159,7 +159,7 @@ describe('impostazioni SLA dal portale (#46)', () => {
     const { app } = await portale();
     const corpo = { predefinito: { prima_risposta_ore: 24, risoluzione_ore: 72 }, business: [] };
     for (const ruolo of ['amministrazione', 'assistenza'] as Ruolo[]) {
-      const h = cookie([ruolo], ['heyciar.it']);
+      const h = cookie([ruolo], ['1201170000006998']);
       expect((await app.inject({ method: 'GET', url, headers: h })).statusCode).toBe(403);
       expect((await put(app, corpo, { ...h, ...scrive })).statusCode).toBe(403);
     }
@@ -170,9 +170,9 @@ describe('impostazioni SLA dal portale (#46)', () => {
 
   it('piani per attività disponibili ai menu', async () => {
     const { app } = await portale();
-    const r = (await app.inject({ method: 'GET', url: '/dashboard/api/piani-sla', headers: cookie(['assistenza'], ['heyciar.it']) })).json();
-    expect(r.per_business['heyciar.it'].sort()).toEqual(['3g', '48h', '5g', '7g', 'nessuno']);
-    expect(r.predefiniti['heyciar.it']).toBe('nessuno');
+    const r = (await app.inject({ method: 'GET', url: '/dashboard/api/piani-sla', headers: cookie(['assistenza'], ['1201170000006998']) })).json();
+    expect(r.per_business['1201170000006998'].sort()).toEqual(['3g', '48h', '5g', '7g', 'nessuno']);
+    expect(r.predefiniti['1201170000006998']).toBe('nessuno');
     await app.close();
   });
 });
@@ -249,17 +249,17 @@ describe('permessi, ambito e protezioni', () => {
 
   it('assistenza non vede la fatturazione; amministrazione sì', async () => {
     const { app } = await portale();
-    const ass = { ...cookie(['assistenza'], ['heyciar.it']), ...scrive };
+    const ass = { ...cookie(['assistenza'], ['1201170000006998']), ...scrive };
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/documenti', headers: ass })).statusCode).toBe(403);
-    const amm = { ...cookie(['amministrazione'], ['heyciar.it']), ...scrive };
+    const amm = { ...cookie(['amministrazione'], ['1201170000006998']), ...scrive };
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/documenti', headers: amm })).statusCode).toBe(200);
     await app.close();
   });
 
   it('accesso registra chi è assegnabile (solo sub e ruoli, #76): gli utenti vedono solo colleghi delle proprie attività', async () => {
     const { app } = await portale();
-    await admin.query(`INSERT INTO utenti_dashboard (sub, ruoli, business) VALUES ('a','{assistenza}','{heyciar.it}'), ('b','{assistenza}','{reti.gazzolaelia.it}'), ('o','{owner}',NULL)`);
-    const r = (await app.inject({ method: 'GET', url: '/dashboard/api/utenti', headers: cookie(['assistenza'], ['heyciar.it']) })).json();
+    await admin.query(`INSERT INTO utenti_dashboard (sub, ruoli, business) VALUES ('a','{assistenza}','{1201170000006998}'), ('b','{assistenza}','{901510121735}'), ('o','{owner}',NULL)`);
+    const r = (await app.inject({ method: 'GET', url: '/dashboard/api/utenti', headers: cookie(['assistenza'], ['1201170000006998']) })).json();
     expect(r.utenti.map((u: { sub: string }) => u.sub).sort()).toEqual(['a', 'o']);
     expect(Object.keys(r.utenti[0]).sort()).toEqual(['ruoli', 'sub']);
     await app.close();
@@ -269,13 +269,13 @@ describe('permessi, ambito e protezioni', () => {
 describe('fatturazione in lettura', () => {
   async function documenti() {
     const doc = (ref: string, anno: number, tipo: string, numero: number, business: string, stato: string, cliente: object, importo: number, fonte = 'clickup') =>
-      admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, stato, payload, data_riserva) VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now() - ($4::int * interval '1 day'))`, [
-        ref, anno, tipo, numero, fonte, business, stato, JSON.stringify({ cliente, righe: [{ descrizione: 'x', importo }] }),
+      admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, stato, payload, data_riserva, totale) VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now() - ($4::int * interval '1 day'), $9)`, [
+        ref, anno, tipo, numero, fonte, business, stato, JSON.stringify({ cliente, righe: [{ descrizione: 'x', importo }] }), totaleDi({ righe: [{ importo }] }),
       ]);
-    await doc('d1', 2026, 'fattura', 1, 'heyciar.it', 'creato', { ragione_sociale: 'Rossi Spa', email: 'info@rossi.it', partita_iva: 'IT12345678901' }, 120, 'stripe');
-    await doc('d2', 2026, 'fattura', 2, 'reti.gazzolaelia.it', 'creato', { nome: '=cmd|evil', email: 'evil@example.org' }, 300);
-    await doc('d3', 2026, 'proforma', 3, 'heyciar.it', 'annullato', { nome: 'Verdi' }, 900);
-    await doc('d4', 2025, 'fattura', 1, 'heyciar.it', 'inviato_sdi', { nome: 'Bianchi', partita_iva: '99999999999' }, 50);
+    await doc('d1', 2026, 'fattura', 1, '1201170000006998', 'creato', { ragione_sociale: 'Rossi Spa', email: 'info@rossi.it', partita_iva: 'IT12345678901' }, 120, 'stripe');
+    await doc('d2', 2026, 'fattura', 2, '901510121735', 'creato', { nome: '=cmd|evil', email: 'evil@example.org' }, 300);
+    await doc('d3', 2026, 'proforma', 3, '1201170000006998', 'annullato', { nome: 'Verdi' }, 900);
+    await doc('d4', 2025, 'fattura', 1, '1201170000006998', 'inviato_sdi', { nome: 'Bianchi', partita_iva: '99999999999' }, 50);
   }
 
   it('elenco con filtri e somma sulla selezione (annullati esclusi dalla somma)', async () => {
@@ -285,7 +285,7 @@ describe('fatturazione in lettura', () => {
     const tutti = await get('');
     expect(tutti.totale).toBe(4);
     expect(tutti.somma).toBe(470);
-    expect((await get('?business=heyciar.it&anno=2026')).documenti.map((x: { ref: string }) => x.ref).sort()).toEqual(['d1', 'd3']);
+    expect((await get('?business=1201170000006998&anno=2026')).documenti.map((x: { ref: string }) => x.ref).sort()).toEqual(['d1', 'd3']);
     expect((await get('?tipo=proforma')).totale).toBe(1);
     expect((await get('?stato=annullato,inviato_sdi')).totale).toBe(2);
     expect((await get('?fonte=stripe')).documenti[0].ref).toBe('d1');
@@ -299,9 +299,9 @@ describe('fatturazione in lettura', () => {
     expect((await get('?ordine=importo')).documenti[0].ref).toBe('d3');
     expect((await get('?limite=2&offset=2')).documenti).toHaveLength(2);
     // un ruolo ristretto vede solo la propria attività, anche se chiede altro
-    const amm = cookie(['amministrazione'], ['reti.gazzolaelia.it']);
+    const amm = cookie(['amministrazione'], ['901510121735']);
     expect((await get('', amm)).documenti.map((x: { ref: string }) => x.ref)).toEqual(['d2']);
-    expect((await get('?business=heyciar.it', amm)).totale).toBe(0);
+    expect((await get('?business=1201170000006998', amm)).totale).toBe(0);
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/documenti?ordine=boh', headers: OWNER })).statusCode).toBe(400);
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/documenti?da=ieri', headers: OWNER })).statusCode).toBe(400);
     await app.close();
@@ -311,10 +311,10 @@ describe('fatturazione in lettura', () => {
     const { app } = await portale();
     await documenti();
     const d = (await app.inject({ method: 'GET', url: '/dashboard/api/documenti/d1', headers: OWNER })).json();
-    expect(d).toMatchObject({ ref: 'd1', totale: '120', scheda_cliente: null });
+    expect(d).toMatchObject({ ref: 'd1', totale: '120.00', scheda_cliente: null });
     expect(d.payload.righe).toHaveLength(1);
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/documenti/zzz', headers: OWNER })).statusCode).toBe(404);
-    expect((await app.inject({ method: 'GET', url: '/dashboard/api/documenti/d1', headers: cookie(['amministrazione'], ['reti.gazzolaelia.it']) })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: '/dashboard/api/documenti/d1', headers: cookie(['amministrazione'], ['901510121735']) })).statusCode).toBe(404);
     const r = (await app.inject({ method: 'GET', url: '/dashboard/api/documenti-riepilogo?anno=2026', headers: OWNER })).json();
     expect(r.mesi.reduce((s: number, m: { totale: string }) => s + Number(m.totale), 0)).toBe(420);
     await app.close();
@@ -323,7 +323,7 @@ describe('fatturazione in lettura', () => {
   it('esportazione CSV con gli stessi filtri e protezione dalle formule', async () => {
     const { app } = await portale();
     await documenti();
-    const r = await app.inject({ method: 'GET', url: '/dashboard/api/export/documenti?business=reti.gazzolaelia.it', headers: OWNER });
+    const r = await app.inject({ method: 'GET', url: '/dashboard/api/export/documenti?business=901510121735', headers: OWNER });
     expect(r.statusCode).toBe(200);
     expect(r.headers['content-type']).toContain('text/csv');
     expect(r.headers['content-disposition']).toContain('attachment');
@@ -332,7 +332,7 @@ describe('fatturazione in lettura', () => {
     expect(r.body).not.toContain(';=cmd');
     expect(r.body.split('\r\n').filter(Boolean)).toHaveLength(2);
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/export/boh', headers: OWNER })).statusCode).toBe(404);
-    expect((await app.inject({ method: 'GET', url: '/dashboard/api/export/documenti', headers: cookie(['assistenza'], ['heyciar.it']) })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'GET', url: '/dashboard/api/export/documenti', headers: cookie(['assistenza'], ['1201170000006998']) })).statusCode).toBe(403);
     // ticket e clienti non sono nel DB: l'esportazione tornerà con ClickUp (S3)
     for (const cosa of ['ticket', 'clienti']) {
       const r501 = await app.inject({ method: 'GET', url: `/dashboard/api/export/${cosa}`, headers: OWNER });
@@ -358,15 +358,15 @@ describe('ENV di prova', () => {
 describe('ricerca globale e risposte rapide', () => {
   it('ricerca globale: solo documenti nell\'ambito (ticket e clienti sono in ClickUp); testo troppo corto = niente', async () => {
     const { app } = await portale();
-    await admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, payload) VALUES ('d1', 2026, 'fattura', 7, 'stripe', 'heyciar.it', '{"cliente":{"ragione_sociale":"Rossi Srl"},"righe":[{"descrizione":"x","importo":100}]}')`);
+    await admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, payload, totale) VALUES ('d1', 2026, 'fattura', 7, 'stripe', '1201170000006998', '{"cliente":{"ragione_sociale":"Rossi Srl"},"righe":[{"descrizione":"x","importo":100}]}', 100)`);
     const r = (await app.inject({ method: 'GET', url: '/dashboard/api/cerca?q=rossi', headers: OWNER })).json();
     expect(r.ticket).toEqual([]);
     expect(r.clienti).toEqual([]);
     expect(r.documenti.map((d: { ref: string }) => d.ref)).toEqual(['d1']);
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/cerca?q=r', headers: OWNER })).json()).toEqual({ ticket: [], clienti: [], documenti: [] });
-    const fuori = (await app.inject({ method: 'GET', url: '/dashboard/api/cerca?q=rossi', headers: cookie(['amministrazione'], ['reti.gazzolaelia.it'], 'anna') })).json();
+    const fuori = (await app.inject({ method: 'GET', url: '/dashboard/api/cerca?q=rossi', headers: cookie(['amministrazione'], ['901510121735'], 'anna') })).json();
     expect(fuori.documenti).toEqual([]);
-    const senzaSoldi = (await app.inject({ method: 'GET', url: '/dashboard/api/cerca?q=rossi', headers: cookie(['assistenza'], ['heyciar.it'], 'anna') })).json();
+    const senzaSoldi = (await app.inject({ method: 'GET', url: '/dashboard/api/cerca?q=rossi', headers: cookie(['assistenza'], ['1201170000006998'], 'anna') })).json();
     expect(senzaSoldi.documenti).toEqual([]);
     await app.close();
   });
@@ -375,8 +375,8 @@ describe('ricerca globale e risposte rapide', () => {
     const { app } = await portale();
     const h = { ...OWNER, ...scrive };
     const a = (await app.inject({ method: 'POST', url: '/dashboard/api/risposte-rapide', headers: h, payload: { nome: 'Presa in carico', testo: 'Ciao {{cliente}}, ce ne occupiamo noi. {{agente}}' } })).json().id;
-    await app.inject({ method: 'POST', url: '/dashboard/api/risposte-rapide', headers: h, payload: { nome: 'Solo reti', testo: 'Testo', business: 'reti.gazzolaelia.it' } });
-    const ass = cookie(['assistenza'], ['heyciar.it'], 'anna');
+    await app.inject({ method: 'POST', url: '/dashboard/api/risposte-rapide', headers: h, payload: { nome: 'Solo reti', testo: 'Testo', business: '901510121735' } });
+    const ass = cookie(['assistenza'], ['1201170000006998'], 'anna');
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/risposte-rapide', headers: ass })).json().risposte.map((r: { nome: string }) => r.nome)).toEqual(['Presa in carico']);
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/risposte-rapide', headers: OWNER })).json().risposte).toHaveLength(2);
     expect((await app.inject({ method: 'POST', url: '/dashboard/api/risposte-rapide', headers: { ...ass, ...scrive }, payload: { nome: 'x', testo: 'y' } })).statusCode).toBe(403);

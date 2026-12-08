@@ -78,7 +78,7 @@ export interface CrmConfig {
   /** Se true il servizio crea in ClickUp la scheda dei clienti pagati via Stripe/GoCardless che mancano (#42). Default spento. */
   creaClienti: boolean;
   businessPredefinito?: string;
-  /** Nomi usati in ClickUp → nome attività del servizio (es. "reti" → "reti.gazzolaelia.it"). */
+  /** Nomi usati in ClickUp → nome attività del servizio (es. "reti" → "901510121735", l'id dello spazio ClickUp, #73). */
   alias: Record<string, string>;
 }
 /** Chiavi principali per la cifratura di campo e dei segreti del portale: kid -> 32 byte, e kid per le nuove scritture. Mai loggare né stampare. */
@@ -187,7 +187,7 @@ export function caricaConfig(env: Env = process.env): Config {
     },
   };
 
-  // Fonti ticket: TICKET_FONTI="heyciar:heyciar.it,serrandasu:serrandasu.it" e un token per fonte in TICKET_TOKEN_<FONTE>.
+  // Fonti ticket: TICKET_FONTI="reti:901510121735,heyciar:1201170000006998" (fonte:id dello spazio ClickUp) e un token per fonte in TICKET_TOKEN_<FONTE>.
   const giaUsati = new Set<string>([cfg.tokens.n8n, cfg.tokens.dashboard, cfg.tokens.owner]);
   for (const coppia of (opt(env, 'TICKET_FONTI') ?? '').split(',').map((x) => x.trim()).filter(Boolean)) {
     const m = /^([a-z0-9][a-z0-9_-]{1,31}):([a-z0-9][a-z0-9._-]{0,63})$/.exec(coppia);
@@ -208,7 +208,7 @@ export function caricaConfig(env: Env = process.env): Config {
   const sk = opt(env, 'STRIPE_API_KEY');
   // STRIPE_LIVEMODE (default true): in produzione gli eventi di test vengono ignorati, e viceversa.
   const lm = oneOf(env, 'STRIPE_LIVEMODE', ['true', 'false'] as const) ?? 'true';
-  // Organizzazione Stripe con un account per attività: STRIPE_BUSINESS_PER_ACCOUNT="acct_A=serrandasu.it,acct_B=heyciar.it"
+  // Organizzazione Stripe con un account per attività: STRIPE_BUSINESS_PER_ACCOUNT="acct_A=901510121735,acct_B=1201170000006998" (account=id dello spazio ClickUp, #73)
   const perAccount: Record<string, string> = {};
   for (const coppia of (opt(env, 'STRIPE_BUSINESS_PER_ACCOUNT') ?? '').split(',').map((x) => x.trim()).filter(Boolean)) {
     const m = /^(acct_[A-Za-z0-9]+)=([a-z0-9][a-z0-9._-]{0,63})$/.exec(coppia);
@@ -372,7 +372,7 @@ function leggiCifratura(env: Env): CifraturaConfig | undefined {
   return { chiavi, attiva: Number(attivaRaw) };
 }
 
-/** CRM_BUSINESS_ALIAS="reti=reti.gazzolaelia.it,visual=visual.gazzolaelia.it": come si chiamano le attività in ClickUp. */
+/** CRM_BUSINESS_ALIAS="reti=901510121735,visual=90158195857": come si chiamano le attività in ClickUp e quale id di spazio (#73) corrispondono. */
 function aliasDaEnv(env: Env): Record<string, string> {
   const out: Record<string, string> = {};
   for (const coppia of (opt(env, 'CRM_BUSINESS_ALIAS') ?? '').split(',').map((x) => x.trim()).filter(Boolean)) {

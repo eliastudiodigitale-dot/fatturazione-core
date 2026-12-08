@@ -2,7 +2,7 @@
 
 Servizio sul VPS che assegna in modo atomico e idempotente i numeri di proforme e fatture (una sola P.IVA forfettaria), riceve documenti da più fonti con un unico ingresso e li copia in ClickUp.
 
-- Numerazione: `riserva_numero(ref, tipo, fonte, business, payload)` con lock `FOR UPDATE` su `contatori(anno, tipo)`; stessa `ref` = stesso documento (SPEC sez. 3.1). Migrazione 004: data e anno presi con `clock_timestamp()` dopo il lock, così numero e data restano nello stesso ordine (decisioni #5, #14).
+- Numerazione: `riserva_numero(ref, tipo, fonte, business, payload, totale)` con lock `FOR UPDATE` su `contatori(anno, tipo)`; stessa `ref` = stesso documento (SPEC sez. 3.1). Migrazione 004: data e anno presi con `clock_timestamp()` dopo il lock, così numero e data restano nello stesso ordine (decisioni #5, #14). Migrazione 007 (bozza): aggiunge il parametro `totale` (calcolato dal servizio in centesimi, colonna `documenti.totale`) e identifica le attività con l'id dello spazio ClickUp (#73, #74).
 - Tabelle: `contatori`, `documenti` (mai cancellabile), `storico` (append-only), `eventi_ricevuti` (dedupe webhook).
 - Migrazioni in `migrations/`: 001 schema, 002 permessi, 003 SELECT di `fatturazione_app` su `contatori`, 004 data_riserva ordinata. Applicate sul VPS da Elia con il Job di migrazione (owner `fatturazione`). 005 (CRM, ticket, SLA) riscritta, NON applicata sul VPS (2026-11-24).
 - Permessi: l'app (`fatturazione_app`) non cambia `numero`/`ref`/`anno`/`tipo` e non cancella; ogni cambio di stato scrive `storico` nella stessa transazione.

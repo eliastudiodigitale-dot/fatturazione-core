@@ -3,7 +3,7 @@ import type pg from 'pg';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Tipo } from './config.js';
 import { inTransazione } from './db.js';
-import { riserva, type Payload } from './documenti.js';
+import { ErroreTotale, riserva, type Payload } from './documenti.js';
 import { avvisaMigrazioneMancante, oggiRoma, registraPagamento, traduciErrorePagamenti, ErroreMigrazioneMancante } from './pagamenti.js';
 import { Rifiuto, type Elaboratore } from './eventi.js';
 import type { Notificatore } from './notifiche.js';
@@ -130,6 +130,7 @@ export function elaboratoreStripe(deps: {
       });
     } catch (e) {
       // Se qualcosa va storto la transazione torna indietro: il numero non resta bruciato e l'evento si ritenta (fail closed, #4).
+      if (e instanceof ErroreTotale) throw new Rifiuto('stripe_totale_non_calcolabile', { evento: incasso.evento, azione: 'importi delle righe non validi: nessun documento emesso' });
       const t = traduciErrorePagamenti(e);
       if (t instanceof ErroreMigrazioneMancante) avvisaMigrazioneMancante(deps.notif, { fonte: 'stripe', evento: incasso.evento });
       throw t;

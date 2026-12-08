@@ -171,7 +171,7 @@ describe('migrazione 006: audit_log', () => {
   it('colonne: fatturazione_app non può scrivere quando né id (nessuna riga retrodatata), le altre sì', async () => {
     await expect(pool.query(`INSERT INTO audit_log (chi, azione, quando) VALUES ('a', 'b', now() - interval '2 years')`)).rejects.toThrow(/permission denied/);
     await expect(pool.query(`INSERT INTO audit_log (id, chi, azione) VALUES (999, 'a', 'b')`)).rejects.toThrow(/permission denied/);
-    await pool.query(`INSERT INTO audit_log (chi, ruolo, azione, oggetto, business, dettagli, rete) VALUES ('a', 'owner', 'b', 'o', 'heyciar.it', '{}', NULL)`);
+    await pool.query(`INSERT INTO audit_log (chi, ruolo, azione, oggetto, business, dettagli, rete) VALUES ('a', 'owner', 'b', 'o', '1201170000006998', '{}', NULL)`);
     const r = await pool.query('SELECT chi FROM audit_log');
     expect(r.rows).toHaveLength(1);
   });

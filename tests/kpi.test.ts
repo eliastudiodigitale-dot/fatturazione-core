@@ -16,8 +16,8 @@ beforeEach(svuota);
 const ORE = 3600_000;
 const ADESSO = new Date();
 const periodo30 = () => ({ da: new Date(ADESSO.getTime() - 30 * 24 * ORE), a: new Date(ADESSO.getTime() + ORE) });
-const SOLO_SERRANDA: Ambito = { business: ['serrandasu.it'], soldi: false };
-const AMMINISTRAZIONE_HEYCIAR: Ambito = { business: ['heyciar.it'], soldi: true };
+const SOLO_SERRANDA: Ambito = { business: ['900000000001'], soldi: false };
+const AMMINISTRAZIONE_HEYCIAR: Ambito = { business: ['1201170000006998'], soldi: true };
 
 async function documento(ref: string, tipo: 'fattura' | 'proforma', business: string, cliente: Record<string, unknown>, importi: number[], giorniFa = 1, annullato = false) {
   const d = await riserva(pool, { ref, tipo, fonte: 'clickup', business, payload: { cliente, righe: importi.map((importo, i) => ({ descrizione: `r${i}`, importo })) } });
@@ -25,11 +25,11 @@ async function documento(ref: string, tipo: 'fattura' | 'proforma', business: st
 }
 
 async function scenario() {
-  await documento('p1|fattura|unica', 'fattura', 'heyciar.it', { ragione_sociale: 'Rossi Srl', partita_iva: 'IT12345678901', email: 'info@rossi.it' }, [100, 50]);
-  await documento('p2|fattura|unica', 'fattura', 'serrandasu.it', { nome: 'Bianchi', email: 'B@Bianchi.it' }, [200], 2);
-  await documento('p3|fattura|unica', 'fattura', 'heyciar.it', { nome: 'Rossi Srl', email: 'info@rossi.it' }, [999], 3, true); // annullata: non conta
-  await documento('p4|proforma|unica', 'proforma', 'heyciar.it', { nome: 'Rossi Srl', email: 'info@rossi.it' }, [70]);
-  await documento('p5|fattura|unica', 'fattura', 'reti.gazzolaelia.it', { nome: 'Verdi', email: 'v@verdi.it' }, [30], 400); // oltre 12 mesi
+  await documento('p1|fattura|unica', 'fattura', '1201170000006998', { ragione_sociale: 'Rossi Srl', partita_iva: 'IT12345678901', email: 'info@rossi.it' }, [100, 50]);
+  await documento('p2|fattura|unica', 'fattura', '900000000001', { nome: 'Bianchi', email: 'B@Bianchi.it' }, [200], 2);
+  await documento('p3|fattura|unica', 'fattura', '1201170000006998', { nome: 'Rossi Srl', email: 'info@rossi.it' }, [999], 3, true); // annullata: non conta
+  await documento('p4|proforma|unica', 'proforma', '1201170000006998', { nome: 'Rossi Srl', email: 'info@rossi.it' }, [70]);
+  await documento('p5|fattura|unica', 'fattura', '901510121735', { nome: 'Verdi', email: 'v@verdi.it' }, [30], 400); // oltre 12 mesi
 }
 
 describe('KPI ticket e clienti da CRM: a zero finché non sono su ClickUp', () => {
@@ -56,8 +56,8 @@ describe('KPI fatturato e clienti', () => {
     expect(f.fatturato).toBe(350); // 150 heyciar + 200 serrandasu
     expect(f.media_fattura).toBe(175);
     expect(f.per_business).toEqual([
-      { business: 'serrandasu.it', fatture: 1, fatturato: 200, proforme: 0, proforme_importo: 0 },
-      { business: 'heyciar.it', fatture: 1, fatturato: 150, proforme: 1, proforme_importo: 70 },
+      { business: '900000000001', fatture: 1, fatturato: 200, proforme: 0, proforme_importo: 0 },
+      { business: '1201170000006998', fatture: 1, fatturato: 150, proforme: 1, proforme_importo: 70 },
     ]);
     expect(f.top_clienti.map((c) => [c.nome, c.fatturato])).toEqual([['Bianchi', 200], ['Rossi Srl', 150]]);
     // stato di pagamento (A-F1): nessuna fattura pagata, due da incassare, nessuna scaduta (nessuna scadenza impostata)
@@ -88,10 +88,10 @@ describe('KPI fatturato e clienti', () => {
   it('per attività: una riga per attività con il fatturato (ticket e clienti a zero)', async () => {
     await scenario();
     const r = await perBusiness(pool, AMBITO_TOTALE, periodo30());
-    const h = r.find((x) => x.business === 'heyciar.it')!;
+    const h = r.find((x) => x.business === '1201170000006998')!;
     expect(h).toMatchObject({ backlog: 0, sla_scaduti: 0, arrivati: 0, risolti: 0, clienti: 0, fatture: 1, fatturato: 150 });
     const senzaSoldi = await perBusiness(pool, SOLO_SERRANDA, periodo30());
-    expect(senzaSoldi.map((x) => x.business)).toEqual(['serrandasu.it']);
+    expect(senzaSoldi.map((x) => x.business)).toEqual(['900000000001']);
     expect(senzaSoldi[0]).toMatchObject({ fatture: null, fatturato: null });
   });
 });
@@ -144,11 +144,11 @@ describe('API KPI, ticket e clienti', () => {
     expect((await get('/v1/kpi/panoramica?da=ieri')).statusCode).toBe(400);
     expect((await get('/v1/kpi/serie?giorni=3000&granularita=giorno')).statusCode).toBe(400);
     expect((await get('/v1/kpi/serie?giorni=14')).json().serie.length).toBeGreaterThanOrEqual(14);
-    expect((await get('/v1/kpi/business?business=heyciar.it')).json().per_business).toHaveLength(1);
+    expect((await get('/v1/kpi/business?business=1201170000006998')).json().per_business).toHaveLength(1);
     expect((await get('/v1/kpi/ticket')).json().distribuzioni.per_fonte).toEqual([]);
     expect((await get('/v1/kpi/clienti')).json().clienti.totali).toBe(0);
     const filtri = (await get('/v1/filtri')).json();
-    expect(filtri.business).toEqual(['heyciar.it', 'reti.gazzolaelia.it', 'serrandasu.it']);
+    expect(filtri.business).toEqual(['1201170000006998', '900000000001', '901510121735']);
     expect(filtri.fonti).toEqual([]);
     expect(filtri.stati_ticket).toContain('in_attesa_cliente');
     // campo additivo: mappa attività -> colore (solo i colori impostati; i test non ne impostano)

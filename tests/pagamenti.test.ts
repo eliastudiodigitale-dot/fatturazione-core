@@ -38,8 +38,8 @@ const sessione = (ruoli: Ruolo[], o: { sub?: string; business?: string[] | null;
 };
 const scrive = { 'x-richiesta': 'portale', origin: URL_BASE };
 const OWNER = { ...sessione(['owner']), ...scrive };
-const AMM_HEY = { ...sessione(['amministrazione'], { business: ['heyciar.it'], sub: 'amm-hey' }), ...scrive };
-const ASS_HEY = { ...sessione(['assistenza'], { business: ['heyciar.it'], sub: 'ass-hey' }), ...scrive };
+const AMM_HEY = { ...sessione(['amministrazione'], { business: ['1201170000006998'], sub: 'amm-hey' }), ...scrive };
+const ASS_HEY = { ...sessione(['assistenza'], { business: ['1201170000006998'], sub: 'ass-hey' }), ...scrive };
 
 async function portale() {
   return costruisci({ pool, cfg: cfgTest(ENV_DASH) });
@@ -52,7 +52,7 @@ const nuovoId = () => `richiesta-${Date.now()}-${++seq}`;
 const corpo = (extra: Record<string, unknown> = {}) => ({
   id_richiesta: nuovoId(),
   tipo: 'fattura',
-  business: 'heyciar.it',
+  business: '1201170000006998',
   cliente: { nome: 'Mario Rossi', email: 'mario.rossi@example.com', partita_iva: '12345678901' },
   righe: [{ descrizione: 'Canone', importo: 100 }, { descrizione: 'Pacchetto ore', importo: 50.5 }],
   ...extra,
@@ -108,7 +108,7 @@ describe('permessi, ambito, CSRF e accesso recente', () => {
   it('ambito: un documento di un\'altra attività è 404 (non si rivela che esiste) e non cambia; amministrazione della propria attività può', async () => {
     const { app } = await portale();
     const mia = await emetti(app);
-    const altra = await emetti(app, { business: 'serrandasu.it' });
+    const altra = await emetti(app, { business: '900000000001' });
     expect((await paga(app, altra, undefined, AMM_HEY)).statusCode).toBe(404);
     expect((await scadenza(app, altra, { scadenza: '2030-01-01' }, AMM_HEY)).statusCode).toBe(404);
     expect((await paga(app, 'non|esiste|fattura', undefined, AMM_HEY)).statusCode).toBe(404);
@@ -148,7 +148,7 @@ describe('POST /pagamento', () => {
     expect(await colonne(ref)).toEqual({ data_pagamento: '2026-03-10', scadenza: null, metodo_pagamento: 'bonifico', pagato_registrato_da: 'amm-hey' });
     expect(await pagamentiDi(ref)).toEqual([{ importo: '150.50', data: '2026-03-10', metodo: 'bonifico', riferimento_esterno: null, registrato_da: 'amm-hey' }]);
     const [a] = await audit('pagamento.registrato');
-    expect(a).toMatchObject({ chi: 'amm-hey', ruolo: 'amministrazione', oggetto: ref, business: 'heyciar.it', dettagli: { importo: 150.5, metodo: 'bonifico', data: '2026-03-10' } });
+    expect(a).toMatchObject({ chi: 'amm-hey', ruolo: 'amministrazione', oggetto: ref, business: '1201170000006998', dettagli: { importo: 150.5, metodo: 'bonifico', data: '2026-03-10' } });
     expect(Object.keys(a.dettagli).sort()).toEqual(['data', 'importo', 'metodo']);
     expect(JSON.stringify(a)).not.toMatch(/Mario|Rossi|example\.com|12345678901/);
     await app.close();
@@ -244,7 +244,7 @@ describe('DELETE /pagamento (togliere la pagata)', () => {
     expect(await colonne(ref)).toEqual({ data_pagamento: null, scadenza: '2030-05-01', metodo_pagamento: null, pagato_registrato_da: null });
     expect(await pagamentiDi(ref)).toHaveLength(1); // la tabella è append-only
     const [a] = await audit('pagamento.annullato');
-    expect(a).toMatchObject({ chi: 'amm-hey', oggetto: ref, business: 'heyciar.it', dettagli: { data: '2026-03-10', metodo: 'contanti' } });
+    expect(a).toMatchObject({ chi: 'amm-hey', oggetto: ref, business: '1201170000006998', dettagli: { data: '2026-03-10', metodo: 'contanti' } });
     expect((await togli(app, ref)).statusCode).toBe(409); // già tolta
     // si può registrare di nuovo: nuova riga in pagamenti, storia conservata
     expect((await paga(app, ref, { data: '2026-03-12', metodo: 'bonifico' })).statusCode).toBe(201);
@@ -396,7 +396,7 @@ describe('Stripe e GoCardless registrano l\'incasso, una volta sola', () => {
     const el = elaboratoreStripe({ pool, api: stripeApi, tipo: 'fattura', log: logMuto, notif, livemode: true });
     const ref = 'stripe|in_9|fattura';
     // il documento esiste già (stessa ref) ed è stato segnato a mano
-    await admin.query(`SELECT riserva_numero($1, 'fattura', 'stripe', 'saas-a', $2::jsonb)`, [ref, JSON.stringify({ cliente: { nome: 'Cliente', email: 'c@example.com' }, righe: [{ descrizione: 'Abbonamento', importo: 29 }], dati_fonte: { stripe: { invoice_id: 'in_9', numero_stripe: null, account: null } } })]);
+    await admin.query(`SELECT riserva_numero($1, 'fattura', 'stripe', 'saas-a', $2::jsonb, 29)`, [ref, JSON.stringify({ cliente: { nome: 'Cliente', email: 'c@example.com' }, righe: [{ descrizione: 'Abbonamento', importo: 29 }], dati_fonte: { stripe: { invoice_id: 'in_9', numero_stripe: null, account: null } } })]);
     expect((await paga(app, ref, { data: oggiRoma(), metodo: 'bonifico' }, OWNER)).statusCode).toBe(201);
     await el(invoicePaid('evt_9', 'in_9'));
     expect(await pagamentiDi(ref)).toHaveLength(2);
@@ -648,7 +648,7 @@ describe('letture: stato_pagamento, filtri, CSV, cruscotto e KPI', () => {
   it('l\'assistenza non vede la sezione (403) e un\'amministrazione vede solo la sua attività', async () => {
     const { app } = await portale();
     const s = await scenario(app);
-    await emetti(app, { business: 'serrandasu.it' });
+    await emetti(app, { business: '900000000001' });
     expect((await leggi(app, '/dashboard/api/documenti?pagamento=pagata', ASS_HEY)).statusCode).toBe(403);
     const r = await leggi(app, '/dashboard/api/documenti?limite=100&pagamento=da_pagare,scaduta', AMM_HEY);
     expect(refs(r)).toEqual([s.B, s.C, s.D].sort());
@@ -694,7 +694,7 @@ describe('letture: stato_pagamento, filtri, CSV, cruscotto e KPI', () => {
     const api: StripeApi = { verifica: async () => { throw new Error('non usata'); }, piHaFattura: async () => false, righeFattura: async () => [], clienteDaCharge: async () => ({}), businessDaProdotto: async () => undefined };
     await elaboratoreStripe({ pool, api, tipo: 'fattura', log: logMuto, notif: notificheFinte(), livemode: true })({
       id: 'evt_s', type: 'invoice.paid', livemode: true, created: Math.floor(Date.now() / 1000),
-      data: { object: { id: 'in_s', status: 'paid', amount_paid: 1000, total: 1000, currency: 'eur', metadata: { business: 'heyciar.it' }, customer_name: 'S', lines: { data: [{ description: 'x', amount: 1000 }], has_more: false } } },
+      data: { object: { id: 'in_s', status: 'paid', amount_paid: 1000, total: 1000, currency: 'eur', metadata: { business: '1201170000006998' }, customer_name: 'S', lines: { data: [{ description: 'x', amount: 1000 }], has_more: false } } },
     });
   }
 
@@ -717,7 +717,7 @@ describe('letture: stato_pagamento, filtri, CSV, cruscotto e KPI', () => {
     const k = (await kpiFatturato(pool, AMBITO_TOTALE, periodo))!;
     expect(k.pagamenti).toEqual({ pagate: { n: 1, importo: 150.5 }, da_incassare: { n: 3, importo: 200.5 }, scadute: { n: 1, importo: 150.5 } });
     expect(k.fatture).toBe(4); // invariato: A, B, C, D (la annullata e la proforma non contano)
-    expect(await kpiFatturato(pool, { business: ['heyciar.it'], soldi: false }, periodo)).toBeNull();
+    expect(await kpiFatturato(pool, { business: ['1201170000006998'], soldi: false }, periodo)).toBeNull();
     void s;
     await app.close();
   });

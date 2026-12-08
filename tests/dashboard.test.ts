@@ -110,7 +110,7 @@ async function accedi(app: App, kc: ReturnType<typeof keycloakFinto>, claims: (n
 
 async function datiDiProva() {
   await admin.query(
-    `INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, payload) VALUES ('d1', 2026, 'fattura', 1, 'clickup', 'heyciar.it', '{"cliente":{"email":"info@rossi.it"},"righe":[{"descrizione":"x","importo":120}]}')`,
+    `INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, payload, totale) VALUES ('d1', 2026, 'fattura', 1, 'clickup', '1201170000006998', '{"cliente":{"email":"info@rossi.it"},"righe":[{"descrizione":"x","importo":120}]}', 120)`,
   );
 }
 
@@ -209,19 +209,19 @@ describe('accesso', () => {
   it('assistenza con una sola attività: vede solo quella e nessun importo', async () => {
     const { app, kc } = await costruisciDash();
     await datiDiProva();
-    const a = await accedi(app, kc, (nonce) => claimsBase({ realm_access: { roles: ['assistenza'] }, business: ['heyciar.it'] }, nonce));
+    const a = await accedi(app, kc, (nonce) => claimsBase({ realm_access: { roles: ['assistenza'] }, business: ['1201170000006998'] }, nonce));
     const h = { cookie: a.sessione! };
     const get = async (url: string) => app.inject({ method: 'GET', url, headers: h });
-    expect((await get('/dashboard/api/me')).json()).toMatchObject({ ruoli: ['assistenza'], business: ['heyciar.it'], soldi: false });
+    expect((await get('/dashboard/api/me')).json()).toMatchObject({ ruoli: ['assistenza'], business: ['1201170000006998'], soldi: false });
     expect((await get('/dashboard/api/ticket')).json().ticket).toEqual([]); // i ticket non sono più nel DB (#74)
     // non può allargare l'ambito chiedendo un'altra attività
-    expect((await get('/dashboard/api/ticket?business=serrandasu.it')).json().totale).toBe(0);
+    expect((await get('/dashboard/api/ticket?business=900000000001')).json().totale).toBe(0);
     const k = (await get('/dashboard/api/kpi/panoramica?giorni=30')).json();
     expect(k.fatturato).toBeNull();
     expect(k.clienti.attivi_12m).toBeNull();
     expect(k.ticket.backlog).toBe(0);
     expect((await get('/dashboard/api/clienti')).json().clienti).toEqual([]); // i clienti sono in ClickUp (#59, S3)
-    expect((await get('/dashboard/api/filtri')).json().business).toEqual(['heyciar.it']);
+    expect((await get('/dashboard/api/filtri')).json().business).toEqual(['1201170000006998']);
     await app.close();
   });
 
@@ -229,19 +229,19 @@ describe('accesso', () => {
     const { app, kc } = await costruisciDash();
     await datiDiProva();
     await admin.query(`DELETE FROM business`);
-    await admin.query(`INSERT INTO business (id, colore, aggiornato_da) VALUES ('heyciar.it', '#2f6fed', 'test'), ('serrandasu.it', '#0f9a93', 'test'), ('senza-colore.it', NULL, 'test')`);
+    await admin.query(`INSERT INTO business (id, colore, aggiornato_da) VALUES ('1201170000006998', '#2f6fed', 'test'), ('900000000001', '#0f9a93', 'test'), ('senza-colore.it', NULL, 'test')`);
     await admin.query(`INSERT INTO business (id, stato, colore, aggiornato_da) VALUES ('arch-colori.it', 'archiviato', '#c97a1f', 'test')`);
     try {
-      const ass = await accedi(app, kc, (nonce) => claimsBase({ realm_access: { roles: ['assistenza'] }, business: ['heyciar.it'] }, nonce));
+      const ass = await accedi(app, kc, (nonce) => claimsBase({ realm_access: { roles: ['assistenza'] }, business: ['1201170000006998'] }, nonce));
       const f1 = (await app.inject({ method: 'GET', url: '/dashboard/api/filtri', headers: { cookie: ass.sessione! } })).json();
       // un'assistenza con una sola attività non vede i colori delle altre
-      expect(f1.colori_business).toEqual({ 'heyciar.it': '#2f6fed' });
+      expect(f1.colori_business).toEqual({ '1201170000006998': '#2f6fed' });
       // owner: tutte le attività con un colore, archiviate comprese; quelle senza colore non compaiono
       const own = await accedi(app, kc, (nonce) => claimsBase({ realm_access: { roles: ['owner'] } }, nonce));
       const f2 = (await app.inject({ method: 'GET', url: '/dashboard/api/filtri', headers: { cookie: own.sessione! } })).json();
-      expect(f2.colori_business).toEqual({ 'arch-colori.it': '#c97a1f', 'heyciar.it': '#2f6fed', 'serrandasu.it': '#0f9a93' });
+      expect(f2.colori_business).toEqual({ 'arch-colori.it': '#c97a1f', '1201170000006998': '#2f6fed', '900000000001': '#0f9a93' });
       // i campi esistenti non cambiano
-      expect(f1.business).toEqual(['heyciar.it']);
+      expect(f1.business).toEqual(['1201170000006998']);
     } finally {
       await admin.query(`DELETE FROM business`);
     }
@@ -251,13 +251,13 @@ describe('accesso', () => {
   it('amministrazione con attività in un solo claim testuale: vede gli importi, solo delle sue attività', async () => {
     const { app, kc } = await costruisciDash();
     await datiDiProva();
-    const a = await accedi(app, kc, (nonce) => claimsBase({ resource_access: { [CLIENT_ID]: { roles: ['amministrazione'] } }, realm_access: undefined, business: 'heyciar.it, serrandasu.it' }, nonce));
+    const a = await accedi(app, kc, (nonce) => claimsBase({ resource_access: { [CLIENT_ID]: { roles: ['amministrazione'] } }, realm_access: undefined, business: '1201170000006998, 900000000001' }, nonce));
     const h = { cookie: a.sessione! };
-    expect((await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: h })).json()).toMatchObject({ ruoli: ['amministrazione'], business: ['heyciar.it', 'serrandasu.it'], soldi: true });
+    expect((await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: h })).json()).toMatchObject({ ruoli: ['amministrazione'], business: ['1201170000006998', '900000000001'], soldi: true });
     const k = (await app.inject({ method: 'GET', url: '/dashboard/api/kpi/panoramica?giorni=30', headers: h })).json();
     expect(k.fatturato).not.toBeNull();
     expect(k.ticket.backlog).toBe(0);
-    expect(k.per_business.map((x: { business: string }) => x.business)).toEqual(['heyciar.it', 'serrandasu.it']);
+    expect(k.per_business.map((x: { business: string }) => x.business)).toEqual(['1201170000006998', '900000000001']);
     await app.close();
   });
 });
@@ -332,7 +332,7 @@ describe('accesso negato', () => {
 describe('sessione', () => {
   it('un cookie modificato o firmato con un altro segreto non vale', async () => {
     const { app, kc } = await costruisciDash();
-    const a = await accedi(app, kc, (n) => claimsBase({ realm_access: { roles: ['assistenza'] }, business: ['heyciar.it'] }, n));
+    const a = await accedi(app, kc, (n) => claimsBase({ realm_access: { roles: ['assistenza'] }, business: ['1201170000006998'] }, n));
     const valore = a.sessione!.split('=')[1]!;
     const [corpo, firma] = valore.split('.') as [string, string];
     // promozione a owner senza ricalcolare la firma
@@ -412,7 +412,7 @@ describe('MFA e avvisi sugli accessi (#54.5)', () => {
   it('login di chi non è owner: nessun avviso', async () => {
     const accessi: EventoAccesso[] = [];
     const { app, kc } = await costruisciDash(undefined, { accessi });
-    await accedi(app, kc, (n) => claimsBase({ realm_access: { roles: ['assistenza'] }, business: ['heyciar.it'] }, n));
+    await accedi(app, kc, (n) => claimsBase({ realm_access: { roles: ['assistenza'] }, business: ['1201170000006998'] }, n));
     expect(accessi).toEqual([]);
     await app.close();
   });
@@ -484,7 +484,7 @@ describe('MFA e avvisi sugli accessi (#54.5)', () => {
 });
 
 describe('permessi per ruolo (#58 D15)', () => {
-  const sessione = (ruoli: Ruolo[]): Sessione => ({ sub: 'u', nome: 'Prova', email: null, ruoli, business: ruoli.includes('owner') ? null : ['heyciar.it'], exp: 9_999_999_999 });
+  const sessione = (ruoli: Ruolo[]): Sessione => ({ sub: 'u', nome: 'Prova', email: null, ruoli, business: ruoli.includes('owner') ? null : ['1201170000006998'], exp: 9_999_999_999 });
   const SOLO_OWNER = ['impostazioni', 'impostazioniBusiness', 'impostazioniVariabili', 'impostazioniFatturazione', 'impostazioniCrm', 'utenti', 'audit', 'sync'] as const;
   const OWNER_E_AMMINISTRAZIONE = ['fatture', 'fattureScrive', 'fatturePagamenti', 'crmAnagrafica'] as const;
 

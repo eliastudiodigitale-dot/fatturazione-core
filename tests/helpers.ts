@@ -14,11 +14,11 @@ export const cfgTest = (extra: Record<string, string> = {}): Config => caricaCon
 
 export const admin = new pg.Pool({ host: '127.0.0.1', port: PORTA, user: 'postgres', password: 'test', database: 'fatturazione', max: 2 });
 
-/** Regole SLA di partenza dei test: 24/72 ore ovunque, heyciar.it 48/72 più i piani 48h, 3g, 5g, 7g (nessun piano predefinito). */
+/** Regole SLA di partenza dei test: 24/72 ore ovunque, heyciar (1201170000006998) 48/72 più i piani 48h, 3g, 5g, 7g (nessun piano predefinito). */
 export async function impostaSlaTest() {
   await admin.query('TRUNCATE sla_piani, sla_business');
-  await admin.query(`INSERT INTO sla_business (business, prima_risposta_ore, risoluzione_ore, piano_predefinito) VALUES ('*', 24, 72, NULL), ('heyciar.it', 48, 72, NULL)`);
-  await admin.query(`INSERT INTO sla_piani (business, piano, prima_risposta_ore, risoluzione_ore) VALUES ('heyciar.it','48h',24,48), ('heyciar.it','3g',36,72), ('heyciar.it','5g',60,120), ('heyciar.it','7g',84,168)`);
+  await admin.query(`INSERT INTO sla_business (business, prima_risposta_ore, risoluzione_ore, piano_predefinito) VALUES ('*', 24, 72, NULL), ('1201170000006998', 48, 72, NULL)`);
+  await admin.query(`INSERT INTO sla_piani (business, piano, prima_risposta_ore, risoluzione_ore) VALUES ('1201170000006998','48h',24,48), ('1201170000006998','3g',36,72), ('1201170000006998','5g',60,120), ('1201170000006998','7g',84,168)`);
 }
 
 export async function svuota() {
@@ -32,11 +32,17 @@ export async function svuota() {
   await impostaSlaTest();
 }
 
-/** Attività dei test: la migrazione 006 non ha seed (#73), ogni test parte da queste cinque (id di prova, non id di spazi ClickUp veri). */
-export const BUSINESS_TEST = ['reti.gazzolaelia.it', 'visual.gazzolaelia.it', 'serrandasu.it', 'heyciar.it', 'gazzolaelia.it'] as const;
+/**
+ * Attività dei test (#73): l'id è quello dello spazio ClickUp. I primi tre sono gli id veri (reti, visual, heyciar: la 007 li inserisce in `business`,
+ * qui sono tutti attivi), gli altri due sono id di prova per i test sull'ambito. `svuota` ripulisce `business` e riparte da queste cinque.
+ */
+export const BUSINESS_TEST = ['901510121735', '90158195857', '900000000001', '1201170000006998', '900000000002'] as const;
 export async function impostaBusinessTest() {
   await admin.query(`INSERT INTO business (id, aggiornato_da) SELECT x, 'test' FROM unnest($1::text[]) x`, [[...BUSINESS_TEST]]);
 }
+
+/** Totale in euro di un payload (somma delle righe), per i test che inseriscono documenti direttamente: la colonna `totale` è NOT NULL (migrazione 007). */
+export const totaleDi = (payload: { righe?: { importo: number }[] }): string => ((payload.righe ?? []).reduce((s, r) => s + Math.round(r.importo * 100), 0) / 100).toFixed(2);
 
 export function poolApp() {
   return creaPool(cfgTest().pg);

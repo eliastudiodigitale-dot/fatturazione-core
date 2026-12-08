@@ -1,5 +1,6 @@
 import type pg from 'pg';
 import type { Tipo } from './config.js';
+import { centesimi } from './busta.js';
 import { inTransazione, type Interrogabile } from './db.js';
 import { transizioneValida, type Stato } from './stati.js';
 
@@ -12,8 +13,11 @@ export interface Documento {
   data_riserva: Date;
   stato: Stato;
   fonte: string;
+  /** Id dello spazio ClickUp dell'attività (#66, #73); i documenti storici con altre etichette restano come sono (migrazione 007). */
   business: string | null;
   payload: Payload;
+  /** Totale in euro, colonna numeric(12,2): pg lo restituisce come stringa (es. "120.00"). Lo scrive riserva_numero (migrazione 007). */
+  totale: string;
   clickup_task_id: string | null;
   note_annullo: string | null;
 }
@@ -34,16 +38,39 @@ export function vistaLeggera(d: Pick<Documento, 'ref' | 'numero' | 'anno' | 'tip
   return { ref: d.ref, numero: d.numero, anno: d.anno, tipo: d.tipo, stato: d.stato, data_riserva: d.data_riserva };
 }
 
+/** Il totale non si può calcolare dalle righe: non si emette (fail closed, #4). */
+export class ErroreTotale extends Error {}
+
+/**
+ * Totale del documento in euro con due decimali ("120.00"): somma degli importi delle righe in centesimi interi, senza errori di virgola mobile.
+ * Lancia ErroreTotale se le righe non sono un elenco o se un importo non è un numero in euro e centesimi.
+ */
+export function totaleRighe(righe: unknown): string {
+  if (!Array.isArray(righe)) throw new ErroreTotale('righe del documento mancanti: totale non calcolabile');
+  let cent = 0;
+  for (const r of righe) {
+    const importo = (r as { importo?: unknown } | null)?.importo;
+    const c = typeof importo === 'number' ? centesimi(importo) : undefined;
+    if (c === undefined) throw new ErroreTotale('importo di una riga non valido: totale non calcolabile');
+    cent += c;
+  }
+  if (!Number.isSafeInteger(cent) || Math.abs(cent) >= 1_000_000_000_000) throw new ErroreTotale('totale fuori dai limiti');
+  return (cent / 100).toFixed(2);
+}
+
+/** Riserva il numero. Il totale lo calcola questa funzione dalle righe del payload e lo passa a riserva_numero (migrazione 007). */
 export async function riserva(
   pool: Interrogabile,
   p: { ref: string; tipo: Tipo; fonte: string; business: string | null; payload: Payload },
 ): Promise<Documento> {
-  const r = await pool.query<Documento>('SELECT * FROM riserva_numero($1, $2, $3, $4, $5)', [
+  const totale = totaleRighe(p.payload.righe);
+  const r = await pool.query<Documento>('SELECT * FROM riserva_numero($1, $2, $3, $4, $5, $6)', [
     p.ref,
     p.tipo,
     p.fonte,
     p.business,
     JSON.stringify(p.payload),
+    totale,
   ]);
   const d = r.rows[0];
   if (!d) throw new Error('riserva_numero non ha restituito righe');

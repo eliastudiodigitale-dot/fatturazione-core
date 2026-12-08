@@ -25,13 +25,13 @@ const cookie = (ruoli: ('owner' | 'amministrazione' | 'assistenza')[], business:
 });
 const scrive = { 'x-richiesta': 'portale', origin: URL_BASE };
 const OWNER = { ...cookie(['owner'], null, 'owner'), ...scrive };
-const AMM_HEY = { ...cookie(['amministrazione'], ['heyciar.it'], 'amm'), ...scrive };
+const AMM_HEY = { ...cookie(['amministrazione'], ['1201170000006998'], 'amm'), ...scrive };
 
 const portale = () => costruisci({ pool, cfg: cfgTest(ENV_DASH) });
 type App = Awaited<ReturnType<typeof portale>>['app'];
 
 let seq = 0;
-const proforma = async (app: App, business = 'heyciar.it') => {
+const proforma = async (app: App, business = '1201170000006998') => {
   const r = await app.inject({
     method: 'POST',
     url: '/dashboard/api/documenti',
@@ -83,8 +83,8 @@ describe('fattura_collegata', () => {
 
   it('fuori ambito non trapela: la proforma di un’altra attività è 404 e non compare; una fattura di un’altra attività non si collega', async () => {
     const { app } = await portale();
-    const reti = await proforma(app, 'reti.gazzolaelia.it');
-    const hey = await proforma(app, 'heyciar.it');
+    const reti = await proforma(app, '901510121735');
+    const hey = await proforma(app, '1201170000006998');
     const fReti = (await converti(app, reti.ref)).json() as { ref: string };
     expect((await dettaglio(app, reti.ref, AMM_HEY)).statusCode).toBe(404);
     expect((await elenco(app, AMM_HEY)).map((x) => x.ref)).toEqual([hey.ref]);

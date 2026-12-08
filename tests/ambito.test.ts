@@ -28,8 +28,8 @@ const leggi = async (db: Interrogabile) => {
 
 describe('conAmbito', () => {
   it('i parametri sono visibili dentro fn e non fuori (stessa connessione)', async () => {
-    const dentro = await conAmbito(uno, { business: ['heyciar.it', 'serrandasu.it'], soldi: false, utente: 'sub-1' }, leggi);
-    expect(dentro).toEqual({ b: 'heyciar.it,serrandasu.it', u: 'sub-1', n: 2 });
+    const dentro = await conAmbito(uno, { business: ['1201170000006998', '900000000001'], soldi: false, utente: 'sub-1' }, leggi);
+    expect(dentro).toEqual({ b: '1201170000006998,900000000001', u: 'sub-1', n: 2 });
     const fuori = await leggi(uno); // riusa lo stesso unico client
     expect(fuori.b ?? '').toBe('');
     expect(fuori.u ?? '').toBe('');

@@ -88,7 +88,7 @@ describe('permessi: solo owner (#58 D15)', () => {
 
 describe('business (id dello spazio ClickUp, colore, stato: nessun nome nel DB, #73)', () => {
   it('elenco: le attività registrate, con i documenti collegati e la tavolozza; nessun nome', async () => {
-    await admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, payload) VALUES ('d1', 2026, 'fattura', 1, 'clickup', '900001', '{"cliente":{},"righe":[]}')`);
+    await admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, payload, totale) VALUES ('d1', 2026, 'fattura', 1, 'clickup', '900001', '{"cliente":{},"righe":[]}', 0)`);
     const { chiama } = await portale();
     const r = await chiama('GET', `${P}/business`);
     expect(r.statusCode).toBe(200);
@@ -159,7 +159,7 @@ describe('business (id dello spazio ClickUp, colore, stato: nessun nome nel DB, 
   });
 
   it('elimina = archivia: nessun DELETE; con documenti collegati si archivia comunque, con avviso; i documenti restano', async () => {
-    await admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, payload) VALUES ('d1', 2026, 'fattura', 1, 'clickup', '900001', '{"cliente":{},"righe":[]}')`);
+    await admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, payload, totale) VALUES ('d1', 2026, 'fattura', 1, 'clickup', '900001', '{"cliente":{},"righe":[]}', 0)`);
     const { chiama } = await portale();
     expect((await chiama('DELETE', `${P}/business/900001`)).statusCode).toBe(404); // la rotta non esiste
     expect((await admin.query(`SELECT stato FROM business WHERE id = '900001'`)).rows[0].stato).toBe('attivo');
@@ -411,10 +411,10 @@ describe('registro attività', () => {
     await admin.query(`INSERT INTO audit_log (quando, chi, ruolo, azione, oggetto, business, dettagli, rete) VALUES
       ('2026-11-01T10:00:00Z', 'u-elia', 'owner', 'business.creato', 'a.it', 'a.it', '{"k":1}', '10.0.0.0/24'),
       ('2026-11-02T10:00:00Z', 'u-elia', 'owner', 'business.modificato', 'a.it', 'a.it', '{}', '10.0.0.0/24'),
-      ('2026-11-03T10:00:00Z', 'u-altro', 'assistenza', 'ticket.risposto', 'heyciar|1', 'heyciar.it', '{}', NULL),
-      ('2026-11-04T10:00:00Z', 'servizio:n8n', NULL, 'documento.riservato', 'proforma|2026|16', 'reti.gazzolaelia.it', '{}', NULL),
+      ('2026-11-03T10:00:00Z', 'u-altro', 'assistenza', 'ticket.risposto', 'heyciar|1', '1201170000006998', '{}', NULL),
+      ('2026-11-04T10:00:00Z', 'servizio:n8n', NULL, 'documento.riservato', 'proforma|2026|16', '901510121735', '{}', NULL),
       ('2026-11-05T10:00:00Z', 'u-elia', 'owner', 'business.archiviato', 'b.it', 'b.it', '{}', '10.0.1.0/24'),
-      ('2026-11-06T10:00:00Z', 'u-altro', 'assistenza', 'ticket.chiuso', 'heyciar|2', 'heyciar.it', '{}', NULL),
+      ('2026-11-06T10:00:00Z', 'u-altro', 'assistenza', 'ticket.chiuso', 'heyciar|2', '1201170000006998', '{}', NULL),
       ('2026-11-07T10:00:00Z', 'u-elia', 'owner', 'impostazione.modificata', 'sla', NULL, '{}', '10.0.0.0/24')`);
   }
 
@@ -440,7 +440,7 @@ describe('registro attività', () => {
     expect(await quante('azione=business.')).toBe(3);
     expect(await quante('azione=ticket')).toBe(2);
     expect(await quante('oggetto=a.it')).toBe(2);
-    expect(await quante('business=heyciar.it')).toBe(2);
+    expect(await quante('business=1201170000006998')).toBe(2);
     expect(await quante('da=2026-11-03&a=2026-11-05')).toBe(3); // "a" è inclusiva
     expect(await quante('da=2026-11-06')).toBe(2);
     expect(await quante('chi=u-elia&azione=business.&business=a.it')).toBe(2);

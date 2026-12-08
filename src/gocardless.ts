@@ -3,7 +3,7 @@ import type pg from 'pg';
 import type { GcTrigger, Tipo } from './config.js';
 import { hmacUguale } from './auth.js';
 import { inTransazione } from './db.js';
-import { riserva } from './documenti.js';
+import { ErroreTotale, riserva } from './documenti.js';
 import { ErroreMigrazioneMancante, avvisaMigrazioneMancante, giornoValido, oggiRoma, registraPagamento, traduciErrorePagamenti } from './pagamenti.js';
 import { Rifiuto, type Elaboratore } from './eventi.js';
 import type { Notificatore } from './notifiche.js';
@@ -125,6 +125,7 @@ export function elaboratoreGc(deps: { pool: pg.Pool; api: GcApi; tipo: Tipo; tri
       });
     } catch (e) {
       // Se qualcosa va storto la transazione torna indietro: il numero non resta bruciato e l'evento si ritenta (fail closed, #4).
+      if (e instanceof ErroreTotale) throw new Rifiuto('gc_totale_non_calcolabile', { pagamento: pid, azione: 'importo non valido: nessun documento emesso' });
       const t = traduciErrorePagamenti(e);
       if (t instanceof ErroreMigrazioneMancante) avvisaMigrazioneMancante(deps.notif, { fonte: 'gocardless', evento: String(ev.id) });
       throw t;
