@@ -28,11 +28,12 @@ Aggiornato: 2026-12-08 (S1 e script ClickUp chiusi, struttura ClickUp letta, dec
 - [DA VERIFICARE] Le nuove schermate mai provate in browser reale né con lettore di schermo (in particolare la chiusura del dettaglio fattura: l'hash deve tornare a #/fatture); grafica della home da approvare da Elia sugli screenshot; polling mai provato con backend reali; login mai provato con Keycloak reale; portale mai provato contro ClickUp o backend ticket veri; `trustProxy` e `X-Forwarded-For` di Traefik.
 - [DA VERIFICARE] Script `verifica-006` e `rollback-006` mai eseguiti sul VPS; i comandi kubectl di `docs/migrazione-006.md` sono senza sudo; `docs/deploy.manifest.md` da aggiornare con le migrazioni 005 e 006; #65 su k3s (swap e dump spenti, non root, file system in sola lettura).
 - [DA VERIFICARE] Testi "Come risolvere" scritti dall'agente; "Assegna a me" compare su ticket già assegnati; scadute nella coda della home senza data di scadenza (`COLONNE_DOC`); `docs/keycloak-mfa.md` (avviso sul namespace mancante, "tutte obbligatorie" imprecisa).
+- [DA FARE da Elia] Misure GDPR a costo zero di #71: copie datate di DPA, sub-responsabili e condizioni AI di ClickUp; registro dei trattamenti (ClickUp responsabile, trasferimento USA con SCC, valutazione DPO); informativa ai clienti; TIA breve, rivista ogni anno; ClickUp Brain spento o mai usato su clienti e CRM; niente dati art. 9 né documenti d'identità in ClickUp; controllo a mano della certificazione DPF su dataprivacyframework.gov [DA VERIFICARE].
 
 ## Decisioni aperte per Elia
 - Provider SDI: ricerca in sessione dedicata (#25).
 - Piani SLA: confermare la prima risposta (metà termine, [ASSUNZIONE NON CONFERMATA]) e i valori per le altre attività. Testi a 13 px e assi a 12 px sotto i 14 px della #57. jsdom come devDependency: non approvata.
-- Residenza UE dei dati ClickUp; utenti Keycloak e IP ridotti nel log accessi (default: restano). La futura 007 (RLS) la approva e la applica Elia (#54.7); da rivedere dopo #59 e #66. U-F2 (Nuova fattura, Converti) sospesa fino al piano di migrazione.
+- Utenti Keycloak e IP ridotti nel log accessi (default: restano). La futura 007 (RLS) la approva e la applica Elia (#54.7); da rivedere dopo #59 e #66. U-F2 (Nuova fattura, Converti) sospesa fino al piano di migrazione.
 
 ## Prossimo passo
 Nuova sessione /orchestra, in quest'ordine: 1 M1 (005 e 006 riscritte con #66, 007: la applica Elia); 2 S2 documenti senza dati del cliente (#59, #63); 3 script del campo Business (#67: anteprima, si ferma sulle non deducibili, scrive solo dopo l'OK, lo esegue Elia); 4 S3 CRM su ClickUp; 5 flusso proforme nel servizio (#62, #64, #68); 6 UI, reattività (#65), U-F2, FINOPS per ultima.
