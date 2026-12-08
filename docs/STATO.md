@@ -40,7 +40,7 @@ Aggiornato: 2026-12-08 (sessione: ricerche ticketing, GDPR di ClickUp e project 
 ## Decisioni aperte per Elia
 - Provider SDI: ricerca in sessione dedicata (#25).
 - Piani SLA: valori per le altre attività (heyciar confermata, #79). Testi a 13 px e assi a 12 px sotto i 14 px della #57. jsdom come devDependency: non approvata.
-- IP ridotti nel log accessi (default: restano; utenti: vedi #76). La 007 (documenti) e la 008 (RLS) le approva e la applica Elia (#54.7); da rivedere dopo #59 e #66. U-F2 (Nuova fattura, Converti) sospesa fino al piano di migrazione.
+- IP ridotti nel log accessi (default: restano; utenti: vedi #76). La 007 (documenti) e la 008 (RLS) [DA VERIFICARE: #58 D2 dice ancora RLS in 007] le approva e la applica Elia (#54.7); da rivedere dopo #59 e #66. U-F2 (Nuova fattura, Converti) sospesa fino al piano di migrazione.
 
 ## Prossimo passo
 Nuova sessione /orchestra, in quest'ordine: 1 S2 documenti senza dati del cliente nel payload, campo Business sui documenti nuovi (#59, #63, #67); 2 script del campo Business (#67: anteprima, si ferma sulle non deducibili, scrive solo dopo l'OK, lo esegue Elia); 3 S3 CRM su ClickUp; 4 flusso proforme nel servizio (#78; #62, #64, #68), prima la ricerca Brevo/SMTP2GO, poi cifratura in memoria (#75) e approvazione via avviso Telegram con anteprima nel portale (#77); 5 ticketing in ClickUp (#72); 6 UI, reattività (#65), export del registro su B2 (#76), U-F2; 7 FINOPS per ultima.
@@ -48,7 +48,7 @@ Poi: export giornaliero del registro accessi e operazioni su B2 con Object Lock 
 Rilascio 0.2.0 (#61; package.json, package-lock e `k8s/app.yaml` ancora a 0.1.4): 005, 006 e 007 col Job nell'ordine, subito prima del deploy (senza 006 Stripe e GoCardless non emettono, fail closed); script per segnare pagate le fatture Stripe e GoCardless già emesse (da scrivere, lo esegue Elia); al rilascio togliere serrandasu.it da `STRIPE_BUSINESS_PER_ACCOUNT` (Elia); `scripts/vps/imposta-chiavi-crm.sh` e `k8s/ingress-crm.yaml`, la lista chiavi deve includere tutti i `TICKET_BACKEND_TOKEN_*` [DA VERIFICARE]. Comandi completi preparati da Claude a rilascio pronto; li esegue Elia.
 
 ## Bloccanti e note
-- Push: fatto da Elia fino a c757768 (2026-12-08) [riportato da Elia]; resta da inviare solo il commit di questo STATO. Il push lo esegue Elia (comando proposto da /chiudi).
+- Push: origin/main è a 146c38c (verificato con git: contiene anche c757768); resta da inviare solo il commit di chiusura b18d96e e le correzioni del verificatore. Il push lo esegue Elia (comando proposto da /chiudi).
 - La 005, la 006 e la 007 (bozze) non sono applicate sul VPS; grant a `fatturazione_app` sulle tabelle nuove [DA VERIFICARE]. #30: stato dell'avvio con i numeri storici [DA VERIFICARE con `scripts/rilascio/verifica.sh`]. Permesso di annullare (#44) da rivedere senza n8n.
 - Numeri doppi storici in ClickUp (fattura 2026 n.3 x3; proforma 9 e 10 x3): da controllare col commercialista. Chiave Stripe di organizzazione oggi in lettura; per gli script meglio una chiave ristretta [DA VERIFICARE].
 - `docs/VPS.md` riflette il 2026-11-07 (0.1.2); `docs/wiki/stack.md` e #11 parlano ancora di dashboard Next.js, il portale è nel servizio [DA VERIFICARE con Elia]. SPEC sez. 12: ruolo DB proprio per n8n (oggi superutente `services`); SSL di services-postgres (PG_SSL=disable, #17 [DA VERIFICARE]); rollback migrazioni: solo 006 e 007 hanno uno script.
