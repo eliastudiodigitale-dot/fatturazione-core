@@ -30,12 +30,12 @@ Aggiornato: 2026-12-08 (S1 e script ClickUp chiusi, struttura ClickUp letta, dec
 - [DA VERIFICARE] Testi "Come risolvere" scritti dall'agente; "Assegna a me" compare su ticket già assegnati; scadute nella coda della home senza data di scadenza (`COLONNE_DOC`); `docs/keycloak-mfa.md` (avviso sul namespace mancante, "tutte obbligatorie" imprecisa).
 
 ## Decisioni aperte per Elia
-- Provider SDI: ricerca in sessione dedicata (#25). Ticketing: ricerca SaaS (#69), poi rivedere #47.
+- Provider SDI: ricerca in sessione dedicata (#25).
 - Piani SLA: confermare la prima risposta (metà termine, [ASSUNZIONE NON CONFERMATA]) e i valori per le altre attività. Testi a 13 px e assi a 12 px sotto i 14 px della #57. jsdom come devDependency: non approvata.
 - Residenza UE dei dati ClickUp; utenti Keycloak e IP ridotti nel log accessi (default: restano). La futura 007 (RLS) la approva e la applica Elia (#54.7); da rivedere dopo #59 e #66. U-F2 (Nuova fattura, Converti) sospesa fino al piano di migrazione.
 
 ## Prossimo passo
-Nuova sessione /orchestra, in quest'ordine: 0 ricerca ticketing (#69); 1 M1 (005 e 006 riscritte con #66, 007: la applica Elia); 2 S2 documenti senza dati del cliente (#59, #63); 3 script del campo Business (#67: anteprima, si ferma sulle non deducibili, scrive solo dopo l'OK, lo esegue Elia); 4 S3 CRM su ClickUp; 5 flusso proforme nel servizio (#62, #64, #68); 6 ticketing, UI, reattività (#65), U-F2, FINOPS per ultima.
+Nuova sessione /orchestra, in quest'ordine: 1 M1 (005 e 006 riscritte con #66, 007: la applica Elia); 2 S2 documenti senza dati del cliente (#59, #63); 3 script del campo Business (#67: anteprima, si ferma sulle non deducibili, scrive solo dopo l'OK, lo esegue Elia); 4 S3 CRM su ClickUp; 5 flusso proforme nel servizio (#62, #64, #68); 6 UI, reattività (#65), U-F2, FINOPS per ultima.
 Poi: worker #31; sessioni lato server (D11); 005 riscritta; DB di test per agente; testo della regola segreti per CLAUDE.md da proporre a Elia (D17); pulizia n8n e dati storici (#63, script eseguiti da Elia); ordine moduli #55 (SDI con provider, nota di credito #24, SMTP Brevo, 3CX, RustDesk).
 Rilascio 0.2.0 (#61; package.json, package-lock e `k8s/app.yaml` ancora a 0.1.4): 005/006 col Job prima del deploy (senza 006 Stripe e GoCardless non emettono, fail closed); script per segnare pagate le fatture Stripe e GoCardless già emesse (da scrivere, lo esegue Elia); al rilascio togliere serrandasu.it da `STRIPE_BUSINESS_PER_ACCOUNT` (Elia); `scripts/vps/imposta-chiavi-crm.sh` e `k8s/ingress-crm.yaml`, la lista chiavi deve includere tutti i `TICKET_BACKEND_TOKEN_*` [DA VERIFICARE]. Comandi completi preparati da Claude a rilascio pronto; li esegue Elia.
 
