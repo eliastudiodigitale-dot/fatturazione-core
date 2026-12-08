@@ -1,6 +1,6 @@
 // Sezione Fatturazione del portale (#46): letture filtrabili (le scritture stanno in api-fatture.ts e pagamenti.ts). Chi non vede gli importi (ruolo assistenza) non ha questa sezione.
 import type { Interrogabile } from './db.js';
-import { ErroreCrm } from './crm-ops.js';
+import { ErroreCrm, MESSAGGIO_NON_DISPONIBILE } from './crm-ops.js';
 import { COLONNE_PAGAMENTO, STATO_PAGAMENTO, type StatoPagamento } from './pagamenti.js';
 import { TOT_DOC, Condizioni, businessEffettivi, limiteOffset, perIlike, type Ambito } from './sql.js';
 
@@ -59,14 +59,8 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
   if (f.anno) cond.aggiungi('d.anno = ?', f.anno);
   if (f.da) cond.aggiungi('d.data_riserva >= ?::timestamptz', f.da);
   if (f.a) cond.aggiungi('d.data_riserva < ?::timestamptz', f.a);
-  if (f.cliente) {
-    // Il testo contiene "(?=" (espressione regolare): il segnaposto va preso con parametro(), non con "?".
-    const p = cond.parametro(f.cliente);
-    cond.fissa(
-      `EXISTS (SELECT 1 FROM crm_clienti c WHERE c.clickup_task_id = ${p} AND ((c.partita_iva IS NOT NULL AND NULLIF(regexp_replace(upper(d.payload->'cliente'->>'partita_iva'), '^IT(?=[0-9]{11}$)', ''), '') = c.partita_iva)
-         OR (c.email IS NOT NULL AND NULLIF(lower(d.payload->'cliente'->>'email'), '') = lower(c.email))))`,
-    );
-  }
+  // Il filtro per scheda cliente passava dalla copia dei clienti nel DB, che non c'è più (#59, #74): tornerà con i documenti collegati alla task ClickUp (S2/S3).
+  if (f.cliente) throw new ErroreCrm(501, MESSAGGIO_NON_DISPONIBILE, { codice: 'non_disponibile' });
   if (f.q) {
     cond.aggiungi(
       `(d.ref ILIKE ? OR (d.numero::text || '/' || d.anno::text) ILIKE ? OR ${NOME_CLIENTE} ILIKE ? OR d.payload->'cliente'->>'partita_iva' ILIKE ? OR d.payload->'cliente'->>'email' ILIKE ?)`,
@@ -108,20 +102,15 @@ export async function dettaglioDocumento(pool: Interrogabile, ambito: Ambito, re
   );
   const d = r.rows[0] as { payload: { cliente?: { partita_iva?: string; email?: string } } } | undefined;
   if (!d) return undefined;
-  const [storico, pagamenti, cliente] = await Promise.all([
+  const [storico, pagamenti] = await Promise.all([
     pool.query('SELECT s.quando, s.da_stato, s.a_stato FROM storico s JOIN documenti d ON d.id = s.documento_id WHERE d.ref = $1 ORDER BY s.id', [ref]),
     // Gli incassi registrati (restano anche dopo che lo stato pagata è stato tolto: la tabella è append-only). `registrato_da` è un sub, non un nome.
     pool.query(
       `SELECT p.importo, to_char(p.data, 'YYYY-MM-DD') AS data, p.metodo, p.registrato_da, p.creato_il FROM pagamenti p JOIN documenti d ON d.id = p.documento_id WHERE d.ref = $1 ORDER BY p.id`,
       [ref],
     ),
-    pool.query(
-      `SELECT clickup_task_id, nome FROM crm_clienti c WHERE NOT eliminato AND ((c.partita_iva IS NOT NULL AND c.partita_iva = NULLIF(regexp_replace(upper($1::text), '^IT(?=[0-9]{11}$)', ''), ''))
-         OR (c.email IS NOT NULL AND lower(c.email) = NULLIF(lower($2::text), ''))) LIMIT 1`,
-      [d.payload.cliente?.partita_iva ?? null, d.payload.cliente?.email ?? null],
-    ),
   ]);
-  return { ...d, storico: storico.rows, pagamenti: pagamenti.rows, scheda_cliente: cliente.rows[0] ?? null };
+  return { ...d, storico: storico.rows, pagamenti: pagamenti.rows, scheda_cliente: null };
 }
 
 /** Totali per mese e tipo, per la barra di riepilogo della sezione (non annullati). */

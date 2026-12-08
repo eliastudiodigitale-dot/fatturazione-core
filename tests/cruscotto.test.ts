@@ -1,4 +1,5 @@
 // Home del portale (#51): da risolvere, fatturazione con problemi (solo SQL), fatturato con stima a media mobile, ambiti e rotta.
+// Ticket, attività e trattative non sono più nel DB (#59, #74): le loro sezioni tornano a zero, con la forma di sempre, finché non saranno su ClickUp (S3, #72).
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { riserva } from '../src/documenti.js';
 import { cruscotto, stimaMediaMobile } from '../src/cruscotto.js';
@@ -18,18 +19,6 @@ const CHI = 'owner@example.org';
 const SOLO_SERRANDA: Ambito = { business: ['serrandasu.it'], soldi: false };
 const AMMINISTRAZIONE_HEYCIAR: Ambito = { business: ['heyciar.it'], soldi: true };
 const opz = (extra: Record<string, unknown> = {}) => ({ chi: CHI, riservatoMaxOre: 24, ...extra });
-
-async function ticket(ref: string, business: string, o: { stato?: string; assegnato?: string; apertoOreFa?: number; scadePrimaRispostaTraOre?: number; rispostaOreFa?: number } = {}) {
-  const aperto = new Date(Date.now() - (o.apertoOreFa ?? 5) * ORE);
-  await admin.query(
-    `INSERT INTO ticket (ref, fonte, business, oggetto, stato, priorita, aperto_il, prima_risposta_il, scade_prima_risposta, scade_risoluzione, assegnato_a)
-     VALUES ($1,$2,$3,$4,$5,'normale',$6,$7,$8,$9,$10)`,
-    [
-      ref, business.split('.')[0], business, `Oggetto ${ref}`, o.stato ?? 'aperto', aperto, o.rispostaOreFa === undefined ? null : new Date(Date.now() - o.rispostaOreFa * ORE),
-      o.scadePrimaRispostaTraOre === undefined ? null : new Date(Date.now() + o.scadePrimaRispostaTraOre * ORE), new Date(Date.now() + 100 * ORE), o.assegnato ?? null,
-    ],
-  );
-}
 
 /** Documento con data e stato forzati; `fonte` e `rif` per i casi di fatturazione. */
 async function documento(ref: string, tipo: 'fattura' | 'proforma', business: string | null, importi: number[], o: { giorniFa?: number; stato?: string; fonte?: string; rif?: string; pagata?: boolean } = {}) {
@@ -53,25 +42,6 @@ async function fatturaIl(data: string, importo: number, business = 'heyciar.it')
 }
 
 async function scenario() {
-  // ticket: uno da prendere (nessun SLA scaduto), uno con prima risposta scaduta, uno a rischio (scade fra 2 ore), uno già assegnato
-  await ticket('heyciar|prendere', 'heyciar.it', { apertoOreFa: 1, scadePrimaRispostaTraOre: 20 });
-  await ticket('heyciar|scaduto', 'heyciar.it', { apertoOreFa: 30, scadePrimaRispostaTraOre: -6, assegnato: 'anna' });
-  await ticket('serrandasu|rischio', 'serrandasu.it', { apertoOreFa: 22, scadePrimaRispostaTraOre: 2 });
-  await ticket('serrandasu|chiuso', 'serrandasu.it', { stato: 'chiuso', apertoOreFa: 200, scadePrimaRispostaTraOre: -150, rispostaOreFa: 190 });
-  // attività: mia scaduta, mia di oggi (ultimo minuto della giornata a Roma), mia di domani (esclusa), mia completata (esclusa), di un altro (esclusa)
-  const base = `INSERT INTO crm_attivita (business, tipo, titolo, scadenza, assegnato_a, creato_da, completata_il) VALUES`;
-  const fineOggi = `(date_trunc('day', now() AT TIME ZONE 'Europe/Rome') + interval '23 hours 59 minutes') AT TIME ZONE 'Europe/Rome'`;
-  await admin.query(`${base} ('heyciar.it','chiamata','scaduta', now() - interval '1 day', '${CHI}', 'x', NULL),
-    ('heyciar.it','email','di oggi', ${fineOggi}, '${CHI}', 'x', NULL),
-    ('heyciar.it','email','di domani', ${fineOggi} + interval '1 day', '${CHI}', 'x', NULL),
-    ('heyciar.it','email','fatta', now() - interval '2 days', '${CHI}', 'x', now()),
-    ('heyciar.it','email','di altri', now() - interval '2 days', 'altro@example.org', 'x', NULL)`);
-  // trattative: una ferma da 20 giorni, una recente, una vinta (esclusa)
-  await admin.query(`INSERT INTO crm_opportunita (business, prospect, titolo, fase, valore, creato_da, aggiornato_il) VALUES
-    ('heyciar.it','P1','ferma','proposta',1000,'x', now() - interval '20 days'),
-    ('heyciar.it','P2','recente','nuova',500,'x', now() - interval '2 days'),
-    ('heyciar.it','P3','vinta','vinta',700,'x', now() - interval '40 days')`);
-  // documenti
   await documento('rv-vecchio', 'proforma', 'heyciar.it', [10], { stato: 'riservato', giorniFa: 3 });
   await documento('rv-vecchio-40g', 'proforma', 'heyciar.it', [10], { stato: 'riservato', giorniFa: 40 }); // riservata da 40 giorni: è bloccata, non "da fatturare"
   await documento('rv-recente', 'proforma', 'heyciar.it', [10], { stato: 'riservato', giorniFa: 0 });
@@ -95,16 +65,8 @@ describe('cruscotto: da risolvere', () => {
     await scenario();
     const c = await cruscotto(pool, AMBITO_TOTALE, opz());
     const d = c.da_risolvere;
-    expect(d.attivita.n).toBe(2);
-    expect(d.attivita.scadute).toBe(1);
-    expect(d.attivita.righe.map((x) => x.titolo)).toEqual(['scaduta', 'di oggi']);
-    expect(d.ticket_da_prendere.n).toBe(2); // heyciar|prendere e serrandasu|rischio (aperti e non assegnati)
-    expect(d.sla_scaduti.n).toBe(1);
-    expect(d.sla_scaduti.righe[0]!.ref).toBe('heyciar|scaduto');
-    expect(d.sla_a_rischio.n).toBe(1);
-    expect(d.sla_a_rischio.righe[0]!.ref).toBe('serrandasu|rischio');
-    expect(d.trattative_ferme.n).toBe(1);
-    expect(d.trattative_ferme.righe[0]!.titolo).toBe('ferma');
+    expect(d.attivita).toEqual({ n: 0, scadute: 0, righe: [] });
+    expect([d.ticket_da_prendere.n, d.sla_scaduti.n, d.sla_a_rischio.n, d.trattative_ferme.n]).toEqual([0, 0, 0, 0]);
 
     const f = d.fatturazione!;
     expect(f.riservati_vecchi.n).toBe(2);
@@ -135,9 +97,7 @@ describe('cruscotto: da risolvere', () => {
   it('filtro per attività: solo le sue cose; eventi e buchi (non appartengono a un\'attività) spariscono', async () => {
     await scenario();
     const c = await cruscotto(pool, AMBITO_TOTALE, opz({ business: ['serrandasu.it'] }));
-    expect(c.da_risolvere.ticket_da_prendere.n).toBe(1);
-    expect(c.da_risolvere.sla_scaduti.n).toBe(0);
-    expect(c.da_risolvere.trattative_ferme.n).toBe(0);
+    expect(c.da_risolvere.ticket_da_prendere.n).toBe(0);
     expect(c.da_risolvere.fatturazione!.da_fatturare.righe.map((x) => x.ref)).toEqual(['pf-serranda']);
     expect(c.da_risolvere.fatturazione!.riservati_vecchi.n).toBe(0);
     expect(c.da_risolvere.fatturazione!.eventi_non_elaborati).toBeNull();
@@ -151,8 +111,7 @@ describe('cruscotto: da risolvere', () => {
     expect(c.da_risolvere.fatturazione).toBeNull();
     expect(c.fatturato).toBeNull();
     expect(c.clienti.attivi_12m).toBeNull();
-    expect(c.da_risolvere.ticket_da_prendere.n).toBe(1);
-    expect(c.da_risolvere.attivita.n).toBe(0); // le attività del scenario sono di heyciar.it
+    expect(c.da_risolvere.ticket_da_prendere.n).toBe(0);
     expect(c.per_attivita!.map((x) => x.business)).toEqual(['serrandasu.it']);
     expect(c.per_attivita![0]!.fatturato_anno).toBeNull();
     expect(JSON.stringify(c)).not.toMatch(/"totale"|fatturato_anno":[1-9]/);
@@ -201,46 +160,43 @@ describe('cruscotto: da risolvere', () => {
     expect(b.righe).toEqual([{ anno, tipo: 'fattura', numero: 6 }, { anno, tipo: 'fattura', numero: 9 }]);
   });
 
-  it('totali per gruppo senza doppioni: un ticket in più liste conta una volta, le liste restano invariate', async () => {
+  it('totali per gruppo senza doppioni: un documento in più liste conta una volta, le liste restano invariate', async () => {
     await scenario();
-    // da prendere (aperto, non assegnato) E con prima risposta scaduta: compare in due liste
-    await ticket('heyciar|doppio', 'heyciar.it', { apertoOreFa: 40, scadePrimaRispostaTraOre: -8 });
+    // una proforma riservata da 40 giorni è già in "documenti bloccati": non è anche "da fatturare" (escluse a monte), quindi nessun doppione
     const c = await cruscotto(pool, AMBITO_TOTALE, opz());
     const d = c.da_risolvere;
-    expect(d.ticket_da_prendere.n).toBe(3);
-    expect(d.sla_scaduti.n).toBe(2);
-    expect(d.sla_a_rischio.n).toBe(1);
-    expect(d.ticket_da_prendere.n + d.sla_scaduti.n + d.sla_a_rischio.n).toBe(6);
-    // prendere, scaduto, rischio, doppio: 4 distinti
-    expect(d.gruppi.ticket.n_unici).toBe(4);
-    // 2 attività (scaduta, di oggi) + 1 trattativa ferma
-    expect(d.gruppi.attivita.n_unici).toBe(3);
     // documenti bloccati (2) + da fatturare (2) + evento fermo (1) + buchi (0)
     expect(d.gruppi.fatturazione).toEqual({ n_unici: 5 });
+    // fa-clickup e fa-dashboard non pagate negli ultimi 90 giorni, nessuna scaduta
     expect(d.gruppi.pagamenti).toEqual({ n_unici: 2 });
+    expect(d.gruppi.ticket).toEqual({ n_unici: 0 });
+    expect(d.gruppi.attivita).toEqual({ n_unici: 0 });
+    // una fattura sia non pagata sia scaduta conta una volta sola
+    await admin.query(`UPDATE documenti SET scadenza = current_date - 3 WHERE ref = 'fa-clickup'`);
+    expect((await cruscotto(pool, AMBITO_TOTALE, opz())).da_risolvere.gruppi.pagamenti).toEqual({ n_unici: 2 });
   });
 
   it('totali per gruppo: contano tutte le righe, non solo le prime 5 mostrate', async () => {
-    for (let i = 0; i < 8; i++) await ticket(`heyciar|t${i}`, 'heyciar.it', { apertoOreFa: 1, scadePrimaRispostaTraOre: 50 });
+    for (let i = 0; i < 8; i++) await documento(`rv-${i}`, 'proforma', 'heyciar.it', [10], { stato: 'riservato', giorniFa: 3 });
     const c = await cruscotto(pool, AMBITO_TOTALE, opz());
-    expect(c.da_risolvere.ticket_da_prendere.righe).toHaveLength(5);
-    expect(c.da_risolvere.gruppi.ticket.n_unici).toBe(8);
+    expect(c.da_risolvere.fatturazione!.riservati_vecchi.righe).toHaveLength(5);
+    expect(c.da_risolvere.gruppi.fatturazione!.n_unici).toBe(8);
   });
 
   it('totali per gruppo con filtro attività e con ambito ristretto', async () => {
     await scenario();
     const f = await cruscotto(pool, AMBITO_TOTALE, opz({ business: ['serrandasu.it'] }));
-    // ticket: serrandasu|rischio (da prendere e a rischio) = 1; fatturazione: pf-serranda, senza eventi né buchi; pagamenti: fa-dashboard
-    expect(f.da_risolvere.gruppi).toEqual({ ticket: { n_unici: 1 }, attivita: { n_unici: 0 }, fatturazione: { n_unici: 1 }, pagamenti: { n_unici: 1 } });
+    // fatturazione: pf-serranda, senza eventi né buchi; pagamenti: fa-dashboard
+    expect(f.da_risolvere.gruppi).toEqual({ ticket: { n_unici: 0 }, attivita: { n_unici: 0 }, fatturazione: { n_unici: 1 }, pagamenti: { n_unici: 1 } });
     const a = await cruscotto(pool, AMMINISTRAZIONE_HEYCIAR, opz());
-    // ticket: prendere e scaduto; attività 2 + trattativa 1; fatturazione: 2 bloccati + pf-da-fatturare; pagamenti: fa-clickup
-    expect(a.da_risolvere.gruppi).toEqual({ ticket: { n_unici: 2 }, attivita: { n_unici: 3 }, fatturazione: { n_unici: 3 }, pagamenti: { n_unici: 1 } });
+    // fatturazione: 2 bloccati + pf-da-fatturare; pagamenti: fa-clickup
+    expect(a.da_risolvere.gruppi).toEqual({ ticket: { n_unici: 0 }, attivita: { n_unici: 0 }, fatturazione: { n_unici: 3 }, pagamenti: { n_unici: 1 } });
   });
 
-  it('totali per gruppo senza permesso importi: fatturazione e pagamenti sono null, ticket e attività restano', async () => {
+  it('totali per gruppo senza permesso importi: fatturazione e pagamenti sono null, ticket e attività restano a zero', async () => {
     await scenario();
     const c = await cruscotto(pool, SOLO_SERRANDA, opz());
-    expect(c.da_risolvere.gruppi).toEqual({ ticket: { n_unici: 1 }, attivita: { n_unici: 0 }, fatturazione: null, pagamenti: null });
+    expect(c.da_risolvere.gruppi).toEqual({ ticket: { n_unici: 0 }, attivita: { n_unici: 0 }, fatturazione: null, pagamenti: null });
   });
 
   it('tutto in ordine: tutti i conteggi a zero', async () => {
@@ -293,53 +249,31 @@ describe('cruscotto: in lettura', () => {
     expect(f.anni[2]!.mesi[0]).toBe(100);
   });
 
-  it('clienti, ticket e torta per stato; ripartizione per attività solo senza filtro', async () => {
+  it('clienti, ticket e torta per stato: a zero finché non sono su ClickUp; ripartizione per attività solo senza filtro', async () => {
     await scenario();
-    await admin.query(`INSERT INTO crm_clienti (clickup_task_id, nome, email, businesses, stato, creato_il) VALUES
-      ('c1','Nuovo','n@x.it','{heyciar.it}','Attivo', now() - interval '3 days'), ('c2','Vecchio','v@x.it','{serrandasu.it}','Attivo', now() - interval '100 days')`);
     const c = await cruscotto(pool, AMBITO_TOTALE, opz());
-    expect(c.clienti.totali).toBe(2);
-    expect(c.clienti.nuovi_30g).toBe(1);
-    expect(c.clienti.nuovi_30g_precedenti).toBe(0);
-    expect(c.ticket.aperti).toBe(3);
-    const stati = Object.fromEntries(c.ticket.per_stato.map((x) => [x.voce, x.n]));
-    expect(stati).toEqual({ aperto: 3, chiuso: 1 }); // aperti ora, più i chiusi degli ultimi 30 giorni
+    expect(c.clienti).toMatchObject({ totali: 0, nuovi_30g: 0, nuovi_30g_precedenti: 0, con_ticket_aperti: 0 });
+    expect(c.clienti.attivi_12m).toBeGreaterThan(0); // dalle fatture dei documenti
+    expect(c.ticket.aperti).toBe(0);
+    expect(c.ticket.per_stato).toEqual([]);
     expect(c.per_attivita!.map((x) => x.business)).toEqual(['heyciar.it', 'reti.gazzolaelia.it', 'serrandasu.it']);
     const heyciar = c.per_attivita!.find((x) => x.business === 'heyciar.it')!;
-    expect(heyciar.ticket_aperti).toBe(2);
+    expect(heyciar.ticket_aperti).toBe(0);
     expect(typeof heyciar.fatturato_anno).toBe('number');
+    expect((await cruscotto(pool, AMBITO_TOTALE, opz({ business: ['heyciar.it'] }))).per_attivita).toBeNull();
   });
 });
 
 describe('cruscotto: periodo e anni scelti', () => {
-  it('giorni=7 restringe finestra e numeri; il predefinito è 30; giorni è nella risposta', async () => {
-    await admin.query(`INSERT INTO crm_clienti (clickup_task_id, nome, email, businesses, stato, creato_il) VALUES
-      ('c1','Di ieri','a@x.it','{heyciar.it}','Attivo', now() - interval '2 days'), ('c2','Di venti giorni','b@x.it','{heyciar.it}','Attivo', now() - interval '20 days'),
-      ('c3','Di quaranta giorni','c@x.it','{heyciar.it}','Attivo', now() - interval '40 days')`);
-    await ticket('t-vecchio', 'heyciar.it', { stato: 'chiuso', apertoOreFa: 24 * 15 });
-    await admin.query(`UPDATE ticket SET risolto_il = now() - interval '15 days' WHERE ref = 't-vecchio'`);
-    await ticket('t-recente', 'heyciar.it', { stato: 'chiuso', apertoOreFa: 24 * 3 });
-    await admin.query(`UPDATE ticket SET risolto_il = now() - interval '2 days' WHERE ref = 't-recente'`);
-
+  it('giorni=7: il periodo è nella risposta (il predefinito è 30); i numeri di clienti e ticket restano a zero', async () => {
     const base = await cruscotto(pool, AMBITO_TOTALE, opz());
     expect(base.clienti.giorni).toBe(30);
     expect(base.ticket.giorni).toBe(30);
-    expect(base.clienti.nuovi_30g).toBe(2);
-    expect(base.clienti.nuovi_30g_precedenti).toBe(1);
-    expect(base.ticket.risolti_30g).toBe(2);
-    expect(Object.fromEntries(base.ticket.per_stato.map((x) => [x.voce, x.n]))).toEqual({ chiuso: 2 });
-
     const sette = await cruscotto(pool, AMBITO_TOTALE, opz({ giorni: 7 }));
     expect(sette.clienti.giorni).toBe(7);
     expect(sette.ticket.giorni).toBe(7);
-    expect(sette.clienti.nuovi_30g).toBe(1); // solo "di ieri"
-    expect(sette.clienti.nuovi_30g_precedenti).toBe(0);
-    expect(sette.ticket.risolti_30g).toBe(1); // solo quello risolto 2 giorni fa
-    expect(Object.fromEntries(sette.ticket.per_stato.map((x) => [x.voce, x.n]))).toEqual({ chiuso: 1 });
-
-    const novanta = await cruscotto(pool, AMBITO_TOTALE, opz({ giorni: 90 }));
-    expect(novanta.clienti.giorni).toBe(90);
-    expect(novanta.clienti.nuovi_30g).toBe(3);
+    expect((await cruscotto(pool, AMBITO_TOTALE, opz({ giorni: 90 }))).clienti.giorni).toBe(90);
+    expect([sette.clienti.nuovi_30g, sette.ticket.risolti_30g]).toEqual([0, 0]);
   });
 
   it('anni_confronto: 4 dà 5 serie annuali, il predefinito 3 (corrente + 2); la stima resta coerente', async () => {
@@ -391,7 +325,7 @@ describe('rotta /dashboard/api/oggi', () => {
     const owner = await app.inject({ method: 'GET', url, headers: cookie(['owner']) });
     expect(owner.statusCode).toBe(200);
     expect(owner.json().da_risolvere.fatturazione).not.toBeNull();
-    expect(owner.json().da_risolvere.sla_scaduti.n).toBe(1);
+    expect(owner.json().da_risolvere.sla_scaduti.n).toBe(0);
 
     const filtrato = await app.inject({ method: 'GET', url: `${url}?business=serrandasu.it`, headers: cookie(['owner']) });
     expect(filtrato.json().da_risolvere.sla_scaduti.n).toBe(0);

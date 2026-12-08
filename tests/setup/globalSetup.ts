@@ -41,8 +41,8 @@ export default function setup() {
   psql('fatturazione', 'fatturazione', mig('003_lettura_contatori.sql'));
   // 004 corregge l'ordine numero/data; con SOLO_001_002=1 si verifica il comportamento attuale del VPS.
   if (process.env.SOLO_001_002 !== '1') psql('fatturazione', 'fatturazione', mig('004_data_riserva_ordinata.sql'));
-  // 005: CRM e ticketing (cache ClickUp + ticket dalle fonti).
-  psql('fatturazione', 'fatturazione', mig('005_crm_ticket.sql'));
-  // 006: impostazioni, business, segreti cifrati, audit, sessioni, pagamenti, colonne cifrate (bozza, non applicata sul VPS).
+  // 005: SLA, risposte rapide, utenti del portale (bozza, non applicata sul VPS). Nessuna tabella di CRM o ticket (#59, #74).
+  psql('fatturazione', 'fatturazione', mig('005_sla_risposte_utenti.sql'));
+  // 006: impostazioni, business (senza seed), segreti cifrati, audit, sessioni, pagamenti (bozza, non applicata sul VPS).
   psql('fatturazione', 'fatturazione', mig('006_impostazioni_business_pagata.sql'));
 }

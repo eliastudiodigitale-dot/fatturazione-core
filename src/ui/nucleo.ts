@@ -226,7 +226,7 @@ function sel(id,opz,corrente,tutte){
 }
 function val(id){var e=$('#'+id);return e?e.value.trim():'';}
 function spunta(id){var e=$('#'+id);return Boolean(e&&e.checked);}
-function utentiOpz(){return S.utenti.map(function(u){return [u.email||u.nome,u.nome+(u.email?' ('+u.email+')':'')];});}
+function utentiOpz(){return S.utenti.map(function(u){return [u.sub,u.sub];});}
 function pianiDi(bs){var v=[];(bs||[]).forEach(function(b){((S.piani.per_business||{})[b]||[]).forEach(function(x){if(v.indexOf(x)<0)v.push(x);});});return v;}
 function pianiOpz(bs,conStandard){
   var o=[];if(conStandard)o.push(['','Standard dell’attività']);

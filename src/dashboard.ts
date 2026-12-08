@@ -3,9 +3,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import type { Config, DashboardConfig } from './config.js';
 import type { Notificatore } from './notifiche.js';
-import type { BackendTicket } from './ticket-backend.js';
 import type { SlaStore } from './sla.js';
-import { registraUtente, type DepsCrmOps } from './crm-ops.js';
+import { registraUtente } from './crm-ops.js';
 import { registraOperativo, type DepsOperativo } from './dashboard-api.js';
 import { creaBloccoRifiuti, creaRateLimit } from './ratelimit.js';
 import { reteDi } from './notifiche.js';
@@ -16,13 +15,10 @@ import { paginaDashboard } from './dashboard-ui.js';
 export interface DepsDashboard {
   pool: pg.Pool;
   cfg: DashboardConfig;
-  /** Configurazione completa (SLA, fonti ticket) e ciò che rende il portale operativo. */
+  /** Configurazione completa (SLA) e ciò che rende il portale operativo. */
   appCfg: Config;
   notif: Notificatore;
   sla: SlaStore;
-  backends: Record<string, BackendTicket>;
-  crm: DepsCrmOps;
-  sincronizza?: DepsOperativo['sincronizza'];
   blocco?: DepsOperativo['blocco'];
   /** Prove: finto Keycloak e orologio. */
   fetchFn?: typeof fetch;
@@ -114,7 +110,7 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
     let s: Sessione;
     try {
       s = await oidc.completaLogin({ code, verifier: tentativo.v, nonce: tentativo.n, redirectUri });
-      // Chi entra diventa assegnabile (ticket e attività). Un errore qui non deve impedire l'accesso.
+      // Chi entra diventa assegnabile (ticket e attività): si salvano solo sub, ruoli e attività, mai nome ed email (#76). Un errore qui non deve impedire l'accesso.
       await registraUtente(d.pool, s).catch((e: Error) => req.log.warn({ err: e.message }, 'registrazione utente dashboard non riuscita'));
     } catch (e) {
       // Il motivo preciso va nei log, non al browser. Nome e messaggio dell'errore: mai token né segreti (non vi compaiono).
@@ -149,5 +145,5 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
   });
 
   registraLetture(app, { pool: d.pool }, '/dashboard/api', [richiediSessione], (req) => ambitoDiSessione(req.sessione!));
-  registraOperativo(app, { pool: d.pool, cfg: d.appCfg, notif: d.notif, sla: d.sla, backends: d.backends, crm: d.crm, sincronizza: d.sincronizza, blocco: d.blocco }, richiediSessione, cfg.urlBase);
+  registraOperativo(app, { pool: d.pool, cfg: d.appCfg, notif: d.notif, sla: d.sla, blocco: d.blocco }, richiediSessione, cfg.urlBase);
 }

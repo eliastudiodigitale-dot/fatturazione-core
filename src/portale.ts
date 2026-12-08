@@ -1,62 +1,30 @@
-// Funzioni di servizio del portale: conteggi delle viste dei ticket, ricerca globale, risposte rapide.
+// Funzioni di servizio del portale: conteggi delle viste dei ticket (vuoti, S3), ricerca globale, risposte rapide.
 import type { Interrogabile } from './db.js';
 import { ErroreCrm } from './crm-ops.js';
-import { Condizioni, TOT_DOC, businessEffettivi, perIlike, type Ambito } from './sql.js';
-import { APERTO, SLA_A_RISCHIO, SLA_RISOLUZIONE_SCADUTA, SLA_RISPOSTA_SCADUTA } from './ticket.js';
+import { TOT_DOC, businessEffettivi, perIlike, type Ambito } from './sql.js';
 
-/** Numeri accanto alle viste dei ticket (una sola query). `chi` = email o nome di chi guarda, per "Assegnati a me". */
-export async function conteggiViste(pool: Interrogabile, ambito: Ambito, chi: string, business?: string[]) {
-  const cond = new Condizioni();
-  const b = businessEffettivi(ambito, business);
-  if (b !== null) cond.aggiungi('business = ANY(?)', b);
-  const mio = cond.parametro(chi);
-  const r = await pool.query(
-    `SELECT
-       count(*) FILTER (WHERE ${APERTO})::int AS aperti,
-       count(*) FILTER (WHERE stato = 'aperto' AND assegnato_a IS NULL)::int AS da_prendere,
-       count(*) FILTER (WHERE ${APERTO} AND assegnato_a IS NULL)::int AS non_assegnati,
-       count(*) FILTER (WHERE ${APERTO} AND lower(assegnato_a) = lower(${mio}::text))::int AS miei,
-       count(*) FILTER (WHERE stato = 'in_attesa_cliente')::int AS in_attesa,
-       count(*) FILTER (WHERE ${SLA_RISPOSTA_SCADUTA} OR ${SLA_RISOLUZIONE_SCADUTA})::int AS sla_scaduti,
-       count(*) FILTER (WHERE ${SLA_A_RISCHIO})::int AS sla_a_rischio,
-       count(*) FILTER (WHERE stato IN ('risolto','chiuso') AND risolto_il >= now() - interval '7 days')::int AS risolti_7g
-     FROM ticket ${cond.where}`,
-    cond.params,
-  );
-  return r.rows[0] as Record<string, number>;
+/** Numeri accanto alle viste dei ticket: tutti a zero, i ticket non sono nel DB (#74) e saranno su ClickUp (S3, #72). */
+export async function conteggiViste(_pool: Interrogabile, _ambito: Ambito, _chi: string, _business?: string[]) {
+  return { aperti: 0, da_prendere: 0, non_assegnati: 0, miei: 0, in_attesa: 0, sla_scaduti: 0, sla_a_rischio: 0, risolti_7g: 0 } as Record<string, number>;
 }
 
-/** Ricerca globale (ticket, clienti, documenti): pochi risultati per gruppo, solo nell'ambito di chi cerca. */
+/** Ricerca globale: solo documenti (ticket e clienti sono in ClickUp, S3: gruppi vuoti), pochi risultati, solo nell'ambito di chi cerca. */
 export async function cerca(pool: Interrogabile, ambito: Ambito, q: string, business?: string[]) {
   const testo = q.trim();
   if (testo.length < 2) return { ticket: [], clienti: [], documenti: [] };
   const like = perIlike(testo);
   const b = businessEffettivi(ambito, business);
-  const [t, c, d] = await Promise.all([
-    pool.query(
-      `SELECT ref, oggetto, stato, priorita, business, cliente_nome, aperto_il FROM ticket
-        WHERE ($1::text[] IS NULL OR business = ANY($1::text[])) AND (oggetto ILIKE $2 OR cliente_nome ILIKE $2 OR cliente_email ILIKE $2 OR ref ILIKE $2)
-        ORDER BY (CASE WHEN ${APERTO} THEN 0 ELSE 1 END), aperto_il DESC LIMIT 6`,
-      [b, like],
-    ),
-    pool.query(
-      `SELECT clickup_task_id, nome, email, partita_iva, businesses FROM crm_clienti
-        WHERE NOT eliminato AND ($1::text[] IS NULL OR businesses && $1::text[]) AND (nome ILIKE $2 OR email ILIKE $2 OR partita_iva ILIKE $2 OR telefono ILIKE $2)
-        ORDER BY lower(nome) LIMIT 6`,
-      [b, like],
-    ),
-    ambito.soldi
-      ? pool.query(
-          `SELECT d.ref, d.tipo, d.numero, d.anno, d.stato, d.business, COALESCE(NULLIF(d.payload->'cliente'->>'ragione_sociale', ''), d.payload->'cliente'->>'nome') AS cliente_nome, ${TOT_DOC} AS totale
-             FROM documenti d
-            WHERE ($1::text[] IS NULL OR d.business = ANY($1::text[]))
-              AND (d.ref ILIKE $2 OR (d.numero::text || '/' || d.anno::text) ILIKE $2 OR d.payload->'cliente'->>'ragione_sociale' ILIKE $2 OR d.payload->'cliente'->>'nome' ILIKE $2 OR d.payload->'cliente'->>'partita_iva' ILIKE $2)
-            ORDER BY d.data_riserva DESC LIMIT 6`,
-          [b, like],
-        )
-      : Promise.resolve({ rows: [] }),
-  ]);
-  return { ticket: t.rows, clienti: c.rows, documenti: d.rows };
+  const d = ambito.soldi
+    ? await pool.query(
+        `SELECT d.ref, d.tipo, d.numero, d.anno, d.stato, d.business, COALESCE(NULLIF(d.payload->'cliente'->>'ragione_sociale', ''), d.payload->'cliente'->>'nome') AS cliente_nome, ${TOT_DOC} AS totale
+           FROM documenti d
+          WHERE ($1::text[] IS NULL OR d.business = ANY($1::text[]))
+            AND (d.ref ILIKE $2 OR (d.numero::text || '/' || d.anno::text) ILIKE $2 OR d.payload->'cliente'->>'ragione_sociale' ILIKE $2 OR d.payload->'cliente'->>'nome' ILIKE $2 OR d.payload->'cliente'->>'partita_iva' ILIKE $2)
+          ORDER BY d.data_riserva DESC LIMIT 6`,
+        [b, like],
+      )
+    : { rows: [] };
+  return { ticket: [], clienti: [], documenti: d.rows };
 }
 
 // ------------------------------------------------------------------ risposte rapide

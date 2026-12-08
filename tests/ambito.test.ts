@@ -65,10 +65,10 @@ describe('conAmbito', () => {
   });
 
   it('valori con apici o caratteri speciali restano dati, non SQL', async () => {
-    const r = await conAmbito(uno, { business: ['x\'; DROP TABLE ticket; --'], soldi: true, utente: 'u\'"' }, leggi);
-    expect(r.b).toBe('x\'; DROP TABLE ticket; --');
+    const r = await conAmbito(uno, { business: ['x\'; DROP TABLE documenti; --'], soldi: true, utente: 'u\'"' }, leggi);
+    expect(r.b).toBe('x\'; DROP TABLE documenti; --');
     expect(r.u).toBe('u\'"');
-    expect((await admin.query(`SELECT to_regclass('ticket') AS t`)).rows[0].t).toBe('ticket');
+    expect((await admin.query(`SELECT to_regclass('documenti') AS t`)).rows[0].t).toBe('documenti');
   });
 
   it('COMMIT se fn riesce: le scritture restano e fn riceve il risultato', async () => {

@@ -109,11 +109,6 @@ async function accedi(app: App, kc: ReturnType<typeof keycloakFinto>, claims: (n
 }
 
 async function datiDiProva() {
-  await admin.query(`INSERT INTO ticket (ref, fonte, business, oggetto, stato, aperto_il, scade_prima_risposta, scade_risoluzione, cliente_task_id) VALUES
-    ('heyciar|1','heyciar','heyciar.it','Ticket heyciar','aperto', now(), now()+interval '1 day', now()+interval '3 day','c1'),
-    ('serrandasu|1','serrandasu','serrandasu.it','Ticket serranda','aperto', now(), now()+interval '1 day', now()+interval '3 day', null),
-    ('reti|1','reti','reti.gazzolaelia.it','Ticket reti','aperto', now(), now()+interval '1 day', now()+interval '3 day', null)`);
-  await admin.query(`INSERT INTO crm_clienti (clickup_task_id, nome, email, businesses) VALUES ('c1','Rossi','info@rossi.it','{heyciar.it}'), ('c3','Verdi','v@verdi.it','{reti.gazzolaelia.it}')`);
   await admin.query(
     `INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, payload) VALUES ('d1', 2026, 'fattura', 1, 'clickup', 'heyciar.it', '{"cliente":{"email":"info@rossi.it"},"righe":[{"descrizione":"x","importo":120}]}')`,
   );
@@ -194,10 +189,10 @@ describe('accesso', () => {
         impostazioniBusiness: true, impostazioniVariabili: true, impostazioniFatturazione: true, impostazioniCrm: true, utenti: true, audit: true, fattureScrive: true, fatturePagamenti: true,
       },
     });
-    expect((await app.inject({ method: 'GET', url: '/dashboard/api/ticket', headers: h })).json().totale).toBe(3);
+    expect((await app.inject({ method: 'GET', url: '/dashboard/api/ticket', headers: h })).json().totale).toBe(0); // i ticket non sono più nel DB (#74)
     const kpi = (await app.inject({ method: 'GET', url: '/dashboard/api/kpi/panoramica?giorni=30', headers: h })).json();
     expect(kpi.fatturato.fatturato).toBe(120); // la fattura di prova (120 €, non annullata, data di oggi) rientra nel periodo
-    expect(kpi.ticket.backlog).toBe(3);
+    expect(kpi.ticket.backlog).toBe(0);
 
     const pagina = await app.inject({ method: 'GET', url: '/dashboard', headers: h });
     expect(pagina.statusCode).toBe(200);
@@ -218,18 +213,14 @@ describe('accesso', () => {
     const h = { cookie: a.sessione! };
     const get = async (url: string) => app.inject({ method: 'GET', url, headers: h });
     expect((await get('/dashboard/api/me')).json()).toMatchObject({ ruoli: ['assistenza'], business: ['heyciar.it'], soldi: false });
-    expect((await get('/dashboard/api/ticket')).json().ticket.map((t: { ref: string }) => t.ref)).toEqual(['heyciar|1']);
+    expect((await get('/dashboard/api/ticket')).json().ticket).toEqual([]); // i ticket non sono più nel DB (#74)
     // non può allargare l'ambito chiedendo un'altra attività
     expect((await get('/dashboard/api/ticket?business=serrandasu.it')).json().totale).toBe(0);
-    expect((await get('/dashboard/api/ticket/serrandasu%7C1')).statusCode).toBe(404);
     const k = (await get('/dashboard/api/kpi/panoramica?giorni=30')).json();
     expect(k.fatturato).toBeNull();
     expect(k.clienti.attivi_12m).toBeNull();
-    expect(k.ticket.backlog).toBe(1);
-    expect((await get('/dashboard/api/clienti')).json().clienti.map((c: { nome: string }) => c.nome)).toEqual(['Rossi']);
-    expect((await get('/dashboard/api/clienti')).json().clienti[0]).toMatchObject({ fatture: null, fatturato_12m: null });
-    expect((await get('/dashboard/api/clienti/c3')).statusCode).toBe(404); // cliente di un'altra attività
-    expect((await get('/dashboard/api/clienti/c1')).json().documenti).toBeNull();
+    expect(k.ticket.backlog).toBe(0);
+    expect((await get('/dashboard/api/clienti')).json().clienti).toEqual([]); // i clienti sono in ClickUp (#59, S3)
     expect((await get('/dashboard/api/filtri')).json().business).toEqual(['heyciar.it']);
     await app.close();
   });
@@ -237,9 +228,9 @@ describe('accesso', () => {
   it('/filtri: colori_business solo delle attività dell\'ambito (archiviate comprese) e solo i colori impostati', async () => {
     const { app, kc } = await costruisciDash();
     await datiDiProva();
-    await admin.query(`UPDATE business SET colore = '#2f6fed' WHERE id = 'heyciar.it'`);
-    await admin.query(`UPDATE business SET colore = '#0f9a93' WHERE id = 'serrandasu.it'`);
-    await admin.query(`INSERT INTO business (id, nome, etichetta, stato, colore, aggiornato_da) VALUES ('arch-colori.it', 'Archiviata', 'Arch', 'archiviato', '#c97a1f', 'test')`);
+    await admin.query(`DELETE FROM business`);
+    await admin.query(`INSERT INTO business (id, colore, aggiornato_da) VALUES ('heyciar.it', '#2f6fed', 'test'), ('serrandasu.it', '#0f9a93', 'test'), ('senza-colore.it', NULL, 'test')`);
+    await admin.query(`INSERT INTO business (id, stato, colore, aggiornato_da) VALUES ('arch-colori.it', 'archiviato', '#c97a1f', 'test')`);
     try {
       const ass = await accedi(app, kc, (nonce) => claimsBase({ realm_access: { roles: ['assistenza'] }, business: ['heyciar.it'] }, nonce));
       const f1 = (await app.inject({ method: 'GET', url: '/dashboard/api/filtri', headers: { cookie: ass.sessione! } })).json();
@@ -250,11 +241,9 @@ describe('accesso', () => {
       const f2 = (await app.inject({ method: 'GET', url: '/dashboard/api/filtri', headers: { cookie: own.sessione! } })).json();
       expect(f2.colori_business).toEqual({ 'arch-colori.it': '#c97a1f', 'heyciar.it': '#2f6fed', 'serrandasu.it': '#0f9a93' });
       // i campi esistenti non cambiano
-      expect(f2.stati_ticket).toContain('aperto');
       expect(f1.business).toEqual(['heyciar.it']);
     } finally {
-      await admin.query(`DELETE FROM business WHERE id = 'arch-colori.it'`);
-      await admin.query(`UPDATE business SET colore = NULL WHERE id IN ('heyciar.it', 'serrandasu.it')`);
+      await admin.query(`DELETE FROM business`);
     }
     await app.close();
   });
@@ -267,8 +256,8 @@ describe('accesso', () => {
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: h })).json()).toMatchObject({ ruoli: ['amministrazione'], business: ['heyciar.it', 'serrandasu.it'], soldi: true });
     const k = (await app.inject({ method: 'GET', url: '/dashboard/api/kpi/panoramica?giorni=30', headers: h })).json();
     expect(k.fatturato).not.toBeNull();
-    expect(k.ticket.backlog).toBe(2);
-    expect(k.per_business.map((x: { business: string }) => x.business)).not.toContain('reti.gazzolaelia.it');
+    expect(k.ticket.backlog).toBe(0);
+    expect(k.per_business.map((x: { business: string }) => x.business)).toEqual(['heyciar.it', 'serrandasu.it']);
     await app.close();
   });
 });

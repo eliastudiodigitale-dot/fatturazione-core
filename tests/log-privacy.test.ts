@@ -2,11 +2,8 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { urlPerRegistro } from '../src/app.js';
 import { riconcilia } from '../src/riconciliazione.js';
-import { SlaStore } from '../src/sla.js';
 import type { GcApi } from '../src/gocardless.js';
 import { creaNotificatore, dettagliAnonimi } from '../src/notifiche.js';
-import { descriviErroreBackend, giroTicketRemoti } from '../src/ticket-ops.js';
-import { ErroreBackend, type BackendTicket } from '../src/ticket-backend.js';
 import { admin, costruisci, logCatturato, logMuto, notificheFinte, poolApp, svuota } from './helpers.js';
 
 const pool = poolApp();
@@ -107,16 +104,6 @@ describe('avvisi di anomalia (#59)', () => {
   });
 });
 
-describe('errori del backend ticket (#59)', () => {
-  it('descriviErroreBackend tiene lo status, toglie le email e tronca a 120 caratteri', () => {
-    const s = descriviErroreBackend(new ErroreBackend(500, `il cliente mario.rossi@esempio.it ha scritto ${'x'.repeat(300)}`));
-    expect(s.startsWith('HTTP 500: ')).toBe(true);
-    expect(s).not.toContain('mario');
-    expect(s.length).toBeLessThanOrEqual('HTTP 500: '.length + 120);
-    expect(descriviErroreBackend(new Error('a@b.it'))).toBe('[email]');
-  });
-});
-
 describe('whitelist degli avvisi: rinomine, troncamento e riconciliazione (#59)', () => {
   it('oggetto e motivo non sono più ammessi; id_oggetto e causa sì', () => {
     expect(dettagliAnonimi({ oggetto: 'Mario Rossi Srl', motivo: 'Mario Rossi', id_oggetto: 'in_123', causa: 'DB non raggiungibile' })).toEqual({
@@ -170,30 +157,5 @@ describe('whitelist degli avvisi: rinomine, troncamento e riconciliazione (#59)'
       expect(t).not.toContain('cliente.finto');
       expect(t).not.toContain('esempio.it');
     }
-  });
-});
-
-describe('giroTicketRemoti con un backend che fallisce (#59)', () => {
-  it('l\'avviso e crm_sync.ultimo_errore non contengono email né più di 120 caratteri di testo', async () => {
-    const backend = {
-      elenca: async () => {
-        throw new ErroreBackend(502, `il cliente anna.verdi@esempio.it ha segnalato ${'molto '.repeat(60)}`);
-      },
-    } as unknown as BackendTicket;
-    const lista: { codice: string; dettagli: Record<string, unknown> }[] = [];
-    const notif = { anomalia: (codice: string, dettagli: Record<string, unknown>) => void lista.push({ codice, dettagli }) };
-    const { cfg } = await costruisci({ pool });
-    const d = { pool, cfg, sla: new SlaStore(pool), backends: { heyciar: backend }, notif: notif as never };
-    const r = (await giroTicketRemoti(d)) as Record<string, { errore: string }>;
-    const errore = r.heyciar!.errore;
-    expect(errore.startsWith('HTTP 502: ')).toBe(true);
-    expect(errore.length).toBeLessThanOrEqual('HTTP 502: '.length + 120);
-    expect(errore).not.toContain('anna.verdi');
-    expect(errore).not.toContain('@');
-    expect(lista).toHaveLength(1);
-    expect(lista[0]).toMatchObject({ codice: 'ticket_backend_non_risponde', dettagli: { fonte: 'heyciar', errore } });
-    const salvato = (await admin.query<{ ultimo_errore: string }>(`SELECT ultimo_errore FROM crm_sync WHERE nome = 'ticket:heyciar'`)).rows[0]!.ultimo_errore;
-    expect(salvato).toBe(errore);
-    expect(salvato).not.toContain('@');
   });
 });

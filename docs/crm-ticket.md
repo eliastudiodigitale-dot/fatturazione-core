@@ -37,7 +37,7 @@ Ore di calendario, dall'apertura del ticket. Le regole sono **diverse per ogni a
 - **SLA standard** (prima risposta e risoluzione, priorità normale; la priorità lo scala: urgente ×0,25, alta ×0,5, bassa ×2). Se non lo imposti vale il **valore di partenza** (24 h / 72 h).
 - **Piani a pagamento**: nome libero (es. `48h`), prima risposta e risoluzione. Termini fissi, la priorità non li cambia.
 - **Piano dei ticket senza piano indicato**: SLA standard, oppure `nessuno` (senza SLA, best effort), oppure uno dei piani.
-Valori iniziali (migrazione 005), solo per **heyciar.it** (confermati da Elia): piani `48h` (il più alto), `3g`, `5g`, `7g`; chi non ha un piano è senza SLA. Per le altre attività nessun piano: valgono i valori di partenza finché non li imposti.
+La migrazione 005 NON semina i piani di nessuna attività: ha solo la regola generale `'*'` (24 h / 72 h). I piani di **heyciar.it** (confermati da Elia: `48h` il più alto, `3g`, `5g`, `7g`; chi non ha un piano è senza SLA) si inseriscono da **Impostazioni > SLA** dopo aver creato l'attività con l'id dello spazio ClickUp di heyciar (#48, #73): risoluzione 48/72/120/168 h, prima risposta 24/36/60/84 h [DA CONFERMARE]. Per le altre attività nessun piano: valgono i valori di partenza finché non li imposti.
 [DA CONFERMARE] Ho letto "entro 48h, 3, 5, 7 giorni" come termine di **risoluzione**, con la prima risposta a metà termine (24, 36, 60, 84 ore); si cambia nel tab.
 - Il piano appartiene al **cliente** (si imposta nella scheda) e vale per le attività che lo prevedono; si può anche cambiare per un singolo ticket (le scadenze si ricalcolano dall'apertura).
 - Quale piano prende un ticket: quello indicato dal backend o dalla fonte (`piano_sla`), poi quello del cliente, poi il predefinito dell'attività, poi lo SLA standard.
@@ -97,7 +97,7 @@ Solo dal portale (sessione): `/dashboard/api/documenti`, `/documenti/<ref>`, `/d
 
 ## Messa in produzione (la fa Elia; nulla è stato applicato; i comandi completi li preparo quando tutto è pronto)
 Prima di ogni rilascio: commit, push (lo esegue Elia), test in locale su Node 24 sul commit di `origin/main`.
-1. **Migrazione 005** col Job (`scripts/rilascio/migra.sh 005_crm_ticket.sql`): solo tabelle nuove e permessi; non tocca documenti e contatori.
+1. **Migrazione 005** (riscritta: solo utenti del portale, risposte rapide e regole SLA, nessuna tabella CRM o ticket, #59, #74) col Job (`scripts/rilascio/migra.sh 005_sla_risposte_utenti.sql`): solo tabelle nuove e permessi; non tocca documenti e contatori.
 2. **Backend dei business**: implementare [ticket-backend-api.md](ticket-backend-api.md) e creare i token; poi `scripts/vps/imposta-chiavi-crm.sh` (i valori si digitano, non si vedono).
 3. **Rilascio 0.2.0** (versione da aggiornare in `package.json`, `package-lock.json`, `k8s/app.yaml`) con `scripts/rilascio/rilascia.sh`. Con la ConfigMap ancora vuota il servizio parte invariato.
 4. **Lista ClickUp**: solo **Clienti** (campi email, P.IVA, CF, telefono, attività); ID in ConfigMap. Poi gli SLA di ogni attività da Impostazioni > SLA.

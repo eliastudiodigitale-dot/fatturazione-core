@@ -46,12 +46,8 @@ function imp_bz_conferma(titolo,corpo,okTesto,azione,dopo){
 }
 
 // ---------------------------------------------------------------- Business
-function imp_bz_valida(id,nome,etichetta){
+function imp_bz_valida(id){
   if(id!==null&&!IMP_BZ_ID.test(id))return {campo:'imp-bz-id',msg:'L’identificativo deve iniziare con una lettera minuscola o una cifra e contenere solo minuscole, cifre, punto, trattino e trattino basso (massimo 64 caratteri).'};
-  if(!nome)return {campo:'imp-bz-nome',msg:'Inserisci il nome dell’attività.'};
-  if(nome.length>120)return {campo:'imp-bz-nome',msg:'Il nome può avere al massimo 120 caratteri.'};
-  if(!etichetta)return {campo:'imp-bz-etic',msg:'Inserisci l’etichetta, il nome breve che compare nei selettori.'};
-  if(etichetta.length>40)return {campo:'imp-bz-etic',msg:'L’etichetta può avere al massimo 40 caratteri.'};
   return null;
 }
 /** Scelta del colore: gruppo di pulsanti-campione con ruolo radio, frecce per spostarsi, un solo punto di Tab. valore() dà il colore scelto ('' = automatico). */
@@ -83,22 +79,18 @@ function imp_bz_colori(palette,corrente){
 /** Nuova attività (x nullo) o modifica. Controlli lato client prima della richiesta; le risposte 400 e 409 del servizio compaiono nella finestra. */
 function imp_bz_modale(x,c){
   var nuovo=!x,esito=E('div',{role:'alert'}),inCorso=false;
-  var id=E('input',{type:'text',id:'imp-bz-id',value:'',maxlength:'64',placeholder:'nome.dominio',autocomplete:'off',autocapitalize:'none',spellcheck:'false','aria-describedby':'imp-bz-id-h'});
-  var guida='Minuscole, cifre, punto, trattino e trattino basso. Non si può cambiare dopo la creazione.';
+  var id=E('input',{type:'text',id:'imp-bz-id',value:'',maxlength:'64',placeholder:'id dello spazio ClickUp',autocomplete:'off',autocapitalize:'none',spellcheck:'false','aria-describedby':'imp-bz-id-h'});
+  var guida='L’id dello spazio ClickUp (minuscole, cifre, punto, trattino e trattino basso). Il nome si legge da ClickUp. Non si può cambiare dopo la creazione.';
   var aiutoId=E('div',{class:'mut',id:'imp-bz-id-h','aria-live':'polite',text:guida});
   id.addEventListener('input',function(){
     var v=id.value.trim(),male=v!==''&&!IMP_BZ_ID.test(v);
     id.setAttribute('aria-invalid',male?'true':'false');
     aiutoId.textContent=male?'L’identificativo non è valido: usa minuscole, cifre, punto, trattino o trattino basso, senza spazi, e inizia con una lettera o una cifra.':guida;
   });
-  var nome=E('input',{type:'text',id:'imp-bz-nome',value:x?x.nome:'',maxlength:'120',placeholder:'Nome dell’attività',autocomplete:'off'});
-  var etic=E('input',{type:'text',id:'imp-bz-etic',value:x?x.etichetta:'',maxlength:'40',placeholder:'Nome breve',autocomplete:'off'});
   var col=imp_bz_colori(imp_bz.palette,x?x.colore:'');
-  [id,nome,etic].forEach(function(i){i.addEventListener('keydown',function(ev){if(ev.key==='Enter'){ev.preventDefault();var ok=$('#modale .az2 .pri');if(ok)ok.click();}});});
+  [id].forEach(function(i){i.addEventListener('keydown',function(ev){if(ev.key==='Enter'){ev.preventDefault();var ok=$('#modale .az2 .pri');if(ok)ok.click();}});});
   var corpo=E('div',{class:'col'},[
     nuovo?E('div',{class:'col'},[campo('Identificativo',id),aiutoId]):kv([['Identificativo',E('code',{text:x.id})]]),
-    campo('Nome dell’attività',nome),
-    campo('Etichetta (nome breve nei selettori)',etic),
     E('div',{class:'col'},[E('div',{class:'cap',text:'Colore'}),col.nodo]),
     esito
   ]);
@@ -109,18 +101,16 @@ function imp_bz_modale(x,c){
   }
   modale(nuovo?'Nuova attività':'Modifica attività',corpo,[{testo:'Annulla'},{testo:nuovo?'Crea attività':'Salva modifiche',pri:true,fn:function(){
     if(inCorso)return;
-    var idv=id.value.trim(),nv=nome.value.trim(),ev=etic.value.trim(),cv=col.valore();
+    var idv=id.value.trim(),cv=col.valore();
     esito.textContent='';
-    var err=imp_bz_valida(nuovo?idv:null,nv,ev);
+    var err=imp_bz_valida(nuovo?idv:null);
     if(err){mostra(err.msg,err.campo);return;}
     var rich;
     if(nuovo){
-      var b={id:idv,nome:nv,etichetta:ev};if(cv)b.colore=cv;
+      var b={id:idv};if(cv)b.colore=cv;
       rich=chiama('POST','/impostazioni/business',b);
     }else{
       var cambi={};
-      if(nv!==x.nome)cambi.nome=nv;
-      if(ev!==x.etichetta)cambi.etichetta=ev;
       if((cv||null)!==(x.colore||null))cambi.colore=cv||null;
       if(!Object.keys(cambi).length){chiudiModale();avviso('Nessuna modifica da salvare');return;}
       rich=chiama('PATCH','/impostazioni/business/'+enc(x.id),cambi);
@@ -152,8 +142,8 @@ function imp_bz_archivia(x,c){
   return api('/impostazioni/business/'+enc(x.id)).then(function(d){
     var b=d.business,av=d.avvisi_archiviazione||[];
     var corpo=E('div',{class:'col'},[
-      E('p',{text:'“'+b.nome+'” non comparirà più nei selettori né tra le attività per i nuovi inserimenti. Nulla viene cancellato: i documenti emessi restano.'}),
-      kv([['Documenti',num(b.documenti)],['Ticket',num(b.ticket)],['Clienti',num(b.clienti)]]),
+      E('p',{text:'“'+b.id+'” non comparirà più nei selettori né tra le attività per i nuovi inserimenti. Nulla viene cancellato: i documenti emessi restano.'}),
+      kv([['Documenti',num(b.documenti)]]),
       av.length?E('div',null,[E('div',{class:'cap',text:'Da sapere'}),E('ul',null,av.map(function(t){return E('li',{text:t});}))]):null,
       E('p',{class:'mut',text:'Si può ripristinare quando vuoi dalla scheda Archiviate.'})
     ]);
@@ -164,22 +154,20 @@ function imp_bz_archivia(x,c){
   }).catch(fallita);
 }
 function imp_bz_ripristina(x,c){
-  imp_bz_conferma('Ripristinare l’attività?',E('p',{text:'“'+x.nome+'” torna nei selettori e tra le attività per i nuovi inserimenti.'}),'Ripristina attività',function(){return chiama('POST','/impostazioni/business/'+enc(x.id)+'/ripristina');},function(r,e){
+  imp_bz_conferma('Ripristinare l’attività?',E('p',{text:'“'+x.id+'” torna nei selettori e tra le attività per i nuovi inserimenti.'}),'Ripristina attività',function(){return chiama('POST','/impostazioni/business/'+enc(x.id)+'/ripristina');},function(r,e){
     if(e)imp_bz_lista(c);
     else imp_bz_fatto(c,'Attività ripristinata',[]);
   });
 }
 function imp_bz_riga(x,c){
   var att=x.stato==='attivo';
-  var mod=btn('Modifica',function(){imp_bz_modale(x,c);},'sm');mod.setAttribute('aria-label','Modifica '+x.nome);
+  var mod=btn('Modifica',function(){imp_bz_modale(x,c);},'sm');mod.setAttribute('aria-label','Modifica '+x.id);
   var az=att?btn('Archivia',function(){imp_bz_archivia(x,c);},'sm rosso'):btn('Ripristina',function(){imp_bz_ripristina(x,c);},'sm');
-  az.setAttribute('aria-label',(att?'Archivia ':'Ripristina ')+x.nome);
+  az.setAttribute('aria-label',(att?'Archivia ':'Ripristina ')+x.id);
   return E('tr',null,[
-    E('td',null,E('span',{class:'row'},[imp_bz_dot(x.colore,x.id),E('b',{text:x.nome})])),
-    E('td',{text:x.etichetta}),
-    E('td',null,E('code',{text:x.id})),
+    E('td',null,E('span',{class:'row'},[imp_bz_dot(x.colore,x.id),E('b',null,E('code',{text:x.id}))])),
     E('td',null,E('span',{class:'dot'+(att?' verde':''),text:att?'Attiva':'Archiviata'})),
-    E('td',{class:'n num',text:num(x.documenti)}),E('td',{class:'n num',text:num(x.ticket)}),E('td',{class:'n num',text:num(x.clienti)}),
+    E('td',{class:'n num',text:num(x.documenti)}),
     E('td',{class:'mut nb',text:data(x.aggiornato_il)}),
     E('td',{class:'nb'},E('span',{class:'row'},[mod,az]))
   ]);
@@ -188,8 +176,8 @@ function imp_bz_tabella(righe,c){
   if(!righe.length)return vuoto('Nessuna attività',imp_bz.q?'Nessun risultato per questa ricerca.':imp_bz.stato==='archiviato'?'Non ci sono attività archiviate.':'Crea la prima attività con “Nuova attività”.','azienda');
   var tb=E('tbody');
   righe.forEach(function(x){tb.appendChild(imp_bz_riga(x,c));});
-  var num0=['Documenti','Ticket','Clienti'];
-  var testa=['Attività','Etichetta','Id','Stato'].map(function(h){return E('th',{scope:'col',text:h});}).concat(num0.map(function(h){return E('th',{scope:'col',class:'n',text:h});}),[E('th',{scope:'col',text:'Ultima modifica'}),E('th',{scope:'col',text:'Azioni'})]);
+  var num0=['Documenti'];
+  var testa=['Attività (id dello spazio ClickUp)','Stato'].map(function(h){return E('th',{scope:'col',text:h});}).concat(num0.map(function(h){return E('th',{scope:'col',class:'n',text:h});}),[E('th',{scope:'col',text:'Ultima modifica'}),E('th',{scope:'col',text:'Azioni'})]);
   return E('div',{class:'scroll'},E('table',{class:'tbl'},[E('caption',{class:'sr',text:'Attività'}),E('thead',null,E('tr',null,testa)),tb]));
 }
 function imp_bz_lista(c,silenzioso){
@@ -208,7 +196,7 @@ function imp_business(corpo){
   var c={avv:E('div',{class:'col','aria-live':'polite'}),lista:E('div'),esito:E('span',{class:'mut',role:'status','aria-live':'polite'}),nuova:null};
   c.nuova=btn('Nuova attività',function(){imp_bz_modale(null,c);},'pri sm','piu');
   c.nuova.setAttribute('disabled','');
-  var q=E('input',{type:'search',id:'imp-bz-q',value:imp_bz.q,placeholder:'Cerca per nome, etichetta o id','aria-label':'Cerca attività',autocomplete:'off'});
+  var q=E('input',{type:'search',id:'imp-bz-q',value:imp_bz.q,placeholder:'Cerca per id','aria-label':'Cerca attività',autocomplete:'off'});
   q.addEventListener('input',function(){clearTimeout(imp_bz.tq);imp_bz.tq=setTimeout(function(){imp_bz.q=q.value.trim();imp_bz_lista(c,true);},300);});
   q.addEventListener('keydown',function(ev){if(ev.key==='Enter'){ev.preventDefault();clearTimeout(imp_bz.tq);imp_bz.q=q.value.trim();imp_bz_lista(c,true);}});
   var chip=[['attivo','Attive'],['archiviato','Archiviate'],['','Tutte']].map(function(o){
@@ -223,7 +211,7 @@ function imp_business(corpo){
   corpo.appendChild(c.avv);
   corpo.appendChild(E('div',{class:'card sp0'},[
     E('div',{class:'h'},['Attività',E('span',{class:'sp'}),c.esito,c.nuova]),
-    E('div',{class:'b col'},E('div',{class:'mut',text:'Un’attività non si elimina: si archivia, e i documenti emessi restano. Il nome breve compare nei selettori del portale.'})),
+    E('div',{class:'b col'},E('div',{class:'mut',text:'Un’attività non si elimina: si archivia, e i documenti emessi restano. Il nome si legge da ClickUp.'})),
     E('div',{class:'fbar',role:'group','aria-label':'Filtri delle attività'},chip.concat([q])),
     c.lista
   ]));
@@ -243,7 +231,7 @@ function imp_ut_keycloak(gk){
 function imp_ut_filtra(utenti,q){
   var t=String(q||'').trim().toLowerCase();
   if(!t)return utenti;
-  return utenti.filter(function(u){return [u.nome,u.email,(u.ruoli||[]).join(' '),(u.business||[]).join(' ')].join(' ').toLowerCase().indexOf(t)>=0;});
+  return utenti.filter(function(u){return [u.sub,(u.ruoli||[]).join(' '),(u.business||[]).join(' ')].join(' ').toLowerCase().indexOf(t)>=0;});
 }
 function imp_ut_tabella(utenti){
   if(!utenti.length)return vuoto('Nessun utente','Nessun utente corrisponde alla ricerca, oppure nessuno ha ancora effettuato l’accesso.','utente');
@@ -251,14 +239,13 @@ function imp_ut_tabella(utenti){
   utenti.forEach(function(u){
     var tutte=!u.business||u.business.length===0||u.business.indexOf('*')>=0;
     tb.appendChild(E('tr',null,[
-      E('td',null,E('span',{class:'cm'},[av(u.nome||u.sub),E('span',null,E('b',{text:u.nome||u.sub}))])),
-      E('td',{text:u.email||'-'}),
+      E('td',null,E('span',{class:'cm'},[av(u.sub),E('span',null,E('b',{text:u.sub}))])),
       E('td',null,(u.ruoli||[]).length?u.ruoli.map(function(r){return tag(r,'blu');}):E('span',{class:'mut',text:'Nessun ruolo'})),
       E('td',null,tutte?tag('Tutte le attività'):u.business.map(function(b){return E('span',{class:'tag'},[puntoBiz(b),b]);})),
       E('td',{class:'mut nb'},u.ultimo_accesso?E('time',{datetime:u.ultimo_accesso,title:data(u.ultimo_accesso),text:fa(u.ultimo_accesso)}):'Mai')
     ]));
   });
-  return E('div',{class:'scroll'},E('table',{class:'tbl'},[E('caption',{class:'sr',text:'Utenti con accesso al portale'}),E('thead',null,E('tr',null,['Nome','Email','Ruoli','Attività','Ultimo accesso'].map(function(h){return E('th',{scope:'col',text:h});}))),tb]));
+  return E('div',{class:'scroll'},E('table',{class:'tbl'},[E('caption',{class:'sr',text:'Utenti con accesso al portale'}),E('thead',null,E('tr',null,['Utente','Ruoli','Attività','Ultimo accesso'].map(function(h){return E('th',{scope:'col',text:h});}))),tb]));
 }
 function imp_ut_carica(c){
   c.lista.textContent='';c.lista.appendChild(imp_bz_skel('Caricamento degli utenti in corso'));
@@ -277,7 +264,7 @@ function imp_ut_disegna(c){
   c.esito.textContent=v.length===1?'1 utente':v.length+' utenti';
 }
 function imp_utenti(corpo){
-  var c={dati:[],lista:E('div'),kc:E('span'),nota:E('div',{class:'mut'}),esito:E('span',{class:'mut',role:'status','aria-live':'polite'}),q:E('input',{type:'search',id:'imp-ut-q',placeholder:'Cerca per nome, email, ruolo o attività','aria-label':'Cerca utenti',autocomplete:'off'})};
+  var c={dati:[],lista:E('div'),kc:E('span'),nota:E('div',{class:'mut'}),esito:E('span',{class:'mut',role:'status','aria-live':'polite'}),q:E('input',{type:'search',id:'imp-ut-q',placeholder:'Cerca per utente, ruolo o attività','aria-label':'Cerca utenti',autocomplete:'off'})};
   c.q.addEventListener('input',function(){imp_ut_disegna(c);});
   corpo.appendChild(E('div',{class:'card sp0'},[
     E('div',{class:'h'},['Utenti',E('span',{class:'sp'}),c.esito,c.kc]),
@@ -402,7 +389,7 @@ function imp_registro(corpo){
   c.campi.da=da;c.campi.a=a;
   var esitoF=E('div',{role:'alert'});
   var form=E('form',{class:'b col',role:'search','aria-label':'Filtri del registro',novalidate:'novalidate'},[
-    E('div',{class:'campi'},[campoTesto('chi','Chi (nome o sub)','Nome o identificativo'),campoTesto('azione','Azione','es. segreto.impostato'),campoTesto('oggetto','Oggetto','Chiave o id'),campo('Attività',bus),campo('Dal',da),campo('Al',a)]),
+    E('div',{class:'campi'},[campoTesto('chi','Chi (sub)','Identificativo dell’utente'),campoTesto('azione','Azione','es. segreto.impostato'),campoTesto('oggetto','Oggetto','Chiave o id'),campo('Attività',bus),campo('Dal',da),campo('Al',a)]),
     esitoF,
     E('div',{class:'row w'},[E('button',{type:'submit',class:'btn pri sm'},[I('cerca','s'),'Applica i filtri']),btn('Azzera',function(){
       ['chi','azione','oggetto','business','da','a'].forEach(function(k){imp_rg[k]='';c.campi[k].value='';});

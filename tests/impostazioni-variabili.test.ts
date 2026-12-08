@@ -48,8 +48,8 @@ const P = '/dashboard/api/impostazioni/variabili';
 
 async function portale(o: { extra?: Record<string, string>; logger?: unknown } = {}) {
   const cfg = cfgTest({ ...ENV_DASH, ...ENV_CIFRATURA, ...o.extra });
-  // L'utente come lo registra il portale al login: il nome mostrato si ricava da qui tramite il sub.
-  await admin.query(`INSERT INTO utenti_dashboard (sub, nome, email, ruoli) VALUES ('sub-owner-1', 'Elia Prova', 'elia@example.org', '{owner}') ON CONFLICT (sub) DO NOTHING`);
+  // L'utente come lo registra il portale al login: solo sub e ruoli, nessun nome (#76); chi ha scritto si mostra col sub.
+  await admin.query(`INSERT INTO utenti_dashboard (sub, ruoli) VALUES ('sub-owner-1', '{owner}') ON CONFLICT (sub) DO NOTHING`);
   const t = await costruisci({ pool, cfg, logger: o.logger });
   return { ...t, cfg };
 }
@@ -211,7 +211,7 @@ describe('segreti: sola scrittura', () => {
     const put = await app.inject({ method: 'PUT', url: `${P}/STRIPE_API_KEY`, headers: h, payload: { valore: SEG } });
     expect(put.statusCode).toBe(200);
     const stato = put.json();
-    expect(stato).toMatchObject({ chiave: 'STRIPE_API_KEY', segreta: true, impostata: true, impostata_da: 'Elia Prova' });
+    expect(stato).toMatchObject({ chiave: 'STRIPE_API_KEY', segreta: true, impostata: true, impostata_da: 'sub-owner-1' });
     expect(stato.impostata_il).toBeTruthy();
     expect(stato).not.toHaveProperty('valore');
 
@@ -224,7 +224,7 @@ describe('segreti: sola scrittura', () => {
     expect(get.statusCode).toBe(200);
     const voci = get.json().voci as Record<string, unknown>[];
     const s = voci.find((v) => v.chiave === 'STRIPE_API_KEY')!;
-    expect(s).toMatchObject({ impostata: true, impostata_da: 'Elia Prova', segreta: true });
+    expect(s).toMatchObject({ impostata: true, impostata_da: 'sub-owner-1', segreta: true });
     expect(voci.find((v) => v.chiave === 'GC_API_TOKEN')).toMatchObject({ impostata: false });
     for (const testoRisposta of [put.body, get.body, JSON.stringify(put.headers), JSON.stringify(get.headers)]) {
       expect(testoRisposta).not.toContain(SEG);
@@ -315,7 +315,7 @@ describe('segreti: sola scrittura', () => {
 
     const del = await app.inject({ method: 'DELETE', url, headers: h });
     expect(del.statusCode).toBe(200);
-    expect(del.json()).toMatchObject({ chiave: 'GC_API_TOKEN', impostata: false, revocata_da: 'Elia Prova' });
+    expect(del.json()).toMatchObject({ chiave: 'GC_API_TOKEN', impostata: false, revocata_da: 'sub-owner-1' });
     expect(del.json().revocata_il).toBeTruthy();
     expect(del.body).not.toContain(SEG);
 
@@ -329,7 +329,7 @@ describe('segreti: sola scrittura', () => {
     expect(cif.decifra(dopo.valore_cifrato, 'segreti:GC_API_TOKEN')).toBe(MARCATORE_REVOCA);
 
     const voce = ((await app.inject({ method: 'GET', url: P, headers: OWNER })).json().voci as Record<string, unknown>[]).find((v) => v.chiave === 'GC_API_TOKEN')!;
-    expect(voce).toMatchObject({ impostata: false, revocata_da: 'Elia Prova' });
+    expect(voce).toMatchObject({ impostata: false, revocata_da: 'sub-owner-1' });
     expect((await app.inject({ method: 'DELETE', url, headers: h })).statusCode).toBe(404); // già revocata
 
     expect((await app.inject({ method: 'PUT', url, headers: h, payload: { valore: SEG2 } })).statusCode).toBe(200);
@@ -402,11 +402,11 @@ describe('chi ha scritto: prefisso fisso e sub, mai il nome', () => {
   for (const c of casi) {
     it(`sub «${c.sub}», nome «${c.nome}»: il segreto resta attivo e la DELETE funziona`, async () => {
       const { app, cfg } = await portale();
-      await admin.query(`INSERT INTO utenti_dashboard (sub, nome, email, ruoli) VALUES ($1, $2, $3, '{owner}')`, [c.sub, c.nome, c.email]);
+      await admin.query(`INSERT INTO utenti_dashboard (sub, ruoli) VALUES ($1, '{owner}')`, [c.sub]);
       const h = { ...cookie(['owner'], c), ...scrive };
       const put = await app.inject({ method: 'PUT', url: `${P}/GC_API_TOKEN`, headers: h, payload: { valore: SEG } });
       expect(put.statusCode).toBe(200);
-      expect(put.json()).toMatchObject({ impostata: true, impostata_da: c.nome }); // il nome si mostra, ma non decide nulla
+      expect(put.json()).toMatchObject({ impostata: true, impostata_da: c.sub }); // si mostra il sub (nessun nome nel DB, #76); il nome del token non conta
       expect((await admin.query(`SELECT impostata_da FROM segreti WHERE chiave = 'GC_API_TOKEN'`)).rows[0]!.impostata_da).toBe(`u:${c.sub}`);
       const elenco = ((await app.inject({ method: 'GET', url: P, headers: OWNER })).json().voci as Record<string, unknown>[]).find((v) => v.chiave === 'GC_API_TOKEN')!;
       expect(elenco).toMatchObject({ impostata: true });
@@ -415,7 +415,7 @@ describe('chi ha scritto: prefisso fisso e sub, mai il nome', () => {
 
       const del = await app.inject({ method: 'DELETE', url: `${P}/GC_API_TOKEN`, headers: h });
       expect(del.statusCode).toBe(200);
-      expect(del.json()).toMatchObject({ impostata: false, revocata_da: c.nome });
+      expect(del.json()).toMatchObject({ impostata: false, revocata_da: c.sub });
       expect((await admin.query(`SELECT impostata_da FROM segreti WHERE chiave = 'GC_API_TOKEN'`)).rows[0]!.impostata_da).toBe(`r:${c.sub}`);
       expect(await creaConfigStore(pool, cfg).leggiPerUso('GC_API_TOKEN')).toBeUndefined();
       // reimpostato: torna attivo
@@ -432,10 +432,10 @@ describe('chi ha scritto: prefisso fisso e sub, mai il nome', () => {
     await app.close();
   });
 
-  it('anche le voci non segrete salvano il sub con prefisso e mostrano il nome', async () => {
+  it('anche le voci non segrete salvano il sub con prefisso e mostrano il sub', async () => {
     const { app } = await portale();
     const r = await app.inject({ method: 'PUT', url: `${P}/CLICKUP_RPM`, headers: { ...OWNER, ...scrive }, payload: { valore: 60 } });
-    expect(r.json()).toMatchObject({ impostata_da: 'Elia Prova' });
+    expect(r.json()).toMatchObject({ impostata_da: 'sub-owner-1' });
     expect((await admin.query(`SELECT aggiornato_da FROM impostazioni WHERE chiave = 'CLICKUP_RPM'`)).rows[0]!.aggiornato_da).toBe('u:sub-owner-1');
     await app.close();
   });
@@ -512,7 +512,7 @@ describe('impostazioni non segrete', () => {
     const { app } = await portale();
     const h = { ...OWNER, ...scrive };
     const put = (k: string, valore: unknown) => app.inject({ method: 'PUT', url: `${P}/${k}`, headers: h, payload: { valore } });
-    expect((await put('CLICKUP_RPM', 60)).json()).toMatchObject({ chiave: 'CLICKUP_RPM', segreta: false, impostata: true, valore: 60, impostata_da: 'Elia Prova' });
+    expect((await put('CLICKUP_RPM', 60)).json()).toMatchObject({ chiave: 'CLICKUP_RPM', segreta: false, impostata: true, valore: 60, impostata_da: 'sub-owner-1' });
     expect((await put('STRIPE_LIVEMODE', false)).json().valore).toBe(false);
     expect((await put('GC_TRIGGER_ACTION', 'paid_out')).json().valore).toBe('paid_out');
     expect((await put('CLICKUP_API_URL', 'https://api.clickup.com/api/v2/')).json().valore).toBe('https://api.clickup.com/api/v2');

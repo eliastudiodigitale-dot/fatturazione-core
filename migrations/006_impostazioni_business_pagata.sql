@@ -1,30 +1,35 @@
--- 006: base enterprise (decisioni #54, #58 D1-D17, #8, #10, #22).
+-- 006: base enterprise (decisioni #54, #58 D1-D17, #8, #10, #22, #59, #73, #74, #76).
 -- BOZZA, NON APPLICATA sul VPS: la approva e la applica Elia col Job di migrazione (#54.7).
 -- Eseguire come ruolo owner `fatturazione` sul DB `fatturazione` (come 003, 004, 005), una sola transazione (psql -1):
 -- per questo il file non contiene BEGIN/COMMIT.
 --
 -- COSA FA
---   1. business         anagrafica delle attività (id, nome, etichetta, colore, stato). "Elimina" = archivia: nessun DELETE. Seed: 5 attività (#58 D14).
+--   1. business         attività = id dello spazio ClickUp (#66, #73) + impostazioni (colore, stato, date). Nessun nome né etichetta: il nome si
+--                       legge da ClickUp. "Elimina" = archivia: nessun DELETE. NESSUN seed: gli id degli spazi li fornisce Elia e le righe
+--                       (e la conversione di documenti.business, #73) arrivano con una migrazione separata.
 --   2. impostazioni     impostazioni NON segrete (chiave -> jsonb), modificabili dal portale.
 --   3. segreti          segreti CIFRATI (formato c1.<kid>.<iv>.<ct>.<tag> di src/cifratura.ts), sola scrittura dal portale; vista segreti_meta per l'elenco.
 --   4. audit_log        registro append-only delle azioni: UPDATE sempre bloccato; DELETE consentito solo all'owner e solo su righe oltre 365 giorni
---                       (retention D12); TRUNCATE bloccato. IP ridotto a /24 o /48 (D12). L'app può solo leggere e inserire (colonne elencate).
+--                       (retention D12, #76); TRUNCATE bloccato. IP ridotto a /24 o /48 (D12). L'app può solo leggere e inserire (colonne elencate).
 --   5. sessioni         sessioni lato server (D11): si salva l'hash del token, mai il token.
 --   6. pagamenti        colonne di pagamento su `documenti` (data_pagamento, scadenza, metodo_pagamento, pagato_registrato_da) + tabella `pagamenti`.
---   7. campi cifrati    colonne cifrate e indici HMAC AFFIANCATI a quelle in chiaro di CRM e ticket (D4): le colonne in chiaro NON si toccano.
---   8. grant minimi per `fatturazione_app`: mai DELETE (unica eccezione: sessioni), mai DDL.
+--   7. grant minimi per `fatturazione_app`: mai DELETE (unica eccezione: sessioni), mai DDL.
+--
+-- NEL DB NON C'È NESSUN DATO DI PERSONE O AZIENDE (#59, #74): niente colonne cifrate o HMAC di clienti, contatti, note o ticket (la vecchia
+-- sezione "campi cifrati", D4/D5, è superata e tolta). CRM e ticket stanno solo in ClickUp.
 --
 -- PREREQUISITI
---   - 001, 002, 003, 004 e 005 applicate (la 006 modifica tabelle della 005: crm_clienti, crm_contatti, crm_note, ticket, ticket_messaggi).
+--   - 001, 002, 003 e 004 applicate. NON dipende dalla 005 (SLA, risposte rapide, utenti): le due migrazioni sono indipendenti.
 --   - Backup recente (CronJob notturno 03:40 + copia offsite B2, #22).
 --   - Nessun codice dell'app usa ancora le tabelle nuove: va applicata PRIMA del rilascio del codice che le usa.
---   - La RLS (Row Level Security) NON è qui: è in una 007 dedicata (#58 D2). Promemoria per la 007: `pagamenti`, `impostazioni` e `sessioni`
---     non hanno la colonna `business` (e `audit_log` ce l'ha solo come testo libero): la 007 dovrà decidere come trattarle.
+--   - La RLS (Row Level Security) NON è qui: sarà nella 008 (#58 D2; la 007 è la migrazione dei documenti, #74). Promemoria per la 008:
+--     `pagamenti`, `impostazioni` e `sessioni` non hanno la colonna `business` (e `audit_log` ce l'ha solo come testo libero): la 008 dovrà
+--     decidere come trattarle.
 --   - NON è idempotente (CREATE TABLE senza IF NOT EXISTS): una 006 già applicata NON si riesegue. Il Job la esegue in una sola transazione:
 --     se fallisce non resta nulla a metà.
 --
 -- COME VERIFICARLA (dopo l'applicazione, come owner o superutente; dettagli in docs/migrazione-006.md)
---   SELECT id, stato FROM business ORDER BY id;                                  -- 5 righe attive
+--   SELECT count(*) FROM business;                                                                              -- 0 (nessun seed)
 --   SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN
 --     ('business','impostazioni','segreti','segreti_meta','audit_log','sessioni','pagamenti') ORDER BY 1;   -- 7 righe
 --   SELECT column_name FROM information_schema.columns WHERE table_name = 'documenti'
@@ -35,37 +40,29 @@
 --
 -- ROLLBACK: script MANUALE in scripts/rilascio/rollback-006.sql (lanciato da scripts/rilascio/rollback-006.sh col Job owner, SOLO su richiesta
 -- esplicita di Elia). Nel repo non esiste una procedura generale per le migrazioni (docs/deploy.manifest.md). Distrugge i dati nuovi (audit,
--- segreti, pagamenti, sessioni, business, impostazioni, colonne cifrate): prima si fa un pg_dump (vedi docs/migrazione-006.md).
+-- segreti, pagamenti, sessioni, business, impostazioni): prima si fa un pg_dump (vedi docs/migrazione-006.md).
 -- Contenuto, come ruolo owner `fatturazione`, in una transazione:
 --   DROP VIEW segreti_meta;
 --   DROP TABLE sessioni, audit_log, pagamenti, segreti, impostazioni, business;
 --   DROP FUNCTION audit_log_blocca();
 --   ALTER TABLE documenti DROP COLUMN data_pagamento, DROP COLUMN scadenza, DROP COLUMN metodo_pagamento, DROP COLUMN pagato_registrato_da;
---   ALTER TABLE crm_clienti DROP COLUMN email_cifrata, ... , DROP COLUMN kid;      (e così per crm_contatti, crm_note, ticket, ticket_messaggi)
---   ALTER TABLE crm_note ALTER COLUMN testo SET NOT NULL;                          (solo se nessuna riga ha testo NULL: il file lo controlla)
 --   (le colonne eliminate si portano via anche i loro indici, i loro CHECK e i loro grant)
--- RETENTION DELLA audit_log: il Job periodico che cancella le righe oltre 365 giorni (come owner) NON esiste ancora: è lavoro futuro.
+-- RETENTION DELLA audit_log: il Job periodico che cancella le righe oltre 365 giorni (come owner) NON esiste ancora: è lavoro futuro;
+-- l'esportazione del registro su B2 prima della cancellazione (#76) è un pezzo futuro.
 
 -- ---------------------------------------------------------------------------------------------------------------------
--- 1. business (#54.4, #58 D14). "Elimina" = archivia (stato = 'archiviato'): i documenti emessi restano. Nessun DELETE.
---    Nessuna FK dalle altre tabelle: business è oggi un testo libero ovunque (documenti, ticket, ...) e resta così finché non serve la RLS (007).
+-- 1. business (#54.4, #66, #73). L'id è l'id dello spazio ClickUp; il nome e l'etichetta si leggono da ClickUp. Qui solo le impostazioni.
+--    "Elimina" = archivia (stato = 'archiviato'): i documenti emessi restano. Nessun DELETE.
+--    Nessuna FK dalle altre tabelle: business è un testo libero in documenti e nelle regole SLA e resta così finché non serve la RLS (008).
+--    Nessun seed: la tabella parte vuota (#73).
 CREATE TABLE business (
-  id            text PRIMARY KEY CHECK (id ~ '^[a-z0-9][a-z0-9._-]{0,63}$'),   -- stessa regex dei nomi attività usata nel codice
-  nome          text NOT NULL CHECK (length(nome) BETWEEN 1 AND 120),
-  etichetta     text NOT NULL CHECK (length(etichetta) BETWEEN 1 AND 40),
+  id            text PRIMARY KEY CHECK (id ~ '^[a-z0-9][a-z0-9._-]{0,63}$'),   -- id dello spazio ClickUp (stessa regex dei nomi attività usata nel codice)
   colore        text CHECK (colore IS NULL OR colore ~ '^#[0-9A-Fa-f]{6}$'),    -- NULL = colore scelto dal portale
   stato         text NOT NULL DEFAULT 'attivo' CHECK (stato IN ('attivo','archiviato')),
   creato_il     timestamptz NOT NULL DEFAULT now(),
   aggiornato_il timestamptz NOT NULL DEFAULT now(),
   aggiornato_da text
 );
--- Valori di partenza modificabili da Impostazioni > Business (#58 D14, #38): gazzolaelia.it è l'hub del lavoro diretto di Elia.
-INSERT INTO business (id, nome, etichetta, aggiornato_da) VALUES
-  ('reti.gazzolaelia.it',   'Reti (consulenza IT e reti)', 'Reti',      'migrazione 006'),
-  ('visual.gazzolaelia.it', 'Visual (3D e rendering)',     'Visual',    'migrazione 006'),
-  ('serrandasu.it',         'SerrandaSu',                  'SerrandaSu','migrazione 006'),
-  ('heyciar.it',            'HeyCiar',                     'HeyCiar',   'migrazione 006'),
-  ('gazzolaelia.it',        'Gazzolaelia.it (hub)',        'Hub',       'migrazione 006');
 
 -- ---------------------------------------------------------------------------------------------------------------------
 -- 2. impostazioni: SOLO valori non segreti (i segreti vanno in `segreti`). Un valore sensibile ma non segreto (es. l'IBAN dello
@@ -178,70 +175,10 @@ CREATE TABLE pagamenti (
 CREATE INDEX pagamenti_documento ON pagamenti (documento_id);
 
 -- ---------------------------------------------------------------------------------------------------------------------
--- 7. Colonne cifrate AFFIANCATE a quelle in chiaro (#58 D4): niente viene tolto o riscritto qui. Il servizio le userà in un pezzo
---    successivo; la rimozione delle colonne in chiaro sarà una migrazione a parte, approvata da Elia.
---    Formato: *_cifrat* = testo c1.<kid>… di src/cifratura.ts; *_idx = HMAC di ricerca in base64url (text, come restituisce
---    Cifratura.indice); kid = chiave con cui è cifrata la riga (cifrato e indici della riga hanno sempre lo stesso kid): serve alla
---    rotazione in background (#58 D8). Gli indici NON sono unici: i duplicati sono una funzione del CRM (#42).
-ALTER TABLE crm_clienti
-  ADD COLUMN email_cifrata     text,
-  ADD COLUMN piva_cifrata      text,
-  ADD COLUMN cf_cifrato        text,
-  ADD COLUMN telefono_cifrato  text,
-  ADD COLUMN indirizzo_cifrato text,         -- l'indirizzo non esiste in chiaro nella 005: nasce direttamente cifrato
-  ADD COLUMN email_idx         text,
-  ADD COLUMN piva_idx          text,
-  ADD COLUMN cf_idx            text,
-  ADD COLUMN telefono_idx      text,         -- non richiesto da D4: serve a "scheda cliente in arrivo" della telefonia (#55)
-  ADD COLUMN kid               int CHECK (kid IS NULL OR kid >= 0);
-CREATE INDEX crm_clienti_email_idx ON crm_clienti (email_idx) WHERE email_idx IS NOT NULL;
-CREATE INDEX crm_clienti_piva_idx ON crm_clienti (piva_idx) WHERE piva_idx IS NOT NULL;
-CREATE INDEX crm_clienti_cf_idx ON crm_clienti (cf_idx) WHERE cf_idx IS NOT NULL;
-CREATE INDEX crm_clienti_telefono_idx ON crm_clienti (telefono_idx) WHERE telefono_idx IS NOT NULL;
-CREATE INDEX crm_clienti_kid ON crm_clienti (kid) WHERE kid IS NOT NULL;
--- Un valore cifrato o un indice HMAC senza kid non si può né decifrare né ruotare: il kid è obbligatorio se c'è almeno uno dei due.
-ALTER TABLE crm_clienti ADD CONSTRAINT crm_clienti_kid_richiesto CHECK (kid IS NOT NULL OR (
-  email_cifrata IS NULL AND piva_cifrata IS NULL AND cf_cifrato IS NULL AND telefono_cifrato IS NULL AND indirizzo_cifrato IS NULL
-  AND email_idx IS NULL AND piva_idx IS NULL AND cf_idx IS NULL AND telefono_idx IS NULL));
-
-ALTER TABLE crm_contatti
-  ADD COLUMN email_cifrata    text,
-  ADD COLUMN telefono_cifrato text,
-  ADD COLUMN email_idx        text,
-  ADD COLUMN telefono_idx     text,
-  ADD COLUMN kid              int CHECK (kid IS NULL OR kid >= 0);
-CREATE INDEX crm_contatti_email_idx ON crm_contatti (email_idx) WHERE email_idx IS NOT NULL;
-CREATE INDEX crm_contatti_telefono_idx ON crm_contatti (telefono_idx) WHERE telefono_idx IS NOT NULL;
-ALTER TABLE crm_contatti ADD CONSTRAINT crm_contatti_kid_richiesto CHECK (kid IS NOT NULL OR (
-  email_cifrata IS NULL AND telefono_cifrato IS NULL AND email_idx IS NULL AND telefono_idx IS NULL));
-
--- Note del CRM (D4: note cifrate). Il testo in chiaro diventa facoltativo, ma una riga deve avere almeno uno dei due.
-ALTER TABLE crm_note
-  ADD COLUMN testo_cifrato text,
-  ADD COLUMN kid           int CHECK (kid IS NULL OR kid >= 0),
-  ALTER COLUMN testo DROP NOT NULL,
-  ADD CONSTRAINT crm_note_testo_presente CHECK (testo IS NOT NULL OR testo_cifrato IS NOT NULL),
-  ADD CONSTRAINT crm_note_kid_richiesto CHECK (kid IS NOT NULL OR testo_cifrato IS NULL);
-
-ALTER TABLE ticket
-  ADD COLUMN cliente_email_cifrata text,
-  ADD COLUMN cliente_email_idx     text,
-  ADD COLUMN testo_cifrato         text,     -- corpo dei ticket locali (D4)
-  ADD COLUMN kid                   int CHECK (kid IS NULL OR kid >= 0);
-CREATE INDEX ticket_cliente_email_idx ON ticket (cliente_email_idx) WHERE cliente_email_idx IS NOT NULL;
-ALTER TABLE ticket ADD CONSTRAINT ticket_kid_richiesto CHECK (kid IS NOT NULL OR (
-  cliente_email_cifrata IS NULL AND cliente_email_idx IS NULL AND testo_cifrato IS NULL));
-
-ALTER TABLE ticket_messaggi             -- corpo dei messaggi dei ticket locali (D4)
-  ADD COLUMN testo_cifrato text,
-  ADD COLUMN kid           int CHECK (kid IS NULL OR kid >= 0),
-  ADD CONSTRAINT ticket_messaggi_kid_richiesto CHECK (kid IS NOT NULL OR testo_cifrato IS NULL);
-
--- ---------------------------------------------------------------------------------------------------------------------
--- 8. Permessi minimi per il ruolo dell'app. Mai DELETE, tranne sessioni; mai DDL. Gli UPDATE sono limitati alle colonne
+-- 7. Permessi minimi per il ruolo dell'app. Mai DELETE, tranne sessioni; mai DDL. Gli UPDATE sono limitati alle colonne
 --    modificabili (id e date di creazione restano immutabili), come la 002 fa per `documenti`.
 GRANT SELECT, INSERT ON business TO fatturazione_app;
-GRANT UPDATE (nome, etichetta, colore, stato, aggiornato_il, aggiornato_da) ON business TO fatturazione_app;
+GRANT UPDATE (colore, stato, aggiornato_il, aggiornato_da) ON business TO fatturazione_app;
 
 GRANT SELECT, INSERT ON impostazioni TO fatturazione_app;
 GRANT UPDATE (valore, aggiornato_il, aggiornato_da) ON impostazioni TO fatturazione_app;
@@ -263,5 +200,4 @@ GRANT UPDATE (ultimo_uso, ultima_autenticazione, revocata_il) ON sessioni TO fat
 GRANT SELECT, INSERT ON pagamenti TO fatturazione_app;
 GRANT UPDATE (data_pagamento, scadenza, metodo_pagamento, pagato_registrato_da) ON documenti TO fatturazione_app;
 
--- Le colonne nuove delle tabelle della 005 sono coperte dai grant a livello di tabella già concessi dalla 005 (SELECT/INSERT/UPDATE).
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO fatturazione_app;

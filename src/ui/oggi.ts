@@ -661,7 +661,7 @@ function motivoPausa(c){
   if(c.inCorso)return 'Un’azione è in corso: riprova tra un momento';
   return null;
 }
-/** Nome leggibile di una sincronizzazione (crm_sync.nome: clienti oppure ticket:<fonte>). */
+/** Nome leggibile di una sincronizzazione (oggi non ce ne sono: nessuna copia di clienti e ticket nel DB, #59). */
 function nomeSync(nome){
   var n=String(nome==null?'':nome);
   if(n==='clienti')return 'Clienti da ClickUp';

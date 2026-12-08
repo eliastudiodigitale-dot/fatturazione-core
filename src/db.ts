@@ -48,7 +48,7 @@ export async function inTransazione<T>(pool: pg.Pool, fn: (c: pg.PoolClient) => 
   }
 }
 
-/** Nome dei parametri di sessione letti dalle policy RLS (migrazione 007, in attesa di approvazione). */
+/** Nome dei parametri di sessione letti dalle policy RLS (migrazione 008, in attesa di approvazione). */
 export const PARAMETRO_BUSINESS = 'app.business';
 export const PARAMETRO_UTENTE = 'app.utente';
 /** Valore di app.business per "tutte le attività": solo per Ambito.business === null (owner). Un elenco vuoto non è mai "tutte" (#4). */

@@ -4,7 +4,12 @@ SET TRANSACTION READ ONLY;
 \pset tuples_only on
 \pset format unaligned
 WITH c(nome, ok) AS (
-  SELECT 'business: 5 attività attive', (SELECT count(*) FROM business WHERE stato = 'attivo') = 5
+  SELECT 'business: solo id, colore, stato e date (nessun nome, nessun seed richiesto)',
+    (SELECT array_agg(column_name::text ORDER BY column_name) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'business')
+    = ARRAY['aggiornato_da','aggiornato_il','colore','creato_il','id','stato']
+  UNION ALL SELECT 'nessuna colonna cifrata o indice HMAC su tabelle di dati di terzi (#59)',
+    NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name NOT IN ('segreti', 'segreti_meta')
+       AND (column_name LIKE '%\_cifrat%' OR column_name LIKE '%\_idx'))
   UNION ALL SELECT 'tabelle e vista nuove: 7',
     (SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'
        AND table_name IN ('business','impostazioni','segreti','segreti_meta','audit_log','sessioni','pagamenti')) = 7

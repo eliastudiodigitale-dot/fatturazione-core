@@ -56,7 +56,7 @@ psql_in fatturazione fatturazione < migrations/001_schema.sql
 psql_in postgres fatturazione pw=app_locale < migrations/002_permessi.sql
 psql_in fatturazione fatturazione < migrations/003_lettura_contatori.sql
 psql_in fatturazione fatturazione < migrations/004_data_riserva_ordinata.sql
-psql_in fatturazione fatturazione < migrations/005_crm_ticket.sql
+psql_in fatturazione fatturazione < migrations/005_sla_risposte_utenti.sql
 psql_in fatturazione fatturazione < migrations/006_impostazioni_business_pagata.sql
 echo "COMMENT ON DATABASE fatturazione IS 'migrazioni:$IMPRONTA';" | psql_in postgres postgres
 echo "DB locale pronto."

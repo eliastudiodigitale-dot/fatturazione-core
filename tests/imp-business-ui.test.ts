@@ -72,27 +72,19 @@ describe('regole del portale per il nuovo pezzo', () => {
 });
 
 describe('Business: validazione dell’id e dei campi', () => {
-  const valida = compila<(id: string | null, nome: string, etic: string) => { campo: string; msg: string } | null>(['imp_bz_valida'], 'imp_bz_valida', {}, `var IMP_BZ_ID=${/^[a-z0-9][a-z0-9._-]{0,63}$/.toString()};`);
+  const valida = compila<(id: string | null) => { campo: string; msg: string } | null>(['imp_bz_valida'], 'imp_bz_valida', {}, `var IMP_BZ_ID=${/^[a-z0-9][a-z0-9._-]{0,63}$/.toString()};`);
   it('la regex del client è quella del servizio', () => {
     const m = /var IMP_BZ_ID=(\/.*\/);/.exec(IMP_BUSINESS);
     expect(m?.[1]).toBe('/^[a-z0-9][a-z0-9._-]{0,63}$/');
   });
   it('accetta id validi', () => {
-    for (const id of ['a', 'nome.dominio', 'a-b_c.d', '0abc', 'a'.repeat(64)]) expect(valida(id, 'Nome', 'Et'), id).toBeNull();
+    for (const id of ['a', 'nome.dominio', 'a-b_c.d', '0abc', 'a'.repeat(64)]) expect(valida(id), id).toBeNull();
   });
   it('rifiuta id non validi e dice quale campo', () => {
-    for (const id of ['', 'A', 'Nome', '-a', '.a', '_a', 'a b', 'a/b', 'à', 'a'.repeat(65), 'a@b']) expect(valida(id, 'Nome', 'Et')?.campo, JSON.stringify(id)).toBe('imp-bz-id');
-  });
-  it('nome ed etichetta: obbligatori e con i massimi del servizio (120 e 40)', () => {
-    expect(valida('a', '', 'Et')?.campo).toBe('imp-bz-nome');
-    expect(valida('a', 'x'.repeat(121), 'Et')?.campo).toBe('imp-bz-nome');
-    expect(valida('a', 'x'.repeat(120), 'Et')).toBeNull();
-    expect(valida('a', 'N', '')?.campo).toBe('imp-bz-etic');
-    expect(valida('a', 'N', 'x'.repeat(41))?.campo).toBe('imp-bz-etic');
-    expect(valida('a', 'N', 'x'.repeat(40))).toBeNull();
+    for (const id of ['', 'A', 'Nome', '-a', '.a', '_a', 'a b', 'a/b', 'à', 'a'.repeat(65), 'a@b']) expect(valida(id)?.campo, JSON.stringify(id)).toBe('imp-bz-id');
   });
   it('in modifica l’id non si controlla (null)', () => {
-    expect(valida(null, 'N', 'E')).toBeNull();
+    expect(valida(null)).toBeNull();
   });
 });
 
@@ -107,7 +99,7 @@ describe('Business: archiviazione con dettaglio e conferma prima della POST', ()
       kv: (r: unknown) => ({ tag: 'kv', a: {}, k: r }),
       num: (n: number) => String(n),
       enc: encodeURIComponent,
-      api: (p: string) => (log.push(`GET ${p}`), Promise.resolve({ business: { id: 'a.b', nome: 'Nome', documenti: 3, ticket: 2, clienti: 1 }, avvisi_archiviazione: ['3 documenti collegati restano nello storico'] })),
+      api: (p: string) => (log.push(`GET ${p}`), Promise.resolve({ business: { id: 'a.b', documenti: 3 }, avvisi_archiviazione: ['3 documenti collegati restano nello storico'] })),
       chiama: (m: string, p: string) => (log.push(`${m} ${p}`), post()),
       modale: (titolo: string, corpo: unknown, azioni: { testo: string; pri?: boolean; fn?: () => void }[]) => void modali.push({ titolo, corpo, azioni }),
       chiudiModale: () => log.push('chiudi'),
@@ -134,7 +126,7 @@ describe('Business: archiviazione con dettaglio e conferma prima della POST', ()
     expect(tt).toMatch(/i documenti emessi restano/);
     expect(tt).toContain('3 documenti collegati restano nello storico');
     const kvRighe = visita(m[0]!.corpo).find((n) => n.tag === 'kv')!.k as string[][];
-    expect(kvRighe).toEqual([['Documenti', '3'], ['Ticket', '2'], ['Clienti', '1']]);
+    expect(kvRighe).toEqual([['Documenti', '3']]);
     // conferma esplicita: solo ora la POST
     m[0]!.azioni[1]!.fn!();
     await Promise.resolve();
@@ -216,7 +208,8 @@ describe('Business: colori, banner di ricarica, nessuno stile in linea', () => {
     const b = blocco('imp_bz_modale');
     expect(b).toContain("chiama('PATCH'");
     expect(b).toContain("chiama('POST','/impostazioni/business'");
-    expect(b).toContain('cambi.nome');
+    expect(b).toContain('cambi.colore');
+    expect(b).not.toContain('cambi.nome'); // il nome non è nel DB (#73)
     // 400, 404 e 409 restano nel modale (anche un 404 sul PATCH: attività sparita nel frattempo); gli altri errori vanno a fallita
     expect(b).toContain('if(e&&(e.status===409||e.status===400||e.status===404))mostra(e.message,null);');
     expect(b.indexOf('e.status===404')).toBeLessThan(b.indexOf('else fallita(e)'));
@@ -249,15 +242,16 @@ describe('Utenti: sola lettura e link a Keycloak solo con un url', () => {
     const tutto = blocco('imp_ut_carica') + blocco('imp_utenti') + blocco('imp_ut_tabella') + blocco('imp_ut_disegna');
     expect(tutto).not.toMatch(/chiama\(/);
   });
-  it('la ricerca locale cerca in nome, email, ruoli e attività senza distinguere le maiuscole', () => {
-    const filtra = compila<(u: unknown[], q: string) => { nome: string }[]>(['imp_ut_filtra'], 'imp_ut_filtra');
+  it('la ricerca locale cerca solo in sub, ruoli e attività (nessun nome né email, #76), senza distinguere le maiuscole', () => {
+    const filtra = compila<(u: unknown[], q: string) => { sub: string }[]>(['imp_ut_filtra'], 'imp_ut_filtra');
     const u = [
-      { nome: 'Ada', email: 'ada@nome.dominio', ruoli: ['owner'], business: ['a.b'] },
-      { nome: 'Bruno', email: 'b@nome.dominio', ruoli: ['assistenza'], business: null },
+      { sub: 'Ada-1', nome: 'non usato', email: 'nascosta@nome.dominio', ruoli: ['owner'], business: ['a.b'] },
+      { sub: 'bruno-2', ruoli: ['assistenza'], business: null },
     ];
-    expect(filtra(u, 'ADA').map((x) => x.nome)).toEqual(['Ada']);
-    expect(filtra(u, 'assist').map((x) => x.nome)).toEqual(['Bruno']);
-    expect(filtra(u, 'a.b').map((x) => x.nome)).toEqual(['Ada']);
+    expect(filtra(u, 'ADA').map((x) => x.sub)).toEqual(['Ada-1']);
+    expect(filtra(u, 'assist').map((x) => x.sub)).toEqual(['bruno-2']);
+    expect(filtra(u, 'a.b').map((x) => x.sub)).toEqual(['Ada-1']);
+    expect(filtra(u, 'nascosta')).toEqual([]);
     expect(filtra(u, '  ').length).toBe(2);
     expect(filtra(u, 'zzz')).toEqual([]);
   });

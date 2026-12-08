@@ -9,7 +9,7 @@ afterAll(async () => {
   await pool.end();
   await admin.end();
 });
-// `business` non si svuota (seed della 006): il test dell'attività archiviata la ripristina sempre.
+// `svuota()` ricrea le attività di prova (la 006 non ha seed, #73); il test dell'attività archiviata la ripristina sempre.
 const ripristinaBusiness = () => admin.query(`UPDATE business SET stato = 'attivo' WHERE stato <> 'attivo'`);
 beforeEach(async () => {
   await svuota();
@@ -277,6 +277,19 @@ describe('conversione da proforma a fattura (#31)', () => {
     expect((await converti(app, reti, AMM_HEY)).statusCode).toBe(404);
     expect((await converti(app, reti, OWNER)).statusCode).toBe(200);
     expect((await admin.query(`SELECT count(*)::int AS n FROM documenti WHERE tipo = 'fattura'`)).rows[0].n).toBe(2);
+    await app.close();
+  });
+
+  it('con la tabella business vuota nessuna emissione: 400 business_non_valido, nessun documento né numero (fail closed, #4)', async () => {
+    const { app } = await portale();
+    await admin.query('DELETE FROM business');
+    for (const tipo of ['fattura', 'proforma']) {
+      const r = await emetti(app, corpo({ tipo }));
+      expect(r.statusCode, tipo).toBe(400);
+      expect(r.json().codice).toBe('business_non_valido');
+    }
+    expect(await conteggio()).toBe(0);
+    expect((await admin.query('SELECT count(*)::int AS n FROM contatori')).rows[0].n).toBe(0);
     await app.close();
   });
 

@@ -9,10 +9,7 @@ import { creaGc, elaboratoreGc } from './gocardless.js';
 import { creaClickUp } from './clickup.js';
 import { FONTI_ESTERNE, FONTI_INTERNE, giroWorker, type DepsWorker } from './worker.js';
 import { riconcilia } from './riconciliazione.js';
-import { giroCrm, type DepsCrm } from './sync.js';
 import { SlaStore } from './sla.js';
-import { creaBackendHttp, type BackendTicket } from './ticket-backend.js';
-import { giroTicketRemoti, type DepsOps } from './ticket-ops.js';
 
 const cfg = caricaConfig();
 const pool = creaPool(cfg.pg);
@@ -32,40 +29,13 @@ if (stripe && cfg.pagamentiTipo) elaboratori.stripe = elaboratoreStripe({ pool, 
 if (gc && cfg.gocardless && cfg.pagamentiTipo) elaboratori.gocardless = elaboratoreGc({ pool, api: gc, tipo: cfg.pagamentiTipo, trigger: cfg.gocardless.trigger, notif, businessPredefinito: cfg.gocardless.businessPredefinito });
 const eventi = creaEventi(pool, boot, notif, elaboratori, () => blocco.bloccato);
 
-// CRM e ticket (#45): la sincronizzazione con ClickUp parte solo se ClickUp e almeno una lista sono configurati.
-let depsCrm: DepsCrm | undefined;
-// Backend ticket dei business (#46): i ticket vivono lì e il portale li richiama via API.
-const backends: Record<string, BackendTicket> = {};
-for (const [fonte, f] of Object.entries(cfg.ticket.fonti)) if (f.backend) backends[fonte] = creaBackendHttp(f.backend);
+// CRM e ticket non sono nel DB (#59, #74): nessuna sincronizzazione con ClickUp né con i backend dei business. Torneranno su ClickUp (S3, #72).
 const sla = new SlaStore(pool);
-const depsOps: DepsOps = { pool, cfg, sla, backends, notif };
-const haBackend = Object.keys(backends).length > 0;
 
-async function sincronizza(parte: 'clienti' | 'ticket' | 'tutto', completa: boolean) {
-  const out: Record<string, unknown> = {};
-  if ((parte === 'clienti' || parte === 'tutto') && depsCrm) {
-    const r = await giroCrm(depsCrm);
-    if (r === 'occupato') return 'occupato' as const;
-    Object.assign(out, r);
-  }
-  if ((parte === 'ticket' || parte === 'tutto') && haBackend) {
-    const r = await giroTicketRemoti(depsOps, { completa });
-    if (r === 'occupato') return 'occupato' as const;
-    out.backend = r;
-  }
-  return out;
-}
-
-const app = await creaApp({
-  cfg, pool, blocco, eventi, stripe, notif, sla,
-  sincronizza: cfg.crm || haBackend ? sincronizza : undefined,
-  operativo: { backends, crm: clickup && cfg.crm ? { api: clickup, cfg: cfg.crm } : undefined },
-});
+const app = await creaApp({ cfg, pool, blocco, eventi, stripe, notif, sla });
 app.log.info({ config: riassuntoConfig(cfg) }, 'avvio');
 if ((cfg.stripe || cfg.gocardless) && !cfg.pagamentiTipo) app.log.warn('PAGAMENTI_TIPO_DOCUMENTO non impostata: webhook di pagamento disattivati');
 if (!clickup) app.log.warn('ClickUp non configurato: worker e confronto ClickUp disattivati');
-if (clickup && cfg.crm) depsCrm = { pool, api: clickup, cfg: cfg.crm, log: app.log, notif };
-if (Object.keys(cfg.ticket.fonti).length === 0) app.log.info('nessuna fonte ticket configurata (TICKET_FONTI): POST /v1/ticket accetta solo n8n e owner');
 
 const depsWorker: DepsWorker | undefined = clickup && cfg.clickup ? { pool, api: clickup, cfg: cfg.clickup, log: app.log, notif } : undefined;
 
@@ -108,23 +78,6 @@ ogni(300, 'ripresa eventi', () => eventi.riprendi());
 if (depsWorker) {
   ogni(cfg.worker.interniSec, 'worker interni', async () => !blocco.bloccato && giroWorker(depsWorker, FONTI_INTERNE, cfg.worker.attesaClickupMin));
   ogni(cfg.worker.esterniSec, 'worker esterni', async () => !blocco.bloccato && giroWorker(depsWorker, FONTI_ESTERNE));
-}
-if (depsCrm && cfg.crm) {
-  // Prima lettura dei clienti poco dopo l'avvio (non blocca l'avvio), poi a intervalli.
-  const crm = depsCrm;
-  setTimeout(() => void giroCrm(crm).catch((e: Error) => app.log.error({ err: e.message }, 'sync clienti fallita')), 20_000).unref();
-  ogni(cfg.crm.syncClientiMin * 60, 'sync clienti', async () => giroCrm(crm));
-}
-if (haBackend) {
-  // Copia dei ticket dei business per filtri, KPI e SLA: prima lettura poco dopo l'avvio, poi ogni TICKET_SYNC_MIN minuti; tutta la lista una volta al giorno.
-  let ultimaCompleta = 0;
-  const giro = async () => {
-    const completa = Date.now() - ultimaCompleta > 24 * 3600_000;
-    const r = await giroTicketRemoti(depsOps, { completa });
-    if (completa && r !== 'occupato') ultimaCompleta = Date.now();
-  };
-  setTimeout(() => void giro().catch((e: Error) => app.log.error({ err: e.message }, 'sync ticket dei business fallita')), 15_000).unref();
-  ogni(cfg.ticket.syncMin * 60, 'sync ticket dei business', giro);
 }
 let ultimoGiorno = '';
 ogni(60, 'riconciliazione', async () => {

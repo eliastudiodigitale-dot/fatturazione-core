@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest, 
 import type pg from 'pg';
 import type { Config, Tipo } from './config.js';
 import { creaVerificaFonte, creaVerificaToken, type Chiamante } from './auth.js';
+import type { FonteAutenticata } from './auth.js';
 import { creaRateLimit } from './ratelimit.js';
 import type { Blocco } from './blocco.js';
 import { avvisiBusta, controllaBusta, schemaBusta, type Busta } from './busta.js';
@@ -12,11 +13,10 @@ import type { Eventi } from './eventi.js';
 import type { StripeApi } from './stripe.js';
 import { firmaGcValida } from './gocardless.js';
 import { senzaEmail, type Notificatore } from './notifiche.js';
-import { AMBITO_TOTALE, ErroreKpi, ErroreRichiesta, registraLetture, registraScritture, type ParteSync } from './api-crm.js';
+import { AMBITO_TOTALE, ErroreKpi, ErroreRichiesta, registraLetture, registraScritture } from './api-crm.js';
 import { ErroreTicket } from './ticket.js';
-import { ErroreCrm, type DepsCrmOps } from './crm-ops.js';
+import { ErroreCrm } from './crm-ops.js';
 import { ErroreMigrazioneMancante, MESSAGGIO_MIGRAZIONE_006, traduciErrorePagamenti } from './pagamenti.js';
-import type { BackendTicket } from './ticket-backend.js';
 import { ErroreSla, SlaStore } from './sla.js';
 import { riduciRete } from './audit.js';
 import { registraDashboard, type DepsDashboard } from './dashboard.js';
@@ -31,18 +31,15 @@ export interface DepsApp {
   stripe?: StripeApi;
   logger?: FastifyServerOptions['logger'];
   notif?: Notificatore;
-  /** Sincronizzazione CRM/ticket con ClickUp avviabile a mano dal token owner (solo se configurata). */
-  sincronizza?: (parte: ParteSync, completa: boolean) => Promise<Record<string, unknown> | 'occupato'>;
   /** Prove: sostituisce fetch e orologio del login Keycloak. */
   dashboard?: Pick<DepsDashboard, 'fetchFn' | 'ora'>;
-  /** Backend ticket dei business (uno per fonte) e ClickUp per le schede cliente: ciò che rende il portale operativo (#46). */
-  operativo?: { backends?: Record<string, BackendTicket>; crm?: Omit<DepsCrmOps, 'pool'> };
   /** Regole SLA; se manca se ne crea uno sul pool. */
   sla?: SlaStore;
 }
 
 declare module 'fastify' {
   interface FastifyRequest {
+    fonteTicket?: FonteAutenticata;
     chiamante?: Chiamante;
   }
 }
@@ -314,11 +311,11 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
     },
   );
 
-  // --- CRM e ticket (decisione #45): letture per i token, scritture per le fonti
+  // --- CRM e ticket: letture vuote e scritture 501 finché non sono su ClickUp (#59, #74, S3)
   const notif: Notificatore = deps.notif ?? { anomalia() {} };
   registraLetture(app, { pool }, '/v1', [autentica(tutti)], () => AMBITO_TOTALE);
   const sla = deps.sla ?? new SlaStore(pool);
-  registraScritture(app, { pool, cfg, notif, sla, sincronizza: deps.sincronizza }, autenticaScrittura, autentica);
+  registraScritture(app, autenticaScrittura);
   if (cfg.dashboard)
     await registraDashboard(app, {
       pool,
@@ -326,9 +323,6 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
       appCfg: cfg,
       notif,
       sla,
-      backends: deps.operativo?.backends ?? {},
-      crm: { pool, ...deps.operativo?.crm },
-      sincronizza: deps.sincronizza,
       blocco,
       ...deps.dashboard,
     });

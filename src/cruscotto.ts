@@ -2,13 +2,13 @@
 // Una sola chiamata. Le parti economiche (fatturazione, fatturato, clienti attivi) escono solo se l'ambito vede gli importi.
 // La fatturazione con problemi si calcola solo con SQL: nessun dato inventato. "Non pagata" = fattura non annullata con data_pagamento nulla (A-F1, #54.6);
 // "scaduta" = non pagata con una scadenza già passata (la scadenza si imposta solo dal portale: senza scadenza non è mai scaduta).
+// Attività del CRM, trattative e ticket NON sono nel DB (#59, #74): le loro sezioni tornano vuote (stessa forma di prima) finché non
+// saranno lette da ClickUp (S3, #72).
 // La chiave `pagamento_non_tracciato` si chiama ancora così perché l'interfaccia la legge con questo nome: ora contiene le fatture non pagate.
 import type { Interrogabile } from './db.js';
-import { elencoOpportunita } from './crm-ops.js';
 import { kpiClienti, kpiTicket, perBusiness, type FiltroKpi } from './kpi.js';
-import { SLA_A_RISCHIO, SLA_RISOLUZIONE_SCADUTA, SLA_RISPOSTA_SCADUTA, condizioniTicket, elencoTicket } from './ticket.js';
 import { NON_PAGATA, SCADUTA } from './pagamenti.js';
-import { Condizioni, TOT_DOC, businessEffettivi, perIlike, type Ambito } from './sql.js';
+import { Condizioni, TOT_DOC, businessEffettivi, type Ambito } from './sql.js';
 
 export const GIORNI_TRATTATIVE_FERME = 14;
 export const GIORNI_PROFORMA_DA_FATTURARE = 30;
@@ -34,7 +34,6 @@ export interface OpzioniCruscotto {
   adesso?: Date;
 }
 
-const num = (v: unknown): number => Number(v ?? 0);
 const euro = (v: unknown): number => Math.round(Number(v ?? 0) * 100) / 100;
 
 /** Anno e mese (1-12) a Roma di un istante. */
@@ -59,63 +58,10 @@ export function stimaMediaMobile(passato: number[], mesi: number, finestra = MES
   return out.every((v) => v === 0) ? null : out;
 }
 
-// ------------------------------------------------------------------ da risolvere: attività, trattative, ticket
+// ------------------------------------------------------------------ da risolvere: attività, trattative, ticket (vuoti, S3)
 
-/** Condizioni delle "mie attività" di oggi (le stesse per l'elenco e per il conteggio dei distinti). */
-function condizioniAttivitaMie(ambito: Ambito, chi: string, business: string[] | undefined): Condizioni {
-  const cond = new Condizioni();
-  cond.fissa('NOT a.eliminato AND a.completata_il IS NULL');
-  const b = businessEffettivi(ambito, business);
-  if (b !== null) cond.aggiungi('(a.business = ANY(?) OR c.businesses && ?::text[])', b);
-  cond.aggiungi('a.assegnato_a ILIKE ?', perIlike(chi));
-  // scadute o in scadenza entro la fine di oggi (Europe/Rome)
-  cond.fissa(`a.scadenza < (date_trunc('day', now() AT TIME ZONE 'Europe/Rome') + interval '1 day') AT TIME ZONE 'Europe/Rome'`);
-  return cond;
-}
-
-async function attivitaMie(pool: Interrogabile, ambito: Ambito, chi: string, business: string[] | undefined) {
-  const cond = condizioniAttivitaMie(ambito, chi, business);
-  const r = await pool.query(
-    `SELECT a.id, a.cliente_task_id, c.nome AS cliente_nome, a.business, a.tipo, a.titolo, a.scadenza, (a.scadenza < now()) AS scaduta,
-            count(*) OVER()::int AS n, (count(*) FILTER (WHERE a.scadenza < now()) OVER())::int AS n_scadute
-       FROM crm_attivita a LEFT JOIN crm_clienti c ON c.clickup_task_id = a.cliente_task_id
-       ${cond.where} ORDER BY a.scadenza ASC, a.id LIMIT ${cond.parametro(RIGHE)}`,
-    cond.params,
-  );
-  const x = r.rows as (Record<string, unknown> & { n: number; n_scadute: number })[];
-  return { n: x[0]?.n ?? 0, scadute: x[0]?.n_scadute ?? 0, righe: x.map(({ n: _n, n_scadute: _s, ...resto }) => resto) };
-}
-
-async function ticketElenco(pool: Interrogabile, ambito: Ambito, business: string[] | undefined, f: { stato?: 'aperto'; nonAssegnati?: boolean; scaduti?: boolean; aRischio?: boolean }) {
-  const r = await elencoTicket(pool, ambito, { business, stato: f.stato ? [f.stato] : undefined, nonAssegnati: f.nonAssegnati, scaduti: f.scaduti, aRischio: f.aRischio, ordine: 'scadenza', limite: RIGHE });
-  return { n: r.totale, righe: r.ticket };
-}
-
-// ------------------------------------------------------------------ totali per gruppo senza doppioni
-
-/** Ticket distinti tra "da prendere", SLA scaduti e a rischio: le stesse condizioni delle tre liste, in OR, contate una sola volta. */
-async function ticketUnici(pool: Interrogabile, ambito: Ambito, business: string[] | undefined): Promise<number> {
-  const cond = condizioniTicket(ambito, { business })!;
-  cond.fissa(`((stato = 'aperto' AND assegnato_a IS NULL) OR ${SLA_RISPOSTA_SCADUTA} OR ${SLA_RISOLUZIONE_SCADUTA} OR ${SLA_A_RISCHIO})`);
-  const r = await pool.query<{ n: number }>(`SELECT count(DISTINCT ref)::int AS n FROM ticket ${cond.where}`, cond.params);
-  return r.rows[0]?.n ?? 0;
-}
-
-/** Attività di oggi più trattative ferme: id distinti per tipo, con le condizioni delle due liste. */
-async function attivitaUniche(pool: Interrogabile, ambito: Ambito, chi: string, business: string[] | undefined): Promise<number> {
-  const a = condizioniAttivitaMie(ambito, chi, business);
-  const ra = await pool.query<{ n: number }>(
-    `SELECT count(DISTINCT a.id)::int AS n FROM crm_attivita a LEFT JOIN crm_clienti c ON c.clickup_task_id = a.cliente_task_id ${a.where}`,
-    a.params,
-  );
-  const t = new Condizioni();
-  const b = businessEffettivi(ambito, business);
-  if (b !== null) t.aggiungi('o.business = ANY(?)', b);
-  t.fissa(`o.fase NOT IN ('vinta','persa')`);
-  t.fissa(`o.aggiornato_il < now() - make_interval(days => ${t.parametro(GIORNI_TRATTATIVE_FERME)}::int)`);
-  const rt = await pool.query<{ n: number }>(`SELECT count(DISTINCT o.id)::int AS n FROM crm_opportunita o ${t.where}`, t.params);
-  return (ra.rows[0]?.n ?? 0) + (rt.rows[0]?.n ?? 0);
-}
+const VUOTO_ATTIVITA = { n: 0, scadute: 0, righe: [] as Record<string, unknown>[] };
+const VUOTO_TICKET = { n: 0, righe: [] as Record<string, unknown>[] };
 
 // ------------------------------------------------------------------ da risolvere: fatturazione (solo SQL)
 
@@ -295,17 +241,6 @@ async function fatturato(pool: Interrogabile, b: string[] | null, adesso: Date, 
   };
 }
 
-// ------------------------------------------------------------------ in lettura: ticket per stato
-
-async function ticketPerStato(pool: Interrogabile, b: string[] | null, giorni: number) {
-  const c = new Condizioni();
-  if (b !== null) c.aggiungi('business = ANY(?)', b);
-  const g = c.parametro(giorni);
-  c.fissa(`(stato NOT IN ('risolto','chiuso') OR risolto_il >= now() - make_interval(days => ${g}::int) OR (risolto_il IS NULL AND aperto_il >= now() - make_interval(days => ${g}::int)))`);
-  const r = await pool.query(`SELECT stato AS voce, count(*)::int AS n FROM ticket ${c.where} GROUP BY 1 ORDER BY 2 DESC, 1`, c.params);
-  return r.rows.map((x) => ({ voce: String(x.voce), n: num(x.n) }));
-}
-
 // ------------------------------------------------------------------ risposta
 
 export async function cruscotto(pool: Interrogabile, ambito: Ambito, o: OpzioniCruscotto) {
@@ -320,21 +255,13 @@ export async function cruscotto(pool: Interrogabile, ambito: Ambito, o: OpzioniC
   const { anno } = annoMeseRoma(adesso);
   const dalPrimoGennaio: FiltroKpi = { business: o.business, da: new Date(Date.UTC(anno, 0, 1) - 3600_000), a: new Date(adesso.getTime() + 60_000) };
 
-  const [mie, daPrendere, slaScaduti, slaRischio, ferme, fattura, nTicketUnici, nAttivitaUniche, fatt, clientiOra, clientiPrima, ticketOra, ticketPrima, perStato, attivita] = await Promise.all([
-    attivitaMie(pool, ambito, o.chi, o.business),
-    ticketElenco(pool, ambito, o.business, { stato: 'aperto', nonAssegnati: true }),
-    ticketElenco(pool, ambito, o.business, { scaduti: true }),
-    ticketElenco(pool, ambito, o.business, { aRischio: true }),
-    elencoOpportunita(pool, ambito, { business: o.business, ferme: GIORNI_TRATTATIVE_FERME }),
+  const [fattura, fatt, clientiOra, clientiPrima, ticketOra, ticketPrima, attivita] = await Promise.all([
     ambito.soldi ? fatturazioneDaRisolvere(pool, ambito, o.business, o.riservatoMaxOre, adesso) : Promise.resolve(null),
-    ticketUnici(pool, ambito, o.business),
-    attivitaUniche(pool, ambito, o.chi, o.business),
     ambito.soldi ? fatturato(pool, b, adesso, anniConfronto) : Promise.resolve(null),
     kpiClienti(pool, ambito, ultimi),
     kpiClienti(pool, ambito, precedenti),
     kpiTicket(pool, ambito, ultimi),
     kpiTicket(pool, ambito, precedenti),
-    ticketPerStato(pool, b, giorni),
     // la ripartizione per attività ha senso solo guardando più attività insieme
     o.business?.length ? Promise.resolve(null) : perBusiness(pool, ambito, dalPrimoGennaio),
   ]);
@@ -342,16 +269,16 @@ export async function cruscotto(pool: Interrogabile, ambito: Ambito, o: OpzioniC
   return {
     generato_il: adesso.toISOString(),
     da_risolvere: {
-      attivita: mie,
-      ticket_da_prendere: daPrendere,
-      sla_scaduti: slaScaduti,
-      sla_a_rischio: slaRischio,
-      trattative_ferme: { n: ferme.opportunita.length, giorni: GIORNI_TRATTATIVE_FERME, righe: ferme.opportunita.slice(0, RIGHE) },
+      attivita: VUOTO_ATTIVITA,
+      ticket_da_prendere: VUOTO_TICKET,
+      sla_scaduti: VUOTO_TICKET,
+      sla_a_rischio: VUOTO_TICKET,
+      trattative_ferme: { n: 0, giorni: GIORNI_TRATTATIVE_FERME, righe: [] as Record<string, unknown>[] },
       fatturazione: fattura?.dati ?? null,
       // totali per gruppo senza doppioni (lo stesso elemento in più liste conta una volta); fatturazione e pagamenti solo con il permesso importi
       gruppi: {
-        ticket: { n_unici: nTicketUnici },
-        attivita: { n_unici: nAttivitaUniche },
+        ticket: { n_unici: 0 },
+        attivita: { n_unici: 0 },
         fatturazione: fattura ? { n_unici: fattura.unici.fatturazione } : null,
         pagamenti: fattura ? { n_unici: fattura.unici.pagamenti } : null,
       },
@@ -376,7 +303,7 @@ export async function cruscotto(pool: Interrogabile, ambito: Ambito, o: OpzioniC
       risoluzione_media_ore_precedente: ticketPrima.risoluzione_media_ore,
       sla_risposta_pct: ticketOra.sla_risposta_pct,
       sla_risoluzione_pct: ticketOra.sla_risoluzione_pct,
-      per_stato: perStato,
+      per_stato: [] as { voce: string; n: number }[],
     },
     per_attivita: attivita
       ? attivita.map((x) => ({ business: x.business as string, fatturato_anno: ambito.soldi ? ((x.fatturato as number | null) ?? 0) : null, ticket_aperti: x.backlog as number }))

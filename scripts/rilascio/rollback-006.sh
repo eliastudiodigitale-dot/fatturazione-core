@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# ROLLBACK della migrazione 006 sul VPS, col Job owner. DISTRUGGE i dati nuovi (audit, segreti, pagamenti, sessioni, business, impostazioni,
-# colonne cifrate). Si lancia SOLO dopo un pg_dump fresco (docs/migrazione-006.md). Dal Mac, lo lancia Elia:
+# ROLLBACK della migrazione 006 sul VPS, col Job owner. DISTRUGGE i dati nuovi (audit, segreti, pagamenti, sessioni, business, impostazioni).
+# Si lancia SOLO dopo un pg_dump fresco (docs/migrazione-006.md). Dal Mac, lo lancia Elia:
 #   cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/rollback-006.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."

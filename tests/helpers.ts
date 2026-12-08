@@ -1,7 +1,6 @@
 import { Writable } from 'node:stream';
 import pg from 'pg';
-import { caricaConfig, type Config, type CrmConfig } from '../src/config.js';
-import { ErroreBackend, type BackendTicket, type MessaggioRemoto, type ModificaRemota, type TicketRemoto } from '../src/ticket-backend.js';
+import { caricaConfig, type Config } from '../src/config.js';
 import { creaPool } from '../src/db.js';
 import { Blocco } from '../src/blocco.js';
 import { creaApp, opzioniLogger } from '../src/app.js';
@@ -26,11 +25,17 @@ export async function svuota() {
   // audit_log ha un trigger anti-TRUNCATE (migrazione 006): nei test, come superutente, lo si sospende solo per lo svuotamento (una transazione sola).
   await admin.query(
     `ALTER TABLE audit_log DISABLE TRIGGER USER;
-     TRUNCATE storico, documenti, eventi_ricevuti, contatori, ticket_messaggi, ticket_eventi, ticket, crm_clienti, crm_sync, crm_contatti, crm_note, crm_attivita, crm_opportunita, crm_viste, utenti_dashboard, risposte_rapide, pagamenti, impostazioni, segreti, audit_log, sessioni RESTART IDENTITY CASCADE;
+     TRUNCATE storico, documenti, eventi_ricevuti, contatori, utenti_dashboard, risposte_rapide, pagamenti, impostazioni, segreti, audit_log, sessioni, business RESTART IDENTITY CASCADE;
      ALTER TABLE audit_log ENABLE TRIGGER USER;`,
   );
-  // `business` non si svuota: contiene il seed della migrazione 006.
+  await impostaBusinessTest();
   await impostaSlaTest();
+}
+
+/** Attività dei test: la migrazione 006 non ha seed (#73), ogni test parte da queste cinque (id di prova, non id di spazi ClickUp veri). */
+export const BUSINESS_TEST = ['reti.gazzolaelia.it', 'visual.gazzolaelia.it', 'serrandasu.it', 'heyciar.it', 'gazzolaelia.it'] as const;
+export async function impostaBusinessTest() {
+  await admin.query(`INSERT INTO business (id, aggiornato_da) SELECT x, 'test' FROM unnest($1::text[]) x`, [[...BUSINESS_TEST]]);
 }
 
 export function poolApp() {
@@ -64,14 +69,13 @@ export async function costruisci(o: {
   sbloccato?: boolean;
   logger?: unknown;
   dashboard?: { fetchFn?: typeof fetch; ora?: () => number };
-  operativo?: { backends?: Record<string, BackendTicket>; crm?: { api?: ClickUpApi; cfg?: CrmConfig } };
 }) {
   const cfg = o.cfg ?? cfgTest();
   const blocco = new Blocco(cfg.forzaBlocco);
   if (o.sbloccato !== false) blocco.esito([]);
   const notif = notificheFinte();
   const eventi = creaEventi(o.pool, logMuto, notif, o.elaboratori ?? {}, () => blocco.bloccato);
-  const app = await creaApp({ cfg, pool: o.pool, blocco, eventi, stripe: o.stripe, logger: (o.logger as never) ?? false, notif, dashboard: o.dashboard, operativo: o.operativo });
+  const app = await creaApp({ cfg, pool: o.pool, blocco, eventi, stripe: o.stripe, logger: (o.logger as never) ?? false, notif, dashboard: o.dashboard });
   return { app, blocco, eventi, notif, cfg };
 }
 
@@ -283,54 +287,4 @@ export async function aspetta(cond: () => Promise<boolean>, ms = 5000) {
     await new Promise((r) => setTimeout(r, 50));
   }
   throw new Error('condizione non raggiunta');
-}
-
-/** Backend ticket di un business, finto: tiene i ticket in memoria e registra le chiamate ricevute dal portale. */
-export class BackendFinto implements BackendTicket {
-  ticket: TicketRemoto[] = [];
-  msg = new Map<string, MessaggioRemoto[]>();
-  chiamate: { op: string; id?: string; dati?: unknown }[] = [];
-  giu = false;
-  /** Ritardo (ms) di ogni aggiorna(), per provare le chiamate in parallelo; `picco` = massimo di aggiorna() in corso insieme. */
-  ritardoMs = 0;
-  inCorso = 0;
-  picco = 0;
-  ultimoDopo: Date | undefined;
-  private seq = 0;
-  private errore(): never {
-    // Stessa classe usata dal client reale, importata qui per non dipendere dall'ordine dei moduli.
-    throw new ErroreBackend(0, 'backend ticket non raggiungibile (finto)');
-  }
-  async elenca(dopo?: Date) {
-    if (this.giu) this.errore();
-    this.ultimoDopo = dopo;
-    this.chiamate.push({ op: 'elenca' });
-    return this.ticket;
-  }
-  async messaggi(id: string) {
-    if (this.giu) this.errore();
-    return this.msg.get(id) ?? [];
-  }
-  async rispondi(id: string, m: { testo: string; autore: string; interno: boolean }) {
-    if (this.giu) this.errore();
-    this.chiamate.push({ op: 'rispondi', id, dati: m });
-    // Come un backend vero: il messaggio si rilegge nella conversazione.
-    (this.msg.get(id) ?? this.msg.set(id, []).get(id)!).push({ quando: new Date(), da: 'staff', autore: m.autore, testo: m.testo, interno: m.interno });
-  }
-  async aggiorna(id: string, mod: ModificaRemota) {
-    if (this.giu) this.errore();
-    this.picco = Math.max(this.picco, ++this.inCorso);
-    try {
-      if (this.ritardoMs) await new Promise((r) => setTimeout(r, this.ritardoMs));
-      this.chiamate.push({ op: 'aggiorna', id, dati: mod });
-    } finally {
-      this.inCorso--;
-    }
-  }
-  async crea(n: unknown) {
-    if (this.giu) this.errore();
-    const id = `r${++this.seq}`;
-    this.chiamate.push({ op: 'crea', id, dati: n });
-    return { id };
-  }
 }

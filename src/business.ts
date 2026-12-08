@@ -1,4 +1,5 @@
-// Impostazioni > Business (#54.4, #58 D14): anagrafica delle attività nella tabella `business` (migrazione 006).
+// Impostazioni > Business (#54.4, #66, #73): le attività sono gli spazi di ClickUp; la tabella `business` (migrazione 006) tiene solo l'id
+// dello spazio e le impostazioni (colore, stato, date): il nome si legge da ClickUp. Nessun seed: le righe arrivano con una migrazione separata.
 // "Elimina" = archivia: nessun DELETE, i documenti emessi restano (#9, #54.4). Ogni scrittura va scritta nel registro (src/audit.ts)
 // nella stessa transazione.
 import type { Interrogabile } from './db.js';
@@ -12,39 +13,31 @@ export const PALETTE_BUSINESS = ['#2f6fed', '#8393ae', '#0f9a93', '#c97a1f', '#7
 export type StatoBusiness = 'attivo' | 'archiviato';
 
 export interface DatiBusiness {
-  nome?: string;
-  etichetta?: string;
   colore?: string | null;
 }
 
-const COLONNE = `b.id, b.nome, b.etichetta, b.colore, b.stato, b.creato_il, b.aggiornato_il, b.aggiornato_da`;
-const COLLEGATI = `
-  (SELECT count(*)::int FROM documenti d WHERE d.business = b.id) AS documenti,
-  (SELECT count(*)::int FROM ticket t WHERE t.business = b.id) AS ticket,
-  (SELECT count(*)::int FROM crm_clienti c WHERE NOT c.eliminato AND b.id = ANY(c.businesses)) AS clienti`;
+const COLONNE = `b.id, b.colore, b.stato, b.creato_il, b.aggiornato_il, b.aggiornato_da`;
+/** Quanti documenti sono collegati all'attività: l'unico dato collegato che sta nel DB (ticket e clienti sono in ClickUp, #74). */
+const COLLEGATI = `(SELECT count(*)::int FROM documenti d WHERE d.business = b.id) AS documenti`;
 
 export interface VoceBusiness {
   id: string;
-  nome: string;
-  etichetta: string;
   colore: string | null;
   stato: StatoBusiness;
   creato_il: Date;
   aggiornato_il: Date;
   aggiornato_da: string | null;
   documenti: number;
-  ticket: number;
-  clienti: number;
 }
 
-/** Attività della tabella, attive e archiviate (filtrabili per stato e testo), con quanti documenti, ticket e clienti sono collegati. */
+/** Attività della tabella, attive e archiviate (filtrabili per stato e id), con quanti documenti sono collegati. */
 export async function elencoBusiness(db: Interrogabile, f: { stato?: StatoBusiness; q?: string } = {}): Promise<VoceBusiness[]> {
   const q = f.q?.trim().toLowerCase();
   const r = await db.query(
     `SELECT ${COLONNE}, ${COLLEGATI} FROM business b
       WHERE ($1::text IS NULL OR b.stato = $1)
-        AND ($2::text IS NULL OR strpos(lower(b.id || ' ' || b.nome || ' ' || b.etichetta), $2) > 0)
-      ORDER BY (b.stato = 'archiviato'), lower(b.nome)`,
+        AND ($2::text IS NULL OR strpos(lower(b.id), $2) > 0)
+      ORDER BY (b.stato = 'archiviato'), b.id`,
     [f.stato ?? null, q || null],
   );
   return r.rows as VoceBusiness[];
@@ -75,12 +68,11 @@ export async function dettaglioBusiness(db: Interrogabile, id: string): Promise<
   return b;
 }
 
-/** Crea un'attività. Id già usato (anche se archiviato) = 409: un id archiviato si ripristina, non si riusa. */
-export async function creaBusiness(db: Interrogabile, d: Required<Pick<DatiBusiness, 'nome' | 'etichetta'>> & Pick<DatiBusiness, 'colore'> & { id: string }, chi: string): Promise<VoceBusiness> {
+/** Registra un'attività (l'id dello spazio ClickUp, #73) con il suo colore. Id già usato (anche se archiviato) = 409: un id archiviato si ripristina, non si riusa. */
+export async function creaBusiness(db: Interrogabile, d: Pick<DatiBusiness, 'colore'> & { id: string }, chi: string): Promise<VoceBusiness> {
   if (!ID_BUSINESS.test(d.id)) throw new ErroreCrm(400, 'id attività non valido');
-  if (!d.nome.trim() || !d.etichetta.trim()) throw new ErroreCrm(400, 'nome ed etichetta non possono essere vuoti');
   try {
-    await db.query(`INSERT INTO business (id, nome, etichetta, colore, aggiornato_da) VALUES ($1,$2,$3,$4,$5)`, [d.id, d.nome.trim(), d.etichetta.trim(), d.colore ?? null, chi]);
+    await db.query(`INSERT INTO business (id, colore, aggiornato_da) VALUES ($1,$2,$3)`, [d.id, d.colore ?? null, chi]);
   } catch (e) {
     if ((e as { code?: string }).code === '23505') throw new ErroreCrm(409, 'esiste già un’attività con questo id (se è archiviata, ripristinala)');
     throw e;
@@ -88,31 +80,23 @@ export async function creaBusiness(db: Interrogabile, d: Required<Pick<DatiBusin
   return dettaglioBusiness(db, d.id);
 }
 
-/** Modifica nome, etichetta e colore (l'id non cambia mai). Restituisce l'attività e i campi cambiati (prima e dopo) per il registro. */
+/** Modifica il colore (l'id non cambia mai; nome ed etichetta non sono nel DB). Restituisce l'attività e i campi cambiati (prima e dopo) per il registro. */
 export async function modificaBusiness(db: Interrogabile, id: string, d: DatiBusiness, chi: string): Promise<{ business: VoceBusiness; cambi: Record<string, { da: unknown; a: unknown }> }> {
   const prima = await leggi(db, id, true);
   if (!prima) throw new ErroreCrm(404, 'attività non trovata');
-  if (d.nome !== undefined && !d.nome.trim()) throw new ErroreCrm(400, 'il nome non può essere vuoto');
-  if (d.etichetta !== undefined && !d.etichetta.trim()) throw new ErroreCrm(400, 'l\u2019etichetta non può essere vuota');
-  const nuovo = {
-    nome: d.nome !== undefined ? d.nome.trim() : prima.nome,
-    etichetta: d.etichetta !== undefined ? d.etichetta.trim() : prima.etichetta,
-    colore: d.colore !== undefined ? d.colore : prima.colore,
-  };
+  const nuovo = { colore: d.colore !== undefined ? d.colore : prima.colore };
   const cambi: Record<string, { da: unknown; a: unknown }> = {};
-  for (const k of ['nome', 'etichetta', 'colore'] as const) if (nuovo[k] !== prima[k]) cambi[k] = { da: prima[k], a: nuovo[k] };
+  if (nuovo.colore !== prima.colore) cambi.colore = { da: prima.colore, a: nuovo.colore };
   if (Object.keys(cambi).length) {
-    await db.query(`UPDATE business SET nome = $2, etichetta = $3, colore = $4, aggiornato_il = now(), aggiornato_da = $5 WHERE id = $1`, [id, nuovo.nome, nuovo.etichetta, nuovo.colore, chi]);
+    await db.query(`UPDATE business SET colore = $2, aggiornato_il = now(), aggiornato_da = $3 WHERE id = $1`, [id, nuovo.colore, chi]);
   }
   return { business: await dettaglioBusiness(db, id), cambi };
 }
 
 /** Cosa resta collegato all'attività: va mostrato a chi archivia (si archivia comunque, i documenti restano). */
-export function avvisiCollegati(b: Pick<VoceBusiness, 'documenti' | 'ticket' | 'clienti'>): string[] {
+export function avvisiCollegati(b: Pick<VoceBusiness, 'documenti'>): string[] {
   const avvisi: string[] = [];
   if (b.documenti > 0) avvisi.push(`${b.documenti} document${b.documenti === 1 ? 'o collegato resta' : 'i collegati restano'} nello storico`);
-  if (b.ticket > 0) avvisi.push(`${b.ticket} ticket collegat${b.ticket === 1 ? 'o resta' : 'i restano'} nello storico`);
-  if (b.clienti > 0) avvisi.push(`${b.clienti} client${b.clienti === 1 ? 'e collegato resta' : 'i collegati restano'} nel CRM`);
   return avvisi;
 }
 

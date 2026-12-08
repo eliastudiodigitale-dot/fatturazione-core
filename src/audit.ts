@@ -108,7 +108,7 @@ export async function scriviAudit(db: Interrogabile, v: VoceAudit): Promise<void
 // ------------------------------------------------------------------ lettura
 
 export interface FiltroAudit {
-  /** Sub, nome o email di chi ha agito (contiene). */
+  /** Sub di chi ha agito (contiene). Nome ed email non sono nel DB (#76). */
   chi?: string;
   /** Azione (contiene), es. "business." per tutte le azioni sulle attività. */
   azione?: string;
@@ -121,10 +121,10 @@ export interface FiltroAudit {
   offset?: number;
 }
 
-/** Righe del registro, dalla più recente, con il nome di chi ha agito se è tra gli utenti del portale. `max` = tetto del limite (200 nelle liste, di più per il CSV). */
+/** Righe del registro, dalla più recente; chi ha agito è identificato dal sub (nessun nome nel DB, #76). `max` = tetto del limite (200 nelle liste, di più per il CSV). */
 export async function elencoAudit(db: Interrogabile, f: FiltroAudit, max = 200) {
   const c = new Condizioni();
-  if (f.chi) c.aggiungi(`(a.chi ILIKE ? OR u.nome ILIKE ? OR u.email ILIKE ?)`, perIlike(f.chi));
+  if (f.chi) c.aggiungi('a.chi ILIKE ?', perIlike(f.chi));
   if (f.azione) c.aggiungi('a.azione ILIKE ?', perIlike(f.azione));
   if (f.oggetto) c.aggiungi('a.oggetto ILIKE ?', perIlike(f.oggetto));
   if (f.business) c.aggiungi('a.business = ?', f.business);
@@ -134,10 +134,10 @@ export async function elencoAudit(db: Interrogabile, f: FiltroAudit, max = 200) 
   const { limite, offset } = limiteOffset(f.limite, f.offset, max);
   const paramsFiltri = [...c.params]; // copia: i segnaposto di LIMIT e OFFSET si aggiungono solo alla seconda query
   const [tot, righe] = await Promise.all([
-    db.query<{ n: number }>(`SELECT count(*)::int AS n FROM audit_log a LEFT JOIN utenti_dashboard u ON u.sub = a.chi ${dove}`, paramsFiltri),
+    db.query<{ n: number }>(`SELECT count(*)::int AS n FROM audit_log a ${dove}`, paramsFiltri),
     db.query(
-      `SELECT a.id, a.quando, a.chi, u.nome AS chi_nome, a.ruolo, a.azione, a.oggetto, a.business, a.dettagli, a.rete::text AS rete
-         FROM audit_log a LEFT JOIN utenti_dashboard u ON u.sub = a.chi ${dove}
+      `SELECT a.id, a.quando, a.chi, a.ruolo, a.azione, a.oggetto, a.business, a.dettagli, a.rete::text AS rete
+         FROM audit_log a ${dove}
         ORDER BY a.quando DESC, a.id DESC LIMIT ${c.parametro(limite)} OFFSET ${c.parametro(offset)}`,
       c.params,
     ),

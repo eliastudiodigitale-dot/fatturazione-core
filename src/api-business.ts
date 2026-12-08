@@ -3,7 +3,7 @@
 // e un accesso recente (15 minuti, #58 D11); ogni scrittura finisce nel registro nella stessa transazione.
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { DepsOperativo } from './dashboard-api.js';
-import { consenti, ctx, obj, testo, type Guardie } from './api-comune.js';
+import { consenti, ctx, obj, type Guardie } from './api-comune.js';
 import { ErroreRichiesta, mezzanotteRoma } from './api-crm.js';
 import { elencoAudit, scriviAudit, type FiltroAudit } from './audit.js';
 import { avvisiCollegati, cambiaStatoBusiness, creaBusiness, dettaglioBusiness, elencoBusiness, ID_BUSINESS, modificaBusiness, PALETTE_BUSINESS, type StatoBusiness } from './business.js';
@@ -73,7 +73,7 @@ const conflitti = async <T>(f: () => Promise<T>): Promise<T> => {
 };
 
 export function registraBusiness(app: FastifyInstance, deps: DepsOperativo, guardie: Guardie): void {
-  const { pool, cfg } = deps;
+  const { pool } = deps;
   const P = '/dashboard/api/impostazioni';
   const { lettura, scrittura } = guardie;
 
@@ -94,29 +94,28 @@ export function registraBusiness(app: FastifyInstance, deps: DepsOperativo, guar
     const stato = unico(req.query.stato, 'stato');
     if (stato !== undefined && stato !== '' && stato !== 'attivo' && stato !== 'archiviato') throw new ErroreRichiesta('stato non valido (attivo o archiviato)');
     const business = await elencoBusiness(pool, { stato: (stato || undefined) as StatoBusiness | undefined, q: corto(req.query.q, 'q') });
-    // `fonti_ticket`: attività già configurate come fonte ticket nel servizio; archiviate restano nei selettori finché la configurazione le elenca.
-    return { business, palette: [...PALETTE_BUSINESS], fonti_ticket: [...new Set(Object.values(cfg.ticket.fonti).map((f) => f.business))].sort() };
+    return { business, palette: [...PALETTE_BUSINESS] };
   });
 
-  app.post<{ Body: { id: string; nome: string; etichetta: string; colore?: string | null } }>(
+  app.post<{ Body: { id: string; colore?: string | null } }>(
     `${P}/business`,
-    { preHandler: scrittura, schema: { body: obj({ id: schemaId, nome: testo(120), etichetta: testo(40), colore: schemaColore }, ['id', 'nome', 'etichetta']) } },
+    { preHandler: scrittura, schema: { body: obj({ id: schemaId, colore: schemaColore }, ['id']) } },
     async (req, reply) => {
       consenti(ctx(req).p.impostazioniBusiness, 'creare attività');
       if (accessoRecente(req, reply)) return reply;
       const a = autore(req);
       const b = await conflitti(() => inTransazione(pool, async (c) => {
         const nuovo = await creaBusiness(c, req.body, a.chi);
-        await scriviAudit(c, { ...a, azione: 'business.creato', oggetto: nuovo.id, business: nuovo.id, dettagli: { nome: nuovo.nome, etichetta: nuovo.etichetta, colore: nuovo.colore } });
+        await scriviAudit(c, { ...a, azione: 'business.creato', oggetto: nuovo.id, business: nuovo.id, dettagli: { colore: nuovo.colore } });
         return nuovo;
      }));
       return reply.code(201).send({ business: b });
     },
   );
 
-  app.patch<{ Params: { id: string }; Body: { nome?: string; etichetta?: string; colore?: string | null } }>(
+  app.patch<{ Params: { id: string }; Body: { colore?: string | null } }>(
     `${P}/business/:id`,
-    { preHandler: scrittura, schema: { params: paramsId, body: { ...obj({ nome: testo(120), etichetta: testo(40), colore: schemaColore }), minProperties: 1 } } },
+    { preHandler: scrittura, schema: { params: paramsId, body: { ...obj({ colore: schemaColore }), minProperties: 1 } } },
     async (req, reply) => {
       consenti(ctx(req).p.impostazioniBusiness, 'modificare le attività');
       if (accessoRecente(req, reply)) return reply;
@@ -130,7 +129,7 @@ export function registraBusiness(app: FastifyInstance, deps: DepsOperativo, guar
     },
   );
 
-  // Elimina = archivia: nessun DELETE. Si archivia comunque, anche con documenti o ticket collegati: restano nello storico e `avvisi` lo dice.
+  // Elimina = archivia: nessun DELETE. Si archivia comunque, anche con documenti collegati: restano nello storico e `avvisi` lo dice.
   for (const [azione, nuovo] of [['archivia', 'archiviato'], ['ripristina', 'attivo']] as const) {
     app.post<{ Params: { id: string } }>(`${P}/business/:id/${azione}`, { preHandler: scrittura, schema: { params: paramsId } }, async (req, reply) => {
       consenti(ctx(req).p.impostazioniBusiness, nuovo === 'archiviato' ? 'archiviare le attività' : 'ripristinare le attività');
@@ -143,14 +142,11 @@ export function registraBusiness(app: FastifyInstance, deps: DepsOperativo, guar
           azione: `business.${nuovo === 'archiviato' ? 'archiviato' : 'ripristinato'}`,
           oggetto: cambiata.id,
           business: cambiata.id,
-          dettagli: { documenti: cambiata.documenti, ticket: cambiata.ticket, clienti: cambiata.clienti },
+          dettagli: { documenti: cambiata.documenti },
         });
         return cambiata;
      }));
-      const avvisi = nuovo === 'archiviato' ? avvisiCollegati(b) : [];
-      const fonte = Object.values(cfg.ticket.fonti).some((f) => f.business === b.id);
-      if (nuovo === 'archiviato' && fonte) avvisi.push('è ancora configurata come fonte ticket: resta nei selettori finché la configurazione non cambia');
-      return { business: b, avvisi };
+      return { business: b, avvisi: nuovo === 'archiviato' ? avvisiCollegati(b) : [] };
     });
   }
 
@@ -165,7 +161,7 @@ export function registraBusiness(app: FastifyInstance, deps: DepsOperativo, guar
   app.get(`${P}/utenti`, { preHandler: lettura }, async (req) => {
     consenti(ctx(req).p.utenti, 'vedere gli utenti');
     const [u, k] = await Promise.all([
-      pool.query(`SELECT sub, nome, email, ruoli, business, ultimo_accesso FROM utenti_dashboard ORDER BY lower(nome), sub LIMIT 500`),
+      pool.query(`SELECT sub, ruoli, business, ultimo_accesso FROM utenti_dashboard ORDER BY sub LIMIT 500`),
       pool.query<{ valore: unknown }>(`SELECT valore FROM impostazioni WHERE chiave = $1`, [CHIAVE_URL_KEYCLOAK]),
     ]);
     let url: string | null = null;
@@ -199,7 +195,7 @@ export function registraBusiness(app: FastifyInstance, deps: DepsOperativo, guar
     const filtri = Object.fromEntries(['chi', 'azione', 'oggetto', 'business', 'da', 'a'].flatMap((k) => (req.query[k]?.trim() ? [[k, req.query[k]!.trim()]] : [])));
     await scriviAudit(pool, { ...autore(req), azione: 'audit.esportato', oggetto: 'audit', dettagli: { filtri } });
     const csv = inCsv(r.voci, [
-      { chiave: 'quando', titolo: 'Quando' }, { chiave: 'chi', titolo: 'Chi' }, { chiave: 'chi_nome', titolo: 'Nome' }, { chiave: 'ruolo', titolo: 'Ruolo' }, { chiave: 'azione', titolo: 'Azione' },
+      { chiave: 'quando', titolo: 'Quando' }, { chiave: 'chi', titolo: 'Chi' }, { chiave: 'ruolo', titolo: 'Ruolo' }, { chiave: 'azione', titolo: 'Azione' },
       { chiave: 'oggetto', titolo: 'Oggetto' }, { chiave: 'business', titolo: 'Attività' }, { chiave: 'rete', titolo: 'Rete' }, { chiave: 'dettagli', titolo: 'Dettagli' },
     ]);
     return reply

@@ -1,17 +1,19 @@
 # Migrazione 006: base enterprise (BOZZA, da approvare)
 
-File: `migrations/006_impostazioni_business_pagata.sql`. Decisioni: #54, #58 (D1-D17), #8, #10, #22.
+File: `migrations/006_impostazioni_business_pagata.sql`. Decisioni: #54, #58 (D1-D17), #8, #10, #22, #59, #73, #74, #76.
+Riscritta (pezzo M1a): nel DB non c'è nessun dato di persone o aziende. Niente colonne cifrate o HMAC su clienti, contatti, note e ticket (le tabelle non esistono più: CRM e ticket stanno in ClickUp); `business` tiene solo id dello spazio ClickUp e impostazioni; nessun seed.
 Stato: scritta e provata solo sul Postgres Docker di prova. **Non applicata sul VPS.** La approva e la applica Elia (#54.7).
 
 ## Ordine obbligatorio
-1. Applicare DOPO la 005 (la 006 modifica tabelle create dalla 005). La 005 oggi non è ancora applicata sul VPS: va applicata prima, con il suo Job.
+1. La 006 NON dipende dalla 005 (SLA, risposte rapide, utenti: `migrations/005_sla_risposte_utenti.sql`, riscritta) e viceversa: bastano 001-004. Si applicano entrambe prima del rilascio 0.2.0, con un Job ciascuna; l'ordine tra le due non conta (qui sotto prima la 005). Nessuna delle due è applicata sul VPS.
 2. Applicare PRIMA del rilascio del codice che usa le tabelle nuove. Il codice attuale (0.1.4) non le conosce e continua a funzionare.
 3. **Non rieseguire una 006 già applicata**: il file non è idempotente (CREATE TABLE senza IF NOT EXISTS) e la seconda esecuzione fallirebbe (senza danni, è una sola transazione). Dopo l'applicazione si verifica e basta.
-4. La Row Level Security non è qui: è in una 007 dedicata (#58 D2).
+4. La Row Level Security non è qui: è in una 008 dedicata (#58 D2). La 007 è la migrazione dei documenti senza dati del cliente (#74, pezzo M1b), non ancora scritta.
+5. `business` parte VUOTA (#73): le righe con gli id degli spazi ClickUp e la conversione di `documenti.business` arrivano con una migrazione separata, con gli id forniti da Elia. Finché la tabella è vuota, l'emissione dal portale non trova attività attive e non emette (fail closed).
 
 ## Cosa cambia
 Tabelle nuove:
-- `business`: id, nome, etichetta, colore, stato (`attivo`/`archiviato`). Nessun DELETE: "elimina" = archivia. Seed: reti.gazzolaelia.it, visual.gazzolaelia.it, serrandasu.it, heyciar.it, gazzolaelia.it (nomi ed etichette modificabili dal portale).
+- `business`: id (l'id dello spazio ClickUp, #66, #73), colore, stato (`attivo`/`archiviato`), date e chi ha modificato. Nessun nome né etichetta: il nome si legge da ClickUp. Nessun DELETE: "elimina" = archivia. Nessun seed.
 - `impostazioni`: chiave, valore jsonb, solo valori non segreti.
 - `segreti`: valore cifrato; il DB rifiuta tutto ciò che non ha esattamente il formato di `src/cifratura.ts` (`c1`, kid canonico, iv di 16 caratteri, testo cifrato, tag di 22 caratteri) e il kid dichiarato nel testo deve coincidere con la colonna `kid` (obbligatoria). Un segreto in chiaro non si salva per errore. Vista `segreti_meta` (chiave, kid, impostata_il, impostata_da) per l'elenco, senza il cifrato. Nessun DELETE.
 - `audit_log`: append-only.
@@ -25,31 +27,29 @@ Tabelle nuove:
 
 Tabelle esistenti:
 - `documenti`: nuove colonne `data_pagamento`, `scadenza`, `metodo_pagamento` (bonifico, stripe, gocardless, contanti, altro), `pagato_registrato_da`. L'app ha UPDATE esattamente su 7 colonne: le 3 della 002 (`stato`, `clickup_task_id`, `note_annullo`) più queste 4; mai su id, ref, anno, tipo, numero, data_riserva, fonte, business, payload (verificato dai test con `information_schema.column_privileges`). I trigger esistenti (`documenti_no_delete`, `storico_append_only`) non bloccano questi UPDATE: provato dai test.
-- `crm_clienti`, `crm_contatti`, `ticket`, `crm_note`, `ticket_messaggi`: colonne cifrate e indici HMAC (`*_idx`) AFFIANCATI a quelle in chiaro, che non si toccano (#58 D4), più `kid` per riga (rotazione, D8). Un CHECK per tabella (`*_kid_richiesto`) impone che un valore cifrato o un indice abbia sempre il `kid`.
-- `crm_note.testo` diventa facoltativo (almeno uno tra `testo` e `testo_cifrato`).
+Non ci sono colonne cifrate né indici HMAC su tabelle di dati di terzi: la vecchia sezione "campi cifrati" (D4, D5) è tolta perché superata da #59. Restano cifrati solo i segreti dello studio (`segreti`).
 
 Nessuna tabella dà TRUNCATE all'app.
 
 Scelte oltre il brief iniziale, da confermare:
 - `sessioni.ultima_autenticazione` (riautenticazione entro 15 minuti, D11).
-- `telefono_idx` su `crm_clienti` e `crm_contatti` (scheda cliente in arrivo dalla telefonia, #55; D4 prevede indici solo per P.IVA, CF ed email).
-- `testo_cifrato` su `crm_note`, `ticket`, `ticket_messaggi` (D4 cifra note e corpo dei messaggi).
 - Grant ancora più stretti della 005: UPDATE per colonna su `business`, `impostazioni`, `segreti`, `sessioni`; INSERT per colonna su `audit_log`.
 - `rete` di tipo `cidr` con maschera obbligatoria esatta (/24 e /48).
+- `audit_log`: retention di 365 giorni (#76): il DELETE è consentito solo al proprietario della tabella e solo sulle righe più vecchie.
 
 ## Limiti noti e lavoro futuro
 - **Segreti**: con un solo ruolo di app il servizio deve poter leggere `segreti` per decifrare. La vista `segreti_meta` separa solo l'elenco (una `SELECT *` non può far trapelare il cifrato). Una separazione vera richiederebbe un secondo ruolo DB: tocca l'autenticazione, decide Elia. Il cifrato da solo è inutile senza la chiave principale nel Secret k8s.
 - **Retention audit**: la 006 consente la cancellazione delle righe oltre 365 giorni, ma il **Job periodico di pulizia non esiste ancora** (lavoro futuro: CronJob come owner con `DELETE FROM audit_log WHERE quando < now() - interval '365 days'`). Non serve prima di un anno di dati.
-- **Promemoria per la 007 (RLS)**: `pagamenti`, `impostazioni` e `sessioni` non hanno la colonna `business` (`audit_log` ce l'ha come testo libero, `business` non ha FK da nessuna parte). La 007 dovrà decidere: `pagamenti` si lega al business tramite `documenti.business`; `impostazioni` e `sessioni` sono globali o richiedono una colonna.
+- **Promemoria per la 008 (RLS)**: `pagamenti`, `impostazioni` e `sessioni` non hanno la colonna `business` (`audit_log` ce l'ha come testo libero, `business` non ha FK da nessuna parte). La 008 dovrà decidere: `pagamenti` si lega al business tramite `documenti.business`; `impostazioni` e `sessioni` sono globali o richiedono una colonna.
 
 ## Come approvarla
 Leggere `migrations/006_impostazioni_business_pagata.sql` (la testata riassume tutto). Se va bene, rispondere "approvo la 006"; se vuoi cambiare qualcosa, indicare quali delle scelte oltre il brief togliere.
 
 ## Come applicarla
-Prima la 005, solo se non è già applicata. Poi la 006. Dal **Mac**, uno alla volta (ogni file è una transazione unica: se qualcosa fallisce non cambia nulla). Prima controlla che il backup notturno sia andato a buon fine (`scripts/rilascio/log-backup.sh`, sola lettura) oppure fai un dump fresco (vedi "Rollback", passo 1).
+Prima la 005 (solo se non è già applicata), poi la 006 (l'ordine non conta, sono indipendenti). Dal **Mac**, uno alla volta (ogni file è una transazione unica: se qualcosa fallisce non cambia nulla). Prima controlla che il backup notturno sia andato a buon fine (`scripts/rilascio/log-backup.sh`, sola lettura) oppure fai un dump fresco (vedi "Rollback", passo 1).
 
 ```
-cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/migra.sh 005_crm_ticket.sql
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/migra.sh 005_sla_risposte_utenti.sql
 cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/migra.sh 006_impostazioni_business_pagata.sql
 ```
 
@@ -60,7 +60,7 @@ Lo script (via SSH, host `vps-se`) carica il file nella ConfigMap `fatturazione-
 2. Leggi il motivo dal **Mac**: `cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh vps-se 'kubectl -n platform logs job/fatturazione-migrazione'`
 3. Controlla se per caso la 006 era già applicata: `cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/verifica-006.sh`.
    - Se la verifica dà tutti `OK`, la 006 **è già applicata**: non rieseguirla. Il messaggio dell'errore era probabilmente `already exists`.
-   - Se la verifica fallisce con `does not exist`, la 006 non è applicata: manda il log del passo 2 prima di riprovare. Cause probabili: la 005 non è applicata (colonne o tabelle mancanti), o il Job non è raggiungibile.
+   - Se la verifica fallisce con `does not exist`, la 006 non è applicata: manda il log del passo 2 prima di riprovare. Cause probabili: 001-004 non applicate, o il Job non è raggiungibile.
 
 ## Verifica dopo l'applicazione
 Dal **Mac** (sola lettura: transazione `READ ONLY`, stesso Job owner delle migrazioni):
@@ -69,7 +69,7 @@ Dal **Mac** (sola lettura: transazione `READ ONLY`, stesso Job owner delle migra
 cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/verifica-006.sh
 ```
 
-Output atteso: 7 righe `OK ...` e `ESITO: OK verifica 006` (business attive, 7 tabelle/vista, 4 colonne di pagamento, 7 colonne UPDATE su `documenti`, DELETE solo su `sessioni`, nessun TRUNCATE, trigger dell'audit). Qualsiasi riga `KO` va riferita, non ignorata. Lo script sostituisce la ConfigMap e il Job di migrazione come `migra.sh` e non cambia dati.
+Output atteso: 8 righe `OK ...` e `ESITO: OK verifica 006` (colonne di `business` senza nome, nessuna colonna cifrata su dati di terzi, 7 tabelle/vista, 4 colonne di pagamento, 7 colonne UPDATE su `documenti`, DELETE solo su `sessioni`, nessun TRUNCATE, trigger dell'audit). Qualsiasi riga `KO` va riferita, non ignorata. Lo script sostituisce la ConfigMap e il Job di migrazione come `migra.sh` e non cambia dati.
 
 Alternativa a mano, dal **Mac**, senza Job (pod e ruolo [DA VERIFICARE]: etichetta `app=services-postgres` e namespace `platform` da `docs/VPS.md`, ruolo `fatturazione`, autenticazione locale del contenitore non verificata):
 
@@ -84,7 +84,7 @@ cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/verific
 ```
 
 ## Rollback
-Distrugge i dati nuovi (audit, segreti, pagamenti, sessioni, business, impostazioni, colonne cifrate): usarlo solo prima che il codice nuovo scriva dati veri, oppure dopo un dump. Non esiste una procedura generale per le migrazioni (`docs/deploy.manifest.md`): questa è specifica della 006 e **non è mai stata provata sul VPS** [DA VERIFICARE]. È stata provata solo su una copia del DB di prova.
+Distrugge i dati nuovi (audit, segreti, pagamenti, sessioni, business, impostazioni): usarlo solo prima che il codice nuovo scriva dati veri, oppure dopo un dump. Non esiste una procedura generale per le migrazioni (`docs/deploy.manifest.md`): questa è specifica della 006 e **non è mai stata provata sul VPS** [DA VERIFICARE]. È stata provata solo su una copia del DB di prova.
 
 1. **pg_dump fresco**, dal **Mac**: lancia il CronJob di backup una volta sola (nome del CronJob da `docs/VPS.md`, ricostruito e non riletto dal server [DA VERIFICARE]) e controlla che finisca bene (il log elenca il file creato nel PVC `fatturazione-backup`):
 
@@ -93,7 +93,7 @@ Distrugge i dati nuovi (audit, segreti, pagamenti, sessioni, business, impostazi
    ```
 
    Se il Job fallisce o il dump è scartato (oltre 20 MB), fermati: niente rollback senza dump.
-2. **Rollback**, dal **Mac** (chiede conferma scrivendo `SI`; usa `scripts/rilascio/rollback-006.sql`, che rifiuta il rollback se esistono note CRM con solo testo cifrato):
+2. **Rollback**, dal **Mac** (chiede conferma scrivendo `SI`; usa `scripts/rilascio/rollback-006.sql`):
 
    ```
    cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/rollback-006.sh

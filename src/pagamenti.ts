@@ -67,8 +67,8 @@ export class ErroreMigrazioneMancante extends Error {
 const COL = '(?:data_pagamento|scadenza|metodo_pagamento|pagato_registrato_da)';
 /**
  * Messaggi di pg per una colonna di `documenti` mancante: con l'alias delle nostre query (`column d.scadenza does not exist`) oppure
- * con la tabella (`column "scadenza" of relation "documenti" does not exist`). Senza questo contesto non si riconosce: `scadenza` esiste anche in
- * crm_attivita (migrazione 005) e un errore su quella tabella non è la 006 mancante.
+ * con la tabella (`column "scadenza" of relation "documenti" does not exist`). Senza questo contesto non si riconosce: un errore su una colonna
+ * con lo stesso nome di un'altra tabella non è la 006 mancante.
  */
 const COLONNA_DOCUMENTI = new RegExp(`\\bcolumn d\\.${COL}\\b|\\bcolumn "${COL}" of relation "documenti"`);
 /** Errore pg 42703 su una colonna dei pagamenti di `documenti` o 42P01 sulla tabella `pagamenti` (non altri errori dello stesso codice). */

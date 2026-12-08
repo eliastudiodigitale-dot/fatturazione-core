@@ -205,7 +205,7 @@ export interface MetaSegreto {
   /** Valore grezzo della colonna: `u:<sub>` (scrittura) o `r:<sub>` (revoca). Solo il prefisso decide lo stato; il nome mostrato è `da`. */
   impostata_da: string;
   kid: number;
-  /** Nome di chi ha agito (da utenti_dashboard tramite il sub; se manca, il sub). Solo per la visualizzazione, mai per decidere lo stato. */
+  /** Chi ha agito: il sub (nessun nome nel DB, #76). Solo per la visualizzazione, mai per decidere lo stato. */
   da: string;
 }
 
@@ -218,7 +218,7 @@ export interface ValoreImpostazione {
 /**
  * Chi ha scritto, nelle colonne `impostata_da` / `aggiornato_da`: sempre un prefisso fisso più il SUB di Keycloak, mai nome o email
  * (che l'utente può scegliere e quindi falsificare): `u:<sub>` per le scritture, `r:<sub>` per le revoche. Lo stato "revocato" si deduce
- * SOLO dal prefisso `r:`. Il nome da mostrare si ricava con un join su utenti_dashboard tramite il sub.
+ * SOLO dal prefisso `r:`. Si mostra il sub: nessun nome nel DB (#76).
  */
 export const PREFISSO_SCRITTURA = 'u:';
 export const PREFISSO_REVOCA = 'r:';
@@ -286,13 +286,13 @@ export class ConfigStore {
     const segrete = [...this.voci.values()].filter((v) => v.segreto).map((v) => v.chiave);
     const [a, b] = await Promise.all([
       this.pool.query<{ chiave: string; valore: unknown; aggiornato_il: Date; da: string | null }>(
-        `SELECT i.chiave, i.valore, i.aggiornato_il, COALESCE(u.nome, substr(i.aggiornato_da, 3)) AS da
-           FROM impostazioni i LEFT JOIN utenti_dashboard u ON u.sub = substr(i.aggiornato_da, 3) WHERE i.chiave = ANY($1::text[])`,
+        `SELECT i.chiave, i.valore, i.aggiornato_il, substr(i.aggiornato_da, 3) AS da
+           FROM impostazioni i WHERE i.chiave = ANY($1::text[])`,
         [nonSegrete],
       ),
       this.pool.query<MetaSegreto>(
-        `SELECT m.chiave, m.kid, m.impostata_il, m.impostata_da, COALESCE(u.nome, substr(m.impostata_da, 3)) AS da
-           FROM segreti_meta m LEFT JOIN utenti_dashboard u ON u.sub = substr(m.impostata_da, 3) WHERE m.chiave = ANY($1::text[])`,
+        `SELECT m.chiave, m.kid, m.impostata_il, m.impostata_da, substr(m.impostata_da, 3) AS da
+           FROM segreti_meta m WHERE m.chiave = ANY($1::text[])`,
         [segrete],
       ),
     ]);

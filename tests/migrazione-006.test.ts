@@ -1,4 +1,5 @@
-// Migrazione 006 (bozza): business, impostazioni, segreti, audit_log, sessioni, pagamenti, colonne cifrate. Postgres reale (Docker di prova).
+// Migrazione 006 (bozza): business, impostazioni, segreti, audit_log, sessioni, pagamenti (nessuna colonna cifrata o di dati personali, #59). La 005 riscritta ha un test a parte qui sotto. Postgres reale (Docker di prova).
+import { readFileSync } from 'node:fs';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { creaCifratura } from '../src/cifratura.js';
 import { riserva } from '../src/documenti.js';
@@ -31,22 +32,53 @@ async function comeRuolo<T>(ruolo: string, f: (q: (sql: string, v?: unknown[]) =
   }
 }
 
-describe('migrazione 006: business', () => {
-  it('seed delle cinque attività, tutte attive', async () => {
-    const r = await pool.query('SELECT id, stato FROM business ORDER BY id');
-    expect(r.rows.map((x) => x.id)).toEqual(['gazzolaelia.it', 'heyciar.it', 'reti.gazzolaelia.it', 'serrandasu.it', 'visual.gazzolaelia.it']);
-    expect(r.rows.every((x) => x.stato === 'attivo')).toBe(true);
+describe('migrazione 006: business (id dello spazio ClickUp, #73)', () => {
+  it('nessun seed nella migrazione (le righe arrivano con una migrazione separata); colonne solo di impostazione, nessun nome', async () => {
+    const testo = readFileSync(new URL('../migrations/006_impostazioni_business_pagata.sql', import.meta.url), 'utf8');
+    expect(testo).not.toMatch(/INSERT\s+INTO\s+business/i);
+    const c = await admin.query(`SELECT column_name FROM information_schema.columns WHERE table_name = 'business' ORDER BY column_name`);
+    expect(c.rows.map((x) => x.column_name)).toEqual(['aggiornato_da', 'aggiornato_il', 'colore', 'creato_il', 'id', 'stato']);
   });
 
   it('CHECK su id e stato; archiviare è consentito, cancellare no', async () => {
-    await expect(pool.query(`INSERT INTO business (id, nome, etichetta) VALUES ('Maiuscole', 'x', 'x')`)).rejects.toThrow(/check/i);
-    await expect(pool.query(`INSERT INTO business (id, nome, etichetta, stato) VALUES ('prova.it', 'x', 'x', 'cancellato')`)).rejects.toThrow(/check/i);
-    await pool.query(`INSERT INTO business (id, nome, etichetta) VALUES ('prova.it', 'Prova', 'P')`);
-    await expect(pool.query(`UPDATE business SET stato = 'sospeso' WHERE id = 'prova.it'`)).rejects.toThrow(/check/i);
-    await pool.query(`UPDATE business SET stato = 'archiviato', aggiornato_da = 'test' WHERE id = 'prova.it'`);
-    await expect(pool.query(`UPDATE business SET id = 'altro.it' WHERE id = 'prova.it'`)).rejects.toThrow(/permission denied/);
+    await expect(pool.query(`INSERT INTO business (id) VALUES ('Maiuscole')`)).rejects.toThrow(/check/i);
+    await expect(pool.query(`INSERT INTO business (id, stato) VALUES ('900001', 'cancellato')`)).rejects.toThrow(/check/i);
+    await pool.query(`INSERT INTO business (id) VALUES ('900001')`);
+    await expect(pool.query(`UPDATE business SET stato = 'sospeso' WHERE id = '900001'`)).rejects.toThrow(/check/i);
+    await pool.query(`UPDATE business SET stato = 'archiviato', aggiornato_da = 'test' WHERE id = '900001'`);
+    await expect(pool.query(`UPDATE business SET id = '900002' WHERE id = '900001'`)).rejects.toThrow(/permission denied/);
     await expect(pool.query('DELETE FROM business')).rejects.toThrow(/permission denied/);
-    await admin.query(`DELETE FROM business WHERE id = 'prova.it'`);
+    await admin.query(`DELETE FROM business WHERE id = '900001'`);
+  });
+});
+
+describe('migrazione 005: nessun dato di persone o aziende nel DB (#59, #74)', () => {
+  it('le tabelle CRM e ticket non esistono più', async () => {
+    const r = await admin.query(
+      `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'
+        AND table_name IN ('crm_clienti','crm_contatti','crm_note','crm_attivita','crm_opportunita','crm_viste','crm_sync','ticket','ticket_eventi','ticket_messaggi')`,
+    );
+    expect(r.rows).toEqual([]);
+  });
+
+  it('utenti_dashboard tiene solo sub, ruoli, attività e ultimo accesso (#76)', async () => {
+    const c = await admin.query(`SELECT column_name FROM information_schema.columns WHERE table_name = 'utenti_dashboard' ORDER BY column_name`);
+    expect(c.rows.map((x) => x.column_name)).toEqual(['business', 'ruoli', 'sub', 'ultimo_accesso']);
+  });
+
+  it('nessuna colonna di dati personali in nessuna tabella (nome, email, telefono, partita IVA, codice fiscale, cliente_*)', async () => {
+    const r = await admin.query(
+      `SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name NOT IN ('segreti', 'segreti_meta') -- i segreti cifrati sono impostazioni dello studio, non dati di terzi (#54.1)
+        AND (column_name IN ('email','telefono','partita_iva','codice_fiscale','indirizzo') OR column_name LIKE 'cliente\_%' OR column_name LIKE '%\_cifrat%' OR column_name LIKE '%\_idx')`,
+    );
+    expect(r.rows).toEqual([]);
+  });
+
+  it('SLA di partenza nella migrazione: solo la regola generale "*", nessuna regola di un\'attività', () => {
+    const testo = readFileSync(new URL('../migrations/005_sla_risposte_utenti.sql', import.meta.url), 'utf8');
+    const seed = testo.match(/INSERT INTO sla_business[\s\S]*?;/)![0];
+    expect(seed).toContain(`'*'`);
+    expect(seed).not.toMatch(/\.it'/);
   });
 });
 
@@ -223,41 +255,6 @@ describe('migrazione 006: pagamenti', () => {
     await expect(ins('y', 'stripe', 0)).rejects.toThrow(/check/i);
     await expect(pool.query('DELETE FROM pagamenti')).rejects.toThrow(/permission denied/);
     await expect(pool.query('UPDATE pagamenti SET importo = 1')).rejects.toThrow(/permission denied/);
-  });
-});
-
-describe('migrazione 006: colonne cifrate affiancate', () => {
-  it('le colonne in chiaro restano e le cifrate sono scrivibili dal ruolo dell\'app', async () => {
-    await pool.query(
-      `INSERT INTO crm_clienti (clickup_task_id, nome, email, email_cifrata, email_idx, kid) VALUES ('c1', 'Mario', 'm@example.com', $1, 'idx1', 1)`,
-      [CIFRATO],
-    );
-    await pool.query(`INSERT INTO crm_contatti (cliente_task_id, nome, email_cifrata, email_idx, telefono_idx, kid) VALUES ('c1', 'Anna', $1, 'idx2', 'idx3', 1)`, [CIFRATO]);
-    await pool.query(`INSERT INTO ticket (ref, fonte, business, oggetto, cliente_email_cifrata, cliente_email_idx, kid) VALUES ('t|1', 'dashboard', 'heyciar.it', 'o', $1, 'idx1', 1)`, [CIFRATO]);
-    // nota solo cifrata: il testo in chiaro è facoltativo, ma almeno uno dei due serve
-    await pool.query(`INSERT INTO crm_note (cliente_task_id, autore, testo_cifrato, kid) VALUES ('c1', 'a', $1, 1)`, [CIFRATO]);
-    await expect(pool.query(`INSERT INTO crm_note (cliente_task_id, autore) VALUES ('c1', 'a')`)).rejects.toThrow(/check/i);
-    const r = await pool.query(`SELECT email, email_idx FROM crm_clienti WHERE email_idx = 'idx1'`);
-    expect(r.rows).toEqual([{ email: 'm@example.com', email_idx: 'idx1' }]);
-  });
-
-  it('un valore cifrato o un indice senza kid è rifiutato su tutte le tabelle; senza campi cifrati il kid può mancare', async () => {
-    // righe senza campi cifrati (come quelle della 005): kid NULL va bene
-    await pool.query(`INSERT INTO crm_clienti (clickup_task_id, nome) VALUES ('c1', 'Mario')`);
-    await pool.query(`INSERT INTO crm_contatti (cliente_task_id, nome) VALUES ('c1', 'Anna')`);
-    await pool.query(`INSERT INTO ticket (ref, fonte, business, oggetto) VALUES ('t|1', 'dashboard', 'heyciar.it', 'o')`);
-    await pool.query(`INSERT INTO crm_note (cliente_task_id, autore, testo) VALUES ('c1', 'a', 'x')`);
-    // con campi cifrati o indici ma senza kid: rifiutato
-    await expect(pool.query(`INSERT INTO crm_clienti (clickup_task_id, nome, email_cifrata) VALUES ('c2', 'x', $1)`, [CIFRATO])).rejects.toThrow(/crm_clienti_kid_richiesto/);
-    await expect(pool.query(`INSERT INTO crm_clienti (clickup_task_id, nome, piva_idx) VALUES ('c2', 'x', 'i')`)).rejects.toThrow(/crm_clienti_kid_richiesto/);
-    await expect(pool.query(`UPDATE crm_clienti SET indirizzo_cifrato = $1 WHERE clickup_task_id = 'c1'`, [CIFRATO])).rejects.toThrow(/crm_clienti_kid_richiesto/);
-    await expect(pool.query(`INSERT INTO crm_contatti (cliente_task_id, nome, telefono_cifrato) VALUES ('c1', 'x', $1)`, [CIFRATO])).rejects.toThrow(/crm_contatti_kid_richiesto/);
-    await expect(pool.query(`INSERT INTO ticket (ref, fonte, business, oggetto, cliente_email_idx) VALUES ('t|2', 'dashboard', 'heyciar.it', 'o', 'i')`)).rejects.toThrow(/ticket_kid_richiesto/);
-    await expect(pool.query(`INSERT INTO crm_note (cliente_task_id, autore, testo_cifrato) VALUES ('c1', 'a', $1)`, [CIFRATO])).rejects.toThrow(/crm_note_kid_richiesto/);
-    await pool.query(`INSERT INTO ticket_messaggi (ticket_id, da, testo) SELECT id, 'staff', 'x' FROM ticket`);
-    await expect(pool.query(`INSERT INTO ticket_messaggi (ticket_id, da, testo_cifrato) SELECT id, 'staff', $1 FROM ticket`, [CIFRATO])).rejects.toThrow(/ticket_messaggi_kid_richiesto/);
-    // con il kid: ok
-    await pool.query(`INSERT INTO crm_clienti (clickup_task_id, nome, email_cifrata, kid) VALUES ('c3', 'x', $1, 1)`, [CIFRATO]);
   });
 });
 

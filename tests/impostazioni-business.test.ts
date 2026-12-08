@@ -7,15 +7,11 @@ import { businessAttivi } from '../src/business.js';
 import { admin, cfgTest, costruisci, poolApp, svuota } from './helpers.js';
 
 const pool = poolApp();
-/** `svuota` non tocca `business` (seed della 006): qui lo si riporta ai valori di partenza prima di ogni prova e alla fine, per non lasciare tracce agli altri file. */
+/** Id di prova (negli spazi ClickUp veri sono numerici, #73): nessun seed nella 006, le righe si inseriscono qui. */
+const ATTIVITA = ['900001', '900002', '900003'];
 async function ripristinaBusiness() {
   await admin.query(`DELETE FROM business`);
-  await admin.query(`INSERT INTO business (id, nome, etichetta, aggiornato_da) VALUES
-    ('reti.gazzolaelia.it',   'Reti (consulenza IT e reti)', 'Reti',      'migrazione 006'),
-    ('visual.gazzolaelia.it', 'Visual (3D e rendering)',     'Visual',    'migrazione 006'),
-    ('serrandasu.it',         'SerrandaSu',                  'SerrandaSu','migrazione 006'),
-    ('heyciar.it',            'HeyCiar',                     'HeyCiar',   'migrazione 006'),
-    ('gazzolaelia.it',        'Gazzolaelia.it (hub)',        'Hub',       'migrazione 006')`);
+  await admin.query(`INSERT INTO business (id, aggiornato_da) VALUES ${ATTIVITA.map((id) => `('${id}', 'prova')`).join(',')}`);
 }
 afterAll(async () => {
   await ripristinaBusiness();
@@ -56,31 +52,31 @@ async function portale() {
   return { ...t, chiama };
 }
 const audit = async (azione?: string) => (await admin.query(`SELECT * FROM audit_log ${azione ? `WHERE azione = '${azione}'` : ''} ORDER BY id`)).rows;
-const NUOVA = { id: 'prova.it', nome: 'Prova SRL', etichetta: 'Prova', colore: '#0f9a93' };
+const NUOVA = { id: '900100', colore: '#0f9a93' };
 
 describe('permessi: solo owner (#58 D15)', () => {
   it('amministrazione e assistenza: 403 su tutte le rotte; senza sessione 401', async () => {
     const { chiama, app } = await portale();
     const rotte: ['GET' | 'POST' | 'PATCH', string, unknown?][] = [
       ['GET', `${P}/business`],
-      ['GET', `${P}/business/heyciar.it`],
+      ['GET', `${P}/business/900001`],
       ['POST', `${P}/business`, NUOVA],
-      ['PATCH', `${P}/business/heyciar.it`, { nome: 'x' }],
-      ['POST', `${P}/business/heyciar.it/archivia`],
-      ['POST', `${P}/business/heyciar.it/ripristina`],
+      ['PATCH', `${P}/business/900001`, { colore: null }],
+      ['POST', `${P}/business/900001/archivia`],
+      ['POST', `${P}/business/900001/ripristina`],
       ['GET', `${P}/utenti`],
       ['GET', `${P}/audit`],
       ['GET', `${P}/audit/export`],
     ];
     for (const ruolo of ['amministrazione', 'assistenza'] as const) {
       for (const [m, url, corpo] of rotte) {
-        const r = await chiama(m, url, { s: sessione([ruolo], { business: ['heyciar.it'] }), corpo });
+        const r = await chiama(m, url, { s: sessione([ruolo], { business: ['900001'] }), corpo });
         expect(r.statusCode, `${ruolo} ${m} ${url}`).toBe(403);
       }
     }
     expect((await app.inject({ method: 'GET', url: `${P}/business` })).statusCode).toBe(401);
     expect((await audit()).length).toBe(0);
-    expect((await admin.query(`SELECT id FROM business WHERE id = 'prova.it'`)).rowCount).toBe(0);
+    expect((await admin.query(`SELECT id FROM business WHERE id = '900100'`)).rowCount).toBe(0);
   });
 
   it('le scritture senza intestazione CSRF sono rifiutate', async () => {
@@ -90,18 +86,20 @@ describe('permessi: solo owner (#58 D15)', () => {
   });
 });
 
-describe('business', () => {
-  it('elenco: le cinque attività di partenza, con i collegati e la tavolozza', async () => {
-    await admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, payload) VALUES ('d1', 2026, 'fattura', 1, 'clickup', 'heyciar.it', '{"cliente":{},"righe":[]}')`);
+describe('business (id dello spazio ClickUp, colore, stato: nessun nome nel DB, #73)', () => {
+  it('elenco: le attività registrate, con i documenti collegati e la tavolozza; nessun nome', async () => {
+    await admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, payload) VALUES ('d1', 2026, 'fattura', 1, 'clickup', '900001', '{"cliente":{},"righe":[]}')`);
     const { chiama } = await portale();
     const r = await chiama('GET', `${P}/business`);
     expect(r.statusCode).toBe(200);
     const j = r.json();
-    expect(j.business.map((b: { id: string }) => b.id).sort()).toEqual(['gazzolaelia.it', 'heyciar.it', 'reti.gazzolaelia.it', 'serrandasu.it', 'visual.gazzolaelia.it']);
-    expect(j.business.find((b: { id: string }) => b.id === 'heyciar.it')).toMatchObject({ documenti: 1, ticket: 0, stato: 'attivo' });
+    expect(j.business.map((b: { id: string }) => b.id)).toEqual(ATTIVITA);
+    expect(j.business.find((b: { id: string }) => b.id === '900001')).toMatchObject({ documenti: 1, stato: 'attivo' });
+    expect(Object.keys(j.business[0]).sort()).toEqual(['aggiornato_da', 'aggiornato_il', 'colore', 'creato_il', 'documenti', 'id', 'stato']);
     expect(j.palette.length).toBeGreaterThan(0);
     expect((await chiama('GET', `${P}/business?stato=archiviato`)).json().business).toEqual([]);
-    expect((await chiama('GET', `${P}/business?q=serranda`)).json().business.map((b: { id: string }) => b.id)).toEqual(['serrandasu.it']);
+    expect((await chiama('GET', `${P}/business?q=9000`)).json().business).toHaveLength(3);
+    expect((await chiama('GET', `${P}/business?q=900002`)).json().business.map((b: { id: string }) => b.id)).toEqual(['900002']);
     expect((await chiama('GET', `${P}/business?stato=boh`)).statusCode).toBe(400);
   });
 
@@ -109,122 +107,118 @@ describe('business', () => {
     const { chiama } = await portale();
     const r = await chiama('POST', `${P}/business`, { corpo: NUOVA, ip: '203.0.113.77' });
     expect(r.statusCode).toBe(201);
-    expect(r.json().business).toMatchObject({ id: 'prova.it', nome: 'Prova SRL', etichetta: 'Prova', colore: '#0f9a93', stato: 'attivo', aggiornato_da: 'u-owner' });
+    expect(r.json().business).toMatchObject({ id: '900100', colore: '#0f9a93', stato: 'attivo', aggiornato_da: 'u-owner' });
     const righe = await audit('business.creato');
     expect(righe).toHaveLength(1);
-    expect(righe[0]).toMatchObject({ chi: 'u-owner', ruolo: 'owner', oggetto: 'prova.it', business: 'prova.it', rete: '203.0.113.0/24' });
-    expect(righe[0].dettagli).toEqual({ nome: 'Prova SRL', etichetta: 'Prova', colore: '#0f9a93' });
+    expect(righe[0]).toMatchObject({ chi: 'u-owner', ruolo: 'owner', oggetto: '900100', business: '900100', rete: '203.0.113.0/24' });
+    expect(righe[0].dettagli).toEqual({ colore: '#0f9a93' });
     // il colore è facoltativo
-    expect((await chiama('POST', `${P}/business`, { corpo: { id: 'senza-colore.it', nome: 'Senza', etichetta: 'S' } })).json().business.colore).toBeNull();
+    expect((await chiama('POST', `${P}/business`, { corpo: { id: '900101' } })).json().business.colore).toBeNull();
   });
 
-  it('id non valido: 400; colore fuori tavolozza: 400; campi mancanti o nome vuoto: 400; nulla viene scritto', async () => {
+  it('id non valido: 400; colore fuori tavolozza: 400; campi in più (nome, etichetta): 400; nulla viene scritto', async () => {
     const { chiama } = await portale();
     for (const id of ['Maiuscole', 'con spazio', '-iniziale', '', 'a/b', 'x'.repeat(65)]) {
       expect((await chiama('POST', `${P}/business`, { corpo: { ...NUOVA, id } })).statusCode, id).toBe(400);
     }
     expect((await chiama('POST', `${P}/business`, { corpo: { ...NUOVA, colore: '#ff0000' } })).statusCode).toBe(400);
-    expect((await chiama('POST', `${P}/business`, { corpo: { id: 'x.it', nome: 'solo nome' } })).statusCode).toBe(400);
-    expect((await chiama('POST', `${P}/business`, { corpo: { ...NUOVA, nome: '   ' } })).statusCode).toBe(400);
+    expect((await chiama('POST', `${P}/business`, { corpo: { colore: '#0f9a93' } })).statusCode).toBe(400);
+    expect((await chiama('POST', `${P}/business`, { corpo: { ...NUOVA, nome: 'Prova SRL' } })).statusCode).toBe(400);
     expect((await chiama('POST', `${P}/business/Maiuscole/archivia`)).statusCode).toBe(400);
-    expect((await chiama('PATCH', `${P}/business/Maiuscole`, { corpo: { nome: 'x' } })).statusCode).toBe(400);
-    expect((await admin.query('SELECT count(*)::int AS n FROM business')).rows[0].n).toBe(5);
+    expect((await chiama('PATCH', `${P}/business/Maiuscole`, { corpo: { colore: null } })).statusCode).toBe(400);
+    expect((await admin.query('SELECT count(*)::int AS n FROM business')).rows[0].n).toBe(3);
     expect(await audit()).toHaveLength(0);
   });
 
-  it('duplicato: 409, anche per un\'attività archiviata e per quelle di partenza', async () => {
+  it('duplicato: 409, anche per un\'attività archiviata e per quelle già registrate', async () => {
     const { chiama } = await portale();
     expect((await chiama('POST', `${P}/business`, { corpo: NUOVA })).statusCode).toBe(201);
     expect((await chiama('POST', `${P}/business`, { corpo: NUOVA })).statusCode).toBe(409);
-    expect((await chiama('POST', `${P}/business`, { corpo: { ...NUOVA, id: 'heyciar.it' } })).statusCode).toBe(409);
-    await chiama('POST', `${P}/business/prova.it/archivia`);
+    expect((await chiama('POST', `${P}/business`, { corpo: { ...NUOVA, id: '900001' } })).statusCode).toBe(409);
+    await chiama('POST', `${P}/business/900100/archivia`);
     expect((await chiama('POST', `${P}/business`, { corpo: NUOVA })).statusCode).toBe(409);
     expect(await audit('business.creato')).toHaveLength(1); // il secondo tentativo è tornato indietro con la sua transazione
   });
 
-  it('modifica: cambia nome, etichetta e colore; l\'audit ha il prima e il dopo; nessun cambio = nessuna riga', async () => {
+  it('modifica: cambia il colore; l\'audit ha il prima e il dopo; nessun cambio = nessuna riga', async () => {
     const { chiama } = await portale();
     await chiama('POST', `${P}/business`, { corpo: NUOVA });
-    const r = await chiama('PATCH', `${P}/business/prova.it`, { corpo: { nome: 'Prova 2', colore: null } });
+    const r = await chiama('PATCH', `${P}/business/900100`, { corpo: { colore: null } });
     expect(r.statusCode).toBe(200);
-    expect(r.json()).toMatchObject({ modificato: true, business: { id: 'prova.it', nome: 'Prova 2', etichetta: 'Prova', colore: null } });
+    expect(r.json()).toMatchObject({ modificato: true, business: { id: '900100', colore: null } });
     const righe = await audit('business.modificato');
     expect(righe).toHaveLength(1);
-    expect(righe[0].dettagli).toEqual({ cambi: { nome: { da: 'Prova SRL', a: 'Prova 2' }, colore: { da: '#0f9a93', a: null } } });
-    const uguale = await chiama('PATCH', `${P}/business/prova.it`, { corpo: { nome: 'Prova 2' } });
+    expect(righe[0].dettagli).toEqual({ cambi: { colore: { da: '#0f9a93', a: null } } });
+    const uguale = await chiama('PATCH', `${P}/business/900100`, { corpo: { colore: null } });
     expect(uguale.json().modificato).toBe(false);
     expect(await audit('business.modificato')).toHaveLength(1);
-    expect((await chiama('PATCH', `${P}/business/prova.it`, { corpo: {} })).statusCode).toBe(400);
-    expect((await chiama('PATCH', `${P}/business/prova.it`, { corpo: { id: 'altro.it' } })).statusCode).toBe(400);
-    expect((await chiama('PATCH', `${P}/business/non-esiste.it`, { corpo: { nome: 'x' } })).statusCode).toBe(404);
+    expect((await chiama('PATCH', `${P}/business/900100`, { corpo: {} })).statusCode).toBe(400);
+    expect((await chiama('PATCH', `${P}/business/900100`, { corpo: { id: '900999' } })).statusCode).toBe(400);
+    expect((await chiama('PATCH', `${P}/business/900100`, { corpo: { nome: 'x' } })).statusCode).toBe(400);
+    expect((await chiama('PATCH', `${P}/business/999999`, { corpo: { colore: null } })).statusCode).toBe(404);
   });
 
-  it('elimina = archivia: nessun DELETE; con documenti e ticket collegati si archivia comunque, con avvisi; i documenti restano', async () => {
-    await admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, payload) VALUES ('d1', 2026, 'fattura', 1, 'clickup', 'heyciar.it', '{"cliente":{},"righe":[]}')`);
-    await admin.query(`INSERT INTO ticket (ref, fonte, business, oggetto, stato, aperto_il) VALUES ('heyciar|1','heyciar','heyciar.it','T','aperto', now())`);
+  it('elimina = archivia: nessun DELETE; con documenti collegati si archivia comunque, con avviso; i documenti restano', async () => {
+    await admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, payload) VALUES ('d1', 2026, 'fattura', 1, 'clickup', '900001', '{"cliente":{},"righe":[]}')`);
     const { chiama } = await portale();
-    expect((await chiama('DELETE', `${P}/business/heyciar.it`)).statusCode).toBe(404); // la rotta non esiste
-    expect((await admin.query(`SELECT stato FROM business WHERE id = 'heyciar.it'`)).rows[0].stato).toBe('attivo');
+    expect((await chiama('DELETE', `${P}/business/900001`)).statusCode).toBe(404); // la rotta non esiste
+    expect((await admin.query(`SELECT stato FROM business WHERE id = '900001'`)).rows[0].stato).toBe('attivo');
 
-    const r = await chiama('POST', `${P}/business/heyciar.it/archivia`);
+    const r = await chiama('POST', `${P}/business/900001/archivia`);
     expect(r.statusCode).toBe(200);
     const j = r.json();
-    expect(j.business).toMatchObject({ id: 'heyciar.it', stato: 'archiviato', documenti: 1, ticket: 1 });
+    expect(j.business).toMatchObject({ id: '900001', stato: 'archiviato', documenti: 1 });
     expect(j.avvisi.join(' ')).toMatch(/documento collegato resta/);
-    expect(j.avvisi.join(' ')).toMatch(/ticket collegato resta/);
-    expect(j.avvisi.join(' ')).toMatch(/fonte ticket/); // heyciar.it è anche una fonte ticket configurata
-    expect((await admin.query(`SELECT count(*)::int AS n FROM documenti WHERE business = 'heyciar.it'`)).rows[0].n).toBe(1);
-    expect((await admin.query(`SELECT count(*)::int AS n FROM business`)).rows[0].n).toBe(5); // nessuna riga persa
+    expect((await admin.query(`SELECT count(*)::int AS n FROM documenti WHERE business = '900001'`)).rows[0].n).toBe(1);
+    expect((await admin.query(`SELECT count(*)::int AS n FROM business`)).rows[0].n).toBe(3); // nessuna riga persa
 
     const righe = await audit('business.archiviato');
     expect(righe).toHaveLength(1);
-    expect(righe[0]).toMatchObject({ oggetto: 'heyciar.it', business: 'heyciar.it', chi: 'u-owner' });
-    expect(righe[0].dettagli).toEqual({ documenti: 1, ticket: 1, clienti: 0 });
+    expect(righe[0]).toMatchObject({ oggetto: '900001', business: '900001', chi: 'u-owner' });
+    expect(righe[0].dettagli).toEqual({ documenti: 1 });
 
     // archiviata: resta nell'elenco con il filtro stato, è già archiviata una seconda volta (409)
-    expect((await chiama('GET', `${P}/business?stato=archiviato`)).json().business.map((b: { id: string }) => b.id)).toEqual(['heyciar.it']);
-    expect((await chiama('POST', `${P}/business/heyciar.it/archivia`)).statusCode).toBe(409);
+    expect((await chiama('GET', `${P}/business?stato=archiviato`)).json().business.map((b: { id: string }) => b.id)).toEqual(['900001']);
+    expect((await chiama('POST', `${P}/business/900001/archivia`)).statusCode).toBe(409);
 
-    const ripr = await chiama('POST', `${P}/business/heyciar.it/ripristina`);
+    const ripr = await chiama('POST', `${P}/business/900001/ripristina`);
     expect(ripr.statusCode).toBe(200);
     expect(ripr.json()).toMatchObject({ business: { stato: 'attivo' }, avvisi: [] });
-    expect((await chiama('POST', `${P}/business/heyciar.it/ripristina`)).statusCode).toBe(409);
+    expect((await chiama('POST', `${P}/business/900001/ripristina`)).statusCode).toBe(409);
     expect(await audit('business.ripristinato')).toHaveLength(1);
-    expect((await chiama('POST', `${P}/business/non-esiste.it/archivia`)).statusCode).toBe(404);
+    expect((await chiama('POST', `${P}/business/999999/archivia`)).statusCode).toBe(404);
   });
 
   it('l\'ultima attività attiva non si archivia: 409 con messaggio chiaro, nulla cambia; dopo un ripristino si può', async () => {
     const { chiama } = await portale();
-    for (const id of ['gazzolaelia.it', 'heyciar.it', 'reti.gazzolaelia.it', 'serrandasu.it']) expect((await chiama('POST', `${P}/business/${id}/archivia`)).statusCode, id).toBe(200);
-    const r = await chiama('POST', `${P}/business/visual.gazzolaelia.it/archivia`);
+    for (const id of ['900001', '900002']) expect((await chiama('POST', `${P}/business/${id}/archivia`)).statusCode, id).toBe(200);
+    const r = await chiama('POST', `${P}/business/900003/archivia`);
     expect(r.statusCode).toBe(409);
     expect(r.json().errore).toMatch(/ultima attività attiva/);
-    expect((await admin.query(`SELECT id FROM business WHERE stato = 'attivo'`)).rows).toEqual([{ id: 'visual.gazzolaelia.it' }]);
-    expect(await audit('business.archiviato')).toHaveLength(4); // nessuna riga per il tentativo rifiutato
+    expect((await admin.query(`SELECT id FROM business WHERE stato = 'attivo'`)).rows).toEqual([{ id: '900003' }]);
+    expect(await audit('business.archiviato')).toHaveLength(2); // nessuna riga per il tentativo rifiutato
     // già archiviata: resta il 409 "già archiviata", non quello dell'ultima attività
-    expect((await chiama('POST', `${P}/business/heyciar.it/archivia`)).json().errore).toMatch(/già archiviata/);
-    await chiama('POST', `${P}/business/heyciar.it/ripristina`);
-    expect((await chiama('POST', `${P}/business/visual.gazzolaelia.it/archivia`)).statusCode).toBe(200);
-    expect((await chiama('POST', `${P}/business/heyciar.it/archivia`)).statusCode).toBe(409); // ora l'ultima è heyciar.it
+    expect((await chiama('POST', `${P}/business/900001/archivia`)).json().errore).toMatch(/già archiviata/);
+    await chiama('POST', `${P}/business/900001/ripristina`);
+    expect((await chiama('POST', `${P}/business/900003/archivia`)).statusCode).toBe(200);
+    expect((await chiama('POST', `${P}/business/900001/archivia`)).statusCode).toBe(409); // ora l'ultima è 900001
   });
 
   it('archiviazioni concorrenti delle ultime due attività: una 200 e una 409, mai 500 né deadlock; una sola resta attiva', async () => {
     const { chiama } = await portale();
     for (let giro = 0; giro < 4; giro++) {
       await ripristinaBusiness();
-      await admin.query(`UPDATE business SET stato = 'archiviato' WHERE id NOT IN ('heyciar.it', 'serrandasu.it')`);
-      const [a, b] = await Promise.all([chiama('POST', `${P}/business/heyciar.it/archivia`), chiama('POST', `${P}/business/serrandasu.it/archivia`)]);
+      await admin.query(`UPDATE business SET stato = 'archiviato' WHERE id NOT IN ('900001', '900002')`);
+      const [a, b] = await Promise.all([chiama('POST', `${P}/business/900001/archivia`), chiama('POST', `${P}/business/900002/archivia`)]);
       expect([a.statusCode, b.statusCode].sort(), `giro ${giro}`).toEqual([200, 409]);
       expect((await admin.query(`SELECT count(*)::int AS n FROM business WHERE stato = 'attivo'`)).rows[0].n).toBe(1);
-      expect(await audit('business.archiviato')).toHaveLength(giro === 0 ? 1 : (await audit('business.archiviato')).length); // una sola riga per giro
     }
     // con un'altra attività ancora attiva, entrambe passano
     await ripristinaBusiness();
-    await admin.query(`UPDATE business SET stato = 'archiviato' WHERE id IN ('gazzolaelia.it', 'visual.gazzolaelia.it')`);
-    const [c, d] = await Promise.all([chiama('POST', `${P}/business/heyciar.it/archivia`), chiama('POST', `${P}/business/serrandasu.it/archivia`)]);
+    const [c, d] = await Promise.all([chiama('POST', `${P}/business/900001/archivia`), chiama('POST', `${P}/business/900002/archivia`)]);
     expect([c.statusCode, d.statusCode]).toEqual([200, 200]);
     // archivia e ripristina insieme non bloccano né danno 500
-    const misti = await Promise.all([chiama('POST', `${P}/business/reti.gazzolaelia.it/archivia`), chiama('POST', `${P}/business/heyciar.it/ripristina`)]);
+    const misti = await Promise.all([chiama('POST', `${P}/business/900003/archivia`), chiama('POST', `${P}/business/900001/ripristina`)]);
     for (const r of misti) expect(r.statusCode).toBeLessThan(500);
   });
 
@@ -232,14 +226,14 @@ describe('business', () => {
     const { chiama } = await portale();
     const guasta = sessione(['owner'], { sub: ' ' }); // chi vuoto: scriviAudit lancia ErroreAudit dopo la scrittura sul DB
     expect((await chiama('POST', `${P}/business`, { s: guasta, corpo: NUOVA })).statusCode).toBe(500);
-    expect((await admin.query(`SELECT 1 FROM business WHERE id = 'prova.it'`)).rowCount).toBe(0);
-    expect((await chiama('PATCH', `${P}/business/heyciar.it`, { s: guasta, corpo: { nome: 'Cambiato' } })).statusCode).toBe(500);
-    expect((await admin.query(`SELECT nome, aggiornato_da FROM business WHERE id = 'heyciar.it'`)).rows[0]).toEqual({ nome: 'HeyCiar', aggiornato_da: 'migrazione 006' });
-    expect((await chiama('POST', `${P}/business/heyciar.it/archivia`, { s: guasta })).statusCode).toBe(500);
-    expect((await admin.query(`SELECT stato FROM business WHERE id = 'heyciar.it'`)).rows[0].stato).toBe('attivo');
-    await admin.query(`UPDATE business SET stato = 'archiviato' WHERE id = 'serrandasu.it'`);
-    expect((await chiama('POST', `${P}/business/serrandasu.it/ripristina`, { s: guasta })).statusCode).toBe(500);
-    expect((await admin.query(`SELECT stato FROM business WHERE id = 'serrandasu.it'`)).rows[0].stato).toBe('archiviato');
+    expect((await admin.query(`SELECT 1 FROM business WHERE id = '900100'`)).rowCount).toBe(0);
+    expect((await chiama('PATCH', `${P}/business/900001`, { s: guasta, corpo: { colore: '#2f6fed' } })).statusCode).toBe(500);
+    expect((await admin.query(`SELECT colore, aggiornato_da FROM business WHERE id = '900001'`)).rows[0]).toEqual({ colore: null, aggiornato_da: 'prova' });
+    expect((await chiama('POST', `${P}/business/900001/archivia`, { s: guasta })).statusCode).toBe(500);
+    expect((await admin.query(`SELECT stato FROM business WHERE id = '900001'`)).rows[0].stato).toBe('attivo');
+    await admin.query(`UPDATE business SET stato = 'archiviato' WHERE id = '900002'`);
+    expect((await chiama('POST', `${P}/business/900002/ripristina`, { s: guasta })).statusCode).toBe(500);
+    expect((await admin.query(`SELECT stato FROM business WHERE id = '900002'`)).rows[0].stato).toBe('archiviato');
     expect(await audit()).toHaveLength(0);
   });
 
@@ -257,39 +251,36 @@ describe('business', () => {
     expect(await businessAttivi(senzaTabella as never)).toEqual([]);
     const altro = { query: async () => { throw Object.assign(new Error('permesso negato'), { code: '42501' }); } };
     await expect(businessAttivi(altro as never)).rejects.toThrow(/permesso negato/);
-    expect(await businessAttivi(pool)).toContain('heyciar.it'); // con la tabella presente
+    expect(await businessAttivi(pool)).toEqual(ATTIVITA); // con la tabella presente
   });
 
   it('GET /piani-sla mostra a ciascuno solo le attività del suo ambito; l\'owner le vede tutte', async () => {
     const { chiama } = await portale();
     const owner = (await chiama('GET', '/dashboard/api/piani-sla')).json();
-    expect(owner.business).toEqual(expect.arrayContaining(['heyciar.it', 'serrandasu.it', 'reti.gazzolaelia.it', 'gazzolaelia.it', 'visual.gazzolaelia.it']));
-    expect(Object.keys(owner.per_business)).toContain('heyciar.it');
-    const ass = (await chiama('GET', '/dashboard/api/piani-sla', { s: sessione(['assistenza'], { business: ['heyciar.it'] }) })).json();
-    expect(ass.business).toEqual(['heyciar.it']);
-    expect(Object.keys(ass.per_business)).toEqual(['heyciar.it']);
-    expect(Object.keys(ass.predefiniti).every((b) => b === 'heyciar.it')).toBe(true);
+    expect(owner.business).toEqual(expect.arrayContaining(ATTIVITA));
+    const ass = (await chiama('GET', '/dashboard/api/piani-sla', { s: sessione(['assistenza'], { business: ['900001'] }) })).json();
+    expect(ass.business).toEqual(['900001']);
+    expect(Object.keys(ass.per_business).every((b) => b === '900001')).toBe(true);
     const nessuna = (await chiama('GET', '/dashboard/api/piani-sla', { s: sessione(['amministrazione'], { business: [] }) })).json();
     expect(nessuna.business).toEqual([]);
     expect(nessuna.per_business).toEqual({});
   });
 
-  it('i selettori (attività configurate) includono i business attivi e non gli archiviati; le fonti esistenti restano', async () => {
+  it('i selettori (attività configurate) includono i business attivi e non gli archiviati', async () => {
     const { chiama } = await portale();
     await chiama('POST', `${P}/business`, { corpo: NUOVA });
     const prima = (await chiama('GET', '/dashboard/api/piani-sla')).json().business as string[];
-    expect(prima).toContain('prova.it');
-    expect(prima).toContain('gazzolaelia.it'); // seed della 006, senza fonti né regole SLA
-    for (const f of ['heyciar.it', 'serrandasu.it', 'reti.gazzolaelia.it']) expect(prima).toContain(f); // fonti ticket
+    expect(prima).toContain('900100');
+    for (const id of ATTIVITA) expect(prima).toContain(id);
 
-    await chiama('POST', `${P}/business/prova.it/archivia`);
-    await chiama('POST', `${P}/business/gazzolaelia.it/archivia`);
+    await chiama('POST', `${P}/business/900100/archivia`);
+    await chiama('POST', `${P}/business/900003/archivia`);
     const dopo = (await chiama('GET', '/dashboard/api/piani-sla')).json().business as string[];
-    expect(dopo).not.toContain('prova.it');
-    expect(dopo).not.toContain('gazzolaelia.it');
-    expect(dopo).toContain('heyciar.it');
+    expect(dopo).not.toContain('900100');
+    expect(dopo).not.toContain('900003');
+    expect(dopo).toContain('900001');
     // restano nell'elenco di Impostazioni > Business (storico)
-    expect((await chiama('GET', `${P}/business`)).json().business.map((b: { id: string }) => b.id)).toContain('prova.it');
+    expect((await chiama('GET', `${P}/business`)).json().business.map((b: { id: string }) => b.id)).toContain('900100');
   });
 
   it('riautenticazione: senza accesso recente (auth_time vecchio o assente) le scritture sono 401 con rifai_login e non scrivono; le letture passano', async () => {
@@ -299,9 +290,9 @@ describe('business', () => {
     for (const s of [vecchio, senza]) {
       for (const [m, url, corpo] of [
         ['POST', `${P}/business`, NUOVA],
-        ['PATCH', `${P}/business/heyciar.it`, { nome: 'x' }],
-        ['POST', `${P}/business/heyciar.it/archivia`, undefined],
-        ['POST', `${P}/business/heyciar.it/ripristina`, undefined],
+        ['PATCH', `${P}/business/900001`, { colore: '#2f6fed' }],
+        ['POST', `${P}/business/900001/archivia`, undefined],
+        ['POST', `${P}/business/900001/ripristina`, undefined],
       ] as const) {
         const r = await chiama(m, url, { s, corpo });
         expect(r.statusCode, `${m} ${url}`).toBe(401);
@@ -309,10 +300,10 @@ describe('business', () => {
       }
       expect((await chiama('GET', `${P}/business`, { s })).statusCode).toBe(200);
     }
-    expect((await admin.query(`SELECT stato, nome FROM business WHERE id = 'heyciar.it'`)).rows[0]).toMatchObject({ stato: 'attivo', nome: 'HeyCiar' });
+    expect((await admin.query(`SELECT stato, colore FROM business WHERE id = '900001'`)).rows[0]).toMatchObject({ stato: 'attivo', colore: null });
     expect(await audit()).toHaveLength(0);
     // 14 minuti fa va bene
-    expect((await chiama('PATCH', `${P}/business/heyciar.it`, { s: sessione(['owner'], { authTime: adesso() - 14 * 60 }), corpo: { etichetta: 'HC' } })).statusCode).toBe(200);
+    expect((await chiama('PATCH', `${P}/business/900001`, { s: sessione(['owner'], { authTime: adesso() - 14 * 60 }), corpo: { colore: '#2f6fed' } })).statusCode).toBe(200);
   });
 
   it('a un non-owner il 403 arriva prima della richiesta di riautenticazione', async () => {
@@ -323,17 +314,18 @@ describe('business', () => {
 });
 
 describe('utenti (sola lettura)', () => {
-  it('elenco con nome, email, ruoli, attività e ultimo accesso; il link a Keycloak è solo un campo di configurazione', async () => {
-    await admin.query(`INSERT INTO utenti_dashboard (sub, nome, email, ruoli, business, ultimo_accesso) VALUES
-      ('u1','Zeta','zeta@example.org','{owner}',NULL,'2026-12-01T10:00:00Z'), ('u2','Alfa','alfa@example.org','{assistenza}','{heyciar.it}','2026-12-02T10:00:00Z')`);
+  it('elenco con sub, ruoli, attività e ultimo accesso (nessun nome né email nel DB, #76); il link a Keycloak è solo un campo di configurazione', async () => {
+    await admin.query(`INSERT INTO utenti_dashboard (sub, ruoli, business, ultimo_accesso) VALUES
+      ('u1','{owner}',NULL,'2026-12-01T10:00:00Z'), ('u2','{assistenza}','{900001}','2026-12-02T10:00:00Z')`);
     const { chiama } = await portale();
     const r = await chiama('GET', `${P}/utenti`);
     expect(r.statusCode).toBe(200);
     const j = r.json();
-    expect(j.utenti.map((u: { nome: string }) => u.nome)).toEqual(['Alfa', 'Zeta']);
-    expect(j.utenti[0]).toMatchObject({ sub: 'u2', email: 'alfa@example.org', ruoli: ['assistenza'], business: ['heyciar.it'] });
-    expect(j.utenti[0].ultimo_accesso).toBeTruthy();
-    expect(j.utenti[1].business).toBeNull();
+    expect(j.utenti.map((u: { sub: string }) => u.sub)).toEqual(['u1', 'u2']);
+    expect(j.utenti[1]).toMatchObject({ sub: 'u2', ruoli: ['assistenza'], business: ['900001'] });
+    expect(Object.keys(j.utenti[1]).sort()).toEqual(['business', 'ruoli', 'sub', 'ultimo_accesso']);
+    expect(j.utenti[1].ultimo_accesso).toBeTruthy();
+    expect(j.utenti[0].business).toBeNull();
     expect(j.gestione_keycloak).toEqual({ etichetta: 'Gestisci su Keycloak', url: null }); // nessun indirizzo inventato
 
     await admin.query(`INSERT INTO impostazioni (chiave, valore) VALUES ('utenti.keycloak_url', '"http://non-sicuro.example.org"')`);
@@ -416,7 +408,6 @@ describe('scriviAudit', () => {
 describe('registro attività', () => {
   /** Righe di prova: `quando` lo assegna il DB all'app, quindi per i periodi si inserisce come superutente. */
   async function riempi() {
-    await admin.query(`INSERT INTO utenti_dashboard (sub, nome, email, ruoli) VALUES ('u-elia', 'Elia Prova', 'elia@example.org', '{owner}')`);
     await admin.query(`INSERT INTO audit_log (quando, chi, ruolo, azione, oggetto, business, dettagli, rete) VALUES
       ('2026-11-01T10:00:00Z', 'u-elia', 'owner', 'business.creato', 'a.it', 'a.it', '{"k":1}', '10.0.0.0/24'),
       ('2026-11-02T10:00:00Z', 'u-elia', 'owner', 'business.modificato', 'a.it', 'a.it', '{}', '10.0.0.0/24'),
@@ -427,7 +418,7 @@ describe('registro attività', () => {
       ('2026-11-07T10:00:00Z', 'u-elia', 'owner', 'impostazione.modificata', 'sla', NULL, '{}', '10.0.0.0/24')`);
   }
 
-  it('elenco: dal più recente, con totale, nome di chi ha agito e rete', async () => {
+  it('elenco: dal più recente, con totale, sub di chi ha agito e rete', async () => {
     await riempi();
     const { chiama } = await portale();
     const r = await chiama('GET', `${P}/audit`);
@@ -435,17 +426,16 @@ describe('registro attività', () => {
     const j = r.json();
     expect(j.totale).toBe(7);
     expect(j.voci.map((v: { azione: string }) => v.azione)[0]).toBe('impostazione.modificata');
-    expect(j.voci.at(-1)).toMatchObject({ azione: 'business.creato', chi: 'u-elia', chi_nome: 'Elia Prova', rete: '10.0.0.0/24', dettagli: { k: 1 } });
-    expect(j.voci.find((v: { chi: string }) => v.chi === 'u-altro').chi_nome).toBeNull();
+    expect(j.voci.at(-1)).toMatchObject({ azione: 'business.creato', chi: 'u-elia', rete: '10.0.0.0/24', dettagli: { k: 1 } });
+    expect(j.voci.every((v: Record<string, unknown>) => !('chi_nome' in v))).toBe(true); // il nome non è nel DB (#76)
   });
 
-  it('filtri: chi (sub, nome o email), azione, oggetto, attività, periodo; combinati tra loro', async () => {
+  it('filtri: chi (sub), azione, oggetto, attività, periodo; combinati tra loro', async () => {
     await riempi();
     const { chiama } = await portale();
     const quante = async (q: string) => (await chiama('GET', `${P}/audit?${q}`)).json().totale as number;
     expect(await quante('chi=u-elia')).toBe(4);
-    expect(await quante('chi=Elia%20Prova')).toBe(4);
-    expect(await quante('chi=ELIA@example')).toBe(4);
+    expect(await quante('chi=U-ELIA')).toBe(4);
     expect(await quante('chi=servizio')).toBe(1);
     expect(await quante('azione=business.')).toBe(3);
     expect(await quante('azione=ticket')).toBe(2);
@@ -478,9 +468,9 @@ describe('registro attività', () => {
   it('le scritture sulle attività compaiono nel registro con rete ridotta e senza segreti', async () => {
     const { chiama } = await portale();
     await chiama('POST', `${P}/business`, { corpo: NUOVA, ip: '198.51.100.23' });
-    await chiama('PATCH', `${P}/business/prova.it`, { corpo: { etichetta: 'P2' }, ip: '198.51.100.23' });
-    await chiama('POST', `${P}/business/prova.it/archivia`, { ip: '2001:db8:aa:bb::5' });
-    const j = (await chiama('GET', `${P}/audit?business=prova.it`)).json();
+    await chiama('PATCH', `${P}/business/900100`, { corpo: { colore: '#2f6fed' }, ip: '198.51.100.23' });
+    await chiama('POST', `${P}/business/900100/archivia`, { ip: '2001:db8:aa:bb::5' });
+    const j = (await chiama('GET', `${P}/audit?business=900100`)).json();
     expect(j.voci.map((v: { azione: string }) => v.azione)).toEqual(['business.archiviato', 'business.modificato', 'business.creato']);
     expect(j.voci.map((v: { rete: string }) => v.rete)).toEqual(['2001:db8:aa::/48', '198.51.100.0/24', '198.51.100.0/24']);
     const testo = JSON.stringify(j);
@@ -497,7 +487,7 @@ describe('registro attività', () => {
     expect(r.headers['content-type']).toMatch(/^text\/csv/);
     expect(String(r.headers['content-disposition'])).toMatch(/^attachment; filename="audit-\d{4}-\d{2}-\d{2}\.csv"$/);
     const csv = r.body;
-    expect(csv.startsWith('﻿Quando;Chi;Nome;Ruolo;Azione;Oggetto;Attività;Rete;Dettagli\r\n')).toBe(true);
+    expect(csv.startsWith('﻿Quando;Chi;Ruolo;Azione;Oggetto;Attività;Rete;Dettagli\r\n')).toBe(true);
     const righe = csv.trim().split('\r\n');
     expect(righe).toHaveLength(1 + 8);
     // la riga con le formule: ogni cella pericolosa ha il prefisso '
