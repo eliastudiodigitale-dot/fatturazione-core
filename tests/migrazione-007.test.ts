@@ -5,7 +5,8 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import pg from 'pg';
-import { ErroreTotale, riserva, totaleRighe } from '../src/documenti.js';
+import { ErroreTotale, totaleRighe } from '../src/documenti.js';
+import { riservaTest as riserva } from './helpers.js';
 import { admin, poolApp, svuota } from './helpers.js';
 import { CONTAINER, PORTA } from './setup/env.js';
 
@@ -134,6 +135,9 @@ describe('migrazione 007: schema del DB di prova (001-007)', () => {
     expect(righe.filter((x) => x.startsWith('KO '))).toEqual([]);
     expect(righe.filter((x) => x.startsWith('OK ')).length).toBe(10);
     expect(righe).toContain(`INFO documenti per attività: ${RETI} = 1`);
+    // un documento nuovo (S2) ha il totale ma nessuna riga nel payload: il controllo 2 non lo conta come differenza
+    expect(righe.find((x) => x.includes('coincide con la somma delle righe'))).toMatch(/^OK /);
+    expect(righe).toContain('INFO documenti con righe nel payload (emessi prima di S2, da svuotare con lo script di pulizia): 0');
   });
 });
 
@@ -287,7 +291,9 @@ describe('migrazione 007: DB storico con le etichette vecchie', () => {
     expect(righe).toContain('INFO documenti per attività: serrandasu.it = 1  <- NON convertita');
     expect(righe).toContain('INFO documenti per attività: gazzolaelia.it = 1  <- NON convertita');
     expect(righe).toContain('INFO documenti per attività: (senza attività) = 1  <- NON convertita');
-    expect(righe).toContain('INFO documenti senza righe nel payload (totale 0): 2');
+    // dopo S2 i documenti nuovi non hanno righe nel payload: si contano solo quelli che le hanno ancora (da svuotare con lo script di pulizia)
+    expect(righe).toContain('INFO documenti con righe nel payload (emessi prima di S2, da svuotare con lo script di pulizia): 5');
+    expect(righe).toContain('INFO documenti con totale 0: 2');
   });
 
   it('rollback 007: etichette vecchie, tre righe di business tolte, colonna totale tolta, riserva_numero a 5 parametri; poi la 007 si può riapplicare', async () => {

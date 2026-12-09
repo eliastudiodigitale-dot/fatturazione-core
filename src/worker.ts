@@ -2,9 +2,12 @@ import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { Config, Tipo } from './config.js';
 import { LOCK_CLICKUP } from './db.js';
-import { chiaveDocumento, ErroreClickUp, type CampoLista, type ClickUpApi, type NuovaTask } from './clickup.js';
+import { chiaveDocumento, contieneChiave, ErroreClickUp, type CampoLista, type ClickUpApi, type NuovaTask, type ValoreCampo } from './clickup.js';
 import { aggiornaTask, cambiaStato, type Documento } from './documenti.js';
 import type { Notificatore } from './notifiche.js';
+import { ArchivioTransito, transitoProcesso, type DatiDocumento } from './transito.js';
+import { rileggiDatiStripe, type StripeApi } from './stripe.js';
+import { rileggiDatiGc, type GcApi } from './gocardless.js';
 
 export const FONTI_INTERNE = ['clickup', 'dashboard'];
 export const FONTI_ESTERNE = ['stripe', 'gocardless'];
@@ -15,6 +18,11 @@ export interface DepsWorker {
   cfg: NonNullable<Config['clickup']>;
   log: FastifyBaseLogger;
   notif: Notificatore;
+  /** Archivio in RAM di cliente e righe (#81); se manca si usa quello del processo. */
+  transito?: ArchivioTransito;
+  /** Per rileggere cliente e righe dei documenti Stripe e GoCardless quando l'archivio non li ha più (riavvio, scadenza). */
+  stripe?: StripeApi;
+  gc?: GcApi;
 }
 
 /** Esegue `fn` solo se nessun altro worker/riconciliazione sta lavorando su ClickUp. Il lock cade con la connessione. */
@@ -51,17 +59,32 @@ export function opzionePerNome(campo: CampoLista | undefined, nomi: string[]): s
 
 const METODO_PER_FONTE: Record<string, string[]> = { stripe: ['stripe', 'carta'], gocardless: ['gocardless', 'sepa', 'addebito'] };
 
-export function taskDaDocumento(d: Documento, cfg: DepsWorker['cfg'], campiLista: CampoLista[] = [], notif?: DepsWorker['notif']): NuovaTask {
+/** Campo "Business" di una lista e voce dell'attività scelta (id dell'opzione): si trovano per nome, senza variabili (#86). */
+export interface ScelteBusiness {
+  campoId: string;
+  opzioneId: string;
+}
+
+export interface OpzioniTask {
+  campiLista?: CampoLista[];
+  /** Cliente e righe dall'archivio in RAM o riletti dalla fonte; assenti = task minima (solo numero, totale, data, attività). */
+  dati?: DatiDocumento;
+  business?: ScelteBusiness;
+}
+
+export function taskDaDocumento(d: Documento, cfg: DepsWorker['cfg'], o: OpzioniTask = {}): NuovaTask {
   const etichetta: Record<Tipo, string> = { fattura: 'Fattura', proforma: 'Proforma' };
-  const totaleCent = d.payload.righe.reduce((s, r) => s + Math.round(r.importo * 100), 0);
-  const totale = totaleCent / 100;
-  const cliente = d.payload.cliente as { nome?: unknown; ragione_sociale?: unknown; email?: unknown };
-  const nomeCliente = String(cliente.ragione_sociale ?? cliente.nome ?? '');
+  const dati = o.dati;
+  const campiLista = o.campiLista ?? [];
+  // Il totale è quello del DB (colonna `totale`, #74); le righe, se ci sono, solo in descrizione.
+  const totale = Number(d.totale);
+  const cliente = (dati?.cliente ?? {}) as { nome?: unknown; ragione_sociale?: unknown; email?: unknown };
+  const nomeCliente = dati ? String(cliente.ragione_sociale ?? cliente.nome ?? '') : '';
   const descrizione = [
     `**${etichetta[d.tipo]} ${d.numero}/${d.anno}** del ${new Date(d.data_riserva).toLocaleDateString('it-IT', { timeZone: 'Europe/Rome' })}`,
     nomeCliente ? `Cliente: ${nomeCliente}` : '',
     '',
-    ...d.payload.righe.map((r) => `- ${r.descrizione}: € ${euro(r.importo)}`),
+    ...(dati?.righe ?? []).map((r) => `- ${r.descrizione}: € ${euro(r.importo)}`),
     '',
     `Totale: € ${euro(totale)}`,
     `Rif.: ${d.ref}`,
@@ -86,23 +109,109 @@ export function taskDaDocumento(d: Documento, cfg: DepsWorker['cfg'], campiLista
     metti(c.pagata, true);
     metti(c.dataIncasso, quando, true);
   }
-  if (c.area && d.business) {
-    const op = opzionePerNome(campiLista.find((x) => x.id === c.area), [d.business]);
-    if (op) metti(c.area, op);
-    else notif?.anomalia('clickup_area_sconosciuta', { business: d.business, azione: 'aggiungere l\'opzione nel menu AREA' });
-  }
+  // Attività (#67, #80): campo a tendina "Business". Il campo AREA classifica il cliente, non l'attività: non si scrive qui.
+  if (o.business) metti(o.business.campoId, o.business.opzioneId);
   if (c.metodo && METODO_PER_FONTE[d.fonte]) metti(c.metodo, opzionePerNome(campiLista.find((x) => x.id === c.metodo), METODO_PER_FONTE[d.fonte]!));
   // Stesso nome che usa il flusso n8n di Elia ("F-<progetto>-<anno>") quando il progetto è noto.
-  const nomeProgetto = (d.payload.dati_fonte as { clickup?: { nome_progetto?: string } } | undefined)?.clickup?.nome_progetto;
-  const nome = nomeProgetto ? `F-${nomeProgetto}-${d.anno}` : `${etichetta[d.tipo]} ${d.numero}/${d.anno}${nomeCliente ? ` - ${nomeCliente}` : ''}`;
+  const nome = dati?.nomeProgetto ? `F-${dati.nomeProgetto}-${d.anno}` : `${etichetta[d.tipo]} ${d.numero}/${d.anno}${nomeCliente ? ` - ${nomeCliente}` : ''}`;
   return { nome, descrizione: descrizione.join('\n'), campi };
+}
+
+/** Anomalie del campo Business: una sola volta per (lista, attività) e per notificatore, non a ogni documento. */
+const anomalieBusinessViste = new WeakMap<object, Set<string>>();
+function unaVolta(notif: Notificatore, chiave: string): boolean {
+  const viste = anomalieBusinessViste.get(notif) ?? anomalieBusinessViste.set(notif, new Set()).get(notif)!;
+  if (viste.has(chiave)) return false;
+  viste.add(chiave);
+  return true;
+}
+
+const ERRORE_DEFINITIVO = (e: unknown) => e instanceof ErroreClickUp && e.status >= 400 && e.status < 500 && e.status !== 429;
+
+/**
+ * Campo "Business" della lista e voce dell'attività (#67, #80, #86): il campo si cerca per nome nei campi della lista, la voce confrontando il nome
+ * dello spazio ClickUp dell'attività (l'attività è l'id dello spazio, #73) con le voci del menu. Per le etichette vecchie (n8n manda ancora l'alias) si
+ * confronta l'alias stesso. Voce o campo mancanti: la task nasce lo stesso e si avvisa una sola volta; ClickUp non disponibile: l'errore sale (si ritenta).
+ */
+export async function sceltaBusiness(deps: DepsWorker, lista: string, d: Documento, campiLista: CampoLista[]): Promise<ScelteBusiness | undefined> {
+  if (!d.business) return undefined;
+  const campo = campiLista.find((x) => norm(x.name) === 'business');
+  if (!campo) {
+    if (unaVolta(deps.notif, `campo|${lista}`)) deps.notif.anomalia('clickup_campo_business_mancante', { lista, azione: 'aggiungere il campo a tendina Business alla lista' });
+    return undefined;
+  }
+  let nomi = [d.business, d.business.split('.')[0] ?? ''].filter(Boolean); // alias vecchio (es. reti.gazzolaelia.it): prova anche 'reti'
+  let spazio = '';
+  if (/^\d+$/.test(d.business)) {
+    try {
+      spazio = await deps.api.nomeSpazio(d.business);
+      nomi = [spazio, spazio.split('.')[0] ?? ''].filter(Boolean);
+    } catch (e) {
+      if (!ERRORE_DEFINITIVO(e)) throw e;
+      nomi = []; // spazio non trovato: si avvisa sotto
+    }
+  }
+  const op = opzionePerNome(campo, nomi);
+  if (op) return { campoId: campo.id, opzioneId: op };
+  if (unaVolta(deps.notif, `voce|${lista}|${d.business}`))
+    deps.notif.anomalia('clickup_business_voce_mancante', { lista, attivita: d.business, spazio, azione: 'aggiungere la voce al campo Business (o far coincidere il nome dello spazio con una voce)' });
+  return undefined;
+}
+
+/** Cliente e righe di un documento: prima l'archivio in RAM, poi (Stripe, GoCardless) la rilettura dalla fonte; altrimenti nulla (task minima). */
+async function datiDelDocumento(deps: DepsWorker, d: Documento): Promise<{ dati?: DatiDocumento; motivo?: string }> {
+  const dati = (deps.transito ?? transitoProcesso).leggi(d.ref);
+  if (dati) return { dati };
+  try {
+    if (d.fonte === 'stripe' && deps.stripe) {
+      const r = await rileggiDatiStripe(deps.stripe, d);
+      if (r) return { dati: r };
+    }
+    if (d.fonte === 'gocardless' && deps.gc) {
+      const r = await rileggiDatiGc(deps.gc, d);
+      if (r) return { dati: r };
+    }
+  } catch {
+    return { motivo: 'rilettura_fallita' };
+  }
+  return { motivo: 'dati_non_piu_disponibili' };
+}
+
+const RIF_CONVERSIONE = /^dashboard\|conv:(\d+)\|fattura$/;
+
+/**
+ * Fattura nata da una proforma (#31, #83): non una task nuova, ma la task della proforma, che si trasforma (numero, flag, totale e data della fattura,
+ * poi la chiave per ultima, così un'interruzione si ripete da capo). undefined se la task della proforma non c'è ancora: si riprova al giro dopo.
+ */
+async function usaTaskProforma(deps: DepsWorker, d: Documento, proformaId: string): Promise<string | undefined> {
+  const r = await deps.pool.query<{ clickup_task_id: string | null; stato: string }>('SELECT clickup_task_id, stato FROM documenti WHERE id = $1', [proformaId]);
+  const taskId = r.rows[0]?.clickup_task_id;
+  if (!taskId) return undefined;
+  const c = deps.cfg.campi;
+  const chiave = chiaveDocumento(d.tipo, d.anno, d.numero);
+  const t = await deps.api.leggiTask(taskId);
+  const attuale = String(t.campi[c.chiave] ?? '');
+  if (contieneChiave(attuale, chiave)) return taskId; // già trasformata
+  const quando = new Date(d.data_riserva).getTime();
+  const imposta = async (id: string | undefined, valore: ValoreCampo) => {
+    if (id) await deps.api.impostaCampo(taskId, id, valore);
+  };
+  await imposta(c.numero.fattura, d.numero);
+  await imposta(c.flag.fattura, true);
+  await imposta(c.totale.fattura, Number(d.totale));
+  await imposta(c.dataFattura, quando);
+  await deps.api.impostaCampo(taskId, c.chiave, `${attuale} ${chiave}`.trim());
+  return taskId;
 }
 
 /**
  * Trova o crea la task del documento (mai doppioni: prima si cerca per chiave) e la collega al progetto.
- * Restituisce l'id della task, oppure undefined se ci sono doppioni (si segnala e non si tocca nulla).
+ * Restituisce l'id della task, oppure undefined se ci sono doppioni (si segnala e non si tocca nulla) o se la task della proforma non c'è ancora.
+ * Cliente e righe vengono dall'archivio in RAM o dalla fonte; se non ci sono più si crea una task minima e si avvisa: il numero non si blocca (#4, #6).
  */
 export async function assicuraTask(deps: DepsWorker, d: Documento): Promise<string | undefined> {
+  const conv = RIF_CONVERSIONE.exec(d.ref);
+  if (conv && d.tipo === 'fattura') return usaTaskProforma(deps, d, conv[1]!);
   const lista = listaPer(d, deps.cfg);
   const chiave = chiaveDocumento(d.tipo, d.anno, d.numero);
   const trovate = await deps.api.cercaPerChiave(lista, chiave);
@@ -111,16 +220,24 @@ export async function assicuraTask(deps: DepsWorker, d: Documento): Promise<stri
     return undefined;
   }
   let id = trovate[0];
-  if (!id) {
-    const servonoOpzioni = Boolean(deps.cfg.campi.area || deps.cfg.campi.metodo);
-    const campiLista = servonoOpzioni ? await deps.api.campiLista(lista) : [];
-    id = await deps.api.creaTask(lista, taskDaDocumento(d, deps.cfg, campiLista, deps.notif));
+  let dati: DatiDocumento | undefined;
+  if (id) {
+    // Task già creata (conferma persa, riconciliazione): cliente e righe non servono, a meno del collegamento alla scheda cliente, che sta solo in RAM.
+    dati = (deps.transito ?? transitoProcesso).leggi(d.ref);
+    if (!dati && deps.cfg.campi.cliente && d.fonte === 'clickup')
+      deps.notif.anomalia('documento_cliente_non_collegato', { ref: d.ref, azione: 'dati in RAM non più disponibili (riavvio o scadenza): collegare a mano la scheda cliente in ClickUp' });
+  } else {
+    const letto = await datiDelDocumento(deps, d);
+    dati = letto.dati;
+    const campiLista = await deps.api.campiLista(lista);
+    const business = await sceltaBusiness(deps, lista, d, campiLista);
+    if (!dati) deps.notif.anomalia('documento_task_minima', { ref: d.ref, motivo: letto.motivo ?? 'dati_non_piu_disponibili', azione: 'la task non ha cliente né righe: completarla a mano in ClickUp' });
+    id = await deps.api.creaTask(lista, taskDaDocumento(d, deps.cfg, { campiLista, dati, business }));
   }
   const ck = (d.payload.dati_fonte as { clickup?: { task_progetto_id?: string; campo_relationship_id?: string } } | undefined)?.clickup;
   const rel = ck?.campo_relationship_id ?? deps.cfg.campi.progetto;
   if (ck?.task_progetto_id && rel) await deps.api.collegaProgetto(id, rel, ck.task_progetto_id);
-  const cli = (ck as { cliente_task_id?: string } | undefined)?.cliente_task_id;
-  if (cli && deps.cfg.campi.cliente) await deps.api.collegaProgetto(id, deps.cfg.campi.cliente, cli);
+  if (dati?.clienteTaskId && deps.cfg.campi.cliente) await deps.api.collegaProgetto(id, deps.cfg.campi.cliente, dati.clienteTaskId);
   return id;
 }
 
@@ -143,6 +260,7 @@ export async function giroWorker(deps: DepsWorker, fonti: string[], attesaClicku
         if (!id) continue;
         if (d.fonte === 'clickup' && attesaClickupMin > 0) deps.notif.anomalia('clickup_task_dal_servizio', { ref: d.ref, azione: 'il workflow n8n non ha confermato: controllare che la proforma sia stata inviata' });
         await cambiaStato(deps.pool, d.ref, 'creato', { clickupTaskId: id, dettaglio: { clickup_task_id: id } });
+        (deps.transito ?? transitoProcesso).togli(d.ref); // fine procedura: cliente e righe spariscono dalla RAM (#75, #78)
         creati++;
       } catch (e) {
         // 4xx (lista o campo sbagliato per QUESTO documento): si segnala e si passa al successivo,
@@ -159,9 +277,10 @@ export async function giroWorker(deps: DepsWorker, fonti: string[], attesaClicku
   });
 }
 
-/** Task sparita in ClickUp: si rigenera dal payload con lo stesso numero (mai un numero nuovo). */
+/** Task sparita in ClickUp: si rigenera con lo stesso numero (mai un numero nuovo); cliente e righe, se non sono più in RAM, non ci sono: task minima. */
 export async function rigeneraTask(deps: DepsWorker, d: Documento): Promise<string | undefined> {
   const id = await assicuraTask(deps, d);
   if (id && id !== d.clickup_task_id) await aggiornaTask(deps.pool, d.ref, id, { rigenerata: true, vecchia_task: d.clickup_task_id, nuova_task: id });
+  if (id) (deps.transito ?? transitoProcesso).togli(d.ref);
   return id;
 }

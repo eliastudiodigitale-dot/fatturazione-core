@@ -6,7 +6,7 @@ Stato: scritta e provata solo sul Postgres Docker di prova (`tests/migrazione-00
 ## Ordine obbligatorio
 1. Prima la 005 e la 006 (bozze, non applicate: `docs/migrazione-006.md`), poi la 007. Servono 001-004 già applicate (lo sono).
 2. **La 007 non è compatibile col codice 0.1.4.** Elimina la funzione `riserva_numero` a 5 parametri che il codice 0.1.4 chiama: tra la migrazione e il rilascio del codice nuovo (0.2.0) le riserve falliscono (fail closed: nessun numero consumato, Stripe e GoCardless ritentano). Quindi la 007 si applica **subito prima** del deploy del codice nuovo, non settimane prima come la 005 e la 006 (che il codice 0.1.4 ignora).
-3. Al rilascio, nello stesso momento, Elia imposta i nuovi valori di `STRIPE_BUSINESS_PER_ACCOUNT` (account=id dello spazio) e `GC_BUSINESS_PREDEFINITO` (id dello spazio): senza, i documenti nuovi di Stripe e GoCardless nascerebbero con l'etichetta vecchia. Gli id: reti = `901510121735`, visual = `90158195857`, heyciar = `1201170000006998`.
+3. Al rilascio, nello stesso momento, Elia imposta i nuovi valori di `STRIPE_BUSINESS_PER_ACCOUNT` (account=id dello spazio) e `GC_BUSINESS_PREDEFINITO` (id dello spazio): senza, con il codice del pezzo S2 i documenti di Stripe e GoCardless con l'etichetta vecchia NON si emettono (l'attività deve esistere ed essere attiva nella tabella `business`: avviso `stripe_business_non_attivo` / `gc_business_non_attivo`, l'evento resta in coda e si riprova dopo la correzione). Con il portale e `POST /v1/documenti` per le fonti diverse da n8n vale lo stesso (400 `business_non_valido`). La fonte n8n/clickup manda ancora l'alias vecchio e non si controlla: gli alias della Configurazione del flusso n8n e gli attributi business degli utenti Keycloak li aggiorna Elia. Gli id: reti = `901510121735`, visual = `90158195857`, heyciar = `1201170000006998`.
 4. **Non rieseguire una 007 già applicata**: non è idempotente (ADD COLUMN, CREATE FUNCTION e INSERT senza controlli) e la seconda esecuzione fallirebbe, senza danni (una sola transazione).
 5. La Row Level Security non è qui: è nella 008.
 
@@ -23,7 +23,9 @@ Stato: scritta e provata solo sul Postgres Docker di prova (`tests/migrazione-00
    - `audit_log.business` non si converte: è append-only e racconta cosa c'era scritto allora.
    - Il trigger `documenti_no_delete` (001) blocca solo il DELETE: l'UPDATE della conversione non ne ha bisogno, nessun trigger viene disabilitato (provato dai test) e `fatturazione_app` non riceve nessun UPDATE nuovo (né su `totale` né su `business`).
 
-Nel DB non entra nessun dato di persone o aziende: niente `cliente_task_id` né `rif_proforma` (i collegamenti sono campi relazione in ClickUp, #74). Il payload con i dati del cliente resta com'è: si toglie nel pezzo S2, non qui.
+Nel DB non entra nessun dato di persone o aziende: niente `cliente_task_id` né `rif_proforma` (i collegamenti sono campi relazione in ClickUp, #74). La migrazione non tocca il payload dei documenti già emessi (restano i dati del cliente di allora, da togliere con lo script di pulizia, #63.6). Dal codice del pezzo S2 i documenti nuovi hanno nel payload solo id tecnici e l'impronta HMAC del contenuto: niente cliente, righe, note, nome del progetto, `cliente_task_id`, `rif_proforma`. Nessuna migrazione nuova per questo.
+
+Note operative sul codice S2: (a) l'impronta HMAC del contenuto è derivata da `OWNER_TOKEN` (HKDF, nessuna variabile nuova): dopo una rotazione di quel token il rinvio di una busta già riservata con una ref esistente risponde 409 `ref_con_dati_diversi` invece di restituire lo stesso documento (i documenti emessi prima di S2 si confrontano col payload in chiaro e non sono toccati); (b) le fonti diverse da n8n (Stripe, GoCardless, portale, `POST /v1/documenti` con `fonte` dashboard) richiedono che l'attività sia nella tabella `business` e attiva: senza la 007 (o con l'attività archiviata, come heyciar) non emettono.
 
 ## Cosa cambia nel codice
 - `src/documenti.ts`: `riserva()` calcola il totale e chiama la nuova firma; `Documento.totale`; `ErroreTotale`.
@@ -54,7 +56,7 @@ Dal **Mac**, in sola lettura (transazione `READ ONLY`, stesso Job owner):
 cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/verifica-007.sh
 ```
 
-Output atteso: 10 righe `OK ...` e `ESITO: OK verifica 007`, poi righe `INFO`: `documenti per attività` (le etichette non convertite hanno in coda `<- NON convertita`) e i documenti senza righe nel payload. Una riga `KO` va riferita, non ignorata. Il controllo 2 (totale = somma delle righe del payload) vale finché il payload tiene le righe: va adeguato quando S2 le toglierà.
+Output atteso: 10 righe `OK ...` e `ESITO: OK verifica 007`, poi righe `INFO`: `documenti per attività` (le etichette non convertite hanno in coda `<- NON convertita`) e due conteggi: i documenti che hanno ancora le righe nel payload (emessi prima di S2, da svuotare con lo script di pulizia) e quelli con totale 0. Una riga `KO` va riferita, non ignorata. Il controllo 2 (totale = somma delle righe del payload) riguarda solo i documenti che hanno ancora le righe nel payload: i documenti nuovi (S2) non le hanno e non sono una differenza.
 
 ## Rollback
 Solo su richiesta esplicita di Elia, dopo un pg_dump fresco (stessa procedura del passo 1 del rollback in `docs/migrazione-006.md`, con un nome di Job diverso, es. `fatturazione-backup-pre007`). Dal **Mac**:

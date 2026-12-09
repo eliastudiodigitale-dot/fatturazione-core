@@ -64,8 +64,13 @@ export function normalizzaEmail(s: string | null | undefined): string | null {
   return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v) ? v : null;
 }
 
-/** Frammenti SQL per collegare un documento (alias d) a una scheda cliente (alias c) per partita IVA o email. */
-export const PIVA_DOC = `NULLIF(regexp_replace(upper(d.payload->'cliente'->>'partita_iva'), '^IT(?=[0-9]{11}$)', ''), '')`;
-export const EMAIL_DOC = `NULLIF(lower(d.payload->'cliente'->>'email'), '')`;
+/**
+ * Fattura nata da una proforma (#31, #83), senza riferimenti nel DB (#74): o è la fattura della conversione dal portale (ref `dashboard|conv:<id proforma>|fattura`,
+ * vedi refConversione in documenti.ts) o ha la stessa task ClickUp della proforma (proforma e fattura sono la stessa task). Una fattura annullata non conta.
+ * `p` è l'alias della proforma, `f` quello della fattura.
+ */
+export function fatturaDiProforma(p: string, f: string): string {
+  return `(${f}.tipo = 'fattura' AND ${f}.stato <> 'annullato' AND (${f}.ref = 'dashboard|conv:' || ${p}.id::text || '|fattura' OR (${p}.clickup_task_id IS NOT NULL AND ${f}.clickup_task_id = ${p}.clickup_task_id)))`;
+}
 /** Importo di un documento (alias d): colonna `totale` (migrazione 007), somma delle righe calcolata dal servizio all'emissione, prima del bollo. */
 export const TOT_DOC = `d.totale`;

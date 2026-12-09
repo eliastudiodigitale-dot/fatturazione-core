@@ -20,6 +20,8 @@ export interface DepsDashboard {
   notif: Notificatore;
   sla: SlaStore;
   blocco?: DepsOperativo['blocco'];
+  /** Archivio in RAM dei dati in transito (#75, #81). */
+  transito?: DepsOperativo['transito'];
   /** Prove: finto Keycloak e orologio. */
   fetchFn?: typeof fetch;
   ora?: () => number;
@@ -145,5 +147,5 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
   });
 
   registraLetture(app, { pool: d.pool }, '/dashboard/api', [richiediSessione], (req) => ambitoDiSessione(req.sessione!));
-  registraOperativo(app, { pool: d.pool, cfg: d.appCfg, notif: d.notif, sla: d.sla, blocco: d.blocco }, richiediSessione, cfg.urlBase);
+  registraOperativo(app, { pool: d.pool, cfg: d.appCfg, notif: d.notif, sla: d.sla, blocco: d.blocco, transito: d.transito }, richiediSessione, cfg.urlBase);
 }

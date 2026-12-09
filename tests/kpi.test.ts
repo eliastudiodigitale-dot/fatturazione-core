@@ -1,6 +1,6 @@
 // KPI e ambiti (attività e importi visibili). CRM e ticket non sono nel DB (#59, #74): i loro KPI sono a zero finché non saranno su ClickUp (S3).
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { riserva } from '../src/documenti.js';
+import { riservaTest as riserva } from './helpers.js';
 import { kpiAssegnatari, kpiClienti, kpiFatturato, kpiTicket, panoramica, serie, perBusiness, distribuzioni, statoSync, ErroreKpi } from '../src/kpi.js';
 import { AMBITO_TOTALE, type Ambito } from '../src/sql.js';
 import { mezzanotteRoma, periodo } from '../src/api-crm.js';
@@ -49,7 +49,7 @@ describe('KPI ticket e clienti da CRM: a zero finché non sono su ClickUp', () =
 });
 
 describe('KPI fatturato e clienti', () => {
-  it('fatturato per attività: escluse annullate e proforme dal totale fatture; primi clienti', async () => {
+  it('fatturato per attività: escluse annullate e proforme dal totale fatture; nessun primo cliente (non è nel DB)', async () => {
     await scenario();
     const f = (await kpiFatturato(pool, AMBITO_TOTALE, periodo30()))!;
     expect(f.fatture).toBe(2);
@@ -59,7 +59,7 @@ describe('KPI fatturato e clienti', () => {
       { business: '900000000001', fatture: 1, fatturato: 200, proforme: 0, proforme_importo: 0 },
       { business: '1201170000006998', fatture: 1, fatturato: 150, proforme: 1, proforme_importo: 70 },
     ]);
-    expect(f.top_clienti.map((c) => [c.nome, c.fatturato])).toEqual([['Bianchi', 200], ['Rossi Srl', 150]]);
+    expect(f.top_clienti).toEqual([]); // il cliente non è nel DB (#84): i primi clienti tornano con S3
     // stato di pagamento (A-F1): nessuna fattura pagata, due da incassare, nessuna scaduta (nessuna scadenza impostata)
     expect(f.pagamenti).toEqual({ pagate: { n: 0, importo: 0 }, da_incassare: { n: 2, importo: 350 }, scadute: { n: 0, importo: 0 } });
     await admin.query(`UPDATE documenti SET data_pagamento = current_date, metodo_pagamento = 'bonifico', pagato_registrato_da = 'u' WHERE ref = 'p1|fattura|unica'`);
@@ -76,13 +76,11 @@ describe('KPI fatturato e clienti', () => {
     expect(k.attivi_12m).toBeNull();
   });
 
-  it('clienti: l\'anagrafica è in ClickUp (zero); gli attivi si ricavano dalle fatture', async () => {
+  it('clienti: l\'anagrafica è in ClickUp (zero); i "clienti distinti" non si calcolano più dalle fatture (null, la UI mostra —)', async () => {
     await scenario();
     const k = await kpiClienti(pool, AMBITO_TOTALE, periodo30());
-    expect(k).toMatchObject({ totali: 0, nuovi: 0, multi_business: 0, con_ticket_aperti: 0 });
-    // Rossi (fattura 1 giorno fa) e Bianchi (2 giorni fa) sì; Verdi ha solo una fattura di 400 giorni fa; l'annullata e la proforma non contano
-    expect(k.attivi_12m).toBe(2);
-    expect((await kpiClienti(pool, AMMINISTRAZIONE_HEYCIAR, periodo30())).attivi_12m).toBe(1);
+    expect(k).toMatchObject({ totali: 0, nuovi: 0, multi_business: 0, con_ticket_aperti: 0, attivi_12m: null });
+    expect((await kpiClienti(pool, AMMINISTRAZIONE_HEYCIAR, periodo30())).attivi_12m).toBeNull();
   });
 
   it('per attività: una riga per attività con il fatturato (ticket e clienti a zero)', async () => {

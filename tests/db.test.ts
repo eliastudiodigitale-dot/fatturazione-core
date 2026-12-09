@@ -1,6 +1,6 @@
 // Test 1, 2, 3 (SPEC 11): idempotenza, concorrenza, permessi.
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { riserva } from '../src/documenti.js';
+import { riservaTest as riserva } from './helpers.js';
 import { admin, poolApp, svuota } from './helpers.js';
 
 const pool = poolApp();

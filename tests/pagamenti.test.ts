@@ -337,6 +337,7 @@ describe('audit nella stessa transazione: se il registro non si scrive, la modif
 describe('Stripe e GoCardless registrano l\'incasso, una volta sola', () => {
   const stripeApi: StripeApi = {
     verifica: async () => { throw new Error('non usata'); },
+    fattura: async () => ({}), paymentIntent: async () => ({}),
     piHaFattura: async () => false,
     righeFattura: async () => [],
     clienteDaCharge: async () => ({ nome: 'Cliente Stripe', email: 'c@example.com' }),
@@ -346,7 +347,7 @@ describe('Stripe e GoCardless registrano l\'incasso, una volta sola', () => {
   // 1.700.000.000 = 2023-11-14 22:13:20 UTC = 2023-11-14 a Roma
   const invoicePaid = (evId: string, invId = 'in_1', extra: Record<string, unknown> = {}) => ({
     id: evId, type: 'invoice.paid', livemode: true, created: 1_700_000_999,
-    data: { object: { id: invId, status: 'paid', amount_paid: 2900, total: 2900, currency: 'eur', metadata: { business: 'saas-a' }, status_transitions: { paid_at: 1_700_000_000 }, customer_name: 'Cliente', customer_email: 'c@example.com', lines: { data: [{ description: 'Abbonamento', amount: 2900 }], has_more: false }, ...extra } },
+    data: { object: { id: invId, status: 'paid', amount_paid: 2900, total: 2900, currency: 'eur', metadata: { business: '901510121735' }, status_transitions: { paid_at: 1_700_000_000 }, customer_name: 'Cliente', customer_email: 'c@example.com', lines: { data: [{ description: 'Abbonamento', amount: 2900 }], has_more: false }, ...extra } },
   });
 
   it('invoice.paid: pagamento stripe:<invoice>, data dell\'incasso, ritentativi e invoice.paid in parallelo non duplicano', async () => {
@@ -377,7 +378,7 @@ describe('Stripe e GoCardless registrano l\'incasso, una volta sola', () => {
 
   it('payment_intent.succeeded senza invoice: pagamento stripe:<pi>, una sola riga su ritentativo', async () => {
     const el = elStripe();
-    const pi = (evId: string) => ({ id: evId, type: 'payment_intent.succeeded', livemode: true, created: 1_700_000_000, data: { object: { id: 'pi_1', currency: 'eur', amount_received: 5000, metadata: { business: 'saas-a' }, latest_charge: 'ch_1' } } });
+    const pi = (evId: string) => ({ id: evId, type: 'payment_intent.succeeded', livemode: true, created: 1_700_000_000, data: { object: { id: 'pi_1', currency: 'eur', amount_received: 5000, metadata: { business: '901510121735' }, latest_charge: 'ch_1' } } });
     await el(pi('evt_p1'));
     await el(pi('evt_p2'));
     expect(await pagamentiDi('stripe|pi_1|fattura')).toEqual([{ importo: '50.00', data: '2023-11-14', metodo: 'stripe', riferimento_esterno: 'stripe:pi_1', registrato_da: 'servizio:stripe' }]);
@@ -396,7 +397,7 @@ describe('Stripe e GoCardless registrano l\'incasso, una volta sola', () => {
     const el = elaboratoreStripe({ pool, api: stripeApi, tipo: 'fattura', log: logMuto, notif, livemode: true });
     const ref = 'stripe|in_9|fattura';
     // il documento esiste già (stessa ref) ed è stato segnato a mano
-    await admin.query(`SELECT riserva_numero($1, 'fattura', 'stripe', 'saas-a', $2::jsonb, 29)`, [ref, JSON.stringify({ cliente: { nome: 'Cliente', email: 'c@example.com' }, righe: [{ descrizione: 'Abbonamento', importo: 29 }], dati_fonte: { stripe: { invoice_id: 'in_9', numero_stripe: null, account: null } } })]);
+    await admin.query(`SELECT riserva_numero($1, 'fattura', 'stripe', '901510121735', $2::jsonb, 29)`, [ref, JSON.stringify({ cliente: { nome: 'Cliente', email: 'c@example.com' }, righe: [{ descrizione: 'Abbonamento', importo: 29 }], dati_fonte: { stripe: { invoice_id: 'in_9', numero_stripe: null, account: null } } })]);
     expect((await paga(app, ref, { data: oggiRoma(), metodo: 'bonifico' }, OWNER)).statusCode).toBe(201);
     await el(invoicePaid('evt_9', 'in_9'));
     expect(await pagamentiDi(ref)).toHaveLength(2);
@@ -406,7 +407,7 @@ describe('Stripe e GoCardless registrano l\'incasso, una volta sola', () => {
   });
 
   const gcApi = (stato = 'paid_out', recupero: string[] = []): GcApi => ({
-    pagamento: async (id) => ({ id, status: stato, currency: 'EUR', amount: 5000, charge_date: '2026-04-03', description: 'Rata', metadata: { business: 'saas-b' }, links: { mandate: 'MD1' } }),
+    pagamento: async (id) => ({ id, status: stato, currency: 'EUR', amount: 5000, charge_date: '2026-04-03', description: 'Rata', metadata: { business: '90158195857' }, links: { mandate: 'MD1' } }),
     mandato: async () => ({ links: { customer: 'CU1' } }),
     cliente: async () => ({ id: 'CU1', given_name: 'Anna', family_name: 'Bianchi', email: 'a@example.com' }),
     abbonamento: async () => ({ metadata: {} }),
@@ -524,6 +525,7 @@ describe('Stripe e GoCardless registrano l\'incasso, una volta sola', () => {
         query: async (q: string) => {
           sql.push(q.trim().split(/\s+/)[0]!.toUpperCase());
           if (/^\s*(BEGIN|ROLLBACK|COMMIT)/i.test(q)) return { rows: [] };
+          if (/FROM business/.test(q)) return { rows: [{ '?column?': 1 }] }; // l'attività è valida (#4)
           if (/riserva_numero/.test(q)) return { rows: [{ id: '1', ref: 'x', tipo: 'fattura', stato: 'riservato', numero: 1, anno: 2026 }] };
           throw Object.assign(new Error(message), { code });
         },
@@ -691,7 +693,8 @@ describe('letture: stato_pagamento, filtri, CSV, cruscotto e KPI', () => {
   });
 
   async function elStripePagata() {
-    const api: StripeApi = { verifica: async () => { throw new Error('non usata'); }, piHaFattura: async () => false, righeFattura: async () => [], clienteDaCharge: async () => ({}), businessDaProdotto: async () => undefined };
+    const api: StripeApi = { verifica: async () => { throw new Error('non usata'); },
+    fattura: async () => ({}), paymentIntent: async () => ({}), piHaFattura: async () => false, righeFattura: async () => [], clienteDaCharge: async () => ({}), businessDaProdotto: async () => undefined };
     await elaboratoreStripe({ pool, api, tipo: 'fattura', log: logMuto, notif: notificheFinte(), livemode: true })({
       id: 'evt_s', type: 'invoice.paid', livemode: true, created: Math.floor(Date.now() / 1000),
       data: { object: { id: 'in_s', status: 'paid', amount_paid: 1000, total: 1000, currency: 'eur', metadata: { business: '1201170000006998' }, customer_name: 'S', lines: { data: [{ description: 'x', amount: 1000 }], has_more: false } } },

@@ -1,7 +1,7 @@
 // Home del portale (#51): da risolvere, fatturazione con problemi (solo SQL), fatturato con stima a media mobile, ambiti e rotta.
 // Ticket, attività e trattative non sono più nel DB (#59, #74): le loro sezioni tornano a zero, con la forma di sempre, finché non saranno su ClickUp (S3, #72).
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { riserva } from '../src/documenti.js';
+import { riservaTest as riserva } from './helpers.js';
 import { cruscotto, stimaMediaMobile } from '../src/cruscotto.js';
 import { firma } from '../src/dashboard-auth.js';
 import { AMBITO_TOTALE, type Ambito } from '../src/sql.js';
@@ -20,13 +20,13 @@ const SOLO_SERRANDA: Ambito = { business: ['900000000001'], soldi: false };
 const AMMINISTRAZIONE_HEYCIAR: Ambito = { business: ['1201170000006998'], soldi: true };
 const opz = (extra: Record<string, unknown> = {}) => ({ chi: CHI, riservatoMaxOre: 24, ...extra });
 
-/** Documento con data e stato forzati; `fonte` e `rif` per i casi di fatturazione. */
-async function documento(ref: string, tipo: 'fattura' | 'proforma', business: string | null, importi: number[], o: { giorniFa?: number; stato?: string; fonte?: string; rif?: string; pagata?: boolean } = {}) {
+/** Documento con data e stato forzati; `fonte` e `task` per i casi di fatturazione (proforma e fattura sono la stessa task ClickUp, #83). */
+async function documento(ref: string, tipo: 'fattura' | 'proforma', business: string | null, importi: number[], o: { giorniFa?: number; stato?: string; fonte?: string; task?: string; pagata?: boolean } = {}) {
   const d = await riserva(pool, {
     ref, tipo, fonte: o.fonte ?? 'clickup', business,
-    payload: { cliente: { nome: `Cliente ${ref}`, email: `${ref.replace(/\W/g, '')}@cliente.it` }, righe: importi.map((importo, i) => ({ descrizione: `r${i}`, importo })), ...(o.rif ? { rif_proforma: o.rif } : {}) },
+    payload: { righe: importi.map((importo, i) => ({ descrizione: `r${i}`, importo })) },
   });
-  await admin.query(`UPDATE documenti SET data_riserva = now() - make_interval(days => $2), stato = $3 WHERE id = $1`, [d.id, o.giorniFa ?? 1, o.stato ?? 'creato']);
+  await admin.query(`UPDATE documenti SET data_riserva = now() - make_interval(days => $2), stato = $3, clickup_task_id = $4 WHERE id = $1`, [d.id, o.giorniFa ?? 1, o.stato ?? 'creato', o.task ?? null]);
   // Come dopo i webhook di Stripe e GoCardless (A-F1): l'incasso registra la data di pagamento.
   if (o.pagata) await admin.query(`UPDATE documenti SET data_pagamento = current_date, metodo_pagamento = $2, pagato_registrato_da = $3 WHERE id = $1`, [d.id, o.fonte ?? 'altro', `servizio:${o.fonte ?? 'x'}`]);
 }
@@ -37,7 +37,7 @@ async function fatturaIl(data: string, importo: number, business = '120117000000
   const anno = Number(data.slice(0, 4));
   await admin.query(
     `INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, stato, payload, data_riserva, totale) VALUES ($1,$2,'fattura',$3,'stripe',$4,'creato',$5,$6::timestamptz,$7)`,
-    [`f${++progressivo}`, anno, 1000 + progressivo, business, JSON.stringify({ cliente: { nome: 'X' }, righe: [{ descrizione: 'r', importo }] }), `${data}T10:00:00Z`, importo],
+    [`f${++progressivo}`, anno, 1000 + progressivo, business, JSON.stringify({ rata: 'unica' }), `${data}T10:00:00Z`, importo],
   );
 }
 
@@ -46,8 +46,8 @@ async function scenario() {
   await documento('rv-vecchio-40g', 'proforma', '1201170000006998', [10], { stato: 'riservato', giorniFa: 40 }); // riservata da 40 giorni: è bloccata, non "da fatturare"
   await documento('rv-recente', 'proforma', '1201170000006998', [10], { stato: 'riservato', giorniFa: 0 });
   await documento('pf-da-fatturare', 'proforma', '1201170000006998', [100], { giorniFa: 40 });
-  await documento('pf-fatturata', 'proforma', '1201170000006998', [100], { giorniFa: 41 });
-  await documento('fa-da-proforma', 'fattura', '1201170000006998', [100], { giorniFa: 20, fonte: 'stripe', rif: 'pf-fatturata', pagata: true });
+  await documento('pf-fatturata', 'proforma', '1201170000006998', [100], { giorniFa: 41, task: 'T-pf-fatturata' });
+  await documento('fa-da-proforma', 'fattura', '1201170000006998', [100], { giorniFa: 20, fonte: 'stripe', task: 'T-pf-fatturata', pagata: true });
   await documento('pf-annullata', 'proforma', '1201170000006998', [100], { giorniFa: 42, stato: 'annullato' });
   await documento('pf-serranda', 'proforma', '900000000001', [250], { giorniFa: 45 });
   await documento('fa-stripe', 'fattura', '1201170000006998', [50], { giorniFa: 5, fonte: 'stripe', pagata: true });
@@ -147,7 +147,7 @@ describe('cruscotto: da risolvere', () => {
   it('buchi di numerazione: solo i numeri mancanti dal primo emesso al contatore; le annullate non sono buchi', async () => {
     const anno = new Date().getFullYear();
     const ins = (n: number, stato = 'creato') =>
-      admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, stato, payload, totale) VALUES ($1,$2,'fattura',$3,'stripe','1201170000006998',$4,'{"cliente":{},"righe":[]}',0)`, [`n${n}`, anno, n, stato]);
+      admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, stato, payload, totale) VALUES ($1,$2,'fattura',$3,'stripe','1201170000006998',$4,'{"rata":"unica"}',0)`, [`n${n}`, anno, n, stato]);
     // 1-4 fatti a mano (riallineamento: il servizio parte dal 5), 6 mancante, 7 annullata, 9 mancante
     await ins(5);
     await ins(7, 'annullato');
@@ -253,7 +253,7 @@ describe('cruscotto: in lettura', () => {
     await scenario();
     const c = await cruscotto(pool, AMBITO_TOTALE, opz());
     expect(c.clienti).toMatchObject({ totali: 0, nuovi_30g: 0, nuovi_30g_precedenti: 0, con_ticket_aperti: 0 });
-    expect(c.clienti.attivi_12m).toBeGreaterThan(0); // dalle fatture dei documenti
+    expect(c.clienti.attivi_12m).toBeNull(); // il cliente non è nel DB (#84): torna con S3, la UI mostra "—"
     expect(c.ticket.aperti).toBe(0);
     expect(c.ticket.per_stato).toEqual([]);
     expect(c.per_attivita!.map((x) => x.business)).toEqual(['1201170000006998', '900000000001', '901510121735']);

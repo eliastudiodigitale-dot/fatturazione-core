@@ -1,9 +1,10 @@
 import type { Interrogabile } from './db.js';
 import { NON_PAGATA, SCADUTA } from './pagamenti.js';
-import { Condizioni, EMAIL_DOC, PIVA_DOC, TOT_DOC, businessEffettivi, type Ambito } from './sql.js';
+import { Condizioni, TOT_DOC, businessEffettivi, type Ambito } from './sql.js';
 
 // CRM e ticket non sono nel DB (#59, #74): i KPI di ticket e clienti tornano a zero (stessa forma di prima) finché non saranno letti
-// da ClickUp (S3, #72). Restano calcolati dal DB solo i KPI dei documenti (fatturato, pagamenti) e i clienti attivi ricavati dalle fatture.
+// da ClickUp (S3, #72). Restano calcolati dal DB solo i KPI dei documenti (fatturato, pagamenti). I clienti attivi e i primi clienti per fatturato non si
+// calcolano più: nel DB non ci sono dati del cliente (#84); tornano con S3, letti da ClickUp.
 
 export type Granularita = 'giorno' | 'settimana' | 'mese';
 const UNITA: Record<Granularita, string> = { giorno: 'day', settimana: 'week', mese: 'month' };
@@ -82,20 +83,11 @@ export async function kpiAssegnatari(_pool: Interrogabile, _ambito: Ambito, _f: 
 
 /**
  * KPI clienti. L'anagrafica è in ClickUp (#59, #74): totali, nuovi e con ticket aperti sono a zero finché non si leggono da lì (S3).
- * I clienti attivi negli ultimi 12 mesi si ricavano dalle fatture (partita IVA o email del documento, contate una volta sola) e solo
- * per chi vede gli importi.
+ * I clienti attivi negli ultimi 12 mesi non si possono più ricavare dalle fatture (nel DB non c'è né partita IVA né email del cliente, #84):
+ * `attivi_12m` è null e la UI mostra "—" finché non tornano con S3.
  */
-export async function kpiClienti(pool: Interrogabile, ambito: Ambito, f: FiltroKpi) {
-  let attivi: number | null = null;
-  if (ambito.soldi) {
-    const c = new Condizioni();
-    const b = businessEffettivi(ambito, f.business);
-    if (b !== null) c.aggiungi('d.business = ANY(?)', b);
-    c.fissa(`d.tipo = 'fattura' AND d.stato <> 'annullato' AND d.data_riserva > now() - interval '12 months'`);
-    const r = await pool.query(`SELECT count(DISTINCT COALESCE(${PIVA_DOC}, ${EMAIL_DOC}))::int AS n FROM documenti d ${c.where}`, c.params);
-    attivi = num(r.rows[0]?.n);
-  }
-  return { totali: 0, nuovi: 0, multi_business: 0, attivi_12m: attivi, con_ticket_aperti: 0, aggiornato_il: null as Date | null };
+export async function kpiClienti(_pool: Interrogabile, _ambito: Ambito, _f: FiltroKpi) {
+  return { totali: 0, nuovi: 0, multi_business: 0, attivi_12m: null as number | null, con_ticket_aperti: 0, aggiornato_il: null as Date | null };
 }
 
 /** Fatturato per attività nel periodo. Solo per chi vede gli importi. Gli importi sono la somma delle righe, prima del bollo. */
@@ -132,25 +124,14 @@ export async function kpiFatturato(pool: Interrogabile, ambito: Ambito, f: Filtr
     da_incassare: { n: num(x.da_incassare_n), importo: euro(x.da_incassare_importo) },
     scadute: { n: num(x.scadute_n), importo: euro(x.scadute_importo) },
   };
-  const top = new Condizioni();
-  const b = businessEffettivi(ambito, f.business);
-  if (b !== null) top.aggiungi('d.business = ANY(?)', b);
-  top.fissa(`d.tipo = 'fattura' AND d.stato <> 'annullato'`);
-  top.fissa(`d.data_riserva >= ${top.parametro(f.da.toISOString())}::timestamptz AND d.data_riserva < ${top.parametro(f.a.toISOString())}::timestamptz`);
-  const t = await pool.query(
-    `SELECT COALESCE(${PIVA_DOC}, ${EMAIL_DOC}, d.ref) AS chiave,
-            max(COALESCE(d.payload->'cliente'->>'ragione_sociale', d.payload->'cliente'->>'nome', d.payload->'cliente'->>'email')) AS nome,
-            count(*)::int AS fatture, sum(${TOT_DOC}) AS fatturato
-       FROM documenti d ${top.where} GROUP BY 1 ORDER BY 4 DESC LIMIT 10`,
-    top.params,
-  );
   return {
     fatture,
     fatturato,
     media_fattura: fatture ? Math.round((fatturato / fatture) * 100) / 100 : null,
     per_business,
     pagamenti,
-    top_clienti: t.rows.map((x) => ({ nome: x.nome as string, fatture: num(x.fatture), fatturato: euro(x.fatturato) })),
+    // Primi clienti per fatturato: nel DB non c'è il cliente (#84), tornano con S3.
+    top_clienti: [] as { nome: string; fatture: number; fatturato: number }[],
   };
 }
 

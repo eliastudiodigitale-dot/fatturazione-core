@@ -110,7 +110,6 @@ function costruisciFatturato(P){
       var col=[
         {t:'Fattura',f:function(x){return E('a',{href:'#/fatture/'+enc(x.ref),text:'Fattura '+x.numero+'/'+x.anno,title:'Apri il documento'});}},
         {t:'Data',f:function(x){return giorno(x.data_riserva);}},
-        {t:'Cliente',f:function(x){return x.cliente_nome||'–';}},
         {t:'Origine',f:function(x){return tag(x.fonte);}},
         {t:'Stato',f:function(x){return E('span',{class:'dot '+(x.stato==='consegnato'?'verde':x.stato==='inviato_sdi'?'blu':''),text:DOCST[x.stato]||x.stato});}},
         {t:'Importo',n:1,f:function(x){return euro2(Number(x.totale));}}
@@ -135,7 +134,7 @@ ESPANSI.fatturato={titolo:'Fatturato',report:'report/fatturato',disponibile:func
 // ---------------------------------------------------------------- Da fare adesso: tabella completa per gruppo e voce, filtri, selezione e azioni di massa
 /**
  * Porta nella coda anche le righe oltre le prime cinque che /oggi manda per ogni voce, dagli endpoint esistenti (50 per voce): /ticket, /attivita, /opportunita, /documenti.
- * Numeri doppi, urgenze mancanti, eventi in sospeso e proforme da fatturare non hanno un elenco equivalente (il server esclude le proforme collegate tramite rif_proforma, /documenti no): restano le righe di /oggi e "Apri vista". Una volta sola per pagina (Q.esteso); un errore lascia le righe che ci sono.
+ * Numeri doppi, urgenze mancanti, eventi in sospeso e proforme da fatturare non hanno un elenco equivalente (il server esclude le proforme già convertite in fattura, /documenti no): restano le righe di /oggi e "Apri vista". Una volta sola per pagina (Q.esteso); un errore lascia le righe che ci sono.
  */
 function estendiCoda(Q,D){
   if(Q.esteso)return Q.esteso;

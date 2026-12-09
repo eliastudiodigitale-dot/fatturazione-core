@@ -1,13 +1,15 @@
 import { Writable } from 'node:stream';
 import pg from 'pg';
 import { caricaConfig, type Config } from '../src/config.js';
-import { creaPool } from '../src/db.js';
+import { creaPool, type Interrogabile } from '../src/db.js';
+import { riserva, type Documento } from '../src/documenti.js';
 import { Blocco } from '../src/blocco.js';
 import { creaApp, opzioniLogger } from '../src/app.js';
 import { creaEventi, type Elaboratore } from '../src/eventi.js';
 import type { Notificatore } from '../src/notifiche.js';
 import { ErroreClickUp, leggiChiave, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type NuovaTask, type Priorita, type TaskCrm, type TaskDettaglio, type TaskInfo } from '../src/clickup.js';
 import type { StripeApi } from '../src/stripe.js';
+import { transitoProcesso } from '../src/transito.js';
 import { ENV_TEST, PORTA } from './setup/env.js';
 
 export const cfgTest = (extra: Record<string, string> = {}): Config => caricaConfig({ ...ENV_TEST, ...extra });
@@ -30,6 +32,7 @@ export async function svuota() {
   );
   await impostaBusinessTest();
   await impostaSlaTest();
+  transitoProcesso.svuota(); // i dati in transito (RAM) non devono passare da un test all'altro
 }
 
 /**
@@ -43,6 +46,15 @@ export async function impostaBusinessTest() {
 
 /** Totale in euro di un payload (somma delle righe), per i test che inseriscono documenti direttamente: la colonna `totale` è NOT NULL (migrazione 007). */
 export const totaleDi = (payload: { righe?: { importo: number }[] }): string => ((payload.righe ?? []).reduce((s, r) => s + Math.round(r.importo * 100), 0) / 100).toFixed(2);
+
+/**
+ * Riserva un documento come i test storici: `payload.righe` (e un eventuale `payload.cliente`) si leggono per calcolare il totale ma NON si salvano
+ * (dal pezzo S2 nel DB non entrano righe né dati del cliente, #74); nel payload restano solo rata e id tecnici.
+ */
+export function riservaTest(db: Interrogabile, p: { ref: string; tipo: 'fattura' | 'proforma'; fonte: string; business: string | null; payload: { righe?: unknown; cliente?: unknown; rata?: string; dati_fonte?: Record<string, unknown> } }): Promise<Documento> {
+  const { righe, rata, dati_fonte } = p.payload;
+  return riserva(db, { ref: p.ref, tipo: p.tipo, fonte: p.fonte, business: p.business, righe: righe as { importo: number }[], payload: { rata: rata ?? 'unica', ...(dati_fonte ? { dati_fonte } : {}) } });
+}
 
 export function poolApp() {
   return creaPool(cfgTest().pg);
@@ -103,7 +115,7 @@ export function bustaClickup(progetto: string, o: { tipo?: 'fattura' | 'proforma
     fonte: 'clickup',
     ref: `${progetto}|${tipo}|${o.rata ?? 'unica'}`,
     tipo,
-    business: 'arch-design',
+    business: '901510121735',
     ...(o.rata ? { rata: o.rata } : {}),
     cliente: { nome: 'Mario Rossi', email: 'mario.rossi@example.com' },
     righe: [{ descrizione: 'Progetto', importo: 1000 }],
@@ -175,10 +187,21 @@ export class ClickUpFinto implements ClickUpApi {
     this.task.set(id, { lista: listId, chiave: null, collegati: [], numeri });
     return id;
   }
-  opzioni: CampoLista[] = [];
+  /** Campi delle liste: di partenza solo il menu "Business" con le tre attività (#80), come nelle liste reali. */
+  opzioni: CampoLista[] = [{ id: 'campo-business', name: 'Business', type: 'drop_down', options: [{ id: 'op-visual', name: 'visual' }, { id: 'op-reti', name: 'reti' }, { id: 'op-heyciar', name: 'heyciar' }] }];
+  campiListaChiamate = 0;
   async campiLista(): Promise<CampoLista[]> {
     this.check();
+    this.campiListaChiamate++;
     return this.opzioni;
+  }
+  /** Nomi degli spazi ClickUp (id -> nome); uno spazio non presente risponde 404. */
+  nomiSpazio = new Map<string, string>([['901510121735', 'reti'], ['90158195857', 'visual'], ['1201170000006998', 'heyciar']]);
+  async nomeSpazio(spazioId: string): Promise<string> {
+    this.check();
+    const n = this.nomiSpazio.get(spazioId);
+    if (n === undefined) throw new ErroreClickUp(404, 'spazio non trovato');
+    return n;
   }
   /** Task CRM scritte a mano dal test (clienti, ticket aperti da un operatore in ClickUp). */
   crm = new Map<string, TaskCrm[]>();
@@ -272,6 +295,12 @@ export class ClickUpFinto implements ClickUpApi {
   async impostaCampo(taskId: string, campoId: string, valore: unknown): Promise<void> {
     this.check();
     this.campiImpostati.push({ taskId, campoId, valore });
+    // Come ClickUp: il valore scritto si rilegge (la chiave serve a riconoscere una task già trasformata).
+    const t = this.task.get(taskId);
+    if (t?.t) {
+      t.t.campi = [...t.t.campi.filter((c) => c.id !== campoId), { id: campoId, value: valore as string }];
+      if (campoId === 'campo-chiave') t.chiave = String(valore);
+    }
   }
   async elencaTask(listId: string, filtri: FiltriTask = {}): Promise<TaskInfo[]> {
     this.check();

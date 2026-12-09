@@ -41,7 +41,7 @@ const proforma = async (app: App, business = '1201170000006998') => {
   expect(r.statusCode).toBe(200);
   return r.json() as { ref: string; numero: number; anno: number };
 };
-const converti = (app: App, ref: string) => app.inject({ method: 'POST', url: `/dashboard/api/documenti/${encodeURIComponent(ref)}/converti`, headers: OWNER, payload: {} });
+const converti = (app: App, ref: string) => app.inject({ method: 'POST', url: `/dashboard/api/documenti/${encodeURIComponent(ref)}/converti`, headers: OWNER, payload: { cliente: { nome: 'Mario Rossi', email: 'mario@example.com' }, righe: [{ descrizione: 'Canone', importo: 100 }] } });
 const dettaglio = (app: App, ref: string, h = OWNER) => app.inject({ method: 'GET', url: `/dashboard/api/documenti/${encodeURIComponent(ref)}`, headers: h });
 const elenco = async (app: App, h = OWNER) => (await app.inject({ method: 'GET', url: '/dashboard/api/documenti', headers: h })).json().documenti as { ref: string; tipo: string; fattura_collegata: unknown }[];
 

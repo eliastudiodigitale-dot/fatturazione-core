@@ -53,14 +53,14 @@ async function datiDiEsempio() {
   // attività: id degli spazi ClickUp (#73). La migrazione 007 le inserisce già (heyciar archiviata, #79): qui solo per un DB locale senza la 007.
   await admin.query(`INSERT INTO business (id, colore, stato, aggiornato_da) VALUES
     ('${RETI}','#0f9a93','attivo','locale'), ('${VISUAL}','#7a6fe0','attivo','locale'), ('${HEYCIAR}','#2f6fed','archiviato','locale') ON CONFLICT DO NOTHING`);
-  const doc = (ref: string, tipo: string, n: number, biz: string, stato: string, cliente: object, importo: number, fonte: string, giorni: number) =>
+  const doc = (ref: string, tipo: string, n: number, biz: string, stato: string, importo: number, fonte: string, giorni: number) =>
     admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, stato, payload, data_riserva, totale) VALUES ($1, $7::int, $2, $3, $4, $5, $6, $8, now() - ($9::int * interval '1 day'), $10)`, [
-      ref, tipo, n, fonte, biz, stato, new Date().getFullYear(), JSON.stringify({ cliente, righe: [{ descrizione: tipo === 'fattura' ? 'Canone mensile' : 'Proposta', importo }, { descrizione: 'Assistenza', importo: 20 }] }), giorni, importo + 20,
+      ref, tipo, n, fonte, biz, stato, new Date().getFullYear(), JSON.stringify({ rata: 'unica' }), giorni, importo + 20,
     ]);
-  await doc('d1', 'fattura', 1, HEYCIAR, 'creato', { ragione_sociale: 'Rossi Impianti Srl', email: 'info@rossi.it', partita_iva: '12345678901' }, 120, 'stripe', 40);
-  await doc('d2', 'fattura', 2, RETI, 'inviato_sdi', { nome: 'Hotel Aurora', email: 'info@hotelaurora.it', partita_iva: '11122233344' }, 300, 'gocardless', 25);
-  await doc('d3', 'fattura', 3, RETI, 'consegnato', { nome: 'Hotel Aurora', email: 'info@hotelaurora.it', partita_iva: '11122233344' }, 300, 'gocardless', 5);
-  await doc('d4', 'proforma', 4, VISUAL, 'annullato', { nome: 'Verdi Serramenti', email: 'verdi@verdi.it' }, 900, 'clickup', 12);
+  await doc('d1', 'fattura', 1, HEYCIAR, 'creato', 120, 'stripe', 40);
+  await doc('d2', 'fattura', 2, RETI, 'inviato_sdi', 300, 'gocardless', 25);
+  await doc('d3', 'fattura', 3, RETI, 'consegnato', 300, 'gocardless', 5);
+  await doc('d4', 'proforma', 4, VISUAL, 'annullato', 900, 'clickup', 12);
   await admin.query(`INSERT INTO contatori (anno, tipo, ultimo) VALUES ($1,'fattura',3), ($1,'proforma',4) ON CONFLICT (anno, tipo) DO UPDATE SET ultimo = EXCLUDED.ultimo`, [new Date().getFullYear()]);
   await admin.query(`INSERT INTO risposte_rapide (nome, testo, creato_da) VALUES
     ('Presa in carico', 'Buongiorno {{cliente}}, abbiamo preso in carico la sua richiesta ({{rif}}) e le risponderemo appena possibile. {{agente}}', 'demo@locale'),
@@ -81,14 +81,10 @@ async function datiCruscotto() {
   const anno = oggi.getFullYear();
   const mese = oggi.getMonth() + 1;
   const attivita = [HEYCIAR, RETI, VISUAL];
-  const clienti = [
-    { nome: 'Rossi Impianti Srl', email: 'info@rossi.it', partita_iva: '12345678901' },
-    { nome: 'Hotel Aurora', email: 'info@hotelaurora.it', partita_iva: '11122233344' },
-    { nome: 'Verdi Serramenti', email: 'verdi@verdi.it' },
-  ];
-  const inserisci = (ref: string, tipo: string, a: number, n: number, biz: string, stato: string, fonte: string, importo: number, quando: string, extra: Record<string, unknown> = {}, cliente = clienti[0]!) =>
-    admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, stato, payload, data_riserva, totale) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::timestamptz,$10)`, [
-      ref, a, tipo, n, fonte, biz, stato, JSON.stringify({ cliente, righe: [{ descrizione: 'Servizio', importo }], ...extra }), quando, importo,
+  // Nel DB non ci sono dati del cliente né righe (#74): payload senza dati personali; il legame proforma-fattura è la task ClickUp in comune (#83).
+  const inserisci = (ref: string, tipo: string, a: number, n: number, biz: string, stato: string, fonte: string, importo: number, quando: string, taskId: string | null = null) =>
+    admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, stato, payload, data_riserva, totale, clickup_task_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::timestamptz,$10,$11)`, [
+      ref, a, tipo, n, fonte, biz, stato, JSON.stringify({ rata: 'unica' }), quando, importo, taskId,
     ]);
   const maxNum = async (a: number, tipo: string) => Number((await admin.query(`SELECT COALESCE(max(numero), 0) AS m FROM documenti WHERE anno = $1 AND tipo = $2`, [a, tipo])).rows[0].m);
   // fatture mensili: tre al mese per anno (una per attività), importi che crescono con gli anni; il mese in corso è parziale
@@ -99,7 +95,7 @@ async function datiCruscotto() {
         n++;
         if (a === anno && n === 12) n++; // un numero saltato: compare come buco di numerazione
         const base = 500 + (a - (anno - 2)) * 220 + m * 35 + k * 160 + ((m * 7 + k * 3) % 5) * 60;
-        await inserisci(`demo|f|${a}|${n}`, 'fattura', a, n, attivita[k]!, 'consegnato', k === 1 ? 'gocardless' : 'stripe', base, `${a}-${String(m).padStart(2, '0')}-${8 + k * 6}T10:00:00Z`, {}, clienti[(m + k) % 3]);
+        await inserisci(`demo|f|${a}|${n}`, 'fattura', a, n, attivita[k]!, 'consegnato', k === 1 ? 'gocardless' : 'stripe', base, `${a}-${String(m).padStart(2, '0')}-${8 + k * 6}T10:00:00Z`, null);
       }
     }
     await admin.query(`INSERT INTO contatori (anno, tipo, ultimo) VALUES ($1,'fattura',$2) ON CONFLICT (anno, tipo) DO UPDATE SET ultimo = GREATEST(contatori.ultimo, EXCLUDED.ultimo)`, [a, n]);
@@ -107,15 +103,15 @@ async function datiCruscotto() {
   // proforme: una fatturata, una da fatturare da 45 giorni, una da 70 giorni, una riservata da 3 giorni e mai completata
   let p = await maxNum(anno, 'proforma');
   const giorniFa = (g: number) => new Date(oggi.getTime() - g * 86_400_000).toISOString();
-  await inserisci('demo|p|fatturata', 'proforma', anno, ++p, RETI, 'creato', 'clickup', 900, giorniFa(60), {}, clienti[1]);
-  await inserisci('demo|p|da-fatturare-1', 'proforma', anno, ++p, VISUAL, 'creato', 'clickup', 1400, giorniFa(45), {}, clienti[2]);
+  await inserisci('demo|p|fatturata', 'proforma', anno, ++p, RETI, 'creato', 'clickup', 900, giorniFa(60), 'demo-task-fatturata');
+  await inserisci('demo|p|da-fatturare-1', 'proforma', anno, ++p, VISUAL, 'creato', 'clickup', 1400, giorniFa(45), null);
   await inserisci('demo|p|da-fatturare-2', 'proforma', anno, ++p, HEYCIAR, 'inviato_sdi', 'dashboard', 480, giorniFa(70));
-  await inserisci('demo|p|bloccata', 'proforma', anno, ++p, RETI, 'riservato', 'clickup', 300, giorniFa(3), {}, clienti[1]);
+  await inserisci('demo|p|bloccata', 'proforma', anno, ++p, RETI, 'riservato', 'clickup', 300, giorniFa(3), null);
   await admin.query(`INSERT INTO contatori (anno, tipo, ultimo) VALUES ($1,'proforma',$2) ON CONFLICT (anno, tipo) DO UPDATE SET ultimo = GREATEST(contatori.ultimo, EXCLUDED.ultimo)`, [anno, p]);
   // fatture da altre fonti (incasso non tracciato) e quella nata dalla proforma "fatturata"
   let f = await maxNum(anno, 'fattura');
-  await inserisci('demo|f|da-proforma', 'fattura', anno, ++f, RETI, 'creato', 'clickup', 900, giorniFa(50), { rif_proforma: 'demo|p|fatturata' }, clienti[1]);
-  await inserisci('demo|f|manuale-1', 'fattura', anno, ++f, VISUAL, 'creato', 'clickup', 650, giorniFa(12), {}, clienti[2]);
+  await inserisci('demo|f|da-proforma', 'fattura', anno, ++f, RETI, 'creato', 'clickup', 900, giorniFa(50), 'demo-task-fatturata');
+  await inserisci('demo|f|manuale-1', 'fattura', anno, ++f, VISUAL, 'creato', 'clickup', 650, giorniFa(12), null);
   await inserisci('demo|f|manuale-2', 'fattura', anno, ++f, HEYCIAR, 'creato', 'dashboard', 220, giorniFa(5));
   await admin.query(`UPDATE contatori SET ultimo = GREATEST(ultimo, $2) WHERE anno = $1 AND tipo = 'fattura'`, [anno, f]);
   await admin.query(`INSERT INTO eventi_ricevuti (fonte, evento_id, ricevuto_il, elaborato, raw) VALUES ('stripe','evt_demo_fermo', now() - interval '3 hours', false, '{}') ON CONFLICT DO NOTHING`);

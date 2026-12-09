@@ -1,11 +1,11 @@
 // Test 6, 7, 8 (SPEC 11): ClickUp giù, processo interrotto a metà lotto, task eliminata. Più riconciliazione.
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import pg from 'pg';
-import { riserva } from '../src/documenti.js';
+import { transitoProcesso } from '../src/transito.js';
 import { FONTI_INTERNE, giroWorker, type DepsWorker } from '../src/worker.js';
 import { riconcilia } from '../src/riconciliazione.js';
 import { LOCK_CLICKUP } from '../src/db.js';
-import { ClickUpFinto, admin, cfgTest, logMuto, notificheFinte, poolApp, svuota } from './helpers.js';
+import { ClickUpFinto, admin, cfgTest, logMuto, notificheFinte, poolApp, riservaTest, svuota } from './helpers.js';
 
 const pool = poolApp();
 afterAll(async () => {
@@ -18,14 +18,18 @@ function deps(api: ClickUpFinto): DepsWorker & { notif: ReturnType<typeof notifi
   return { pool, api, cfg: cfgTest().clickup!, log: logMuto, notif: notificheFinte() };
 }
 async function riservaN(n: number) {
-  for (let i = 1; i <= n; i++)
-    await riserva(pool, {
+  for (let i = 1; i <= n; i++) {
+    const righe = [{ descrizione: 'r', importo: 10 }];
+    await riservaTest(pool, {
       ref: `p${i}|fattura|unica`,
       tipo: 'fattura',
       fonte: 'clickup',
       business: 'b',
-      payload: { cliente: { nome: `C${i}` }, righe: [{ descrizione: 'r', importo: 10 }], dati_fonte: { clickup: { task_progetto_id: `p${i}`, campo_relationship_id: 'campo-rel' } } },
+      payload: { righe, dati_fonte: { clickup: { task_progetto_id: `p${i}`, campo_relationship_id: 'campo-rel' } } },
     });
+    // Come la rotta POST /v1/documenti: cliente e righe passano in RAM cifrata, non nel DB (#81).
+    transitoProcesso.metti(`p${i}|fattura|unica`, { cliente: { nome: `C${i}` }, righe });
+  }
 }
 const stati = async () => (await admin.query('SELECT numero, stato, clickup_task_id FROM documenti ORDER BY numero')).rows;
 const contatore = async () => (await admin.query('SELECT ultimo FROM contatori')).rows[0]?.ultimo;
@@ -92,6 +96,9 @@ describe('worker ClickUp', () => {
     expect(s[0]!.clickup_task_id).not.toBe(vecchia);
     expect(api.task.get(s[0]!.clickup_task_id)!.chiave).toMatch(/\|1$/);
     expect(await contatore()).toBe(2);
+    // I dati del cliente non c'erano più (task creata, archivio svuotato): task minima e un'anomalia, mai un numero nuovo (#81).
+    expect(d.notif.lista.map((n) => n.codice)).toContain('documento_task_minima');
+    expect(api.task.get(s[0]!.clickup_task_id)!.t!.nome).toMatch(/^Fattura 1\/\d{4}$/);
     const st = await admin.query(`SELECT dettaglio FROM storico WHERE da_stato = 'creato' AND a_stato = 'creato'`);
     expect(st.rows[0].dettaglio.rigenerata).toBe(true);
   });

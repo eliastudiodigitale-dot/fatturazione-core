@@ -1,6 +1,8 @@
+import { createHmac, hkdfSync } from 'node:crypto';
 import type { Tipo } from './config.js';
 import type { Chiamante } from './auth.js';
 import type { Payload } from './documenti.js';
+import type { DatiDocumento } from './transito.js';
 
 export interface Cliente {
   nome?: string;
@@ -69,7 +71,9 @@ export const schemaBusta = {
     fonte: { type: 'string', enum: ['clickup', 'dashboard'] },
     ref: testo(200),
     tipo: { type: 'string', enum: ['fattura', 'proforma'] },
-    business: { type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,63}$' }, // es. serrandasu.it
+    // Id dello spazio ClickUp dell'attività (#66, #73), es. 901510121735. La fonte n8n/clickup manda ancora l'alias vecchio (es. reti.gazzolaelia.it):
+    // per quella fonte l'attività non si controlla sul DB (lo aggiornerà Elia); per le altre fonti sì (businessAttivo, business.ts).
+    business: { type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,63}$' },
     rata: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,40}$' },
     versione: { type: 'integer', minimum: 2, maximum: 99 },
     auto_versione: { type: 'boolean' },
@@ -161,17 +165,67 @@ export function avvisiBusta(b: Busta): string[] {
   return a;
 }
 
-/** Payload minimo: solo ciò che serve a rigenerare la task in ClickUp. */
-export function payloadDaBusta(b: Busta): Payload {
-  const p: Payload = { cliente: b.cliente as Record<string, unknown>, righe: b.righe, rata: b.rata ?? 'unica' };
+/** Id tecnici di dati_fonte.clickup che restano nel DB: tutto il resto (nome, indirizzo e cliente del progetto) passa solo in transito. */
+const ID_CLICKUP = ['task_progetto_id', 'list_id_documenti', 'campo_relationship_id'] as const;
+
+/**
+ * Payload che si salva nel DB (#59, #74): nessun dato di persone o aziende, né righe, note, nome del progetto o riferimenti al cliente.
+ * Restano solo id tecnici (progetto, lista, campo relazione), rata, versione e l'impronta del contenuto (vedi improntaBusta).
+ */
+export function payloadDaBusta(b: Busta, chiave: Buffer): Payload {
+  const p: Payload = { rata: b.rata ?? 'unica', impronta: improntaBusta(b, chiave) };
   if (b.versione) p.versione = b.versione;
-  if (b.rif_proforma) p.rif_proforma = b.rif_proforma;
-  if (b.note) p.note = b.note;
-  if (b.dati_fonte) p.dati_fonte = b.dati_fonte;
+  const ck = b.dati_fonte?.clickup;
+  if (ck) {
+    const id: Record<string, string> = {};
+    for (const k of ID_CLICKUP) if (typeof ck[k] === 'string') id[k] = ck[k] as string;
+    p.dati_fonte = { clickup: id };
+  }
   return p;
 }
 
-/** JSON con chiavi ordinate, per confrontare il payload ricevuto con quello già salvato (jsonb riordina le chiavi). */
+/** Dati che passano in transito (RAM cifrata, src/transito.ts) tra la riserva e la creazione della task. */
+export function datiTransito(b: Busta): DatiDocumento {
+  const ck = b.dati_fonte?.clickup;
+  return {
+    cliente: b.cliente as Record<string, unknown>,
+    righe: b.righe,
+    ...(ck?.nome_progetto ? { nomeProgetto: ck.nome_progetto } : {}),
+    ...(ck?.url_progetto ? { urlProgetto: ck.url_progetto } : {}),
+    ...(ck?.cliente_task_id ? { clienteTaskId: ck.cliente_task_id } : {}),
+  };
+}
+
+/** Contenuto intero della busta (tranne ref, tipo, fonte e attività, che si confrontano a parte), com'era salvato prima di S2. */
+function contenutoBusta(b: Busta): Record<string, unknown> {
+  const c: Record<string, unknown> = { cliente: b.cliente, righe: b.righe, rata: b.rata ?? 'unica' };
+  if (b.versione) c.versione = b.versione;
+  if (b.rif_proforma) c.rif_proforma = b.rif_proforma;
+  if (b.note) c.note = b.note;
+  if (b.dati_fonte) c.dati_fonte = b.dati_fonte;
+  return c;
+}
+
+/** Chiave dell'impronta, derivata da un segreto già presente (il token owner): stabile tra i riavvii, mai salvata, mai loggata. */
+export function chiaveImpronta(segreto: string): Buffer {
+  return Buffer.from(hkdfSync('sha256', segreto, 'fatturazione-core', 'impronta-busta-v1', 32));
+}
+
+/**
+ * Impronta (HMAC-SHA256 con chiave segreta del contenuto canonico della busta): sostituisce nel DB il contenuto in chiaro, così la stessa ref con gli
+ * stessi dati ritrova lo stesso documento e con dati diversi dà 409, senza salvare nulla di leggibile. Senza la chiave non si risale al contenuto.
+ */
+export function improntaBusta(b: Busta, chiave: Buffer): string {
+  return createHmac('sha256', chiave).update(canonico(contenutoBusta(b))).digest('hex');
+}
+
+/** Documenti emessi prima di S2 hanno ancora il contenuto in chiaro nel payload: si confrontano come prima (finché lo script di pulizia non li svuota, #63.6). */
+export function contenutoCoincide(salvato: Payload, b: Busta, chiave: Buffer): boolean {
+  if (typeof salvato.impronta === 'string') return salvato.impronta === improntaBusta(b, chiave);
+  return canonico(salvato) === canonico(contenutoBusta(b));
+}
+
+/** JSON con chiavi ordinate, per confrontare contenuti (jsonb riordina le chiavi). */
 export function canonico(v: unknown): string {
   if (v === null || typeof v !== 'object') return JSON.stringify(v);
   if (Array.isArray(v)) return `[${v.map(canonico).join(',')}]`;

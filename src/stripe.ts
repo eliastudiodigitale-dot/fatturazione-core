@@ -3,7 +3,9 @@ import type pg from 'pg';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Tipo } from './config.js';
 import { inTransazione } from './db.js';
-import { ErroreTotale, riserva, type Payload } from './documenti.js';
+import { ErroreTotale, riserva, type Documento, type Payload } from './documenti.js';
+import { businessAttivo } from './business.js';
+import { ArchivioTransito, transitoProcesso, type DatiDocumento } from './transito.js';
 import { avvisaMigrazioneMancante, oggiRoma, registraPagamento, traduciErrorePagamenti, ErroreMigrazioneMancante } from './pagamenti.js';
 import { Rifiuto, type Elaboratore } from './eventi.js';
 import type { Notificatore } from './notifiche.js';
@@ -24,6 +26,10 @@ export interface StripeApi {
   clienteDaCharge(chargeId: string, ctx?: string): Promise<Cliente>;
   /** metadata.business del prodotto Stripe (impostato una volta per prodotto). */
   businessDaProdotto(productId: string, ctx?: string): Promise<string | undefined>;
+  /** Invoice per intero (per rileggere cliente e righe dopo un riavvio, quando l'archivio in RAM non le ha più, #81). */
+  fattura(invoiceId: string, ctx?: string): Promise<Obj>;
+  /** PaymentIntent per intero (come sopra, per i pagamenti senza invoice). */
+  paymentIntent(piId: string, ctx?: string): Promise<Obj>;
 }
 
 /** ID dei prodotti delle righe di una invoice (campo diverso tra versioni API). */
@@ -90,6 +96,12 @@ export function creaStripe(apiKey: string, webhookSecret: string): StripeApi {
       const p = await s.products.retrieve(id, {}, opz(ctx));
       return p.metadata?.business || undefined;
     },
+    async fattura(id, ctx) {
+      return (await s.invoices.retrieve(id, {}, opz(ctx))) as unknown as Obj;
+    },
+    async paymentIntent(id, ctx) {
+      return (await s.paymentIntents.retrieve(id, {}, opz(ctx))) as unknown as Obj;
+    },
     async clienteDaCharge(chargeId, ctx) {
       const ch = await s.charges.retrieve(chargeId, {}, opz(ctx));
       const idCliente = typeof ch.customer === 'string' ? ch.customer : (ch.customer?.id ?? undefined);
@@ -98,6 +110,47 @@ export function creaStripe(apiKey: string, webhookSecret: string): StripeApi {
       return clienteDaPagamento(ch as unknown as Obj, cust as unknown as Obj | undefined);
     },
   };
+}
+
+/** Cliente e righe di una invoice pagata, come passano in transito (#81): mai nel DB. */
+export function datiDaInvoice(o: Obj, righe: RigaCent[]): DatiDocumento {
+  return {
+    cliente: {
+      nome: o.customer_name ?? undefined,
+      email: o.customer_email ?? undefined,
+      indirizzo: indirizzoStripe(o.customer_address),
+      ...idFiscaliStripe(o.customer_tax_ids),
+    },
+    righe: righe.map((r) => ({ descrizione: r.descrizione, importo: r.centesimi / 100 })),
+  };
+}
+
+/** Cliente e riga di un pagamento senza invoice. */
+export function datiDaPagamento(o: Obj, cliente: Cliente): DatiDocumento {
+  return { cliente, righe: [{ descrizione: o.description ?? 'Pagamento', importo: (o.amount_received ?? 0) / 100 }] };
+}
+
+/**
+ * Rilegge da Stripe i dati di un documento già riservato quando l'archivio in RAM non li ha più (riavvio, scadenza, #81): invoice o payment intent
+ * indicati in dati_fonte.stripe. undefined se il documento non è di Stripe o non c'è modo di ritrovarli.
+ */
+export async function rileggiDatiStripe(api: StripeApi, d: Pick<Documento, 'payload'>): Promise<DatiDocumento | undefined> {
+  const f = (d.payload.dati_fonte as { stripe?: { invoice_id?: string; payment_intent_id?: string; account?: string | null } } | undefined)?.stripe;
+  if (!f) return undefined;
+  const ctx = f.account ?? undefined;
+  if (f.invoice_id) {
+    const o = await api.fattura(f.invoice_id, ctx);
+    let righe: RigaCent[] = (o.lines?.data ?? []).map((l: Obj) => ({ descrizione: l.description ?? 'Voce', centesimi: nettoRiga(l) }));
+    if (o.lines?.has_more || righe.length === 0) righe = await api.righeFattura(f.invoice_id, ctx);
+    return datiDaInvoice(o, righe);
+  }
+  if (f.payment_intent_id) {
+    const o = await api.paymentIntent(f.payment_intent_id, ctx);
+    const charge = typeof o.latest_charge === 'string' ? o.latest_charge : o.latest_charge?.id;
+    if (!charge) return undefined;
+    return datiDaPagamento(o, await api.clienteDaCharge(charge, ctx));
+  }
+  return undefined;
 }
 
 /** Eventi che non generano documenti ma richiedono una nota di credito o un controllo manuale. */
@@ -115,14 +168,21 @@ export function elaboratoreStripe(deps: {
   businessPerAccount?: Record<string, string>;
   /** Con la chiave di organizzazione ogni lettura va fatta "per conto" dell'account dell'evento. */
   chiaveOrganizzazione?: boolean;
+  /** Archivio in RAM per cliente e righe fino alla creazione della task; se manca si usa quello del processo. */
+  transito?: ArchivioTransito;
 }): Elaboratore {
+  const transito = deps.transito ?? transitoProcesso;
   const euro = (c: number) => c / 100;
   /** Riserva il numero e, se il documento è una fattura (#15), registra l'incasso nella stessa transazione: o c'è tutto o niente, e un ritentativo non duplica (riferimento_esterno). */
-  async function riservaEIncassa(r: { ref: string; business: string; payload: Payload }, incasso: { riferimento: string; importo: number; secondi?: number; evento: string }) {
+  async function riservaEIncassa(r: { ref: string; business: string; payload: Payload; dati: DatiDocumento }, incasso: { riferimento: string; importo: number; secondi?: number; evento: string }) {
+    // Attività valida (#4): un id sconosciuto o archiviato non crea documenti; l'evento si ritenta dopo la correzione.
+    if (!(await businessAttivo(deps.pool, r.business))) throw new Rifiuto('stripe_business_non_attivo', { evento: incasso.evento, attivita: r.business, azione: 'attività sconosciuta o archiviata: controllare STRIPE_BUSINESS_PER_ACCOUNT o metadata.business' });
     let esito;
+    let daCreare = false;
     try {
       esito = await inTransazione(deps.pool, async (c) => {
-        const d = await riserva(c, { ref: r.ref, tipo: deps.tipo, fonte: 'stripe', business: r.business, payload: r.payload });
+        const d = await riserva(c, { ref: r.ref, tipo: deps.tipo, fonte: 'stripe', business: r.business, payload: r.payload, righe: r.dati.righe });
+        daCreare = d.stato === 'riservato';
         if (d.tipo !== 'fattura') return undefined; // le proforme non si pagano (PAGAMENTI_TIPO_DOCUMENTO=proforma: nessun incasso da segnare)
         if (d.stato === 'annullato') return 'annullato' as const;
         // Data dell'incasso a Roma: l'istante in cui Stripe ha segnato il pagamento, altrimenti quello dell'evento, altrimenti oggi.
@@ -135,6 +195,8 @@ export function elaboratoreStripe(deps: {
       if (t instanceof ErroreMigrazioneMancante) avvisaMigrazioneMancante(deps.notif, { fonte: 'stripe', evento: incasso.evento });
       throw t;
     }
+    // Dopo il commit: cliente e righe in RAM cifrata fino alla creazione della task (#81); se non ci sono più, il worker li rilegge da Stripe.
+    if (daCreare) transito.metti(r.ref, r.dati);
     // Il documento esiste ma è annullato: l'incasso non si registra. Va guardato a mano.
     if (esito === 'annullato') deps.notif.anomalia('stripe_incasso_su_documento_annullato', { evento: incasso.evento, riferimento: incasso.riferimento });
     // Già pagata in altro modo (es. segnata dal portale prima del webhook): l'incasso è registrato ma lo stato resta com'è. Da guardare a mano.
@@ -192,18 +254,12 @@ export function elaboratoreStripe(deps: {
       const somma = righe.reduce((s, r) => s + r.centesimi, 0);
       if (somma !== totale) throw new Rifiuto('stripe_righe_diverse_dal_totale', { invoice: o.id, righe: somma, totale });
 
-      const cliente: Cliente = {
-        nome: o.customer_name ?? undefined,
-        email: o.customer_email ?? undefined,
-        indirizzo: indirizzoStripe(o.customer_address),
-        ...idFiscaliStripe(o.customer_tax_ids),
-        stripe_customer: typeof o.customer === 'string' ? o.customer : undefined,
-      };
       await riservaEIncassa(
         {
           ref: `stripe|${o.id}|${deps.tipo}`,
           business,
-          payload: { cliente, righe: righe.map((r) => ({ descrizione: r.descrizione, importo: euro(r.centesimi) })), dati_fonte: { stripe: { invoice_id: o.id, numero_stripe: o.number ?? null, account: ctx ?? null } } },
+          payload: { dati_fonte: { stripe: { invoice_id: o.id, numero_stripe: o.number ?? null, account: ctx ?? null } } },
+          dati: datiDaInvoice(o, righe),
         },
         { riferimento: `stripe:${o.id}`, importo: euro(o.amount_paid), secondi: numeroOnullo(o.status_transitions?.paid_at) ?? numeroOnullo(ev.created), evento: ev.id },
       );
@@ -224,7 +280,8 @@ export function elaboratoreStripe(deps: {
         {
           ref: `stripe|${o.id}|${deps.tipo}`,
           business,
-          payload: { cliente, righe: [{ descrizione: o.description ?? 'Pagamento', importo: euro(o.amount_received) }], dati_fonte: { stripe: { payment_intent_id: o.id, account: ctx ?? null } } },
+          payload: { dati_fonte: { stripe: { payment_intent_id: o.id, account: ctx ?? null } } },
+          dati: datiDaPagamento(o, cliente),
         },
         { riferimento: `stripe:${o.id}`, importo: euro(o.amount_received), secondi: numeroOnullo(ev.created), evento: ev.id },
       );

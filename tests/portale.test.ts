@@ -268,14 +268,14 @@ describe('permessi, ambito e protezioni', () => {
 
 describe('fatturazione in lettura', () => {
   async function documenti() {
-    const doc = (ref: string, anno: number, tipo: string, numero: number, business: string, stato: string, cliente: object, importo: number, fonte = 'clickup') =>
+    const doc = (ref: string, anno: number, tipo: string, numero: number, business: string, stato: string, importo: number, fonte = 'clickup') =>
       admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, stato, payload, data_riserva, totale) VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now() - ($4::int * interval '1 day'), $9)`, [
-        ref, anno, tipo, numero, fonte, business, stato, JSON.stringify({ cliente, righe: [{ descrizione: 'x', importo }] }), totaleDi({ righe: [{ importo }] }),
+        ref, anno, tipo, numero, fonte, business, stato, JSON.stringify({ rata: 'unica' }), totaleDi({ righe: [{ importo }] }),
       ]);
-    await doc('d1', 2026, 'fattura', 1, '1201170000006998', 'creato', { ragione_sociale: 'Rossi Spa', email: 'info@rossi.it', partita_iva: 'IT12345678901' }, 120, 'stripe');
-    await doc('d2', 2026, 'fattura', 2, '901510121735', 'creato', { nome: '=cmd|evil', email: 'evil@example.org' }, 300);
-    await doc('d3', 2026, 'proforma', 3, '1201170000006998', 'annullato', { nome: 'Verdi' }, 900);
-    await doc('d4', 2025, 'fattura', 1, '1201170000006998', 'inviato_sdi', { nome: 'Bianchi', partita_iva: '99999999999' }, 50);
+    await doc('d1', 2026, 'fattura', 1, '1201170000006998', 'creato', 120, 'stripe');
+    await doc('d2', 2026, 'fattura', 2, '901510121735', 'creato', 300);
+    await doc('d3', 2026, 'proforma', 3, '1201170000006998', 'annullato', 900);
+    await doc('d4', 2025, 'fattura', 1, '1201170000006998', 'inviato_sdi', 50);
   }
 
   it('elenco con filtri e somma sulla selezione (annullati esclusi dalla somma)', async () => {
@@ -289,8 +289,12 @@ describe('fatturazione in lettura', () => {
     expect((await get('?tipo=proforma')).totale).toBe(1);
     expect((await get('?stato=annullato,inviato_sdi')).totale).toBe(2);
     expect((await get('?fonte=stripe')).documenti[0].ref).toBe('d1');
-    expect((await get('?q=rossi')).totale).toBe(1);
-    expect((await get('?q=12345678901')).totale).toBe(1);
+    // la ricerca è per numero o riferimento: nome e P.IVA del cliente non sono nel DB (#84)
+    expect((await get('?q=d1')).totale).toBe(1);
+    expect((await get('?q=1/2025')).documenti.map((x: { ref: string }) => x.ref)).toEqual(['d4']);
+    expect((await get('?q=rossi')).totale).toBe(0);
+    expect((await get('?q=12345678901')).totale).toBe(0);
+    expect(JSON.stringify(tutti)).not.toMatch(/cliente_nome|partita_iva|email|rif_proforma/);
     expect((await get('?importo_min=100&importo_max=500')).totale).toBe(2);
     // il filtro per scheda cliente passava dalla copia dei clienti nel DB, che non c'è più: 501 finché non tornerà con ClickUp (S2/S3)
     const perCliente = await app.inject({ method: 'GET', url: '/dashboard/api/documenti?cliente=c1', headers: OWNER });
@@ -307,12 +311,13 @@ describe('fatturazione in lettura', () => {
     await app.close();
   });
 
-  it('dettaglio con righe e storico (nessuna scheda cliente nel DB); riepilogo mensile', async () => {
+  it('dettaglio con totale e storico (nessun cliente né righe nel DB, #84); riepilogo mensile', async () => {
     const { app } = await portale();
     await documenti();
     const d = (await app.inject({ method: 'GET', url: '/dashboard/api/documenti/d1', headers: OWNER })).json();
     expect(d).toMatchObject({ ref: 'd1', totale: '120.00', scheda_cliente: null });
-    expect(d.payload.righe).toHaveLength(1);
+    expect(d.payload).toBeUndefined(); // il payload non esce dal servizio
+    expect(Object.keys(d)).not.toContain('cliente');
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/documenti/zzz', headers: OWNER })).statusCode).toBe(404);
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/documenti/d1', headers: cookie(['amministrazione'], ['901510121735']) })).statusCode).toBe(404);
     const r = (await app.inject({ method: 'GET', url: '/dashboard/api/documenti-riepilogo?anno=2026', headers: OWNER })).json();
@@ -323,6 +328,8 @@ describe('fatturazione in lettura', () => {
   it('esportazione CSV con gli stessi filtri e protezione dalle formule', async () => {
     const { app } = await portale();
     await documenti();
+    // il testo che inizia con = + - @ nei campi (qui un riferimento) non diventa una formula nel foglio di calcolo
+    await admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, payload, totale) VALUES ('=cmd|evil', 2026, 'fattura', 9, 'clickup', '901510121735', '{"rata":"unica"}', 10)`);
     const r = await app.inject({ method: 'GET', url: '/dashboard/api/export/documenti?business=901510121735', headers: OWNER });
     expect(r.statusCode).toBe(200);
     expect(r.headers['content-type']).toContain('text/csv');
@@ -330,7 +337,8 @@ describe('fatturazione in lettura', () => {
     expect(r.body.startsWith('﻿Rif;Tipo;Anno')).toBe(true);
     expect(r.body).toContain("'=cmd|evil");
     expect(r.body).not.toContain(';=cmd');
-    expect(r.body.split('\r\n').filter(Boolean)).toHaveLength(2);
+    expect(r.body.split('\r\n').filter(Boolean)).toHaveLength(3);
+    expect(r.body).not.toMatch(/Cliente|P\.IVA/);
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/export/boh', headers: OWNER })).statusCode).toBe(404);
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/export/documenti', headers: cookie(['assistenza'], ['1201170000006998']) })).statusCode).toBe(403);
     // ticket e clienti non sono nel DB: l'esportazione tornerà con ClickUp (S3)
@@ -358,15 +366,16 @@ describe('ENV di prova', () => {
 describe('ricerca globale e risposte rapide', () => {
   it('ricerca globale: solo documenti nell\'ambito (ticket e clienti sono in ClickUp); testo troppo corto = niente', async () => {
     const { app } = await portale();
-    await admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, payload, totale) VALUES ('d1', 2026, 'fattura', 7, 'stripe', '1201170000006998', '{"cliente":{"ragione_sociale":"Rossi Srl"},"righe":[{"descrizione":"x","importo":100}]}', 100)`);
-    const r = (await app.inject({ method: 'GET', url: '/dashboard/api/cerca?q=rossi', headers: OWNER })).json();
+    await admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, payload, totale) VALUES ('d1', 2026, 'fattura', 7, 'stripe', '1201170000006998', '{"rata":"unica"}', 100)`);
+    const r = (await app.inject({ method: 'GET', url: '/dashboard/api/cerca?q=d1', headers: OWNER })).json();
+    expect(r.documenti[0]).not.toHaveProperty('cliente_nome');
     expect(r.ticket).toEqual([]);
     expect(r.clienti).toEqual([]);
     expect(r.documenti.map((d: { ref: string }) => d.ref)).toEqual(['d1']);
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/cerca?q=r', headers: OWNER })).json()).toEqual({ ticket: [], clienti: [], documenti: [] });
-    const fuori = (await app.inject({ method: 'GET', url: '/dashboard/api/cerca?q=rossi', headers: cookie(['amministrazione'], ['901510121735'], 'anna') })).json();
+    const fuori = (await app.inject({ method: 'GET', url: '/dashboard/api/cerca?q=d1', headers: cookie(['amministrazione'], ['901510121735'], 'anna') })).json();
     expect(fuori.documenti).toEqual([]);
-    const senzaSoldi = (await app.inject({ method: 'GET', url: '/dashboard/api/cerca?q=rossi', headers: cookie(['assistenza'], ['1201170000006998'], 'anna') })).json();
+    const senzaSoldi = (await app.inject({ method: 'GET', url: '/dashboard/api/cerca?q=d1', headers: cookie(['assistenza'], ['1201170000006998'], 'anna') })).json();
     expect(senzaSoldi.documenti).toEqual([]);
     await app.close();
   });

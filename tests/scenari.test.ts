@@ -8,6 +8,7 @@ import { creaClickUp, ErroreClickUp } from '../src/clickup.js';
 import { creaNotificatore } from '../src/notifiche.js';
 import { FONTI_ESTERNE, FONTI_INTERNE, giroWorker, type DepsWorker } from '../src/worker.js';
 import { riconcilia } from '../src/riconciliazione.js';
+import { transitoProcesso } from '../src/transito.js';
 import { AUTH, ClickUpFinto, admin, aspetta, bustaClickup, cfgTest, costruisci, logCatturato, logMuto, notificheFinte, poolApp, svuota } from './helpers.js';
 import { ENV_TEST } from './setup/env.js';
 
@@ -27,10 +28,11 @@ const enc = encodeURIComponent;
 const vera = creaStripe(ENV_TEST.STRIPE_API_KEY!, ENV_TEST.STRIPE_WEBHOOK_SECRET!);
 const stripeApi = (o: { piHaFattura?: boolean } = {}): StripeApi => ({
   verifica: vera.verifica,
+    fattura: async () => ({}), paymentIntent: async () => ({}),
   piHaFattura: async () => o.piHaFattura ?? false,
   righeFattura: async () => [],
   clienteDaCharge: async () => ({ nome: 'Cliente Carta', email: 'carta@example.com' }),
-  businessDaProdotto: async (id: string) => ({ prod_serr: 'serrandasu.it', prod_hey: 'heyciar.it' })[id],
+  businessDaProdotto: async (id: string) => ({ prod_serr: '90158195857', prod_hey: '1201170000006998' })[id],
 });
 const firmaS = (b: string) => Stripe.webhooks.generateTestHeaderString({ payload: b, secret: ENV_TEST.STRIPE_WEBHOOK_SECRET! });
 function invoice(id: string, o: Record<string, unknown> = {}, ev: Record<string, unknown> = {}) {
@@ -46,7 +48,7 @@ function invoice(id: string, o: Record<string, unknown> = {}, ev: Record<string,
         currency: 'eur',
         total: 2900,
         amount_paid: 2900,
-        metadata: { business: 'saas-a' },
+        metadata: { business: '901510121735' },
         customer: 'cus_1',
         customer_name: 'Cliente Abbonato',
         customer_email: 'abbonato@example.com',
@@ -58,7 +60,7 @@ function invoice(id: string, o: Record<string, unknown> = {}, ev: Record<string,
 }
 function gcApi(o: { stato?: string; subMeta?: Record<string, string>; payMeta?: Record<string, string>; recupero?: string[] } = {}): GcApi {
   return {
-    pagamento: async (id) => ({ id, status: o.stato ?? 'confirmed', currency: 'EUR', amount: 4900, description: 'Rata', metadata: o.payMeta ?? { business: 'saas-b' }, links: { mandate: 'MD1', subscription: 'SB1' } }),
+    pagamento: async (id) => ({ id, status: o.stato ?? 'confirmed', currency: 'EUR', amount: 4900, description: 'Rata', metadata: o.payMeta ?? { business: '90158195857' }, links: { mandate: 'MD1', subscription: 'SB1' } }),
     mandato: async () => ({ links: { customer: 'CU1' }, metadata: {} }),
     cliente: async () => ({ id: 'CU1', given_name: 'Anna', family_name: 'Bianchi', email: 'anna@example.com', metadata: {} }),
     abbonamento: async () => ({ metadata: o.subMeta ?? {} }),
@@ -105,7 +107,8 @@ describe('ClickUp / n8n', () => {
     const f = await post(app, { ...bustaClickup('PRJ2'), rif_proforma: p.json().ref });
     expect(p.json()).toMatchObject({ tipo: 'proforma', numero: 1 });
     expect(f.json()).toMatchObject({ tipo: 'fattura', numero: 1 });
-    expect((await q('SELECT payload FROM documenti WHERE tipo = $1', ['fattura']))[0].payload.rif_proforma).toBe('PRJ2|proforma|unica');
+    // rif_proforma si controlla ma nel DB non si salva (#74, #83): il legame è la task in comune in ClickUp
+    expect((await q('SELECT payload FROM documenti WHERE tipo = $1', ['fattura']))[0].payload.rif_proforma).toBeUndefined();
     expect((await post(app, { ...bustaClickup('PRJ3'), rif_proforma: 'nessuna|proforma|unica' })).json().codice).toBe('proforma_inesistente');
     await app.close();
   });
@@ -126,7 +129,7 @@ describe('ClickUp / n8n', () => {
     const r = await post(app, cambiata);
     expect(r.statusCode).toBe(409);
     expect(r.json().codice).toBe('ref_con_dati_diversi');
-    expect((await q('SELECT payload FROM documenti'))[0].payload.righe[0].importo).toBe(1000);
+    expect((await q('SELECT totale::text AS t FROM documenti'))[0].t).toBe('1000.00'); // nel DB resta solo il totale (#74)
     expect((await q('SELECT ultimo FROM contatori'))[0].ultimo).toBe(1);
     await app.close();
   });
@@ -208,7 +211,8 @@ describe('Stripe', () => {
     await invia(app, invoice('in_coupon', { total: 2500, amount_paid: 2500, lines: { data: [{ description: 'Piano annuale', amount: 3000, discount_amounts: [{ amount: 500 }] }], has_more: false } }));
     await invia(app, invoice('in_rotta', { total: 2600, amount_paid: 2600, lines: { data: [{ description: 'Piano', amount: 3000, discount_amounts: [{ amount: 500 }] }], has_more: false } }));
     await aspetta(async () => notif.lista.length > 0 && (await q('SELECT count(*)::int AS n FROM documenti'))[0].n === 1);
-    expect((await q('SELECT payload FROM documenti'))[0].payload.righe).toEqual([{ descrizione: 'Piano annuale', importo: 25 }]);
+    expect((await q('SELECT payload, totale::text AS totale FROM documenti'))[0]).toMatchObject({ totale: '25.00', payload: { dati_fonte: { stripe: { invoice_id: 'in_coupon' } } } });
+    expect(transitoProcesso.leggi('stripe|in_coupon|fattura')?.righe).toEqual([{ descrizione: 'Piano annuale', importo: 25 }]);
     expect(notif.lista.map((n) => n.codice)).toContain('stripe_righe_diverse_dal_totale');
     await app.close();
   });
@@ -223,11 +227,11 @@ describe('Stripe', () => {
   });
 
   it('business preso dai metadata dell\'abbonamento, oppure dal default configurato', async () => {
-    const { app } = await sistema({ cfg: { STRIPE_BUSINESS_PREDEFINITO: 'saas-default' } });
-    await invia(app, invoice('in_sub', { metadata: {}, parent: { subscription_details: { metadata: { business: 'saas-sub' } } } }));
+    const { app } = await sistema({ cfg: { STRIPE_BUSINESS_PREDEFINITO: '1201170000006998' } });
+    await invia(app, invoice('in_sub', { metadata: {}, parent: { subscription_details: { metadata: { business: '900000000001' } } } }));
     await invia(app, invoice('in_def', { metadata: {} }));
     await elaborati(2);
-    expect((await q('SELECT ref, business FROM documenti ORDER BY numero')).map((r) => r.business)).toEqual(['saas-sub', 'saas-default']);
+    expect((await q('SELECT ref, business FROM documenti ORDER BY numero')).map((r) => r.business)).toEqual(['900000000001', '1201170000006998']);
     await app.close();
   });
 
@@ -242,12 +246,14 @@ describe('Stripe', () => {
 
   it('pagamento singolo con cliente dalla carta: un numero, cliente compilato', async () => {
     const { app } = await sistema();
-    await invia(app, { id: 'evt_pi1', type: 'payment_intent.succeeded', livemode: true, data: { object: { id: 'pi_1', currency: 'eur', amount_received: 15000, description: 'Consulenza', metadata: { business: 'consulenze' }, latest_charge: 'ch_9' } } });
+    await invia(app, { id: 'evt_pi1', type: 'payment_intent.succeeded', livemode: true, data: { object: { id: 'pi_1', currency: 'eur', amount_received: 15000, description: 'Consulenza', metadata: { business: '90158195857' }, latest_charge: 'ch_9' } } });
     await elaborati(1);
-    const d = (await q('SELECT ref, payload FROM documenti'))[0];
+    const d = (await q('SELECT ref, payload, totale::text AS totale FROM documenti'))[0];
     expect(d.ref).toBe('stripe|pi_1|fattura');
-    expect(d.payload.cliente.nome).toBe('Cliente Carta');
-    expect(d.payload.righe).toEqual([{ descrizione: 'Consulenza', importo: 150 }]);
+    // Nel DB solo totale e id tecnici (#74); cliente e righe in RAM cifrata fino alla task (#81)
+    expect(d.totale).toBe('150.00');
+    expect(d.payload).toEqual({ dati_fonte: { stripe: { payment_intent_id: 'pi_1', account: null } } });
+    expect(transitoProcesso.leggi('stripe|pi_1|fattura')).toMatchObject({ cliente: { nome: 'Cliente Carta' }, righe: [{ descrizione: 'Consulenza', importo: 150 }] });
     await app.close();
   });
 });
@@ -257,10 +263,10 @@ describe('GoCardless', () => {
     app.inject({ method: 'POST', url: '/webhooks/gocardless', headers: { 'webhook-signature': firmaG(b), 'content-type': 'application/json' }, payload: b });
 
   it('pagamento di abbonamento senza metadata propri: business dall\'abbonamento', async () => {
-    const { app } = await sistema({ gc: gcApi({ payMeta: {}, subMeta: { business: 'saas-sub-gc' } }) });
+    const { app } = await sistema({ gc: gcApi({ payMeta: {}, subMeta: { business: '900000000002' } }) });
     await invia(app, batchGc([{ id: 'EVs1', pay: 'PMs1' }]));
     await elaborati(1);
-    expect((await q('SELECT business FROM documenti'))[0].business).toBe('saas-sub-gc');
+    expect((await q('SELECT business FROM documenti'))[0].business).toBe('900000000002');
     await app.close();
   });
 
@@ -385,9 +391,11 @@ describe('Giornata tipo: tutte le fonti insieme', () => {
 
 describe('Lista ClickUp reale (una lista, numeri storici a mano, campi esistenti)', () => {
   const UNICA = { CLICKUP_LIST_ID_FATTURA: 'lista-unica', CLICKUP_LIST_ID_PROFORMA: 'lista-unica', CLICKUP_CAMPO_AREA_ID: 'campo-area', CLICKUP_CAMPO_METODO_ID: 'campo-metodo' };
+  const business = { id: 'campo-business', name: 'Business', type: 'drop_down', options: [{ id: 'op-visual', name: 'visual' }, { id: 'op-reti', name: 'reti' }, { id: 'op-heyciar', name: 'heyciar' }] };
   const opzioni = [
     { id: 'campo-area', name: 'AREA', type: 'drop_down', options: [{ id: 'op-serr', name: 'Serrandasu' }, { id: 'op-gaz', name: 'gazzolaelia.it' }] },
     { id: 'campo-metodo', name: 'metodo-pag', type: 'drop_down', options: [{ id: 'op-bon', name: 'Bonifico' }, { id: 'op-str', name: 'Stripe' }] },
+    business,
   ];
 
   it('numeri già usati a mano: il servizio resta bloccato finché il contatore non è riallineato, poi riparte dal successivo', async () => {
@@ -407,10 +415,10 @@ describe('Lista ClickUp reale (una lista, numeri storici a mano, campi esistenti
     await app.close();
   });
 
-  it('la task nasce con i campi della lista: numero, anno, checkbox, totale, data, cliente, AREA e pagamento', async () => {
+  it('la task nasce con i campi della lista: numero, anno, checkbox, totale, data, cliente, Business e pagamento (AREA non si scrive)', async () => {
     const { app } = await sistema({ cfg: UNICA });
-    await post(app, { ...bustaClickup('P1'), business: 'serrandasu.it', righe: [{ descrizione: 'Serranda', importo: 1200.5 }] });
-    const b = JSON.stringify(invoice('in_area', { metadata: { business: 'gazzolaelia.it' } }));
+    await post(app, { ...bustaClickup('P1'), business: '90158195857', righe: [{ descrizione: 'Serranda', importo: 1200.5 }] });
+    const b = JSON.stringify(invoice('in_area', { metadata: { business: '901510121735' } }));
     await app.inject({ method: 'POST', url: '/webhooks/stripe', headers: { 'stripe-signature': firmaS(b) }, payload: b });
     await elaborati(1);
     const cu = new ClickUpFinto();
@@ -420,24 +428,82 @@ describe('Lista ClickUp reale (una lista, numeri storici a mano, campi esistenti
     await giroWorker(deps, [...FONTI_INTERNE, ...FONTI_ESTERNE]);
     const [f1, f2] = [...cu.task.values()];
     const campi = (t: typeof f1) => Object.fromEntries(t!.t!.campi.map((c) => [c.id, c.value]));
-    expect(campi(f1)).toMatchObject({ 'campo-chiave': `fattura|${ANNO}|1`, 'campo-anno': ANNO, 'campo-nr-f': 1, 'campo-flag-f': true, 'campo-tot-f': 1200.5, 'campo-ragione': 'Mario Rossi', 'campo-email': 'mario.rossi@example.com', 'campo-area': 'op-serr' });
+    // Business con l'id dell'opzione scelta per nome dello spazio ClickUp dell'attività (#80, #86)
+    expect(campi(f1)).toMatchObject({ 'campo-chiave': `fattura|${ANNO}|1`, 'campo-anno': ANNO, 'campo-nr-f': 1, 'campo-flag-f': true, 'campo-tot-f': 1200.5, 'campo-ragione': 'Mario Rossi', 'campo-email': 'mario.rossi@example.com', 'campo-business': 'op-visual' });
     expect(campi(f1)).not.toHaveProperty('campo-pagata');
+    expect(campi(f1)).not.toHaveProperty('campo-area'); // AREA classifica il cliente, non l'attività (#80)
     expect(f1!.t!.campi.find((c) => c.id === 'campo-data')!.value_options).toEqual({ time: false });
-    expect(campi(f2)).toMatchObject({ 'campo-nr-f': 2, 'campo-pagata': true, 'campo-metodo': 'op-str', 'campo-area': 'op-gaz', 'campo-tot-f': 29 });
+    expect(campi(f2)).toMatchObject({ 'campo-nr-f': 2, 'campo-pagata': true, 'campo-metodo': 'op-str', 'campo-business': 'op-reti', 'campo-tot-f': 29 });
+    expect(campi(f2)).not.toHaveProperty('campo-area');
     expect(f1!.lista).toBe('lista-unica');
-    expect(notif.lista).toEqual([]);
+    expect(notif.lista).toEqual([]); // nessun avviso clickup_area_sconosciuta per un'attività con id numerico
     await app.close();
   });
 
-  it('attività non presente nel menu AREA: la task nasce lo stesso, arriva un avviso', async () => {
+  it('voce Business mancante: la task nasce lo stesso e l\'avviso è uno solo per (lista, attività), non uno a documento', async () => {
     const { app } = await costruisci({ pool });
-    await post(app, { ...bustaClickup('P2'), business: 'heyciar.it' });
+    await post(app, { ...bustaClickup('P2'), business: '900000000001' });
+    await post(app, { ...bustaClickup('P2b'), business: '900000000001' });
+    await post(app, { ...bustaClickup('P2c'), business: '900000000002' });
+    const cu = new ClickUpFinto();
+    cu.opzioni = opzioni;
+    cu.nomiSpazio.set('900000000001', 'Spazio senza voce');
+    // 900000000002: spazio non trovato (404) = stesso esito
+    const notif = notificheFinte();
+    expect(await giroWorker({ pool, api: cu, cfg: cfgTest(UNICA).clickup!, log: logMuto, notif }, FONTI_INTERNE)).toEqual({ creati: 3 });
+    expect(notif.lista.map((n) => n.codice)).toEqual(['clickup_business_voce_mancante', 'clickup_business_voce_mancante']);
+    expect(notif.lista.map((n) => (n.dettagli as { attivita: string }).attivita).sort()).toEqual(['900000000001', '900000000002']);
+    for (const t of cu.task.values()) expect(t.t!.campi.some((c) => c.id === 'campo-business')).toBe(false);
+    // un secondo giro con altri documenti della stessa attività non rimanda l'avviso
+    await post(app, { ...bustaClickup('P2d'), business: '900000000001' });
+    await giroWorker({ pool, api: cu, cfg: cfgTest(UNICA).clickup!, log: logMuto, notif }, FONTI_INTERNE);
+    expect(notif.lista).toHaveLength(2);
+    await app.close();
+  });
+
+  it('alias vecchio di n8n (reti.gazzolaelia.it): la voce si trova col primo segmento prima del punto, senza avvisi', async () => {
+    const { app } = await costruisci({ pool });
+    await post(app, { ...bustaClickup('P3'), business: 'reti.gazzolaelia.it' });
     const cu = new ClickUpFinto();
     cu.opzioni = opzioni;
     const notif = notificheFinte();
     expect(await giroWorker({ pool, api: cu, cfg: cfgTest(UNICA).clickup!, log: logMuto, notif }, FONTI_INTERNE)).toEqual({ creati: 1 });
-    expect(notif.lista.map((n) => n.codice)).toEqual(['clickup_area_sconosciuta']);
+    expect(notif.lista).toEqual([]);
+    expect([...cu.task.values()][0]!.t!.campi.find((c) => c.id === 'campo-business')?.value).toBe('op-reti');
     await app.close();
+  });
+
+  it('campo Business assente dalla lista: la task nasce lo stesso, un solo avviso per lista', async () => {
+    const { app } = await costruisci({ pool });
+    await post(app, bustaClickup('P2e'));
+    await post(app, bustaClickup('P2f'));
+    const cu = new ClickUpFinto();
+    cu.opzioni = opzioni.filter((o) => o.id !== 'campo-business');
+    const notif = notificheFinte();
+    expect(await giroWorker({ pool, api: cu, cfg: cfgTest(UNICA).clickup!, log: logMuto, notif }, FONTI_INTERNE)).toEqual({ creati: 2 });
+    expect(notif.lista.map((n) => n.codice)).toEqual(['clickup_campo_business_mancante']);
+    await app.close();
+  });
+
+  it('nome dello spazio e campi della lista si rileggono dopo 3 minuti (cache a scadenza, nessun ClickUp giù tra una scrittura e l\'altra)', async () => {
+    const { creaClickUp } = await import('../src/clickup.js');
+    let adesso = 0;
+    const chiamate: string[] = [];
+    const fetchFn = (async (url: string) => {
+      chiamate.push(String(url));
+      const corpo = String(url).includes('/space/') ? { name: 'reti' } : { fields: [] };
+      return new Response(JSON.stringify(corpo), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as unknown as typeof fetch;
+    const api = creaClickUp({ token: 't', apiUrl: 'http://clickup.finto', rpm: 1000, campi: cfgTest().clickup!.campi, fetchFn, oraCache: () => adesso });
+    await api.nomeSpazio('901510121735');
+    await api.nomeSpazio('901510121735');
+    await api.campiLista('L1');
+    await api.campiLista('L1');
+    expect(chiamate).toHaveLength(2); // dalla cache
+    adesso += 181_000;
+    await api.nomeSpazio('901510121735');
+    await api.campiLista('L1');
+    expect(chiamate).toHaveLength(4); // scaduta: si rilegge
   });
 
   it('riconciliazione: task storiche non sono "orfane"; un numero usato sia a mano sia dal servizio è segnalato', async () => {
@@ -463,7 +529,7 @@ describe('Lista ClickUp reale (una lista, numeri storici a mano, campi esistenti
     await invia(inv('in_p1', ['prod_serr']));
     await invia(inv('in_p2', ['prod_serr', 'prod_hey']));
     await aspetta(async () => notif.lista.length > 0 && (await q('SELECT count(*)::int AS n FROM documenti'))[0].n === 1);
-    expect((await q('SELECT business FROM documenti'))[0].business).toBe('serrandasu.it');
+    expect((await q('SELECT business FROM documenti'))[0].business).toBe('90158195857');
     expect(notif.lista.map((n) => n.codice)).toContain('stripe_business_ambiguo');
     await app.close();
   });
@@ -581,10 +647,11 @@ describe('Avvio con lo storico reale (numeri a mano 2025 e 2026, contatore riall
 });
 
 describe('Stripe con organizzazione (un account per attività, chiave sk_org_)', () => {
-  const ORG = { STRIPE_API_KEY: 'sk_org_live_prova', STRIPE_BUSINESS_PER_ACCOUNT: 'acct_SERR=serrandasu.it,acct_HEY=heyciar.it,acct_GAZ=gazzolaelia.it' };
+  const ORG = { STRIPE_API_KEY: 'sk_org_live_prova', STRIPE_BUSINESS_PER_ACCOUNT: 'acct_SERR=90158195857,acct_HEY=1201170000006998,acct_GAZ=900000000001' };
   const chiamate: (string | undefined)[] = [];
   const apiOrg: StripeApi = {
     verifica: vera.verifica,
+    fattura: async () => ({}), paymentIntent: async () => ({}),
     piHaFattura: async (_id, ctx) => { chiamate.push(ctx); return false; },
     righeFattura: async (_id, ctx) => { chiamate.push(ctx); return [{ descrizione: 'Piano', centesimi: 2900 }]; },
     clienteDaCharge: async (_id, ctx) => { chiamate.push(ctx); return { nome: 'Cliente Org' }; },
@@ -598,7 +665,7 @@ describe('Stripe con organizzazione (un account per attività, chiave sk_org_)',
   it('configurazione: chiave di organizzazione riconosciuta, mappa account -> attività', () => {
     const c = cfgTest(ORG).stripe!;
     expect(c.chiaveOrganizzazione).toBe(true);
-    expect(c.businessPerAccount).toEqual({ acct_SERR: 'serrandasu.it', acct_HEY: 'heyciar.it', acct_GAZ: 'gazzolaelia.it' });
+    expect(c.businessPerAccount).toEqual({ acct_SERR: '90158195857', acct_HEY: '1201170000006998', acct_GAZ: '900000000001' });
     expect(() => cfgTest({ STRIPE_BUSINESS_PER_ACCOUNT: 'serrandasu.it' })).toThrow(/STRIPE_BUSINESS_PER_ACCOUNT/);
   });
 
@@ -609,8 +676,8 @@ describe('Stripe con organizzazione (un account per attività, chiave sk_org_)',
     await invia(app, { id: 'evt_pio', type: 'payment_intent.succeeded', livemode: true, context: 'acct_HEY', data: { object: { id: 'pi_o1', currency: 'eur', amount_received: 5000, metadata: {}, latest_charge: 'ch_o1' } } });
     await elaborati(2);
     expect((await q('SELECT ref, business, payload FROM documenti ORDER BY numero')).map((d) => [d.ref, d.business, d.payload.dati_fonte.stripe.account])).toEqual([
-      ['stripe|in_o1|fattura', 'serrandasu.it', 'acct_SERR'],
-      ['stripe|pi_o1|fattura', 'heyciar.it', 'acct_HEY'],
+      ['stripe|in_o1|fattura', '90158195857', 'acct_SERR'],
+      ['stripe|pi_o1|fattura', '1201170000006998', 'acct_HEY'],
     ]);
     expect(new Set(chiamate)).toEqual(new Set(['acct_SERR', 'acct_HEY']));
     await app.close();

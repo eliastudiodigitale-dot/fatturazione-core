@@ -7,7 +7,9 @@ import { creaRateLimit } from './ratelimit.js';
 import type { Blocco } from './blocco.js';
 import { avvisiBusta, controllaBusta, schemaBusta, type Busta } from './busta.js';
 import { cambiaStato, elenco, ErroreStato, perRef, riepilogo, storico, vistaLeggera } from './documenti.js';
-import { controllaRifProforma, rifiutaSeConvertita, riservaBusta } from './emissione.js';
+import { contestoEmissione, controllaRifProforma, rifiutaSeConvertita, riservaBusta } from './emissione.js';
+import { businessAttivo } from './business.js';
+import type { ArchivioTransito } from './transito.js';
 import type { Stato } from './stati.js';
 import type { Eventi } from './eventi.js';
 import type { StripeApi } from './stripe.js';
@@ -35,6 +37,8 @@ export interface DepsApp {
   dashboard?: Pick<DepsDashboard, 'fetchFn' | 'ora'>;
   /** Regole SLA; se manca se ne crea uno sul pool. */
   sla?: SlaStore;
+  /** Archivio in RAM dei dati in transito (#75, #81); se manca si usa quello del processo. */
+  transito?: ArchivioTransito;
 }
 
 declare module 'fastify' {
@@ -102,6 +106,7 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
     disableRequestLogging: false,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, allErrors: false } },
   });
+  const ctxEmissione = contestoEmissione(cfg, deps.transito);
   const verifica = creaVerificaToken(cfg.tokens);
   const limite = creaRateLimit(cfg.rateLimitPerMin);
   // I webhook arrivano a raffiche (rinvii Stripe, batch GoCardless): limite più largo, separato dalle API.
@@ -203,13 +208,16 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
         b.versione = scelta.versione;
         delete b.auto_versione;
       }
-      const esito = await riservaBusta(pool, b);
+      // Attività valida (#4): per la fonte n8n/clickup no, manda ancora l'alias vecchio (lo aggiornerà Elia); per le altre sì.
+      if (b.fonte !== 'clickup' && !(await businessAttivo(pool, b.business))) return reply.code(400).send({ errore: 'attività sconosciuta o archiviata', codice: 'business_non_valido' });
+      const esito = await riservaBusta(pool, b, ctxEmissione);
       // Stessa ref = stesso documento. Se i dati sono diversi non si sovrascrive nulla: lo si dice al chiamante.
       if (!esito.ok) {
         if (esito.codice === 'ref_con_dati_diversi') req.log.warn({ ref: esito.d.ref, numero: esito.d.numero }, 'ref già usata con dati diversi');
         return reply.code(409).send({ errore: esito.errore, codice: esito.codice, documento: esito.documento });
       }
       const d = esito.d;
+      esito.conserva(); // cliente e righe in RAM cifrata fino alla creazione della task: nel DB non restano (#74, #81)
       req.log.info({ ref: d.ref, numero: d.numero, anno: d.anno, tipo: d.tipo }, 'riserva');
       return { ...vistaLeggera(d), avvisi: avvisiBusta(b) };
     },
@@ -280,6 +288,7 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
         clickupTaskId: req.body.clickup_task_id,
         dettaglio: { ...(req.body.dettaglio ?? {}), da: req.chiamante },
       });
+      if (d.stato !== 'riservato') ctxEmissione.transito.togli(d.ref); // task creata o documento chiuso: cliente e righe non servono più in RAM (#75, #81)
       req.log.info({ ref: d.ref, stato: d.stato }, 'cambio stato');
       return vistaLeggera(d);
     },
@@ -304,8 +313,9 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
       const d = await cambiaStato(pool, req.params.ref, 'annullato', {
         noteAnnullo: req.body.motivo,
         dettaglio: { da: req.chiamante },
-        dopo: (c, doc) => (doc.tipo === 'proforma' ? rifiutaSeConvertita(c, doc.ref) : Promise.resolve()),
+        dopo: (c, doc) => (doc.tipo === 'proforma' ? rifiutaSeConvertita(c, doc) : Promise.resolve()),
       });
+      ctxEmissione.transito.togli(d.ref); // annullato: non va più in ClickUp
       req.log.info({ ref: d.ref, stato: d.stato }, 'annullo');
       return vistaLeggera(d);
     },
@@ -324,6 +334,7 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
       notif,
       sla,
       blocco,
+      transito: ctxEmissione.transito,
       ...deps.dashboard,
     });
 

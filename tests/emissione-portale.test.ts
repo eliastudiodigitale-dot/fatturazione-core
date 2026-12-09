@@ -2,7 +2,8 @@
 // Postgres reale; la sessione si firma col segreto di prova (il login Keycloak è coperto da dashboard.test.ts).
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { firma } from '../src/dashboard-auth.js';
-import { AUTH, admin, cfgTest, costruisci, poolApp, svuota, totaleDi } from './helpers.js';
+import { transitoProcesso } from '../src/transito.js';
+import { AUTH, admin, cfgTest, costruisci, poolApp, svuota } from './helpers.js';
 
 const pool = poolApp();
 afterAll(async () => {
@@ -53,7 +54,9 @@ const corpo = (extra: Record<string, unknown> = {}) => ({
 });
 const emetti = (app: App, payload: unknown, headers = OWNER) => app.inject({ method: 'POST', url: '/dashboard/api/documenti', headers, payload: payload as never });
 const url = (ref: string, azione: 'converti' | 'annulla') => `/dashboard/api/documenti/${encodeURIComponent(ref)}/${azione}`;
-const converti = (app: App, ref: string, headers = OWNER) => app.inject({ method: 'POST', url: url(ref, 'converti'), headers, payload: {} });
+// Per convertire il portale manda cliente e righe: nel DB non ci sono più (#74). Lo stesso totale della proforma di prova (150,50).
+const DATI_CONV = { cliente: { nome: 'Mario Rossi', email: 'mario.rossi@example.com', partita_iva: '12345678901' }, righe: [{ descrizione: 'Canone', importo: 100 }, { descrizione: 'Pacchetto ore', importo: 50.5 }] };
+const converti = (app: App, ref: string, headers = OWNER, dati: unknown = DATI_CONV) => app.inject({ method: 'POST', url: url(ref, 'converti'), headers, payload: dati as never });
 const annulla = (app: App, ref: string, motivo: string | null = 'errore di battitura', headers = OWNER) =>
   app.inject({ method: 'POST', url: url(ref, 'annulla'), headers, payload: motivo === null ? {} : { motivo } });
 const conteggio = async () => (await admin.query('SELECT count(*)::int AS n FROM documenti')).rows[0].n as number;
@@ -69,11 +72,15 @@ describe('emissione dal portale: nuovo documento', () => {
     expect((await emetti(app, corpo())).json().numero).toBe(2);
     const p = await emetti(app, corpo({ tipo: 'proforma' }));
     expect(p.json()).toMatchObject({ numero: 1, tipo: 'proforma' });
-    const riga = (await admin.query(`SELECT fonte, business, payload FROM documenti WHERE ref = $1`, [`dashboard|${f1.id_richiesta}|fattura`])).rows[0];
-    expect(riga).toMatchObject({ fonte: 'dashboard', business: '1201170000006998' });
+    const riga = (await admin.query(`SELECT fonte, business, payload, totale::text AS totale FROM documenti WHERE ref = $1`, [`dashboard|${f1.id_richiesta}|fattura`])).rows[0];
+    expect(riga).toMatchObject({ fonte: 'dashboard', business: '1201170000006998', totale: '150.50' });
+    // nel DB nessun dato del cliente, nessuna riga, nessuna nota (#74): solo rata e impronta del contenuto
+    expect(Object.keys(riga.payload).sort()).toEqual(['impronta', 'rata']);
     expect(riga.payload.rata).toBe('unica');
-    expect(riga.payload.righe).toHaveLength(2);
-    expect(riga.payload.rif_proforma).toBeUndefined();
+    expect(riga.payload.impronta).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(riga.payload)).not.toMatch(/mario|rossi|canone|12345678901/i);
+    // cliente e righe in RAM cifrata fino alla task ClickUp (#81)
+    expect(transitoProcesso.leggi(`dashboard|${f1.id_richiesta}|fattura`)).toMatchObject({ cliente: { nome: 'Mario Rossi' }, righe: f1.righe });
     await app.close();
   });
 
@@ -110,8 +117,11 @@ describe('emissione dal portale: nuovo documento', () => {
     const r = await emetti(app, { ...c, righe: [{ descrizione: 'Altro', importo: 999 }] });
     expect(r.statusCode).toBe(409);
     expect(r.json()).toMatchObject({ codice: 'ref_con_dati_diversi', documento: { numero: 1 } });
-    const p = (await admin.query('SELECT payload FROM documenti')).rows[0].payload;
-    expect(p.righe).toHaveLength(2);
+    // il documento esistente resta com'era: stesso totale e stessa impronta, nessun dato in chiaro (il 409 si decide sull'impronta HMAC)
+    const d = (await admin.query('SELECT payload, totale::text AS totale FROM documenti')).rows[0];
+    expect(d.totale).toBe('150.50');
+    expect(JSON.stringify(d.payload)).not.toMatch(/Altro|mario|rossi/i);
+    expect((await emetti(app, c)).statusCode).toBe(200); // la stessa busta di prima riconosciuta dall'impronta
     await app.close();
   });
 
@@ -202,7 +212,7 @@ describe('emissione dal portale: attività, permessi, CSRF', () => {
     expect((await emetti(app, corpo(), scrive as never)).statusCode).toBe(401); // nessun cookie
     expect(await conteggio()).toBe(0);
     const ref = (await emetti(app, corpo({ tipo: 'proforma' }))).json().ref as string;
-    expect((await app.inject({ method: 'POST', url: url(ref, 'converti'), headers: sess, payload: {} })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: url(ref, 'converti'), headers: sess, payload: DATI_CONV })).statusCode).toBe(403);
     expect((await app.inject({ method: 'POST', url: url(ref, 'annulla'), headers: sess, payload: { motivo: 'prova annullo' } })).statusCode).toBe(403);
     expect((await admin.query('SELECT stato FROM documenti')).rows[0].stato).toBe('riservato');
     expect(await conteggio()).toBe(1);
@@ -216,15 +226,18 @@ describe('conversione da proforma a fattura (#31)', () => {
     return { c, ref: (await emetti(app, c)).json().ref as string };
   }
 
-  it('crea la fattura con righe, cliente e attività della proforma e rif_proforma', async () => {
+  it('crea la fattura con cliente e righe dalla richiesta e attività della proforma; nel DB nessun rif_proforma né dati del cliente (#74, #83)', async () => {
     const { app } = await portale();
-    const { c, ref } = await proforma(app);
+    const { ref } = await proforma(app);
+    const idProforma = (await admin.query('SELECT id FROM documenti WHERE ref = $1', [ref])).rows[0].id as string;
     const r = await converti(app, ref);
     expect(r.statusCode).toBe(200);
     expect(r.json()).toMatchObject({ numero: 1, tipo: 'fattura', stato: 'riservato', rif_proforma: ref });
-    const f = (await admin.query(`SELECT * FROM documenti WHERE tipo = 'fattura'`)).rows[0];
-    expect(f).toMatchObject({ fonte: 'dashboard', business: '1201170000006998' });
-    expect(f.payload).toMatchObject({ rif_proforma: ref, cliente: c.cliente, righe: c.righe, rata: 'unica' });
+    const f = (await admin.query(`SELECT *, totale::text AS tot FROM documenti WHERE tipo = 'fattura'`)).rows[0];
+    expect(f).toMatchObject({ fonte: 'dashboard', business: '1201170000006998', tot: '150.50', ref: `dashboard|conv:${idProforma}|fattura` });
+    expect(Object.keys(f.payload).sort()).toEqual(['impronta', 'rata']);
+    expect(JSON.stringify(f.payload)).not.toMatch(/mario|rossi|canone|rif_proforma/i);
+    expect(transitoProcesso.leggi(f.ref)).toMatchObject({ cliente: DATI_CONV.cliente, righe: DATI_CONV.righe });
     // la proforma resta com'è e tiene il suo numero
     expect((await admin.query(`SELECT numero, stato FROM documenti WHERE ref = $1`, [ref])).rows[0]).toEqual({ numero: 1, stato: 'riservato' });
     // la fattura successiva prende il numero seguente
@@ -252,14 +265,40 @@ describe('conversione da proforma a fattura (#31)', () => {
     await app.close();
   });
 
-  it('la conversione rispetta anche una fattura nata dal percorso /v1 con rif_proforma', async () => {
+  it('la conversione rispetta anche una fattura che ha la stessa task ClickUp della proforma (#83); una fattura annullata non conta', async () => {
     const { app } = await portale();
-    const { c, ref } = await proforma(app);
+    const { ref } = await proforma(app);
+    await admin.query(`UPDATE documenti SET clickup_task_id = 'T-comune' WHERE ref = $1`, [ref]);
     await admin.query(
-      `INSERT INTO documenti(ref, anno, tipo, numero, fonte, business, payload, totale) VALUES ('dashboard|manuale|fattura', 2026, 'fattura', 77, 'dashboard', '1201170000006998', $1, $2)`,
-      [JSON.stringify({ cliente: c.cliente, righe: c.righe, rif_proforma: ref }), totaleDi({ righe: c.righe })],
+      `INSERT INTO documenti(ref, anno, tipo, numero, fonte, business, payload, totale, clickup_task_id, stato) VALUES ('clickup|manuale|fattura', 2026, 'fattura', 77, 'clickup', '1201170000006998', '{"rata":"unica"}', 150.5, 'T-comune', 'annullato')`,
     );
-    expect((await converti(app, ref)).statusCode).toBe(409);
+    expect((await converti(app, ref)).statusCode).toBe(200); // la fattura sulla stessa task è annullata: non conta (e la nuova nasce)
+    await app.close();
+    const { app: app2 } = await portale();
+    const { ref: ref2 } = await proforma(app2);
+    await admin.query(`UPDATE documenti SET clickup_task_id = 'T-due' WHERE ref = $1`, [ref2]);
+    await admin.query(`INSERT INTO documenti(ref, anno, tipo, numero, fonte, business, payload, totale, clickup_task_id) VALUES ('clickup|manuale2|fattura', 2026, 'fattura', 78, 'clickup', '1201170000006998', '{"rata":"unica"}', 150.5, 'T-due')`);
+    const r = await converti(app2, ref2);
+    expect(r.statusCode).toBe(409);
+    expect(r.json().codice).toBe('gia_convertita');
+    expect((await annulla(app2, ref2)).statusCode).toBe(409); // e la proforma non si annulla
+    await app2.close();
+  });
+
+  it('senza cliente e righe nella richiesta la conversione non si fa (nel DB non ci sono): 400 con codice, nessun numero; totale diverso 409', async () => {
+    const { app } = await portale();
+    const { ref } = await proforma(app);
+    for (const dati of [{}, null, { cliente: DATI_CONV.cliente }, { righe: DATI_CONV.righe }]) {
+      const r = await converti(app, ref, OWNER, dati);
+      expect(r.statusCode, JSON.stringify(dati)).toBe(400);
+      expect(r.json().codice, JSON.stringify(dati)).toBe('dati_conversione_mancanti');
+    }
+    const diverso = await converti(app, ref, OWNER, { ...DATI_CONV, righe: [{ descrizione: 'Altro', importo: 10 }] });
+    expect(diverso.statusCode).toBe(409);
+    expect(diverso.json().codice).toBe('totale_diverso');
+    expect((await admin.query(`SELECT count(*)::int AS n FROM documenti WHERE tipo = 'fattura'`)).rows[0].n).toBe(0);
+    expect((await admin.query(`SELECT count(*)::int AS n FROM contatori WHERE tipo = 'fattura'`)).rows[0].n).toBe(0);
+    expect((await converti(app, ref)).statusCode).toBe(200);
     await app.close();
   });
 
@@ -301,9 +340,7 @@ describe('conversione da proforma a fattura (#31)', () => {
     expect(r.statusCode).toBe(400);
     expect(r.json().codice).toBe('business_non_valido');
     // proforma di un'attività che non è in tabella: resta bloccata
-    await admin.query(`INSERT INTO documenti(ref, anno, tipo, numero, fonte, business, payload, totale) VALUES ('dashboard|fuori|proforma', 2026, 'proforma', 90, 'dashboard', 'sconosciuta.it', $1, 10)`, [
-      JSON.stringify({ cliente: { nome: 'X' }, righe: [{ descrizione: 'a', importo: 10 }] }),
-    ]);
+    await admin.query(`INSERT INTO documenti(ref, anno, tipo, numero, fonte, business, payload, totale) VALUES ('dashboard|fuori|proforma', 2026, 'proforma', 90, 'dashboard', 'sconosciuta.it', '{"rata":"unica"}', 10)`);
     expect((await converti(app, 'dashboard|fuori|proforma')).statusCode).toBe(400);
     expect((await admin.query(`SELECT count(*)::int AS n FROM documenti WHERE tipo = 'fattura'`)).rows[0].n).toBe(0);
     // ripristinata, la conversione passa
@@ -343,7 +380,7 @@ describe('annullo (#9, #43)', () => {
       const [c, a] = await Promise.all([converti(app, ref), annulla(app, ref)]);
       expect([c.statusCode, a.statusCode].sort(), `giro ${i}`).toEqual([200, 409]);
       const stato = (await admin.query(`SELECT stato FROM documenti WHERE ref = $1`, [ref])).rows[0].stato;
-      const fatture = (await admin.query(`SELECT count(*)::int AS n FROM documenti WHERE tipo = 'fattura' AND payload->>'rif_proforma' = $1`, [ref])).rows[0].n;
+      const fatture = (await admin.query(`SELECT count(*)::int AS n FROM documenti f WHERE f.tipo = 'fattura' AND f.ref = 'dashboard|conv:' || (SELECT id FROM documenti WHERE ref = $1)::text || '|fattura'`, [ref])).rows[0].n;
       expect({ stato, fatture }).toEqual(c.statusCode === 200 ? { stato: 'riservato', fatture: 1 } : { stato: 'annullato', fatture: 0 });
     }
     await app.close();

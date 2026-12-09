@@ -17,6 +17,9 @@ export class Rifiuto extends Error {
   }
 }
 
+/** Finestra di ripresa degli eventi non elaborati: oltre, non si ritentano più e il contenuto si svuota (#85). */
+export const GIORNI_FINESTRA_EVENTI = 30;
+
 export function creaEventi(
   pool: pg.Pool,
   log: FastifyBaseLogger,
@@ -24,6 +27,10 @@ export function creaEventi(
   elaboratori: Record<string, Elaboratore>,
   bloccato: () => boolean,
 ) {
+  // Nel DB resta solo l'id dell'evento (#59, #85): il contenuto (raw) si svuota a ogni esito definitivo, nella STESSA istruzione che segna l'evento elaborato,
+  // così non può restare un evento elaborato con i dati dentro. Gli eventi in riprova tengono il contenuto fino a fine finestra (riprendi lo svuota allora).
+  const SEGNA_ELABORATO = `UPDATE eventi_ricevuti SET elaborato = true, raw = '{}'::jsonb WHERE id = $1`;
+
   /** Dedupe (SPEC 4.6): restituisce l'id della riga nuova, oppure null se l'evento era già stato ricevuto. */
   async function registra(fonte: string, eventoId: string, raw: unknown): Promise<string | null> {
     const r = await pool.query<{ id: string }>(
@@ -57,9 +64,15 @@ export function creaEventi(
           [id],
         );
         const ev = r.rows[0];
-        if (!ev || ev.elaborato) return 'fatto';
+        if (!ev) return 'fatto';
+        if (ev.elaborato) {
+          await c.query(SEGNA_ELABORATO, [id]); // già elaborato: se per qualche motivo ha ancora il contenuto, lo si svuota
+          return 'fatto';
+        }
         const fn = elaboratori[ev.fonte];
         if (!fn) {
+          // Non è un esito definitivo: se l'elaboratore si attiva dopo, l'evento va ancora elaborato. Resta in coda col contenuto;
+          // lo svuota riprendi() quando esce dalla finestra di ripresa (#85).
           notif.anomalia('fonte_senza_elaboratore', { fonte: ev.fonte, evento: ev.evento_id });
           return 'riprova';
         }
@@ -71,7 +84,7 @@ export function creaEventi(
           else log.error({ fonte: ev.fonte, evento: ev.evento_id, err: (e as Error).message }, 'elaborazione evento fallita');
           return 'riprova';
         }
-        if (esito === 'fatto') await c.query('UPDATE eventi_ricevuti SET elaborato = true WHERE id = $1', [id]);
+        if (esito === 'fatto') await c.query(SEGNA_ELABORATO, [id]);
         return esito;
       } finally {
         await c.query('SELECT pg_advisory_unlock($1, $2::int)', [LOCK_EVENTI, id]);
@@ -83,9 +96,14 @@ export function creaEventi(
 
   /** Riprende gli eventi non elaborati (risposta 2xx già data, elaborazione fallita o interrotta). */
   async function riprendi(limite = 100): Promise<number> {
+    // Rete di sicurezza (#85): svuota il contenuto degli eventi già elaborati e di quelli usciti dalla finestra di ripresa.
+    await pool.query(
+      `UPDATE eventi_ricevuti SET raw = '{}'::jsonb WHERE raw <> '{}'::jsonb AND (elaborato OR ricevuto_il <= now() - make_interval(days => $1))`,
+      [GIORNI_FINESTRA_EVENTI],
+    );
     const r = await pool.query<{ id: string }>(
-      `SELECT id FROM eventi_ricevuti WHERE NOT elaborato AND ricevuto_il > now() - interval '30 days' ORDER BY id LIMIT $1`,
-      [limite],
+      `SELECT id FROM eventi_ricevuti WHERE NOT elaborato AND ricevuto_il > now() - make_interval(days => $2) ORDER BY id LIMIT $1`,
+      [limite, GIORNI_FINESTRA_EVENTI],
     );
     let fatti = 0;
     for (const { id } of r.rows) if ((await elabora(id)) === 'fatto') fatti++;

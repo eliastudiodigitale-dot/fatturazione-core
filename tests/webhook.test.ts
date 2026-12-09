@@ -17,7 +17,8 @@ beforeEach(svuota);
 const vera = creaStripe(ENV_TEST.STRIPE_API_KEY!, ENV_TEST.STRIPE_WEBHOOK_SECRET!);
 function stripeFinto(o: { piHaFattura?: boolean } = {}): StripeApi {
   return {
-    verifica: vera.verifica, // verifica firma reale della libreria ufficiale
+    verifica: vera.verifica,
+    fattura: async () => ({}), paymentIntent: async () => ({}), // verifica firma reale della libreria ufficiale
     piHaFattura: async () => o.piHaFattura ?? false,
     righeFattura: async () => [{ descrizione: 'Abbonamento', centesimi: 2900 }],
     clienteDaCharge: async () => ({ nome: 'Cliente Stripe', email: 'c@example.com' }),
@@ -33,7 +34,7 @@ const invoicePaid = (evId: string, invId = 'in_1') => ({
   id: evId,
   type: 'invoice.paid',
   livemode: true,
-  data: { object: { id: invId, status: 'paid', amount_paid: 2900, total: 2900, currency: 'eur', metadata: { business: 'saas-a' }, customer_name: 'Cliente', customer_email: 'c@example.com', lines: { data: [{ description: 'Abbonamento', amount: 2900 }], has_more: false } } },
+  data: { object: { id: invId, status: 'paid', amount_paid: 2900, total: 2900, currency: 'eur', metadata: { business: '901510121735' }, customer_name: 'Cliente', customer_email: 'c@example.com', lines: { data: [{ description: 'Abbonamento', amount: 2900 }], has_more: false } } },
 });
 
 describe('webhook Stripe', () => {
@@ -52,7 +53,7 @@ describe('webhook Stripe', () => {
     expect(await conteggio('eventi_ricevuti')).toBe(2);
     expect(await conteggio('documenti')).toBe(1);
     const d = (await admin.query('SELECT ref, fonte, business FROM documenti')).rows[0];
-    expect(d).toEqual({ ref: 'stripe|in_1|fattura', fonte: 'stripe', business: 'saas-a' });
+    expect(d).toEqual({ ref: 'stripe|in_1|fattura', fonte: 'stripe', business: '901510121735' });
     expect(await eventi.riprendi()).toBe(0);
     await app.close();
   });
@@ -72,7 +73,7 @@ describe('webhook Stripe', () => {
   it('payment_intent con invoice collegata viene ignorato (vale invoice.paid)', async () => {
     const api = stripeFinto({ piHaFattura: true });
     const el = elaboratoreStripe({ pool, api, tipo: 'fattura', log: logMuto, notif: notificheFinte(), livemode: true });
-    const esito = await el({ id: 'evt_pi', type: 'payment_intent.succeeded', livemode: true, data: { object: { id: 'pi_1', currency: 'eur', amount_received: 2900, metadata: { business: 'saas-a' }, latest_charge: 'ch_1' } } });
+    const esito = await el({ id: 'evt_pi', type: 'payment_intent.succeeded', livemode: true, data: { object: { id: 'pi_1', currency: 'eur', amount_received: 2900, metadata: { business: '901510121735' }, latest_charge: 'ch_1' } } });
     expect(esito).toBe('fatto');
     expect(await conteggio('documenti')).toBe(0);
   });
@@ -94,7 +95,7 @@ describe('webhook Stripe', () => {
 
 describe('webhook GoCardless', () => {
   const gcApi = (stato = 'confirmed'): GcApi => ({
-    pagamento: async (id) => ({ id, status: stato, currency: 'EUR', amount: 5000, description: 'Rata', metadata: { business: 'saas-b' }, links: { mandate: 'MD1' } }),
+    pagamento: async (id) => ({ id, status: stato, currency: 'EUR', amount: 5000, description: 'Rata', metadata: { business: '90158195857' }, links: { mandate: 'MD1' } }),
     mandato: async () => ({ links: { customer: 'CU1' } }),
     cliente: async () => ({ id: 'CU1', given_name: 'Anna', family_name: 'Bianchi', email: 'a@example.com' }),
     abbonamento: async () => ({ metadata: {} }),

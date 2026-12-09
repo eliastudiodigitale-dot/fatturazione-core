@@ -22,13 +22,17 @@ export interface Documento {
   note_annullo: string | null;
 }
 
+/**
+ * Payload salvato nel DB (S2, #59, #74): nessun dato di persone o aziende, né righe, note o nome del progetto. Solo id tecnici in `dati_fonte`
+ * (task del progetto, lista, campo relazione, id esterni Stripe e GoCardless), rata, versione e l'impronta del contenuto della busta.
+ * I documenti emessi prima di S2 hanno ancora cliente, righe, note e rif_proforma nel payload: non si leggono più (restano finché non li toglie lo
+ * script di pulizia, #63.6); si guardano solo per riconoscere un ritentativo con gli stessi dati (src/busta.ts, contenutoCoincide).
+ */
 export interface Payload {
-  cliente: Record<string, unknown>;
-  righe: { descrizione: string; importo: number }[];
+  /** HMAC del contenuto della busta (src/busta.ts, improntaBusta). */
+  impronta?: string;
   rata?: string;
   versione?: number;
-  rif_proforma?: string;
-  note?: string;
   dati_fonte?: Record<string, unknown>;
 }
 
@@ -37,6 +41,9 @@ export const CAMPI_LEGGERI = 'ref, anno, tipo, numero, data_riserva, stato, font
 export function vistaLeggera(d: Pick<Documento, 'ref' | 'numero' | 'anno' | 'tipo' | 'stato' | 'data_riserva'>) {
   return { ref: d.ref, numero: d.numero, anno: d.anno, tipo: d.tipo, stato: d.stato, data_riserva: d.data_riserva };
 }
+
+/** Ref della fattura nata dalla conversione di una proforma dal portale (#31): dipende solo dall'id della proforma, quindi non ne nascono due. ':' non è ammesso negli id scelti dal client. */
+export const refConversione = (idProforma: string) => `dashboard|conv:${idProforma}|fattura`;
 
 /** Il totale non si può calcolare dalle righe: non si emette (fail closed, #4). */
 export class ErroreTotale extends Error {}
@@ -58,12 +65,15 @@ export function totaleRighe(righe: unknown): string {
   return (cent / 100).toFixed(2);
 }
 
-/** Riserva il numero. Il totale lo calcola questa funzione dalle righe del payload e lo passa a riserva_numero (migrazione 007). */
+/**
+ * Riserva il numero. Il totale lo calcola questa funzione dalle righe (che non entrano nel payload: nel DB resta solo il totale, #74) e lo passa a
+ * riserva_numero (migrazione 007).
+ */
 export async function riserva(
   pool: Interrogabile,
-  p: { ref: string; tipo: Tipo; fonte: string; business: string | null; payload: Payload },
+  p: { ref: string; tipo: Tipo; fonte: string; business: string | null; payload: Payload; righe: { importo: number }[] },
 ): Promise<Documento> {
-  const totale = totaleRighe(p.payload.righe);
+  const totale = totaleRighe(p.righe);
   const r = await pool.query<Documento>('SELECT * FROM riserva_numero($1, $2, $3, $4, $5, $6)', [
     p.ref,
     p.tipo,

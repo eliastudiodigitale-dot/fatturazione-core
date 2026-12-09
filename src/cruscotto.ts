@@ -8,7 +8,7 @@
 import type { Interrogabile } from './db.js';
 import { kpiClienti, kpiTicket, perBusiness, type FiltroKpi } from './kpi.js';
 import { NON_PAGATA, SCADUTA } from './pagamenti.js';
-import { Condizioni, TOT_DOC, businessEffettivi, type Ambito } from './sql.js';
+import { Condizioni, TOT_DOC, businessEffettivi, fatturaDiProforma, type Ambito } from './sql.js';
 
 export const GIORNI_TRATTATIVE_FERME = 14;
 export const GIORNI_PROFORMA_DA_FATTURARE = 30;
@@ -65,7 +65,6 @@ const VUOTO_TICKET = { n: 0, righe: [] as Record<string, unknown>[] };
 
 // ------------------------------------------------------------------ da risolvere: fatturazione (solo SQL)
 
-const NOME_CLIENTE = `COALESCE(NULLIF(d.payload->'cliente'->>'ragione_sociale', ''), NULLIF(d.payload->'cliente'->>'nome', ''), d.payload->'cliente'->>'email')`;
 interface RigaDocumento {
   ref: string;
   tipo: string;
@@ -75,10 +74,9 @@ interface RigaDocumento {
   fonte: string;
   business: string | null;
   data_riserva: Date;
-  cliente_nome: string | null;
   totale: number;
 }
-const COLONNE_DOC = `d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.data_riserva, ${NOME_CLIENTE} AS cliente_nome, ${TOT_DOC} AS totale`;
+const COLONNE_DOC = `d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.data_riserva, ${TOT_DOC} AS totale`;
 
 interface FiltroDoc {
   /** Frammento con segnaposto $1...$N relativi a `params`. */
@@ -149,10 +147,10 @@ async function fatturazioneDaRisolvere(pool: Interrogabile, ambito: Ambito, busi
   const b = businessEffettivi(ambito, business);
   // i filtri sono condivisi tra le liste (prime righe) e i conteggi dei distinti
   const fRiservati: FiltroDoc = { filtro: `d.stato = 'riservato' AND d.data_riserva < now() - make_interval(hours => $1::int)`, params: [riservatoMaxOre] };
-  // proforma non annullata e non riservata (le annullate restano documenti ma non vanno fatturate; le riservate vecchie sono già in "documenti bloccati"), mai collegata a una fattura da `rif_proforma`
+  // proforma non annullata e non riservata (le annullate restano documenti ma non vanno fatturate; le riservate vecchie sono già in "documenti bloccati"), mai collegata a una fattura (ref della conversione o stessa task ClickUp, #83)
   const fDaFatturare: FiltroDoc = {
     filtro: `d.tipo = 'proforma' AND d.stato NOT IN ('annullato', 'riservato') AND d.data_riserva < now() - make_interval(days => $1::int) AND d.data_riserva > now() - make_interval(days => $2::int)
-       AND NOT EXISTS (SELECT 1 FROM documenti f WHERE f.tipo = 'fattura' AND f.payload->>'rif_proforma' = d.ref)`,
+       AND NOT EXISTS (SELECT 1 FROM documenti f WHERE ${fatturaDiProforma('d', 'f')})`,
     params: [GIORNI_PROFORMA_DA_FATTURARE, GIORNI_PROFORMA_MAX],
   };
   // fatture non annullate senza data di pagamento, emesse negli ultimi 90 giorni (Stripe e GoCardless la segnano da sole all'incasso, #15; le altre si segnano dal portale).

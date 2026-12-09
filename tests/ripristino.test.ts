@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import pg from 'pg';
-import { riserva } from '../src/documenti.js';
+import { riservaTest as riserva } from './helpers.js';
 import { Blocco, controlloContatori } from '../src/blocco.js';
 import { ClickUpFinto, admin, poolApp, svuota } from './helpers.js';
 import { CONTAINER, PORTA } from './setup/env.js';

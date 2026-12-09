@@ -7,11 +7,12 @@ WITH c(ord, nome, ok) AS (
   SELECT 1, 'documenti.totale: numeric(12,2) NOT NULL',
     EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'documenti' AND column_name = 'totale'
             AND data_type = 'numeric' AND numeric_precision = 12 AND numeric_scale = 2 AND is_nullable = 'NO')
-  -- Il controllo 2 vale finché il payload tiene le righe: quando il pezzo S2 le toglie dal payload, questo controllo va tolto o adeguato.
-  UNION ALL SELECT 2, 'documenti.totale coincide con la somma delle righe del payload (nessuna differenza)',
+  -- Dopo S2 i documenti nuovi non hanno righe nel payload (nel DB resta solo il totale, #74): il controllo 2 riguarda solo i documenti che le hanno ancora
+  -- (emessi prima di S2, finché lo script di pulizia non le toglie, #63.6). Un payload senza righe non è una differenza.
+  UNION ALL SELECT 2, 'documenti.totale coincide con la somma delle righe del payload, dove le righe ci sono ancora (nessuna differenza)',
     NOT EXISTS (SELECT 1 FROM documenti d
-      WHERE d.totale IS DISTINCT FROM COALESCE((SELECT round(sum((r->>'importo')::numeric), 2)
-        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(d.payload->'righe') = 'array' THEN d.payload->'righe' ELSE '[]'::jsonb END) r), 0))
+      WHERE jsonb_typeof(d.payload->'righe') = 'array'
+        AND d.totale IS DISTINCT FROM COALESCE((SELECT round(sum((r->>'importo')::numeric), 2) FROM jsonb_array_elements(d.payload->'righe') r), 0))
   UNION ALL SELECT 3, 'riserva_numero: esiste solo la firma a 6 parametri (con totale numeric)',
     (SELECT array_agg(pg_get_function_identity_arguments(p.oid) ORDER BY pg_get_function_identity_arguments(p.oid)) FROM pg_proc p WHERE p.proname = 'riserva_numero' AND p.pronamespace = 'public'::regnamespace)
     = ARRAY['p_ref text, p_tipo text, p_fonte text, p_business text, p_payload jsonb, p_totale numeric']
@@ -41,5 +42,6 @@ SELECT CASE WHEN ok THEN 'OK ' ELSE 'KO ' END || nome FROM c ORDER BY ord;
 SELECT 'INFO documenti per attività: ' || COALESCE(business, '(senza attività)') || ' = ' || count(*)
   || CASE WHEN business IN ('901510121735','90158195857','1201170000006998') THEN '' ELSE '  <- NON convertita' END
   FROM documenti GROUP BY business ORDER BY business NULLS LAST;
-SELECT 'INFO documenti senza righe nel payload (totale 0): ' || count(*) FROM documenti d
-  WHERE CASE WHEN jsonb_typeof(d.payload->'righe') = 'array' THEN jsonb_array_length(d.payload->'righe') = 0 ELSE true END;
+SELECT 'INFO documenti con righe nel payload (emessi prima di S2, da svuotare con lo script di pulizia): ' || count(*) FROM documenti d
+  WHERE jsonb_typeof(d.payload->'righe') = 'array';
+SELECT 'INFO documenti con totale 0: ' || count(*) FROM documenti WHERE totale = 0;

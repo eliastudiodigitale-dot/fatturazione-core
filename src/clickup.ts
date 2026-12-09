@@ -94,6 +94,8 @@ export interface ClickUpApi {
   elencaTask(listId: string, filtri?: FiltriTask): Promise<TaskInfo[]>;
   /** Campi della lista con le opzioni dei menu a tendina (per scrivere AREA e metodo di pagamento per nome). */
   campiLista(listId: string): Promise<CampoLista[]>;
+  /** Nome dello spazio ClickUp (l'attività è identificata dall'id dello spazio, #73; il nome si legge da qui). Cache di 3 minuti. */
+  nomeSpazio(spazioId: string): Promise<string>;
   /** Task di una lista CRM, anche chiuse e archiviate. Con `modificateDopo` solo quelle cambiate da quella data. */
   elencaTaskCrm(listId: string, o?: FiltriTask): Promise<TaskCrm[]>;
   /** Cambia nome e/o stato (per nome) di una task: la scheda cliente modificata dal portale. */
@@ -118,6 +120,9 @@ export interface ClickUpApi {
    */
   interattivo(): ClickUpApi;
 }
+
+/** Quanto vivono in memoria i campi di una lista e il nome di uno spazio (come la cache del portale, #65). */
+export const TTL_CAMPI_MS = 180_000;
 
 export class ErroreClickUp extends Error {
   constructor(
@@ -405,6 +410,8 @@ export function creaClickUp(o: {
   raffica?: number;
   /** Solo per le prove: base del backoff (default 1000 ms). */
   backoffBaseMs?: number;
+  /** Solo per le prove: orologio della cache di campi e nomi degli spazi (ms). */
+  oraCache?: () => number;
 }): ClickUpApi {
   const f = o.fetchFn ?? fetch;
   const backoffBaseMs = o.backoffBaseMs ?? 1000;
@@ -544,7 +551,10 @@ export function creaClickUp(o: {
     });
   }
 
-  const cacheCampi = new Map<string, CampoLista[]>();
+  // Campi delle liste e nomi degli spazi: solo memoria, TTL di 3 minuti come la cache del portale (#65); dopo, si rileggono.
+  const oraCache = o.oraCache ?? Date.now;
+  const cacheCampi = new Map<string, { v: CampoLista[]; fino: number }>();
+  const cacheSpazi = new Map<string, { v: string; fino: number }>();
   const corsie = {} as Record<Priorita, ClickUpApi>;
 
   function costruisci(pri: Priorita): ClickUpApi {
@@ -602,13 +612,21 @@ export function creaClickUp(o: {
       },
       async campiLista(listId) {
         const c = cacheCampi.get(listId);
-        if (c) return c;
+        if (c && c.fino > oraCache()) return c.v;
         const r = (await rich('GET', `/list/${encodeURIComponent(listId)}/field`)) as {
           fields: { id: string; name: string; type: string; type_config?: { options?: { id: string; name: string }[] } }[];
         };
         const campi = r.fields.map((x) => ({ id: x.id, name: x.name, type: x.type, options: (x.type_config?.options ?? []).map((op) => ({ id: op.id, name: op.name })) }));
-        cacheCampi.set(listId, campi);
+        cacheCampi.set(listId, { v: campi, fino: oraCache() + TTL_CAMPI_MS });
         return campi;
+      },
+      async nomeSpazio(spazioId) {
+        const c = cacheSpazi.get(spazioId);
+        if (c && c.fino > oraCache()) return c.v;
+        const r = (await rich('GET', `/space/${encodeURIComponent(spazioId)}`)) as { name?: string };
+        const nome = String(r.name ?? '');
+        cacheSpazi.set(spazioId, { v: nome, fino: oraCache() + TTL_CAMPI_MS });
+        return nome;
       },
 
       async leggiTask(taskId) {

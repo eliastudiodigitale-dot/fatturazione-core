@@ -8,7 +8,7 @@ export async function conteggiViste(_pool: Interrogabile, _ambito: Ambito, _chi:
   return { aperti: 0, da_prendere: 0, non_assegnati: 0, miei: 0, in_attesa: 0, sla_scaduti: 0, sla_a_rischio: 0, risolti_7g: 0 } as Record<string, number>;
 }
 
-/** Ricerca globale: solo documenti (ticket e clienti sono in ClickUp, S3: gruppi vuoti), pochi risultati, solo nell'ambito di chi cerca. */
+/** Ricerca globale: solo documenti, per numero o riferimento (nome e P.IVA del cliente non sono nel DB, #84; ticket e clienti sono in ClickUp, S3: gruppi vuoti), pochi risultati, solo nell'ambito di chi cerca. */
 export async function cerca(pool: Interrogabile, ambito: Ambito, q: string, business?: string[]) {
   const testo = q.trim();
   if (testo.length < 2) return { ticket: [], clienti: [], documenti: [] };
@@ -16,10 +16,10 @@ export async function cerca(pool: Interrogabile, ambito: Ambito, q: string, busi
   const b = businessEffettivi(ambito, business);
   const d = ambito.soldi
     ? await pool.query(
-        `SELECT d.ref, d.tipo, d.numero, d.anno, d.stato, d.business, COALESCE(NULLIF(d.payload->'cliente'->>'ragione_sociale', ''), d.payload->'cliente'->>'nome') AS cliente_nome, ${TOT_DOC} AS totale
+        `SELECT d.ref, d.tipo, d.numero, d.anno, d.stato, d.business, ${TOT_DOC} AS totale
            FROM documenti d
           WHERE ($1::text[] IS NULL OR d.business = ANY($1::text[]))
-            AND (d.ref ILIKE $2 OR (d.numero::text || '/' || d.anno::text) ILIKE $2 OR d.payload->'cliente'->>'ragione_sociale' ILIKE $2 OR d.payload->'cliente'->>'nome' ILIKE $2 OR d.payload->'cliente'->>'partita_iva' ILIKE $2)
+            AND (d.ref ILIKE $2 OR (d.numero::text || '/' || d.anno::text) ILIKE $2)
           ORDER BY d.data_riserva DESC LIMIT 6`,
         [b, like],
       )

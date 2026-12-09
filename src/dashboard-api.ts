@@ -19,6 +19,7 @@ import { dettaglioDocumento, elencoDocumenti, riepilogoMensile, type FiltroDocum
 import { STATI_PAGAMENTO, giornoValido, type StatoPagamento } from './pagamenti.js';
 import { pianiAmmessi } from './ticket.js';
 import { aggiornaRisposta, cerca, conteggiViste, creaRisposta, eliminaRisposta, elencoRisposte } from './portale.js';
+import type { ArchivioTransito } from './transito.js';
 import { ErroreSla, impostazioniSla, salvaImpostazioniSla, type ImpostazioniSla, type SlaStore } from './sla.js';
 
 // Helper condivisi con i file api-*.ts delle sezioni (definiti in api-comune.ts, stesso comportamento di sempre).
@@ -32,6 +33,8 @@ export interface DepsOperativo {
   sla: SlaStore;
   /** Modalità bloccata del servizio (SPEC 7): finché è attiva il portale non emette documenti (#4). Se manca, si considera bloccato. */
   blocco?: { readonly bloccato: boolean };
+  /** Archivio in RAM dei dati in transito (#75, #81); se manca si usa quello del processo. */
+  transito?: ArchivioTransito;
 }
 
 type Q = Record<string, string | undefined>;
@@ -233,7 +236,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
       const r = await elencoDocumenti(pool, ambito, filtroDocumenti(q), true);
       csv = inCsv(r.documenti, [
         { chiave: 'ref', titolo: 'Rif' }, { chiave: 'tipo', titolo: 'Tipo' }, { chiave: 'anno', titolo: 'Anno' }, { chiave: 'numero', titolo: 'Numero' }, { chiave: 'data_riserva', titolo: 'Data' },
-        { chiave: 'stato', titolo: 'Stato' }, { chiave: 'business', titolo: 'Attività' }, { chiave: 'cliente_nome', titolo: 'Cliente' }, { chiave: 'partita_iva', titolo: 'P.IVA' }, { chiave: 'totale', titolo: 'Importo' },
+        { chiave: 'stato', titolo: 'Stato' }, { chiave: 'business', titolo: 'Attività' }, { chiave: 'totale', titolo: 'Importo' },
         { chiave: 'data_pagamento', titolo: 'Pagata il' }, { chiave: 'scadenza', titolo: 'Scadenza' }, { chiave: 'metodo_pagamento', titolo: 'Metodo' },
       ]);
     } else if (req.params.cosa === 'ticket' || req.params.cosa === 'clienti') {

@@ -2,7 +2,7 @@
 import type { Interrogabile } from './db.js';
 import { ErroreCrm, MESSAGGIO_NON_DISPONIBILE } from './crm-ops.js';
 import { COLONNE_PAGAMENTO, STATO_PAGAMENTO, type StatoPagamento } from './pagamenti.js';
-import { TOT_DOC, Condizioni, businessEffettivi, limiteOffset, perIlike, type Ambito } from './sql.js';
+import { TOT_DOC, Condizioni, businessEffettivi, fatturaDiProforma, limiteOffset, perIlike, type Ambito } from './sql.js';
 
 export interface FiltroDocumenti {
   tipo?: string[];
@@ -33,15 +33,14 @@ const ORDINI = {
   numero: 'd.anno DESC, d.tipo, d.numero DESC',
 } as const;
 
-const NOME_CLIENTE = `COALESCE(NULLIF(d.payload->'cliente'->>'ragione_sociale', ''), NULLIF(d.payload->'cliente'->>'nome', ''), d.payload->'cliente'->>'email')`;
-
 /**
  * Per le proforme: la fattura nata dalla conversione (#31) come { ref, numero, anno }, altrimenti null (anche per le fatture).
- * Si cerca per payload->>'rif_proforma' sulla stessa attività della proforma, quindi non rivela mai documenti di altre attività; le fatture annullate non contano.
- * Senza indice sul payload è una scansione per ogni proforma restituita: va bene per una pagina di elenco o un dettaglio, non per l'esportazione (dove non si calcola).
+ * Il legame non è nel DB come riferimento al cliente o alla proforma (#74, #83): è il ref della conversione dal portale o la stessa task ClickUp (fatturaDiProforma).
+ * Sulla stessa attività della proforma, quindi non rivela mai documenti di altre attività; le fatture annullate non contano.
+ * Senza indice sulla task è una scansione per ogni proforma restituita: va bene per una pagina di elenco o un dettaglio, non per l'esportazione (dove non si calcola).
  */
 const FATTURA_COLLEGATA = `(SELECT jsonb_build_object('ref', f.ref, 'numero', f.numero, 'anno', f.anno) FROM documenti f
-   WHERE d.tipo = 'proforma' AND f.tipo = 'fattura' AND f.stato <> 'annullato' AND f.business IS NOT DISTINCT FROM d.business AND f.payload->>'rif_proforma' = d.ref ORDER BY f.id LIMIT 1)`;
+   WHERE d.tipo = 'proforma' AND ${fatturaDiProforma('d', 'f')} AND f.business IS NOT DISTINCT FROM d.business ORDER BY f.id LIMIT 1)`;
 
 function richiedi(ambito: Ambito) {
   if (!ambito.soldi) throw new ErroreCrm(403, 'la sezione Fatturazione non è disponibile per questo ruolo');
@@ -63,7 +62,7 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
   if (f.cliente) throw new ErroreCrm(501, MESSAGGIO_NON_DISPONIBILE, { codice: 'non_disponibile' });
   if (f.q) {
     cond.aggiungi(
-      `(d.ref ILIKE ? OR (d.numero::text || '/' || d.anno::text) ILIKE ? OR ${NOME_CLIENTE} ILIKE ? OR d.payload->'cliente'->>'partita_iva' ILIKE ? OR d.payload->'cliente'->>'email' ILIKE ?)`,
+      `(d.ref ILIKE ? OR (d.numero::text || '/' || d.anno::text) ILIKE ?)`,
       perIlike(f.q),
     );
   }
@@ -73,9 +72,9 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
   if (f.scadenzaDa) cond.aggiungi('d.scadenza >= ?::date', f.scadenzaDa);
   if (f.scadenzaA) cond.aggiungi('d.scadenza <= ?::date', f.scadenzaA);
   const { limite, offset } = esporta ? { limite: 5000, offset: 0 } : limiteOffset(f.limite, f.offset);
+  // Dei documenti il portale mostra solo numero, data, stato, totale e attività (#84): nome, P.IVA ed email del cliente tornano con S3, letti da ClickUp.
   const r = await pool.query(
-    `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.data_riserva, d.clickup_task_id, ${NOME_CLIENTE} AS cliente_nome,
-            d.payload->'cliente'->>'partita_iva' AS partita_iva, d.payload->'cliente'->>'email' AS email, d.payload->>'rif_proforma' AS rif_proforma, ${COLONNE_PAGAMENTO},
+    `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.data_riserva, d.clickup_task_id, ${COLONNE_PAGAMENTO},
             ${esporta ? 'NULL::jsonb' : FATTURA_COLLEGATA} AS fattura_collegata, ${TOT_DOC} AS totale, count(*) OVER()::int AS n_totale,
             COALESCE(sum(${TOT_DOC}) FILTER (WHERE d.stato <> 'annullato') OVER(), 0) AS somma_totale
        FROM documenti d ${cond.where} ORDER BY ${ORDINI[f.ordine ?? 'recenti']} LIMIT ${cond.parametro(limite)} OFFSET ${cond.parametro(offset)}`,
@@ -97,10 +96,10 @@ export async function dettaglioDocumento(pool: Interrogabile, ambito: Ambito, re
   const b = businessEffettivi(ambito);
   if (b !== null) cond.aggiungi('d.business = ANY(?)', b);
   const r = await pool.query(
-    `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.data_riserva, d.clickup_task_id, d.note_annullo, d.payload, ${COLONNE_PAGAMENTO}, ${FATTURA_COLLEGATA} AS fattura_collegata, ${TOT_DOC} AS totale FROM documenti d ${cond.where}`,
+    `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.data_riserva, d.clickup_task_id, d.note_annullo, ${COLONNE_PAGAMENTO}, ${FATTURA_COLLEGATA} AS fattura_collegata, ${TOT_DOC} AS totale FROM documenti d ${cond.where}`,
     cond.params,
   );
-  const d = r.rows[0] as { payload: { cliente?: { partita_iva?: string; email?: string } } } | undefined;
+  const d = r.rows[0] as Record<string, unknown> | undefined;
   if (!d) return undefined;
   const [storico, pagamenti] = await Promise.all([
     pool.query('SELECT s.quando, s.da_stato, s.a_stato FROM storico s JOIN documenti d ON d.id = s.documento_id WHERE d.ref = $1 ORDER BY s.id', [ref]),

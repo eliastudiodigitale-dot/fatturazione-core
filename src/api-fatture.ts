@@ -8,7 +8,7 @@ import { businessSchema, consenti, ctx, obj, testo, type Guardie } from './api-c
 import { schemaBusta, schemaCliente } from './busta.js';
 import { scriviAudit, type VoceAudit } from './audit.js';
 import { inTransazione } from './db.js';
-import { annullaProforma, convertiProforma, emettiDaPortale, type NuovoDocumento } from './emissione.js';
+import { annullaProforma, contestoEmissione, convertiProforma, emettiDaPortale, type DatiConversione, type NuovoDocumento } from './emissione.js';
 import { richiediAccessoRecente } from './dashboard-auth.js';
 import { METODI_PORTALE, annullaPagata, impostaScadenza, registraPagamentoDaPortale, statoDocumento, type Metodo } from './pagamenti.js';
 
@@ -49,6 +49,7 @@ const corpoDocumento = obj(
 
 export function registraFatture(app: FastifyInstance, deps: DepsOperativo, guardie: Guardie): void {
   const { pool, blocco } = deps;
+  const ctxEmissione = contestoEmissione(deps.cfg, deps.transito);
   const P = '/dashboard/api/documenti';
 
   /** Fail closed (#4): se il servizio è bloccato, o non si sa, non si emette. */
@@ -60,26 +61,33 @@ export function registraFatture(app: FastifyInstance, deps: DepsOperativo, guard
     const bloccato = nonBloccato();
     if (bloccato) return reply.code(503).send(bloccato);
     const r = await inTransazione(pool, async (c) => {
-      const esito = await emettiDaPortale(c, ambito, req.body);
+      const esito = await emettiDaPortale(c, ambito, req.body, ctxEmissione);
       // Solo se il documento è nuovo: un ritentativo con lo stesso id_richiesta non lascia altre righe nel registro.
       if (esito.nuovo) await scriviAudit(c, voce(req, 'documento.emesso', esito.documento, req.body.business));
       return esito;
     });
+    r.conserva(); // dopo il commit: cliente e righe in RAM cifrata fino alla creazione della task (#81)
     const d = r.documento;
     req.log.info({ ref: d.ref, numero: d.numero, anno: d.anno, tipo: d.tipo }, 'emissione dal portale');
     return { ...d, avvisi: r.avvisi, nuovo: r.nuovo };
   });
 
-  app.post<{ Params: { ref: string } }>(`${P}/:ref/converti`, { preHandler: guardie.scrittura }, async (req, reply) => {
+  // Cliente e righe non sono più nel DB (#74): per convertire il portale li manda nella richiesta (il totale deve coincidere con quello della proforma).
+  app.post<{ Params: { ref: string }; Body: DatiConversione | undefined }>(
+    `${P}/:ref/converti`,
+    { schema: { body: { anyOf: [{ type: 'null' }, obj({ cliente: schemaCliente, righe: schemaBusta.properties.righe, note: testo(2000) }, [])] } }, preHandler: guardie.scrittura },
+    async (req, reply) => {
     const { ambito, p } = ctx(req);
     consenti(p.fattureScrive, 'emettere documenti');
     const bloccato = nonBloccato();
     if (bloccato) return reply.code(503).send(bloccato);
-    const r = await convertiProforma(pool, ambito, req.params.ref, (c, e) => scriviAudit(c, voce(req, 'documento.convertito', e.documento, e.business, { proforma: req.params.ref })));
+    const r = await convertiProforma(pool, ambito, req.params.ref, req.body ?? undefined, ctxEmissione, (c, e) => scriviAudit(c, voce(req, 'documento.convertito', e.documento, e.business, { proforma: req.params.ref })));
+    r.conserva();
     const d = r.documento;
     req.log.info({ ref: d.ref, numero: d.numero, anno: d.anno, da: req.params.ref }, 'conversione proforma dal portale');
     return { ...d, rif_proforma: req.params.ref, avvisi: r.avvisi };
-  });
+    },
+  );
 
   app.post<{ Params: { ref: string }; Body: { motivo: string } }>(
     `${P}/:ref/annulla`,
@@ -87,7 +95,7 @@ export function registraFatture(app: FastifyInstance, deps: DepsOperativo, guard
     async (req) => {
       const { ambito, p, s } = ctx(req);
       consenti(p.fattureScrive, 'annullare documenti');
-      const d = await annullaProforma(pool, ambito, req.params.ref, req.body.motivo, s.sub, (c, doc, business) => scriviAudit(c, voce(req, 'documento.annullato', doc, business)));
+      const d = await annullaProforma(pool, ambito, req.params.ref, req.body.motivo, s.sub, (c, doc, business) => scriviAudit(c, voce(req, 'documento.annullato', doc, business)), ctxEmissione.transito);
       req.log.info({ ref: d.ref, stato: d.stato }, 'annullo dal portale');
       return d;
     },

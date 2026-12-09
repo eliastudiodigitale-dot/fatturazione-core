@@ -57,6 +57,16 @@ export async function businessAttivi(db: Interrogabile): Promise<string[]> {
   }
 }
 
+/**
+ * L'attività esiste nell'anagrafica ed è attiva: un refuso (o un'attività archiviata) non deve creare un documento con un'attività inventata (#4).
+ * Vale per le fonti dashboard/portale, Stripe e GoCardless; la fonte n8n/clickup manda ancora l'alias vecchio e non si controlla (lo aggiornerà Elia).
+ * Se la tabella manca (migrazione 006) l'errore sale: nessun documento senza poter controllare l'attività.
+ */
+export async function businessAttivo(db: Interrogabile, id: string): Promise<boolean> {
+  const r = await db.query('SELECT 1 FROM business WHERE id = $1 AND stato = $2', [id, 'attivo']);
+  return r.rows.length > 0;
+}
+
 async function leggi(db: Interrogabile, id: string, bloccaRiga = false): Promise<VoceBusiness | undefined> {
   const r = await db.query(`SELECT ${COLONNE}, ${COLLEGATI} FROM business b WHERE b.id = $1 ${bloccaRiga ? 'FOR UPDATE OF b' : ''}`, [id]);
   return r.rows[0] as VoceBusiness | undefined;
