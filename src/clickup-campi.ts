@@ -6,37 +6,70 @@ import type { CampoLista, ClickUpApi } from './clickup.js';
 import { norm } from './business-clickup.js';
 
 /** Campi della scheda cliente nella lista CLIENTI. */
-export type ChiaveCampoCliente = 'business' | 'note' | 'partitaIva' | 'email' | 'telefono' | 'codiceFiscale';
+export type ChiaveCampoCliente =
+  | 'business'
+  | 'note'
+  | 'partitaIva'
+  | 'email'
+  | 'telefono'
+  | 'cellulare'
+  | 'codiceFiscale'
+  | 'azienda'
+  | 'nome'
+  | 'cognome'
+  | 'indirizzo'
+  | 'pec'
+  | 'sdi'
+  | 'progettiCollegati';
 
 interface AttesoCampo {
   /** Nomi accettati, confrontati con `norm` (minuscole, solo lettere e cifre): "P. IVA" e "p.iva" sono uguali. */
   nomi: string[];
-  /** Tipi ClickUp preferiti se più campi hanno lo stesso nome; con un solo campo il tipo non conta. */
+  /** Tipi ClickUp preferiti se più campi hanno lo stesso nome; con un solo campo il tipo non conta per la scelta, ma un tipo fuori elenco finisce in `incerti`. */
   tipi: string[];
 }
 
+/** Tipi ClickUp dei campi relazione (collegano una task ad altre task). */
+export const TIPI_RELAZIONE = ['tasks', 'list_relationship'];
+
 /**
- * Nomi attesi dei campi della lista CLIENTI. [DA VERIFICARE]: Elia conferma i nomi reali (lo script di esplorazione li elenca in
- * `/Users/elia/clickup-struttura/`); un campo non trovato finisce in `mancanti`, mai un id inventato.
- * Le note interne stanno in un campo di testo, non nei commenti (#65.2); l'id del campo reale lo scopre il servizio, non è nel codice.
+ * Nomi attesi dei campi della lista CLIENTI, come letti da Elia nella struttura reale il 2026-12-08 (#80); un campo non trovato finisce in
+ * `mancanti`, mai un id inventato. Le note interne stanno in un campo di testo, non nei commenti (#65.2); l'id del campo lo scopre il servizio,
+ * non è nel codice. "telefono" e "cellulare" sono due campi distinti. "Azienda" è la ragione sociale.
  */
 export const CAMPI_CLIENTE_ATTESI: Record<ChiaveCampoCliente, AttesoCampo> = {
   business: { nomi: ['Business'], tipi: ['drop_down'] },
-  note: { nomi: ['Note interne', 'Note'], tipi: ['text', 'short_text'] },
-  partitaIva: { nomi: ['P.IVA', 'Partita IVA', 'PIVA'], tipi: ['short_text', 'text'] },
-  email: { nomi: ['Email', 'E-mail', 'Mail'], tipi: ['email', 'short_text'] },
-  telefono: { nomi: ['Telefono', 'Cellulare', 'Tel'], tipi: ['phone', 'short_text'] },
-  codiceFiscale: { nomi: ['Codice fiscale', 'CF'], tipi: ['short_text', 'text'] },
+  note: { nomi: ['note interne'], tipi: ['text', 'short_text'] },
+  partitaIva: { nomi: ['P.iva'], tipi: ['short_text', 'text'] },
+  email: { nomi: ['email lavoro'], tipi: ['email'] },
+  telefono: { nomi: ['telefono'], tipi: ['phone'] },
+  cellulare: { nomi: ['cellulare'], tipi: ['phone'] },
+  codiceFiscale: { nomi: ['C.F.'], tipi: ['short_text', 'text'] },
+  azienda: { nomi: ['Azienda', 'Ragione sociale'], tipi: ['short_text', 'text'] },
+  nome: { nomi: ['nome'], tipi: ['short_text', 'text'] },
+  cognome: { nomi: ['Cognome'], tipi: ['short_text', 'text'] },
+  indirizzo: { nomi: ['Indirizzo'], tipi: ['short_text', 'text'] },
+  pec: { nomi: ['pec', 'PEC'], tipi: ['short_text', 'text'] },
+  sdi: { nomi: ['sdi', 'Codice SDI'], tipi: ['short_text', 'text'] },
+  progettiCollegati: { nomi: ['progetti collegati'], tipi: TIPI_RELAZIONE },
 };
 
-/** Variabili esistenti che, se impostate, valgono più della scoperta per nome (`CampiClienti` di config.ts). Per le note non c'è variabile: solo nome. */
+/** Variabili esistenti che, se impostate, valgono più della scoperta per nome (`CampiClienti` di config.ts). Per gli altri campi (note, cellulare, azienda, nome, cognome, indirizzo, pec, sdi, progetti collegati) non c'è variabile: solo nome (#86). */
 const SOVRASCRITTURA: Record<ChiaveCampoCliente, keyof CrmConfig['campiClienti'] | undefined> = {
   business: 'business',
   note: undefined,
   partitaIva: 'partitaIva',
   email: 'email',
   telefono: 'telefono',
+  cellulare: undefined,
   codiceFiscale: 'codiceFiscale',
+  azienda: undefined,
+  nome: undefined,
+  cognome: undefined,
+  indirizzo: undefined,
+  pec: undefined,
+  sdi: undefined,
+  progettiCollegati: undefined,
 };
 
 export interface CampiClienteRisolti {
@@ -97,31 +130,46 @@ export async function scopriCampiCliente(api: Pick<ClickUpApi, 'campiLista'>, cr
   return out;
 }
 
-/** Tipi ClickUp dei campi relazione (collegano una task ad altre task). */
-export const TIPI_RELAZIONE = ['tasks', 'list_relationship'];
+/** Nomi attesi del campo relazione verso la scheda cliente nella lista dei documenti ("proforme e fatture": cliente-rif, #80). */
+export const NOMI_CAMPO_CLIENTE_DOCUMENTI = ['Cliente', 'Clienti', 'cliente-rif'];
 
-/** Nomi attesi del campo relazione verso la scheda cliente nella lista dei documenti. [DA VERIFICARE]: Elia conferma il nome reale. */
-export const NOMI_CAMPO_CLIENTE_DOCUMENTI = ['Cliente', 'Clienti'];
+/** Nomi attesi del campo relazione verso il progetto nella lista dei documenti ("proforme e fatture": progetto-rif, #80). */
+export const NOMI_CAMPO_PROGETTO_DOCUMENTI = ['progetto-rif'];
 
-export interface CampoClienteDocumenti {
+export interface CampoRelazioneDocumenti {
   id?: string;
-  /** Come si è trovato: variabile `CLICKUP_CAMPO_CLIENTE_ID` o nome. Mai per tipo: nel dubbio `assente` (fail closed, #4). */
+  /** Come si è trovato: variabile di sovrascrittura o nome. Mai per tipo: nel dubbio `assente` (fail closed, #4). */
   origine: 'sovrascrittura' | 'nome' | 'assente';
-  /** Più campi relazione si chiamano Cliente o Clienti: non se ne sceglie nessuno (`origine` è `assente`, nessun id). */
+  /** Più campi relazione hanno uno dei nomi attesi: non se ne sceglie nessuno (`origine` è `assente`, nessun id). */
   ambiguo?: true;
 }
+export type CampoClienteDocumenti = CampoRelazioneDocumenti;
+export type CampoProgettoDocumenti = CampoRelazioneDocumenti;
 
-/**
- * Campo relazione cliente nella lista dei documenti ("proforme e fatture", #42, #74: il documento si collega alla scheda cliente, non nel DB).
- * Solo due vie: 1) `CLICKUP_CAMPO_CLIENTE_ID` se impostata; 2) un campo di tipo relazione con nome Cliente o Clienti. Nessun ripiego sul tipo
- * (un campo relazione qualunque potrebbe essere il progetto): se non c'è, o ce n'è più d'uno con quel nome, `assente` e chi chiama non scrive.
- */
-export async function scopriCampoClienteDocumenti(api: Pick<ClickUpApi, 'campiLista'>, listaDocumenti: string, o: { sovrascrittura?: string } = {}): Promise<CampoClienteDocumenti> {
-  if (o.sovrascrittura) return { id: o.sovrascrittura, origine: 'sovrascrittura' };
+async function scopriRelazioneDocumenti(api: Pick<ClickUpApi, 'campiLista'>, listaDocumenti: string, nomiAttesi: string[], sovrascrittura: string | undefined): Promise<CampoRelazioneDocumenti> {
+  if (sovrascrittura) return { id: sovrascrittura, origine: 'sovrascrittura' };
   const relazioni = (await api.campiLista(listaDocumenti)).filter((c) => TIPI_RELAZIONE.includes(c.type));
-  const nomi = NOMI_CAMPO_CLIENTE_DOCUMENTI.map(norm);
+  const nomi = nomiAttesi.map(norm);
   const trovati = relazioni.filter((c) => nomi.includes(norm(c.name)));
   if (trovati.length > 1) return { origine: 'assente', ambiguo: true };
   if (trovati.length === 1) return { id: trovati[0]!.id, origine: 'nome' };
   return { origine: 'assente' };
+}
+
+/**
+ * Campo relazione cliente nella lista dei documenti ("proforme e fatture", #42, #74: il documento si collega alla scheda cliente, non nel DB).
+ * Solo due vie: 1) `CLICKUP_CAMPO_CLIENTE_ID` se impostata; 2) un campo di tipo relazione con nome Cliente, Clienti o cliente-rif. Nessun ripiego sul tipo
+ * (un campo relazione qualunque potrebbe essere il progetto): se non c'è, o ce n'è più d'uno con quei nomi, `assente` e chi chiama non scrive.
+ */
+export async function scopriCampoClienteDocumenti(api: Pick<ClickUpApi, 'campiLista'>, listaDocumenti: string, o: { sovrascrittura?: string } = {}): Promise<CampoClienteDocumenti> {
+  return scopriRelazioneDocumenti(api, listaDocumenti, NOMI_CAMPO_CLIENTE_DOCUMENTI, o.sovrascrittura);
+}
+
+/**
+ * Campo relazione progetto nella lista dei documenti (progetto-rif, #80). Stessa logica fail closed del cliente: `CLICKUP_CAMPO_PROGETTO_ID` se
+ * impostata, altrimenti il nome tra i campi relazione; mai per tipo, mai il campo del cliente.
+ * Il worker oggi usa ancora solo la variabile: questa funzione non è cablata.
+ */
+export async function scopriCampoProgettoDocumenti(api: Pick<ClickUpApi, 'campiLista'>, listaDocumenti: string, o: { sovrascrittura?: string } = {}): Promise<CampoProgettoDocumenti> {
+  return scopriRelazioneDocumenti(api, listaDocumenti, NOMI_CAMPO_PROGETTO_DOCUMENTI, o.sovrascrittura);
 }

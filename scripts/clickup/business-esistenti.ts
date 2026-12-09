@@ -39,7 +39,7 @@ export const ATTIVITA_PER_SPAZIO: Readonly<Record<string, string>> = {
   '90158195857': 'visual',
   '1201170000006998': 'heyciar',
 };
-/** Nomi con cui si cerca la voce nel menu Business (come il worker, src/worker.ts: il nome breve o il dominio). */
+/** Nomi con cui si cerca la voce nel menu Business (come src/business-clickup.ts, usato dal worker: il nome breve o il dominio). */
 export const NOMI_VOCE: Readonly<Record<string, string[]>> = {
   reti: ['reti', 'reti.gazzolaelia.it'],
   visual: ['visual', 'visual.gazzolaelia.it'],
@@ -267,11 +267,11 @@ export function creaClient(o: Opzioni, d: Dipendenze, soloLettura: boolean) {
 type Client = ReturnType<typeof creaClient>;
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
-// Regola delle voci: copia di src/worker.ts (norm, opzionePerNome). Un test confronta i risultati con quelli del worker.
+// Regola delle voci: copia di src/business-clickup.ts (norm, opzionePerNome; il worker la riesporta). Un test confronta i risultati con quelli del worker.
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 
-/** Opzione di un menu a tendina scelta per nome: "serrandasu.it" trova "Serrandasu.it", "serrandasu" o "SERRANDASU". (Copia di src/worker.ts.) */
+/** Opzione di un menu a tendina scelta per nome: "serrandasu.it" trova "Serrandasu.it", "serrandasu" o "SERRANDASU". (Copia di src/business-clickup.ts.) */
 export function opzionePerNome(campo: { options: { id: string; name: string }[] } | undefined, nomi: string[]): string | undefined {
   if (!campo) return undefined;
   const cerca = nomi.flatMap((n) => [norm(n), norm(n.replace(/\.[a-z]{2,}$/i, ''))]).filter(Boolean);

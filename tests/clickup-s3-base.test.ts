@@ -2,7 +2,7 @@
 // Nessuna chiamata a ClickUp vero: fetch finto e ClickUpFinto; nessun dato personale nei log.
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { attivitaDiVoce, businessDiAttivita, campoBusiness, nomiDellAttivita, opzionePerNome as opzionePerNomeCondivisa } from '../src/business-clickup.js';
-import { CAMPI_CLIENTE_ATTESI, scopriCampiCliente, scopriCampoClienteDocumenti } from '../src/clickup-campi.js';
+import { CAMPI_CLIENTE_ATTESI, scopriCampiCliente, scopriCampoClienteDocumenti, scopriCampoProgettoDocumenti } from '../src/clickup-campi.js';
 import { CacheClickUp, creaPortaleClickUp, creaStratoPortale, ErroreClickUpNonDisponibile } from '../src/clickup-cache.js';
 import { creaClickUp, ErroreClickUp, relazioniCampo, taskCrm, valoreCampo, type CampoLista } from '../src/clickup.js';
 import type { Documento } from '../src/documenti.js';
@@ -272,13 +272,22 @@ describe('Business condiviso (id spazio <-> voce), stessi risultati del worker',
 
 describe('scoperta dei campi per nome, con sovrascrittura', () => {
   const f = (id: string, name: string, type: string, options: string[] = []): CampoLista => ({ id, name, type, options: options.map((o) => ({ id: `${id}-${o}`, name: o })) });
+  // Struttura reale della lista CLIENTI (letta da Elia il 2026-12-08, #80)
   const CAMPI_REALI: CampoLista[] = [
     f('x-biz', 'Business', 'drop_down', ['visual', 'reti', 'heyciar']),
-    f('x-note', 'Note interne', 'text'),
-    f('x-piva', 'P.IVA', 'short_text'),
-    f('x-mail', 'Email', 'email'),
-    f('x-tel', 'Telefono', 'phone'),
-    f('x-cf', 'Codice Fiscale', 'short_text'),
+    f('x-note', 'note interne', 'text'),
+    f('x-piva', 'P.iva', 'short_text'),
+    f('x-cf', 'C.F.', 'short_text'),
+    f('x-mail', 'email lavoro', 'email'),
+    f('x-tel', 'telefono', 'phone'),
+    f('x-cell', 'cellulare', 'phone'),
+    f('x-az', 'Azienda', 'short_text'),
+    f('x-nome', 'nome', 'short_text'),
+    f('x-cogn', 'Cognome', 'short_text'),
+    f('x-ind', 'Indirizzo', 'short_text'),
+    f('x-pec', 'pec', 'short_text'),
+    f('x-sdi', 'sdi', 'short_text'),
+    f('x-prog', 'progetti collegati', 'tasks'),
     f('x-area', 'AREA', 'drop_down', ['a']),
   ];
   const crmDa = (extra: Record<string, string | undefined>) => cfgTest({ CLICKUP_CLIENTI_CAMPO_EMAIL_ID: undefined, CLICKUP_CLIENTI_CAMPO_PIVA_ID: undefined, CLICKUP_CLIENTI_CAMPO_CF_ID: undefined, CLICKUP_CLIENTI_CAMPO_TELEFONO_ID: undefined, CLICKUP_CLIENTI_CAMPO_BUSINESS_ID: undefined, ...extra }).crm!;
@@ -290,9 +299,14 @@ describe('scoperta dei campi per nome, con sovrascrittura', () => {
 
   it('senza variabili: tutti i campi per nome (maiuscole, punti e spazi non contano), Business con le sue voci', async () => {
     const r = await scopriCampiCliente(conCampi(CAMPI_REALI), crmDa({}));
-    expect(r.ids).toEqual({ business: 'x-biz', note: 'x-note', partitaIva: 'x-piva', email: 'x-mail', telefono: 'x-tel', codiceFiscale: 'x-cf' });
+    expect(r.ids).toEqual({
+      business: 'x-biz', note: 'x-note', partitaIva: 'x-piva', email: 'x-mail', telefono: 'x-tel', cellulare: 'x-cell', codiceFiscale: 'x-cf',
+      azienda: 'x-az', nome: 'x-nome', cognome: 'x-cogn', indirizzo: 'x-ind', pec: 'x-pec', sdi: 'x-sdi', progettiCollegati: 'x-prog',
+    });
+    expect(Object.keys(r.ids).sort()).toEqual(Object.keys(CAMPI_CLIENTE_ATTESI).sort());
     expect(r.mancanti).toEqual([]);
     expect(r.ambigui).toEqual([]);
+    expect(r.incerti).toEqual([]);
     expect(r.campoBusiness?.options.map((o) => o.name)).toEqual(['visual', 'reti', 'heyciar']);
   });
 
@@ -310,14 +324,14 @@ describe('scoperta dei campi per nome, con sovrascrittura', () => {
     expect(r2.campoBusiness).toBeUndefined();
   });
 
-  it('campi mancanti elencati, mai id inventati; nomi alternativi accettati', async () => {
-    const r = await scopriCampiCliente(conCampi([f('b', 'Business', 'drop_down'), f('n', 'Note', 'text'), f('t', 'Cellulare', 'phone')]), crmDa({}));
-    expect(r.ids).toEqual({ business: 'b', note: 'n', telefono: 't' });
-    expect(r.mancanti).toEqual(['partitaIva', 'email', 'codiceFiscale']);
+  it('telefono e cellulare sono due campi distinti: un solo "cellulare" non vale come telefono; campi mancanti elencati, mai id inventati', async () => {
+    const r = await scopriCampiCliente(conCampi([f('b', 'Business', 'drop_down'), f('n', 'note interne', 'text'), f('t', 'cellulare', 'phone'), f('r', 'Ragione sociale', 'short_text')]), crmDa({}));
+    expect(r.ids).toEqual({ business: 'b', note: 'n', cellulare: 't', azienda: 'r' });
+    expect(r.mancanti).toEqual(['partitaIva', 'email', 'telefono', 'codiceFiscale', 'nome', 'cognome', 'indirizzo', 'pec', 'sdi', 'progettiCollegati']);
   });
 
   it('più campi con lo stesso nome: vince il tipo atteso; se non basta si prende il primo e si segnala come ambiguo', async () => {
-    const r = await scopriCampiCliente(conCampi([f('e1', 'Email', 'short_text'), f('e2', 'Email', 'email'), f('t1', 'Telefono', 'short_text'), f('t2', 'Telefono', 'short_text')]), crmDa({}));
+    const r = await scopriCampiCliente(conCampi([f('e1', 'email lavoro', 'short_text'), f('e2', 'email lavoro', 'email'), f('t1', 'telefono', 'phone'), f('t2', 'telefono', 'phone')]), crmDa({}));
     expect(r.ids.email).toBe('e2');
     expect(r.ids.telefono).toBe('t1');
     expect(r.ambigui).toEqual(['telefono']);
@@ -351,9 +365,39 @@ describe('scoperta dei campi per nome, con sovrascrittura', () => {
     expect(await scopriCampoClienteDocumenti(finto, 'docs5')).toEqual({ origine: 'assente', ambiguo: true });
   });
 
+  it('struttura reale dei documenti: cliente-rif e progetto-rif trovati per nome, e non scambiati con il campo "cliente" della lista progetti', async () => {
+    const REL = (id: string, nome: string) => f(id, nome, 'list_relationship');
+    const finto = new ClickUpFinto();
+    // "proforme e fatture" 901518874514: cliente-rif -> CLIENTI, progetto-rif -> 3d e Rendering (più i campi di testo email e ragione)
+    finto.campiPerLista.set('docs', [f('d-mail', 'emailcliente', 'email'), f('d-rag', 'ragione', 'short_text'), REL('d-cli', 'cliente-rif'), REL('d-prog', 'progetto-rif')]);
+    // "3d e Rendering" 901517931489: campo "cliente" verso CLIENTI
+    finto.campiPerLista.set('progetti', [REL('p-cli', 'cliente')]);
+    expect(await scopriCampoClienteDocumenti(finto, 'docs')).toEqual({ id: 'd-cli', origine: 'nome' });
+    expect(await scopriCampoProgettoDocumenti(finto, 'docs')).toEqual({ id: 'd-prog', origine: 'nome' });
+    // nella lista dei documenti il progetto non è mai preso per cliente e viceversa; il "cliente" della lista progetti non è un progetto
+    expect(await scopriCampoProgettoDocumenti(finto, 'progetti')).toEqual({ origine: 'assente' });
+    expect(await scopriCampoClienteDocumenti(finto, 'progetti')).toEqual({ id: 'p-cli', origine: 'nome' });
+    // senza cliente-rif il campo progetto-rif non diventa il cliente (mai per tipo)
+    finto.campiPerLista.set('solo-prog', [REL('d-prog', 'progetto-rif')]);
+    expect(await scopriCampoClienteDocumenti(finto, 'solo-prog')).toEqual({ origine: 'assente' });
+    expect(await scopriCampoProgettoDocumenti(finto, 'solo-prog')).toEqual({ id: 'd-prog', origine: 'nome' });
+  });
+
+  it('campo progetto dei documenti: sovrascrittura CLICKUP_CAMPO_PROGETTO_ID, tipo non relazione ignorato, più campi con quel nome = ambiguo (fail closed)', async () => {
+    const finto = new ClickUpFinto();
+    finto.campiPerLista.set('docs', [f('t', 'progetto-rif', 'short_text'), f('r', 'Progetto collegato', 'list_relationship')]);
+    expect(await scopriCampoProgettoDocumenti(finto, 'docs', { sovrascrittura: 'ovr-prog' })).toEqual({ id: 'ovr-prog', origine: 'sovrascrittura' });
+    expect(finto.chiamate).toBe(0);
+    expect(await scopriCampoProgettoDocumenti(finto, 'docs')).toEqual({ origine: 'assente' });
+    finto.campiPerLista.set('doppio', [f('a', 'progetto-rif', 'tasks'), f('b', 'Progetto-rif', 'list_relationship')]);
+    expect(await scopriCampoProgettoDocumenti(finto, 'doppio')).toEqual({ origine: 'assente', ambiguo: true });
+    const cfg = cfgTest({ CLICKUP_CAMPO_PROGETTO_ID: 'campo-progetto-env' });
+    expect(await scopriCampoProgettoDocumenti(finto, 'docs', { sovrascrittura: cfg.clickup!.campi.progetto })).toEqual({ id: 'campo-progetto-env', origine: 'sovrascrittura' });
+  });
+
   it('campo trovato per nome ma di tipo inatteso: l\'id c\'è e il campo è segnalato in "incerti"', async () => {
     const r = await scopriCampiCliente(
-      conCampi([f('b', 'Business', 'short_text'), f('n', 'Note interne', 'text'), f('m', 'Email', 'email'), f('t', 'Telefono', 'number')]),
+      conCampi([f('b', 'Business', 'short_text'), f('n', 'note interne', 'text'), f('m', 'email lavoro', 'email'), f('t', 'telefono', 'number')]),
       crmDa({}),
     );
     expect(r.ids).toMatchObject({ business: 'b', note: 'n', email: 'm', telefono: 't' });
