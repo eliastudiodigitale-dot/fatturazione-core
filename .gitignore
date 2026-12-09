@@ -11,3 +11,6 @@ n8n/auto-proforma-servizio.json
 
 # output dello script di esplorazione ClickUp (struttura del workspace, da cancellare dopo l uso)
 clickup-struttura/
+
+# output dello script del campo Business (id di task, da cancellare dopo l uso)
+clickup-business/
