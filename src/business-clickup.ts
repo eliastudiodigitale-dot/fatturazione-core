@@ -1,0 +1,68 @@
+// Attività (id dello spazio ClickUp, #73) <-> voce del campo a tendina "Business" (#67, #80, #86). Condiviso tra worker e portale.
+// Nessuna variabile e nessun id nel codice: il campo si trova per nome nella lista, la voce confrontando il nome dello spazio con le voci del menu.
+import { ErroreClickUp, type CampoLista, type ClickUpApi } from './clickup.js';
+
+/** Nome (normalizzato) del campo a tendina nelle liste [DA VERIFICARE: Elia conferma che il nome reale è "Business" in tutte le liste]. */
+export const NOME_CAMPO_BUSINESS = 'business';
+
+/** Minuscole e solo lettere e cifre: "Serrandasu.it", "serrandasu it" e "SERRANDASU-IT" si equivalgono. */
+export const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/** Opzione di un menu a tendina scelta per nome: "serrandasu.it" trova "Serrandasu.it", "serrandasu" o "SERRANDASU". */
+export function opzionePerNome(campo: CampoLista | undefined, nomi: string[]): string | undefined {
+  if (!campo) return undefined;
+  const cerca = nomi.flatMap((n) => [norm(n), norm(n.replace(/\.[a-z]{2,}$/i, ''))]).filter(Boolean);
+  return campo.options.find((o) => cerca.includes(norm(o.name)))?.id;
+}
+
+/** Il campo "Business" tra i campi di una lista (per nome, senza variabili: #86). */
+export function campoBusiness(campiLista: CampoLista[]): CampoLista | undefined {
+  return campiLista.find((x) => norm(x.name) === NOME_CAMPO_BUSINESS);
+}
+
+/** Errore 4xx diverso da 429: la richiesta è sbagliata (es. spazio inesistente), non è un guasto di ClickUp. */
+export const erroreDefinitivo = (e: unknown) => e instanceof ErroreClickUp && e.status >= 400 && e.status < 500 && e.status !== 429;
+
+/**
+ * Nomi con cui cercare la voce del menu per un'attività: l'id dello spazio si traduce nel nome dello spazio (cache di 3 minuti in `nomeSpazio`);
+ * un alias vecchio (es. reti.gazzolaelia.it, che n8n manda ancora) vale com'è, anche senza il dominio. Spazio non trovato: nomi vuoti.
+ * ClickUp non disponibile: l'errore sale (si ritenta).
+ */
+export async function nomiDellAttivita(api: Pick<ClickUpApi, 'nomeSpazio'>, business: string): Promise<{ nomi: string[]; spazio: string }> {
+  if (/^\d+$/.test(business)) {
+    try {
+      const spazio = await api.nomeSpazio(business);
+      return { nomi: [spazio, spazio.split('.')[0] ?? ''].filter(Boolean), spazio };
+    } catch (e) {
+      if (!erroreDefinitivo(e)) throw e;
+      return { nomi: [], spazio: '' };
+    }
+  }
+  return { nomi: [business, business.split('.')[0] ?? ''].filter(Boolean), spazio: '' };
+}
+
+export type EsitoBusiness = { ok: true; campoId: string; opzioneId: string } | { ok: false; motivo: 'campo_mancante' | 'voce_mancante'; spazio: string };
+
+/** Id spazio (o alias) -> campo Business della lista e id della voce da scrivere. */
+export async function businessDiAttivita(api: Pick<ClickUpApi, 'nomeSpazio'>, campiLista: CampoLista[], business: string): Promise<EsitoBusiness> {
+  const campo = campoBusiness(campiLista);
+  if (!campo) return { ok: false, motivo: 'campo_mancante', spazio: '' };
+  const { nomi, spazio } = await nomiDellAttivita(api, business);
+  const opzioneId = opzionePerNome(campo, nomi);
+  return opzioneId ? { ok: true, campoId: campo.id, opzioneId } : { ok: false, motivo: 'voce_mancante', spazio };
+}
+
+/**
+ * Verso opposto: voce Business (come la restituisce `valoreCampo` per un menu a tendina: il nome della voce, es. "reti") -> id dello spazio
+ * tra le attività date. undefined se nessuna attività ha un nome che coincide con la voce, o se coincidono più attività (ambiguo: non si indovina).
+ * Gli spazi non trovati (4xx) si saltano; ClickUp non disponibile: l'errore sale.
+ */
+export async function attivitaDiVoce(api: Pick<ClickUpApi, 'nomeSpazio'>, voce: string, attivita: string[]): Promise<string | undefined> {
+  const campo: CampoLista = { id: '', name: NOME_CAMPO_BUSINESS, type: 'drop_down', options: [{ id: 'voce', name: voce }] };
+  const trovate: string[] = [];
+  for (const id of [...new Set(attivita)]) {
+    const { nomi } = await nomiDellAttivita(api, id);
+    if (opzionePerNome(campo, nomi)) trovate.push(id);
+  }
+  return trovate.length === 1 ? trovate[0] : undefined;
+}

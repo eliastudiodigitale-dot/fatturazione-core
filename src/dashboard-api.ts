@@ -20,6 +20,7 @@ import { STATI_PAGAMENTO, giornoValido, type StatoPagamento } from './pagamenti.
 import { pianiAmmessi } from './ticket.js';
 import { aggiornaRisposta, cerca, conteggiViste, creaRisposta, eliminaRisposta, elencoRisposte } from './portale.js';
 import type { ArchivioTransito } from './transito.js';
+import type { PortaleClickUp } from './clickup-cache.js';
 import { ErroreSla, impostazioniSla, salvaImpostazioniSla, type ImpostazioniSla, type SlaStore } from './sla.js';
 
 // Helper condivisi con i file api-*.ts delle sezioni (definiti in api-comune.ts, stesso comportamento di sempre).
@@ -35,6 +36,8 @@ export interface DepsOperativo {
   blocco?: { readonly bloccato: boolean };
   /** Archivio in RAM dei dati in transito (#75, #81); se manca si usa quello del processo. */
   transito?: ArchivioTransito;
+  /** Strato ClickUp del portale (corsia interattiva + cache di 3 minuti, #59, #65). Senza ClickUp configurato manca: il portale funziona come prima. */
+  clickup?: PortaleClickUp;
 }
 
 type Q = Record<string, string | undefined>;

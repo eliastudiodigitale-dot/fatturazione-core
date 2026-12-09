@@ -2,6 +2,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { Config, Tipo } from './config.js';
 import { LOCK_CLICKUP } from './db.js';
+import { businessDiAttivita, opzionePerNome } from './business-clickup.js';
 import { chiaveDocumento, contieneChiave, ErroreClickUp, type CampoLista, type ClickUpApi, type NuovaTask, type ValoreCampo } from './clickup.js';
 import { aggiornaTask, cambiaStato, type Documento } from './documenti.js';
 import type { Notificatore } from './notifiche.js';
@@ -48,14 +49,8 @@ function euro(n: number) {
   return n.toFixed(2).replace('.', ',');
 }
 
-const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
-
-/** Opzione di un menu a tendina scelta per nome: "serrandasu.it" trova "Serrandasu.it", "serrandasu" o "SERRANDASU". */
-export function opzionePerNome(campo: CampoLista | undefined, nomi: string[]): string | undefined {
-  if (!campo) return undefined;
-  const cerca = nomi.flatMap((n) => [norm(n), norm(n.replace(/\.[a-z]{2,}$/i, ''))]).filter(Boolean);
-  return campo.options.find((o) => cerca.includes(norm(o.name)))?.id;
-}
+// Riesportata: i test e lo script Business la confrontano con questa (la logica sta in src/business-clickup.ts).
+export { opzionePerNome };
 
 const METODO_PER_FONTE: Record<string, string[]> = { stripe: ['stripe', 'carta'], gocardless: ['gocardless', 'sepa', 'addebito'] };
 
@@ -126,8 +121,6 @@ function unaVolta(notif: Notificatore, chiave: string): boolean {
   return true;
 }
 
-const ERRORE_DEFINITIVO = (e: unknown) => e instanceof ErroreClickUp && e.status >= 400 && e.status < 500 && e.status !== 429;
-
 /**
  * Campo "Business" della lista e voce dell'attività (#67, #80, #86): il campo si cerca per nome nei campi della lista, la voce confrontando il nome
  * dello spazio ClickUp dell'attività (l'attività è l'id dello spazio, #73) con le voci del menu. Per le etichette vecchie (n8n manda ancora l'alias) si
@@ -135,26 +128,14 @@ const ERRORE_DEFINITIVO = (e: unknown) => e instanceof ErroreClickUp && e.status
  */
 export async function sceltaBusiness(deps: DepsWorker, lista: string, d: Documento, campiLista: CampoLista[]): Promise<ScelteBusiness | undefined> {
   if (!d.business) return undefined;
-  const campo = campiLista.find((x) => norm(x.name) === 'business');
-  if (!campo) {
+  const r = await businessDiAttivita(deps.api, campiLista, d.business);
+  if (r.ok) return { campoId: r.campoId, opzioneId: r.opzioneId };
+  if (r.motivo === 'campo_mancante') {
     if (unaVolta(deps.notif, `campo|${lista}`)) deps.notif.anomalia('clickup_campo_business_mancante', { lista, azione: 'aggiungere il campo a tendina Business alla lista' });
     return undefined;
   }
-  let nomi = [d.business, d.business.split('.')[0] ?? ''].filter(Boolean); // alias vecchio (es. reti.gazzolaelia.it): prova anche 'reti'
-  let spazio = '';
-  if (/^\d+$/.test(d.business)) {
-    try {
-      spazio = await deps.api.nomeSpazio(d.business);
-      nomi = [spazio, spazio.split('.')[0] ?? ''].filter(Boolean);
-    } catch (e) {
-      if (!ERRORE_DEFINITIVO(e)) throw e;
-      nomi = []; // spazio non trovato: si avvisa sotto
-    }
-  }
-  const op = opzionePerNome(campo, nomi);
-  if (op) return { campoId: campo.id, opzioneId: op };
   if (unaVolta(deps.notif, `voce|${lista}|${d.business}`))
-    deps.notif.anomalia('clickup_business_voce_mancante', { lista, attivita: d.business, spazio, azione: 'aggiungere la voce al campo Business (o far coincidere il nome dello spazio con una voce)' });
+    deps.notif.anomalia('clickup_business_voce_mancante', { lista, attivita: d.business, spazio: r.spazio, azione: 'aggiungere la voce al campo Business (o far coincidere il nome dello spazio con una voce)' });
   return undefined;
 }
 

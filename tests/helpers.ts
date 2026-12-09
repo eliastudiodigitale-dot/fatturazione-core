@@ -9,10 +9,11 @@ import { creaEventi, type Elaboratore } from '../src/eventi.js';
 import type { Notificatore } from '../src/notifiche.js';
 import { ErroreClickUp, leggiChiave, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type NuovaTask, type Priorita, type TaskCrm, type TaskDettaglio, type TaskInfo } from '../src/clickup.js';
 import type { StripeApi } from '../src/stripe.js';
+import { creaStratoPortale } from '../src/clickup-cache.js';
 import { transitoProcesso } from '../src/transito.js';
 import { ENV_TEST, PORTA } from './setup/env.js';
 
-export const cfgTest = (extra: Record<string, string> = {}): Config => caricaConfig({ ...ENV_TEST, ...extra });
+export const cfgTest = (extra: Record<string, string | undefined> = {}): Config => caricaConfig({ ...ENV_TEST, ...extra });
 
 export const admin = new pg.Pool({ host: '127.0.0.1', port: PORTA, user: 'postgres', password: 'test', database: 'fatturazione', max: 2 });
 
@@ -87,14 +88,17 @@ export async function costruisci(o: {
   sbloccato?: boolean;
   logger?: unknown;
   dashboard?: { fetchFn?: typeof fetch; ora?: () => number };
+  /** ClickUp finto: si cabla come in produzione (strato del portale con cache, `cfg.clickup.cache`). Senza, il portale funziona come prima. */
+  clickup?: ClickUpApi;
 }) {
   const cfg = o.cfg ?? cfgTest();
   const blocco = new Blocco(cfg.forzaBlocco);
   if (o.sbloccato !== false) blocco.esito([]);
   const notif = notificheFinte();
   const eventi = creaEventi(o.pool, logMuto, notif, o.elaboratori ?? {}, () => blocco.bloccato);
-  const app = await creaApp({ cfg, pool: o.pool, blocco, eventi, stripe: o.stripe, logger: (o.logger as never) ?? false, notif, dashboard: o.dashboard });
-  return { app, blocco, eventi, notif, cfg };
+  const strato = o.clickup ? creaStratoPortale(o.clickup, cfg.clickup!.cache) : undefined;
+  const app = await creaApp({ cfg, pool: o.pool, blocco, eventi, stripe: o.stripe, logger: (o.logger as never) ?? false, notif, dashboard: o.dashboard, clickup: strato?.portale });
+  return { app, blocco, eventi, notif, cfg, portale: strato?.portale, cache: strato?.cache };
 }
 
 export const AUTH = {
@@ -183,11 +187,13 @@ export class ClickUpFinto implements ClickUpApi {
   }
   /** Campi delle liste: di partenza solo il menu "Business" con le tre attività (#80), come nelle liste reali. */
   opzioni: CampoLista[] = [{ id: 'campo-business', name: 'Business', type: 'drop_down', options: [{ id: 'op-visual', name: 'visual' }, { id: 'op-reti', name: 'reti' }, { id: 'op-heyciar', name: 'heyciar' }] }];
+  /** Campi propri di una lista (id lista -> campi); le liste senza voce hanno `opzioni`. */
+  campiPerLista = new Map<string, CampoLista[]>();
   campiListaChiamate = 0;
-  async campiLista(): Promise<CampoLista[]> {
+  async campiLista(listId?: string): Promise<CampoLista[]> {
     this.check();
     this.campiListaChiamate++;
-    return this.opzioni;
+    return (listId !== undefined ? this.campiPerLista.get(listId) : undefined) ?? this.opzioni;
   }
   /** Nomi degli spazi ClickUp (id -> nome); uno spazio non presente risponde 404. */
   nomiSpazio = new Map<string, string>([['901510121735', 'reti'], ['90158195857', 'visual'], ['1201170000006998', 'heyciar']]);
@@ -203,8 +209,9 @@ export class ClickUpFinto implements ClickUpApi {
   modifiche = new Map<string, Partial<TaskCrm>>();
   ultimoFiltroData: Date | undefined;
   aggiungiCrm(listId: string, t: Partial<TaskCrm> & { id: string; nome: string }): TaskCrm {
-    const completa: TaskCrm = { stato: { nome: 'to do', tipo: 'open' }, priorita: null, creata: new Date(), modificata: new Date(), chiusa: null, assegnati: [], tag: [], campi: {}, ...t };
+    const completa: TaskCrm = { stato: { nome: 'to do', tipo: 'open' }, priorita: null, creata: new Date(), modificata: new Date(), chiusa: null, assegnati: [], tag: [], campi: {}, parent: null, relazioni: {}, ...t };
     this.crm.set(listId, [...(this.crm.get(listId) ?? []), completa]);
+    if (completa.parent) this.parentDi.set(completa.id, completa.parent);
     return completa;
   }
   /** Ultimi filtri ricevuti da elencaTask / elencaTaskCrm (per i test). */
@@ -228,10 +235,12 @@ export class ClickUpFinto implements ClickUpApi {
         chiusa: null,
         assegnati: [],
         tag: [],
-        campi: Object.fromEntries(v.t!.campi.map((c) => [c.id, Array.isArray(c.value) ? (c.value as unknown[]).map(String) : String(c.value)])),
+        campi: Object.fromEntries(v.t!.campi.map((c) => [c.id, c.value === null ? null : Array.isArray(c.value) ? (c.value as unknown[]).map(String) : String(c.value)])),
+        parent: this.parentDi.get(id) ?? null,
+        relazioni: {},
         ...this.modifiche.get(id),
       }));
-    return [...(this.crm.get(listId) ?? []), ...create];
+    return [...(this.crm.get(listId) ?? []), ...create].map((t) => (t.parent || !this.parentDi.has(t.id) ? t : { ...t, parent: this.parentDi.get(t.id)! }));
   }
   async elencaTaskCrm(listId: string, o: FiltriTask = {}): Promise<TaskCrm[]> {
     this.check();
@@ -244,6 +253,7 @@ export class ClickUpFinto implements ClickUpApi {
         (!o.assegnatari?.length || t.assegnati.some((x) => o.assegnatari!.includes(x))) &&
         (!o.tag?.length || t.tag.some((x) => o.tag!.includes(x))) &&
         (o.campi ?? []).every((c) => t.campi[c.campoId] === String(c.valore)) &&
+        (!o.soloPadri || !t.parent) &&
         (o.archiviate !== false || !this.archiviate.has(t.id)),
     );
   }
@@ -253,7 +263,7 @@ export class ClickUpFinto implements ClickUpApi {
       const tutte = this.tutteCrm(lista);
       const t = tutte.find((x) => x.id === taskId);
       if (t) {
-        return { ...t, descrizione: '', parent: this.parentDi.get(taskId) ?? null, lista, archiviata: this.archiviate.has(taskId), sottotask: tutte.filter((x) => this.parentDi.get(x.id) === taskId) };
+        return { ...t, descrizione: '', parent: t.parent ?? this.parentDi.get(taskId) ?? null, lista, archiviata: this.archiviate.has(taskId), sottotask: tutte.filter((x) => x.parent === taskId || this.parentDi.get(x.id) === taskId) };
       }
     }
     throw new ErroreClickUp(404, 'task non trovata');
@@ -294,6 +304,15 @@ export class ClickUpFinto implements ClickUpApi {
     if (t?.t) {
       t.t.campi = [...t.t.campi.filter((c) => c.id !== campoId), { id: campoId, value: valore as string }];
       if (campoId === 'campo-chiave') t.chiave = String(valore);
+      this.modifiche.set(taskId, { ...this.modifiche.get(taskId), modificata: new Date() });
+    }
+    // Task CRM scritte a mano dal test (clienti, referenti): il valore si rilegge, come farebbe ClickUp, e la task risulta modificata ora.
+    for (const [lista, task] of this.crm) {
+      const i = task.findIndex((x) => x.id === taskId);
+      if (i < 0) continue;
+      const vecchia = task[i]!;
+      const campi = { ...vecchia.campi, [campoId]: valore === null ? null : Array.isArray(valore) ? valore.map(String) : String(valore) };
+      this.crm.set(lista, task.map((x, j) => (j === i ? { ...vecchia, campi, modificata: new Date() } : x)));
     }
   }
   async elencaTask(listId: string, filtri: FiltriTask = {}): Promise<TaskInfo[]> {

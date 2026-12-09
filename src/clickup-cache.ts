@@ -1,6 +1,6 @@
 // Cache in memoria dei dati letti da ClickUp (#59): pochi minuti, mai su disco, mai nei log.
 // ClickUp è l'unica fonte dei dati personali: qui si tiene solo una copia breve per non superare il limite di richieste.
-import { ErroreClickUp, type ClickUpApi, type Commento, type FiltriTask, type NuovaTask, type TaskCrm, type TaskDettaglio, type ValoreCampo } from './clickup.js';
+import { ErroreClickUp, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type NuovaTask, type TaskCrm, type TaskDettaglio, type ValoreCampo } from './clickup.js';
 
 /**
  * ClickUp non risponde (rete, timeout, 429, 5xx, coda piena) e non c'è un dato in cache ancora utilizzabile.
@@ -219,6 +219,15 @@ const kLista = (lista: string) => `lista:${lista}:`;
  */
 export function creaPortaleClickUp(api: ClickUpApi, cache: CacheClickUp) {
   const ia = api.interattivo();
+  /** Lettura che non passa dalla cache dei dati (campi e nomi degli spazi hanno già il loro TTL di 3 minuti nello strato): solo l'errore 502 chiaro. */
+  const chiaro = async <T>(f: () => Promise<T>): Promise<T> => {
+    try {
+      return await f();
+    } catch (e) {
+      if (clickUpNonDisponibile(e)) throw new ErroreClickUpNonDisponibile();
+      throw e;
+    }
+  };
   /**
    * Chiavi da invalidare per una scrittura su una task: la task, gli elenchi della sua lista e, se è un subtask, anche la task madre
    * (che porta i subtask). Il padre si ricava dalla task in cache, oppure dal parametro `padre` se il chiamante lo conosce.
@@ -235,18 +244,15 @@ export function creaPortaleClickUp(api: ClickUpApi, cache: CacheClickUp) {
      * da qui solo alla ricarica completa (default 10 minuti); le modifiche fatte dal portale invalidano subito.
      */
     elenco: (lista: string, filtri: Omit<FiltriTask, 'modificateDopo' | 'archiviate'> = {}): Promise<Letto<TaskCrm[]>> =>
-      cache.elenco<TaskCrm>(`${kLista(lista)}${JSON.stringify([filtri.stati ?? [], filtri.assegnatari ?? [], filtri.tag ?? [], filtri.campi ?? []])}`, (dopo) =>
+      cache.elenco<TaskCrm>(`${kLista(lista)}${JSON.stringify([filtri.stati ?? [], filtri.assegnatari ?? [], filtri.tag ?? [], filtri.campi ?? [], filtri.soloPadri === true])}`, (dopo) =>
         ia.elencaTaskCrm(lista, { ...filtri, archiviate: false, modificateDopo: dopo }),
       ),
     /** Ricerca per valore di un campo: mai in cache (il valore è un dato personale), ma con l'errore 502 chiaro. */
-    cerca: async (lista: string, campoId: string, valore: string): Promise<TaskCrm[]> => {
-      try {
-        return await ia.cercaPerCampo(lista, campoId, valore);
-      } catch (e) {
-        if (clickUpNonDisponibile(e)) throw new ErroreClickUpNonDisponibile();
-        throw e;
-      }
-    },
+    cerca: (lista: string, campoId: string, valore: string): Promise<TaskCrm[]> => chiaro(() => ia.cercaPerCampo(lista, campoId, valore)),
+    /** Campi di una lista (struttura, nessun dato personale): usata per scoprire i campi per nome (src/clickup-campi.ts). */
+    campiLista: (lista: string): Promise<CampoLista[]> => chiaro(() => ia.campiLista(lista)),
+    /** Nome dello spazio ClickUp di un'attività (src/business-clickup.ts). */
+    nomeSpazio: (spazioId: string): Promise<string> => chiaro(() => ia.nomeSpazio(spazioId)),
     commenta: (id: string, testo: string, padre?: string | null) => cache.scrivi(tocca(id, null, [kCommenti(id)], padre), () => ia.aggiungiCommento(id, testo)),
     aggiorna: (id: string, lista: string, mod: { nome?: string; stato?: string }, padre?: string | null) => cache.scrivi(tocca(id, lista, [], padre), () => ia.aggiornaTask(id, mod)),
     impostaCampo: (id: string, lista: string, campoId: string, valore: ValoreCampo | ValoreCampo[] | null, padre?: string | null) =>
@@ -254,4 +260,15 @@ export function creaPortaleClickUp(api: ClickUpApi, cache: CacheClickUp) {
     crea: (lista: string, t: NuovaTask) => cache.scrivi({ esatte: t.parent ? [kTask(t.parent)] : [], prefissi: [kLista(lista)] }, () => ia.creaTask(lista, t)),
     archivia: (id: string, lista: string, padre?: string | null) => cache.scrivi(tocca(id, lista, [kCommenti(id)], padre), () => ia.archiviaTask(id)),
   };
+}
+
+export type PortaleClickUp = ReturnType<typeof creaPortaleClickUp>;
+
+/**
+ * Strato ClickUp del portale con la cache configurata (`cfg.clickup.cache`, #65: solo memoria, TTL 3 minuti di default). Il worker e la riconciliazione
+ * NON lo usano: parlano con l'API in corsia background, senza cache. `log` riceve solo conteggi e tempi.
+ */
+export function creaStratoPortale(api: ClickUpApi, cfg: Required<Pick<OpzioniCache, 'ttlMs' | 'maxVecchioMs' | 'maxElementi' | 'ricaricaCompletaMs'>>, log?: OpzioniCache['log']): { portale: PortaleClickUp; cache: CacheClickUp } {
+  const cache = new CacheClickUp({ ttlMs: cfg.ttlMs, maxVecchioMs: cfg.maxVecchioMs, maxElementi: cfg.maxElementi, ricaricaCompletaMs: cfg.ricaricaCompletaMs, log });
+  return { portale: creaPortaleClickUp(api, cache), cache };
 }

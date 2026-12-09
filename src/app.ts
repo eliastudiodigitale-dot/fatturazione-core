@@ -22,7 +22,7 @@ import { ErroreSla, SlaStore } from './sla.js';
 import { riduciRete } from './audit.js';
 import { registraDashboard, type DepsDashboard } from './dashboard.js';
 import { ErroreCodaClickUpPiena } from './clickup.js';
-import { ErroreClickUpNonDisponibile } from './clickup-cache.js';
+import { ErroreClickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
 
 export interface DepsApp {
   cfg: Config;
@@ -38,6 +38,8 @@ export interface DepsApp {
   sla?: SlaStore;
   /** Archivio in RAM dei dati in transito (#75, #81); se manca si usa quello del processo. */
   transito?: ArchivioTransito;
+  /** Strato ClickUp del portale (corsia interattiva + cache, #59, #65). Senza ClickUp configurato manca e il portale funziona come prima. */
+  clickup?: PortaleClickUp;
 }
 
 declare module 'fastify' {
@@ -319,6 +321,7 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
       sla,
       blocco,
       transito: ctxEmissione.transito,
+      clickup: deps.clickup,
       ...deps.dashboard,
     });
 

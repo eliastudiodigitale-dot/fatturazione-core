@@ -7,6 +7,7 @@ import { creaNotificatore } from './notifiche.js';
 import { creaStripe, elaboratoreStripe } from './stripe.js';
 import { creaGc, elaboratoreGc } from './gocardless.js';
 import { creaClickUp } from './clickup.js';
+import { creaStratoPortale } from './clickup-cache.js';
 import { FONTI_ESTERNE, FONTI_INTERNE, giroWorker, type DepsWorker } from './worker.js';
 import { riconcilia } from './riconciliazione.js';
 import { SlaStore } from './sla.js';
@@ -32,7 +33,11 @@ const eventi = creaEventi(pool, boot, notif, elaboratori, () => blocco.bloccato)
 // CRM e ticket non sono nel DB (#59, #74): nessuna sincronizzazione con ClickUp né con i backend dei business. Torneranno su ClickUp (S3, #72).
 const sla = new SlaStore(pool);
 
-const app = await creaApp({ cfg, pool, blocco, eventi, stripe, notif, sla });
+// Strato ClickUp del portale: corsia interattiva + cache in memoria (#59, #65); nel log solo conteggi e tempi. Il worker e la riconciliazione usano
+// `clickup` così com'è (corsia background, senza cache). Senza ClickUp configurato il portale funziona come prima.
+const portaleClickUp = clickup && cfg.clickup ? creaStratoPortale(clickup, cfg.clickup.cache, boot).portale : undefined;
+
+const app = await creaApp({ cfg, pool, blocco, eventi, stripe, notif, sla, clickup: portaleClickUp });
 app.log.info({ config: riassuntoConfig(cfg) }, 'avvio');
 if ((cfg.stripe || cfg.gocardless) && !cfg.pagamentiTipo) app.log.warn('PAGAMENTI_TIPO_DOCUMENTO non impostata: webhook di pagamento disattivati');
 if (!clickup) app.log.warn('ClickUp non configurato: worker e confronto ClickUp disattivati');

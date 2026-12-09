@@ -36,12 +36,24 @@ export interface TaskCrm {
   assegnati: string[];
   tag: string[];
   campi: Record<string, string | string[] | null>;
+  /** Task madre: `null` per una task di primo livello (un cliente), l'id della madre per una subtask (un referente, #67). */
+  parent: string | null;
+  /**
+   * Campi relazione (tasks, list_relationship) con id e nome delle task collegate, per id del campo. In `campi` restano i soli id.
+   * Il nome c'è solo se ClickUp lo manda nel valore del campo [DA VERIFICARE: forma reale `[{ id, name, ... }]`, specie per `list_relationship`].
+   */
+  relazioni: Record<string, RelazioneCampo[]>;
 }
 
-/** Task letta per intero (GET /task/{id}): come una task CRM più descrizione, task madre, lista e subtask. */
+/** Task collegata da un campo relazione: `nome` assente se ClickUp non l'ha mandato nel valore. */
+export interface RelazioneCampo {
+  id: string;
+  nome?: string;
+}
+
+/** Task letta per intero (GET /task/{id}): come una task CRM più descrizione, lista e subtask. */
 export interface TaskDettaglio extends TaskCrm {
   descrizione: string;
-  parent: string | null;
   lista: string | null;
   archiviata: boolean;
   sottotask: TaskCrm[];
@@ -67,6 +79,11 @@ export interface FiltriTask {
   tag?: string[];
   /** Con `false` niente task archiviate (una sola passata). Default `true`: come prima, anche le archiviate. */
   archiviate?: boolean;
+  /**
+   * Con `true` solo le task padre (i clienti), senza le subtask (i referenti, #67): `subtasks=false` e controllo anche qui sul campo `parent`.
+   * Default `false`: come prima, task e subtask insieme.
+   */
+  soloPadri?: boolean;
   /** Filtri sul valore di campi custom (`custom_fields`, tutti in AND), ad esempio un checkbox spuntato: `{ campoId, valore: true }`. */
   campi?: FiltroCampo[];
 }
@@ -164,7 +181,7 @@ export function listeUniche(listId: Record<Tipo, string>): string[] {
 }
 
 type RawCampo = { id: string; value?: unknown };
-type RawTask = { id: string; custom_fields?: RawCampo[] };
+type RawTask = { id: string; custom_fields?: RawCampo[]; parent?: string | null };
 
 const vero = (v: unknown) => v === true || v === 'true';
 const intero = (v: unknown): number | undefined => {
@@ -210,6 +227,7 @@ type RawTaskCrm = {
   assignees?: { username?: string; email?: string }[];
   tags?: { name?: string }[];
   custom_fields?: RawCampoCompleto[];
+  parent?: string | null;
 };
 
 const dataMs = (v: unknown): Date | null => {
@@ -242,9 +260,30 @@ export function valoreCampo(c: RawCampoCompleto): string | string[] | null {
   }
 }
 
+/**
+ * Task collegate da un campo relazione, con il nome se presente nel valore grezzo (forma attesa `[{ id, name, ... }]`, [DA VERIFICARE] sui dati reali).
+ * `null` se il campo non è una relazione o non ha valore. Gli id sono gli stessi che dà `valoreCampo`.
+ */
+export function relazioniCampo(c: RawCampoCompleto): RelazioneCampo[] | null {
+  if ((c.type !== 'tasks' && c.type !== 'list_relationship') || !Array.isArray(c.value)) return null;
+  const out: RelazioneCampo[] = [];
+  for (const x of c.value as { id?: unknown; name?: unknown }[]) {
+    const id = String(x?.id ?? '');
+    if (!id) continue;
+    const nome = typeof x.name === 'string' && x.name.trim() !== '' ? x.name : undefined;
+    out.push(nome === undefined ? { id } : { id, nome });
+  }
+  return out.length ? out : null;
+}
+
 export function taskCrm(t: RawTaskCrm): TaskCrm {
   const campi: TaskCrm['campi'] = {};
-  for (const c of t.custom_fields ?? []) campi[c.id] = valoreCampo(c);
+  const relazioni: TaskCrm['relazioni'] = {};
+  for (const c of t.custom_fields ?? []) {
+    campi[c.id] = valoreCampo(c);
+    const rel = relazioniCampo(c);
+    if (rel) relazioni[c.id] = rel;
+  }
   const p = Number(t.priority?.id);
   return {
     id: t.id,
@@ -257,13 +296,14 @@ export function taskCrm(t: RawTaskCrm): TaskCrm {
     assegnati: (t.assignees ?? []).map((a) => a.username || a.email || '').filter(Boolean),
     tag: (t.tags ?? []).map((x) => x.name ?? '').filter(Boolean),
     campi,
+    parent: t.parent ? String(t.parent) : null,
+    relazioni,
   };
 }
 
 type RawTaskDettaglio = RawTaskCrm & {
   description?: string | null;
   markdown_description?: string | null;
-  parent?: string | null;
   list?: { id?: string } | null;
   archived?: boolean;
   subtasks?: RawTaskCrm[];
@@ -274,7 +314,6 @@ export function taskDettaglio(t: RawTaskDettaglio): TaskDettaglio {
   return {
     ...taskCrm(t),
     descrizione: t.markdown_description ?? t.description ?? '',
-    parent: t.parent ? String(t.parent) : null,
     lista: t.list?.id ? String(t.list.id) : null,
     archiviata: t.archived === true,
     sottotask: (t.subtasks ?? []).map(taskCrm),
@@ -560,11 +599,11 @@ export function creaClickUp(o: {
   function costruisci(pri: Priorita): ClickUpApi {
     const rich = (metodo: string, path: string, body?: unknown) => richiesta(pri, metodo, path, body);
 
-    async function pagine(listId: string, extra: string, archiviate = true, campi?: FiltroCampo[]): Promise<RawTask[]> {
+    async function pagine(listId: string, extra: string, archiviate = true, campi?: FiltroCampo[], soloPadri = false): Promise<RawTask[]> {
       const out: RawTask[] = [];
       for (const archived of archiviate ? ['false', 'true'] : ['false']) {
         for (let page = 0; page < 1000; page++) {
-          const r = (await rich('GET', `/list/${encodeURIComponent(listId)}/task?include_closed=true&subtasks=true&archived=${archived}&page=${page}${extra}`)) as {
+          const r = (await rich('GET', `/list/${encodeURIComponent(listId)}/task?include_closed=true&subtasks=${soloPadri ? 'false' : 'true'}&archived=${archived}&page=${page}${extra}`)) as {
             tasks: RawTask[];
             last_page?: boolean;
           };
@@ -572,8 +611,9 @@ export function creaClickUp(o: {
           if (r.last_page !== false || r.tasks.length === 0) break;
         }
       }
-      // ClickUp può ignorare un filtro su un campo custom: si ricontrolla qui il valore, così un filtro ignorato non fa passare tutte le task.
-      return campi?.length ? out.filter((t) => campi.every((c) => valoreUguale(t.custom_fields?.find((x) => x.id === c.campoId)?.value, c.valore))) : out;
+      // ClickUp può ignorare un filtro (su un campo custom o sulle subtask): si ricontrolla qui, così un filtro ignorato non fa passare tutte le task.
+      const visibili = soloPadri ? out.filter((t) => !t.parent) : out;
+      return campi?.length ? visibili.filter((t) => campi.every((c) => valoreUguale(t.custom_fields?.find((x) => x.id === c.campoId)?.value, c.valore))) : visibili;
     }
 
     return {
@@ -593,7 +633,7 @@ export function creaClickUp(o: {
         return r.id;
       },
       async elencaTaskCrm(listId, opz = {}) {
-        return ((await pagine(listId, parametriFiltri(opz), opz.archiviate !== false, opz.campi)) as RawTaskCrm[]).map(taskCrm);
+        return ((await pagine(listId, parametriFiltri(opz), opz.archiviate !== false, opz.campi, opz.soloPadri === true)) as RawTaskCrm[]).map(taskCrm);
       },
       async aggiornaTask(taskId, mod) {
         await rich('PUT', `/task/${encodeURIComponent(taskId)}`, { ...(mod.nome !== undefined ? { name: mod.nome } : {}), ...(mod.stato !== undefined ? { status: mod.stato } : {}) });
