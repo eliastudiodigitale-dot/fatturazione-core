@@ -59,6 +59,9 @@ export interface Opzioni {
   ripristina?: string;
   campoProgetto: string;
   campoProgettoClienti?: string;
+  /** L'attività di un cliente è l'unione di quelle dedotte dai suoi documenti (nessun campo relazione in CLIENTI). */
+  clientiDaiDocumenti: boolean;
+  campoClienteDocumenti?: string;
   contaCrm: boolean;
   rpm: number;
   apiUrl: string;
@@ -99,6 +102,7 @@ export function leggiArgomenti(argv: string[], env: Record<string, string | unde
     uscita: resolve('clickup-business'),
     scrivi: false,
     campoProgetto: CAMPO_PROGETTO_DOCUMENTI,
+    clientiDaiDocumenti: false,
     contaCrm: false,
     rpm: RPM_MASSIMO,
     apiUrl: API_URL,
@@ -125,7 +129,11 @@ export function leggiArgomenti(argv: string[], env: Record<string, string | unde
     else if (a === '--uscita') o.uscita = resolve(valore());
     else if (a === '--campo-progetto') o.campoProgetto = id();
     else if (a === '--campo-progetto-clienti') o.campoProgettoClienti = id();
-    else if (a === '--conta-crm') o.contaCrm = true;
+    else if (a === '--clienti-dai-documenti') o.clientiDaiDocumenti = true;
+    else if (a === '--campo-cliente-documenti') {
+      o.campoClienteDocumenti = id();
+      o.clientiDaiDocumenti = true;
+    } else if (a === '--conta-crm') o.contaCrm = true;
     else if (a === '--rpm') {
       const n = Number(valore());
       if (!Number.isFinite(n) || n < 1) throw new Error('--rpm vuole un numero >= 1');
@@ -133,6 +141,7 @@ export function leggiArgomenti(argv: string[], env: Record<string, string | unde
     } else throw new Error(`opzione sconosciuta: ${a}`);
   }
   if (o.scrivi && o.ripristina) throw new Error('--scrivi e --ripristina non si usano insieme');
+  if (o.clientiDaiDocumenti && o.campoProgettoClienti) throw new Error('--campo-progetto-clienti e --clienti-dai-documenti (o --campo-cliente-documenti) sono alternative: usa solo una delle due');
   return o;
 }
 
@@ -145,7 +154,11 @@ Di default fa solo l'anteprima (solo richieste GET). Non produce mai nomi, email
   --ripristina <annullo.json>  rimette le task come prima della scrittura (chiede SI)
   --uscita <cartella>          dove scrivere i file (default ./clickup-business/, cartella 0700, file 0600)
   --campo-progetto <id>        campo relazione verso i progetti in "proforme e fatture" (default: progetto-rif, ${CAMPO_PROGETTO_DOCUMENTI})
-  --campo-progetto-clienti <id>  campo relazione verso i progetti in CLIENTI (obbligatorio se la lista ne ha più di uno)
+  --campo-progetto-clienti <id>  campo relazione verso i progetti in CLIENTI (obbligatorio se la lista ne ha più di uno); se CLIENTI non ha relazioni
+                               e questa opzione manca, la lista CLIENTI viene saltata con un avviso (i documenti procedono)
+  --clienti-dai-documenti      alternativa: l'attività di un cliente è quella dei suoi documenti, se tutti deducibili e nella stessa attività (nessuna richiesta in più)
+  --campo-cliente-documenti <id>  campo relazione verso i clienti in "proforme e fatture" (implica --clienti-dai-documenti; se manca si usa
+                               l'unico campo relazione diverso da quello del progetto)
   --conta-crm                  mostra anche i conteggi (Business compilato o vuoto) delle liste CRM, senza scriverle
   --rpm <n>                    richieste al minuto (default e massimo ${RPM_MASSIMO})
 
@@ -376,10 +389,12 @@ interface TaskLetta {
   valore: unknown;
   /** Id delle task collegate dal campo relazione; '' = id non valido (si tratta come non leggibile). */
   collegati: string[];
+  /** Id dei clienti collegati (solo nei documenti con --clienti-dai-documenti). */
+  clienti: string[];
 }
 
 /** Tutte le task di una lista, attive e archiviate, con paginazione. Dei task si tengono solo id, flag e due valori: nessun testo. */
-async function leggiTask(get: Client['get'], listaId: string, campoBusiness: string | null, campoRelazione: string | null, maxPagine: number): Promise<TaskLetta[]> {
+async function leggiTask(get: Client['get'], listaId: string, campoBusiness: string | null, campoRelazione: string | null, campoCliente: string | null, maxPagine: number): Promise<TaskLetta[]> {
   const viste = new Map<string, TaskLetta>();
   for (const archiviata of [false, true]) {
     let finita = false;
@@ -392,12 +407,14 @@ async function leggiTask(get: Client['get'], listaId: string, campoBusiness: str
         const campi: J[] = Array.isArray(t.custom_fields) ? t.custom_fields : [];
         const valoreDi = (cid: string | null) => (cid ? campi.find((f) => String(f.id) === cid)?.value : undefined);
         const rel = valoreDi(campoRelazione);
+        const idsDi = (v: unknown) => (Array.isArray(v) ? (v as unknown[]).map((x) => idSicuro(typeof x === 'object' && x !== null ? (x as J).id : x) ?? '') : []);
         viste.set(id, {
           id,
           archiviata,
           subtask: Boolean(t.parent),
           valore: valoreDi(campoBusiness),
-          collegati: Array.isArray(rel) ? (rel as unknown[]).map((x) => idSicuro(typeof x === 'object' && x !== null ? (x as J).id : x) ?? '') : [],
+          collegati: idsDi(rel),
+          clienti: idsDi(valoreDi(campoCliente)).filter(Boolean),
         });
       }
       if (r.last_page === true || tasks.length === 0 || (r.last_page === undefined && tasks.length < PAGINA)) {
@@ -426,12 +443,25 @@ export interface TaskOut {
   presente?: string;
   business_compilato?: boolean;
   spazi?: string[];
+  /** Solo clienti dedotti dai documenti: quanti documenti del cliente non si sono potuti dedurre. */
+  documenti_non_deducibili?: number;
+}
+export interface CampoElenco {
+  id: string;
+  nome: string;
+  tipo: string;
 }
 export interface ListaOut {
   id: string;
   ruolo: 'documenti' | 'clienti';
   campo_business_id: string | null;
   campo_relazione_id: string | null;
+  /** Da dove si ricava l'attività: dai progetti collegati o (clienti, --clienti-dai-documenti) dai documenti. */
+  origine: 'progetti' | 'documenti';
+  /** Lista non analizzata per un problema suo (campo relazione assente, ambiguo o inesistente...): l'altra lista procede. */
+  saltata: { codice: string; testo: string } | null;
+  /** Se la lista è saltata: tutti i campi (id, nome, tipo; solo struttura) per scegliere l'opzione giusta. */
+  campi_lista: CampoElenco[] | null;
   task_totali: number;
   attive: number;
   archiviate: number;
@@ -472,16 +502,76 @@ export interface Analisi {
   crm: CrmOut[];
 }
 
-function trovaRelazione(ruolo: 'documenti' | 'clienti', campi: CampoLista[], richiesto: string | undefined, opzione: string): CampoLista {
-  const rel = campi.filter((c) => c.type === 'list_relationship');
-  const elenco = rel.map((c) => `${c.id} (${c.name})`).join(', ') || 'nessuno';
+/** Tipi di campo che collegano due task: "list_relationship" (come lo restituisce l'API per le Relazioni) e "tasks" (relazione generica tra task). [DA VERIFICARE sulla lista reale] */
+export const TIPI_RELAZIONE: readonly string[] = ['list_relationship', 'tasks'];
+const eRelazione = (c: CampoLista) => TIPI_RELAZIONE.includes(c.type);
+
+/** Nome di un campo mostrabile: solo caratteri di un nome normale (niente @, a capo, testi lunghi); altrimenti un segnaposto. Sono nomi di struttura, mai valori. */
+export const nomeSicuro = (n: string): string => {
+  const t = n.trim();
+  return /^[A-Za-z0-9\u00c0-\u00ff _.()/+-]{1,40}$/.test(t) ? t : '(nome non mostrabile)';
+};
+const tipoSicuro = (t: string): string => sicuro(t) ?? '?';
+const elencoCampi = (campi: CampoLista[]): CampoElenco[] => campi.map((c) => ({ id: c.id, nome: nomeSicuro(c.name), tipo: tipoSicuro(c.type) }));
+
+interface Saltata {
+  codice: string;
+  testo: string;
+}
+type RisRelazione = { campo: CampoLista } | { saltata: Saltata };
+
+/** Campo relazione di una lista: quello indicato, oppure l'unico presente. Un problema non è un errore: la lista si salta con un avviso. */
+function cercaRelazione(campi: CampoLista[], richiesto: string | undefined, opzione: string): RisRelazione {
+  const rel = campi.filter(eRelazione);
+  const elenco = rel.map((c) => `${c.id} (${nomeSicuro(c.name)}, ${tipoSicuro(c.type)})`).join(', ') || 'nessuno';
+  const tipi = TIPI_RELAZIONE.join(' o ');
   if (richiesto) {
     const c = rel.find((x) => x.id === richiesto);
-    if (!c) throw new Error(`lista ${ruolo}: il campo ${richiesto} non è tra i campi di relazione della lista. Campi di relazione trovati: ${elenco}. Indica quello giusto con ${opzione} <id>`);
-    return c;
+    if (!c) return { saltata: { codice: 'campo_relazione_inesistente', testo: `il campo ${richiesto} non è tra i campi di relazione della lista (tipo ${tipi}). Campi di relazione trovati: ${elenco}. Indica quello giusto con ${opzione} <id>` } };
+    return { campo: c };
   }
-  if (rel.length === 1) return rel[0]!;
-  throw new Error(`lista ${ruolo}: ${rel.length ? 'ci sono più campi di relazione' : 'non ci sono campi di relazione'}. Indica il campo verso i progetti con ${opzione} <id>. Campi di relazione trovati: ${elenco}`);
+  if (rel.length === 1) return { campo: rel[0]! };
+  if (rel.length) return { saltata: { codice: 'piu_campi_relazione', testo: `ci sono più campi di relazione (tipo ${tipi}): ${elenco}. Indica quello verso i progetti con ${opzione} <id>` } };
+  return { saltata: { codice: 'nessun_campo_relazione', testo: `nessun campo di relazione (tipo ${tipi}) nella lista. Se esiste con un altro tipo, scegli il suo id dall'elenco dei campi e indicalo con ${opzione} <id>` } };
+}
+
+function listaBase(ruolo: 'documenti' | 'clienti', listaId: string, origine: 'progetti' | 'documenti'): ListaOut {
+  return {
+    id: listaId,
+    ruolo,
+    campo_business_id: null,
+    campo_relazione_id: null,
+    origine,
+    saltata: null,
+    campi_lista: null,
+    task_totali: 0,
+    attive: 0,
+    archiviate: 0,
+    subtask: 0,
+    esaminate: 0,
+    da_scrivere: 0,
+    gia_ok: 0,
+    conflitti: 0,
+    non_deducibili: 0,
+    bloccate: 0,
+    per_voce: Object.fromEntries(Object.keys(NOMI_VOCE).map((k) => [k, 0])),
+    motivi: {},
+    avvisi: [],
+    bloccata: false,
+  };
+}
+
+/** Attività dedotte dai documenti per ogni cliente (solo con --clienti-dai-documenti). */
+type PerCliente = Map<string, { chiavi: Set<string>; nonDeducibili: number }>;
+
+interface Preparata {
+  ruolo: 'documenti' | 'clienti';
+  id: string;
+  campi: CampoLista[];
+  relazione: CampoLista | null;
+  /** Solo documenti: campo relazione verso i clienti. */
+  campoCliente: CampoLista | null;
+  saltata: Saltata | null;
 }
 
 async function analizzaLista(
@@ -489,11 +579,10 @@ async function analizzaLista(
   spazi: ReturnType<typeof creaRisolutoreSpazi>,
   o: Opzioni,
   d: Dipendenze,
-  ruolo: 'documenti' | 'clienti',
-  listaId: string,
-  campi: CampoLista[],
-  relazione: CampoLista,
-): Promise<{ lista: ListaOut; task: TaskOut[]; scritture: Scrittura[] }> {
+  p: Preparata,
+  perClienteIn: PerCliente | null,
+): Promise<{ lista: ListaOut; task: TaskOut[]; scritture: Scrittura[]; perCliente: PerCliente | null }> {
+  const { ruolo, id: listaId, campi, relazione, campoCliente } = p;
   const get = client.get;
 
   const avvisi: string[] = [];
@@ -505,32 +594,22 @@ async function analizzaLista(
   else campoBusiness = candidati[0]!;
 
   d.out(`[${ruolo}] lista ${listaId}: leggo le task...`);
-  const lette = await leggiTask(get, listaId, campoBusiness?.id ?? null, relazione.id, o.maxPagineTask);
+  const lette = await leggiTask(get, listaId, campoBusiness?.id ?? null, relazione?.id ?? null, ruolo === 'documenti' ? (campoCliente?.id ?? null) : null, o.maxPagineTask);
   const lista: ListaOut = {
-    id: listaId,
-    ruolo,
+    ...listaBase(ruolo, listaId, perClienteIn ? 'documenti' : 'progetti'),
     campo_business_id: campoBusiness?.id ?? null,
-    campo_relazione_id: relazione.id,
+    campo_relazione_id: relazione?.id ?? null,
     task_totali: lette.length,
     attive: lette.filter((t) => !t.archiviata).length,
     archiviate: lette.filter((t) => t.archiviata).length,
     subtask: lette.filter((t) => t.subtask).length,
-    esaminate: 0,
-    da_scrivere: 0,
-    gia_ok: 0,
-    conflitti: 0,
-    non_deducibili: 0,
-    bloccate: 0,
-    per_voce: Object.fromEntries(Object.keys(NOMI_VOCE).map((k) => [k, 0])),
-    motivi: {},
     avvisi,
-    bloccata: false,
   };
   if (!campoBusiness) {
     // Senza il campo non si può scrivere: non si spendono richieste per dedurre.
     lista.bloccata = true;
     d.out(`[${ruolo}] AVVISO: ${avvisi.join(', ')}: nessuna scrittura per questa lista.`);
-    return { lista, task: [], scritture: [] };
+    return { lista, task: [], scritture: [], perCliente: null };
   }
 
   const voci = risolviVoci(campoBusiness);
@@ -542,16 +621,26 @@ async function analizzaLista(
   const out: TaskOut[] = [];
   const scritture: Scrittura[] = [];
   const chiaviNecessarie = new Set<string>();
+  const perCliente: PerCliente | null = ruolo === 'documenti' && campoCliente ? new Map() : null;
   let n = 0;
   for (const t of esami) {
     if (++n % 25 === 0) d.out(`[${ruolo}] esaminate ${n}/${esami.length}`);
     const compilato = !valoreVuoto(t.valore);
-    const base = { id: t.id, lista: listaId, archiviata: t.archiviata };
-    // deduzione dallo spazio dei progetti collegati
+    // deduzione: dallo spazio dei progetti collegati oppure (clienti con --clienti-dai-documenti) dalle attività dei documenti
     let motivo: string | null = null;
     let spaziTrovati: string[] = [];
     let chiave: string | null = null;
-    if (t.collegati.length === 0) motivo = 'nessun_progetto';
+    let docNonDed = 0;
+    if (perClienteIn) {
+      // Lettura prudente: un solo documento non deducibile basta a lasciare il cliente non deducibile (non si indovina).
+      const info = perClienteIn.get(t.id);
+      if (!info) motivo = 'nessun_documento_deducibile'; // nessun documento collegato (o nessuno letto)
+      else if (info.nonDeducibili > 0) {
+        motivo = 'documenti_non_deducibili';
+        docNonDed = info.nonDeducibili;
+      } else if (info.chiavi.size > 1) motivo = 'piu_attivita';
+      else chiave = [...info.chiavi][0]!;
+    } else if (t.collegati.length === 0) motivo = 'nessun_progetto';
     else {
       const trovati = new Set<string>();
       for (const id of t.collegati) {
@@ -573,6 +662,15 @@ async function analizzaLista(
         }
       }
     }
+    if (perCliente) {
+      for (const cid of t.clienti) {
+        const e = perCliente.get(cid) ?? { chiavi: new Set<string>(), nonDeducibili: 0 };
+        if (chiave) e.chiavi.add(chiave);
+        else e.nonDeducibili++;
+        perCliente.set(cid, e);
+      }
+    }
+    const base = { id: t.id, lista: listaId, archiviata: t.archiviata, ...(docNonDed ? { documenti_non_deducibili: docNonDed } : {}) };
     if (motivo || !chiave) {
       out.push({ ...base, esito: 'non_deducibile', motivo: motivo ?? 'non_deducibile', business_compilato: compilato, ...(spaziTrovati.length ? { spazi: spaziTrovati } : {}) });
       lista.non_deducibili++;
@@ -622,7 +720,7 @@ async function analizzaLista(
     lista.per_voce = Object.fromEntries(Object.keys(NOMI_VOCE).map((k) => [k, 0]));
     scritture.length = 0;
   }
-  return { lista, task: out, scritture };
+  return { lista, task: out, scritture, perCliente };
 }
 
 /** Solo conteggi delle liste CRM: Business compilato o vuoto, mai scritture. */
@@ -636,7 +734,7 @@ async function contaCrm(client: Client, o: Opzioni, d: Dipendenze, listaId: stri
   else if (candidati[0]!.type !== 'drop_down') avvisi.push('campo_business_non_a_tendina');
   else campo = candidati[0]!;
   d.out(`[crm] lista ${listaId}: conto le task...`);
-  const lette = await leggiTask(client.get, listaId, campo?.id ?? null, null, o.maxPagineTask);
+  const lette = await leggiTask(client.get, listaId, campo?.id ?? null, null, null, o.maxPagineTask);
   const r: CrmOut = {
     id: listaId,
     campo_business_id: campo?.id ?? null,
@@ -665,21 +763,63 @@ async function contaCrm(client: Client, o: Opzioni, d: Dipendenze, listaId: stri
   return r;
 }
 
+/** Legge i campi di una lista; una lista che non si può leggere (4xx) si salta, un 401, un 5xx o la rete fermano tutto. */
+async function preparaLista(client: Client, ruolo: 'documenti' | 'clienti', id: string): Promise<Preparata> {
+  try {
+    return { ruolo, id, campi: await leggiCampi(client.get, id), relazione: null, campoCliente: null, saltata: null };
+  } catch (e) {
+    if (!nonLeggibile(e)) throw e;
+    return { ruolo, id, campi: [], relazione: null, campoCliente: null, saltata: { codice: 'lista_non_leggibile', testo: `la lista non si può leggere (HTTP ${(e as ErroreHttp).stato})` } };
+  }
+}
+
+function listaSaltata(p: Preparata, o: Opzioni): ListaOut {
+  return { ...listaBase(p.ruolo, p.id, p.ruolo === 'clienti' && o.clientiDaiDocumenti ? 'documenti' : 'progetti'), saltata: p.saltata, campi_lista: elencoCampi(p.campi), avvisi: [`lista_saltata:${p.saltata!.codice}`] };
+}
+
 export async function analizza(o: Opzioni, client: Client, d: Dipendenze): Promise<Analisi> {
   const spazi = creaRisolutoreSpazi(client.get);
   const liste: ListaOut[] = [];
   const task: TaskOut[] = [];
   const scritture: Scrittura[] = [];
-  // Prima i campi di entrambe le liste e la validazione dei campi relazione: un errore (es. --campo-progetto-clienti da indicare) arriva subito,
-  // prima di leggere qualunque task.
-  const preparate = [] as { ruolo: 'documenti' | 'clienti'; id: string; campi: CampoLista[]; relazione: CampoLista }[];
-  for (const [ruolo, id] of [['documenti', o.listaDocumenti], ['clienti', o.listaClienti]] as const) {
-    const campi = await leggiCampi(client.get, id);
-    const relazione = ruolo === 'documenti' ? trovaRelazione(ruolo, campi, o.campoProgetto, '--campo-progetto') : trovaRelazione(ruolo, campi, o.campoProgettoClienti, '--campo-progetto-clienti');
-    preparate.push({ ruolo, id, campi, relazione });
+  // Prima i campi di entrambe le liste e la validazione dei campi relazione, prima di leggere qualunque task. Un problema di una lista (relazione assente,
+  // ambigua, inesistente; lista non leggibile) salta quella lista con un avviso e non ferma l'altra.
+  const docs = await preparaLista(client, 'documenti', o.listaDocumenti);
+  const cli = await preparaLista(client, 'clienti', o.listaClienti);
+  if (!docs.saltata) {
+    const r = cercaRelazione(docs.campi, o.campoProgetto, '--campo-progetto');
+    if ('saltata' in r) docs.saltata = r.saltata;
+    else docs.relazione = r.campo;
   }
-  for (const { ruolo, id, campi, relazione } of preparate) {
-    const r = await analizzaLista(client, spazi, o, d, ruolo, id, campi, relazione);
+  if (!cli.saltata) {
+    if (o.clientiDaiDocumenti) {
+      if (docs.saltata) cli.saltata = { codice: 'documenti_non_disponibili', testo: 'per dedurre i clienti dai documenti serve la lista dei documenti, che è stata saltata (vedi il suo avviso)' };
+      else {
+        const altri = docs.campi.filter((c) => eRelazione(c) && c.id !== docs.relazione!.id);
+        const r = cercaRelazione(altri, o.campoClienteDocumenti, '--campo-cliente-documenti');
+        if ('saltata' in r) cli.saltata = { codice: `clienti_nei_documenti_${r.saltata.codice}`, testo: `campo relazione verso i clienti in "proforme e fatture": ${r.saltata.testo}` };
+        else docs.campoCliente = r.campo;
+      }
+    } else {
+      const r = cercaRelazione(cli.campi, o.campoProgettoClienti, '--campo-progetto-clienti');
+      if ('saltata' in r) cli.saltata = r.saltata;
+      else cli.relazione = r.campo;
+    }
+  }
+  let perCliente: PerCliente | null = null;
+  for (const p of [docs, cli]) {
+    if (!p.saltata && p.ruolo === 'clienti' && o.clientiDaiDocumenti && !perCliente) {
+      p.saltata = { codice: 'documenti_non_analizzati', testo: 'i documenti non sono stati dedotti (di solito manca il campo Business a tendina nella lista dei documenti), quindi non si possono dedurre i clienti da essi' };
+    }
+    if (p.saltata) {
+      const l = listaSaltata(p, o);
+      liste.push(l);
+      d.out(`[${p.ruolo}] LISTA SALTATA (${p.saltata.codice}): ${p.saltata.testo}`);
+      d.out(`[${p.ruolo}] campi della lista (id | nome | tipo): ${l.campi_lista!.map((c) => `${c.id} | ${c.nome} | ${c.tipo}`).join('; ') || 'nessuno'}`);
+      continue;
+    }
+    const r = await analizzaLista(client, spazi, o, d, p, p.ruolo === 'clienti' && o.clientiDaiDocumenti ? perCliente : null);
+    if (p.ruolo === 'documenti') perCliente = r.perCliente;
     liste.push(r.lista);
     task.push(...r.task);
     scritture.push(...r.scritture);
@@ -712,6 +852,7 @@ function conteggi(a: Analisi) {
     conflitti: somma((l) => l.conflitti),
     non_deducibili: somma((l) => l.non_deducibili),
     bloccate: somma((l) => l.bloccate),
+    liste_saltate: a.liste.filter((l) => l.saltata).length,
     da_scrivere_per_voce: per_voce,
   };
 }
@@ -750,6 +891,9 @@ const MOTIVI_TESTO: Record<string, string> = {
   solo_piva: 'solo progetti nello spazio P.Iva (centro comune, non è un\'attività)',
   spazio_sconosciuto: 'spazio non tra le attività del portale',
   lista_bloccata: 'lista bloccata da un avviso (campo o voce Business mancante)',
+  nessun_documento_deducibile: 'nessun documento collegato al cliente',
+  documenti_non_deducibili: 'almeno un documento del cliente non è deducibile (non si indovina)',
+  piu_attivita: 'documenti del cliente in più attività',
   voce_mancante: 'voce mancante nel campo Business',
   voce_ambigua: 'voce ambigua nel campo Business',
 };
@@ -768,17 +912,25 @@ export function creaMarkdown(json: J): string {
   r.push(`- Conflitti (Business già diverso, NON si sovrascrive): ${c.conflitti}`);
   r.push(`- Non deducibili (non si scrivono): ${c.non_deducibili}`);
   r.push(`- Bloccate da un avviso di lista: ${c.bloccate}`);
+  r.push(`- Liste saltate: ${c.liste_saltate}${(json.liste as ListaOut[]).filter((l) => l.saltata).map((l) => ` (${l.ruolo}: ${l.saltata!.codice})`).join('')}`);
   r.push(`- Scritture previste: ${json.stima.scritture_previste}; stima ${json.stima.minuti_scrittura} minuti a ${json.stima.rpm} richieste al minuto`, '');
   const task = json.task as TaskOut[];
   for (const l of json.liste as ListaOut[]) {
     r.push(`## Lista ${l.ruolo} (id ${l.id})`, '');
+    if (l.saltata) {
+      r.push(`**Lista saltata: ${l.saltata.codice}.** ${l.saltata.testo}.`, '', 'Le altre liste procedono normalmente. Campi della lista (solo struttura, nessun valore):', '', '| id | nome | tipo |', '|---|---|---|');
+      for (const cc of l.campi_lista ?? []) r.push(`| ${cc.id} | ${cc.nome.replace(/\|/g, '/')} | ${cc.tipo} |`);
+      r.push('');
+      continue;
+    }
+    if (l.ruolo === 'clienti' && l.origine === 'documenti') r.push('- Attività dei clienti dedotta dai documenti (unione delle attività dei documenti collegati).');
     r.push(`- Campo Business: ${l.campo_business_id ?? 'NON TROVATO'}; campo relazione verso i progetti: ${l.campo_relazione_id}`);
     r.push(`- Task: ${l.task_totali} (attive ${l.attive}, archiviate ${l.archiviate}); subtask saltate ${l.subtask}; esaminate ${l.esaminate}`);
     r.push(`- Da scrivere ${l.da_scrivere}, già a posto ${l.gia_ok}, conflitti ${l.conflitti}, non deducibili ${l.non_deducibili}, bloccate ${l.bloccate}`);
     if (l.avvisi.length) r.push(`- AVVISI (nessuna scrittura per questa lista): ${l.avvisi.join(', ')}`);
     r.push('');
     const mie = task.filter((t) => t.lista === l.id);
-    const marca = (t: TaskOut) => `${t.id}${t.archiviata ? ' (archiviata)' : ''}`;
+    const marca = (t: TaskOut) => `${t.id}${t.archiviata ? ' (archiviata)' : ''}${t.documenti_non_deducibili ? ` [${t.documenti_non_deducibili} documenti non deducibili]` : ''}`;
     const conflitti = mie.filter((t) => t.esito === 'conflitto');
     if (conflitti.length) {
       r.push('### Conflitti', '');
@@ -838,6 +990,7 @@ function creaSalvataggio(o: Opzioni, d: Dipendenze) {
 
 function stampaRiepilogo(d: Dipendenze, json: J) {
   const c = json.conteggi;
+  if (c.liste_saltate) d.out(`ATTENZIONE: ${c.liste_saltate} lista/e saltata/e (vedi gli avvisi sopra e riepilogo.md).`);
   d.out(`Task lette ${c.task_totali} (subtask saltate ${c.subtask_saltate}): da scrivere ${c.da_scrivere}, già a posto ${c.gia_ok}, conflitti ${c.conflitti}, non deducibili ${c.non_deducibili}, bloccate ${c.bloccate}.`);
   d.out(`Da scrivere per voce: ${Object.entries(c.da_scrivere_per_voce as Record<string, number>).map(([k, n]) => `${k} ${n}`).join(', ')}. Stima: ${json.stima.richieste_scrittura} richieste, circa ${json.stima.minuti_scrittura} minuti a ${json.stima.rpm}/minuto.`);
 }

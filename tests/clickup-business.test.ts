@@ -52,6 +52,8 @@ interface TaskFinta {
   /** Valore grezzo del Business come lo restituisce ClickUp (indice o id). */
   valore?: unknown;
   rel?: string[];
+  /** Clienti collegati da un documento (campo relazione F-ALTRA). */
+  cli?: string[];
 }
 type Progetto = { stato: number } | { spazio?: string; lista?: string };
 
@@ -66,6 +68,10 @@ interface Mondo {
   senzaBusiness?: string[];
   paginaDa?: number;
   relazioniClienti?: string[];
+  /** Tipo dei campi relazione di CLIENTI (default list_relationship; "tasks" = relazione generica). */
+  tipoRelCli?: string;
+  /** Campi in più per lista (id, nome, tipo), per provare l'elenco dei campi. */
+  campiExtra?: Record<string, { id: string; name: string; type: string }[]>;
   task?: TaskFinta[];
   progetti?: Record<string, Progetto>;
   speciale?: (metodo: string, path: string, n: number, body: unknown) => Response | undefined;
@@ -128,6 +134,7 @@ function ambiente(mondo: Mondo = {}) {
     if (!senza.has(x.lista)) campi.push({ id: F_BIZ[x.lista], name: 'Business', type: 'drop_down', value: x.valore, type_config: { options: opzioniPer(x.lista) } });
     const idRel = x.lista === LISTA_DOCUMENTI ? CAMPO_PROGETTO_DOCUMENTI : x.lista === LISTA_CLIENTI ? F_REL_CLI : null;
     if (idRel) campi.push({ id: idRel, name: 'SEGRETO-NOME-CAMPO', type: 'list_relationship', value: (x.rel ?? []).map((p) => ({ id: p, name: 'SEGRETO-NOME-PROGETTO', email: 'mario.rossi@cliente.example' })) });
+    if (x.lista === LISTA_DOCUMENTI) campi.push({ id: 'F-ALTRA', name: 'cliente', type: 'list_relationship', value: (x.cli ?? []).map((c) => ({ id: c, name: 'SEGRETO-NOME-TASK', email: 'mario.rossi@cliente.example' })) });
     campi.push({ id: 'CF-TXT', name: 'Note', type: 'text', value: 'SEGRETO-VALORE-CAMPO' });
     return {
       id: x.id,
@@ -152,7 +159,8 @@ function ambiente(mondo: Mondo = {}) {
       const campi: J[] = [{ id: 'CF-TXT', name: 'Note', type: 'text', type_config: {} }];
       if (!senza.has(lista)) campi.unshift({ id: F_BIZ[lista], name: 'Business', type: 'drop_down', type_config: { options: opzioniPer(lista) } });
       if (lista === LISTA_DOCUMENTI) campi.push({ id: CAMPO_PROGETTO_DOCUMENTI, name: 'progetto-rif', type: 'list_relationship', type_config: {} }, { id: 'F-ALTRA', name: 'altra relazione', type: 'list_relationship', type_config: {} });
-      if (lista === LISTA_CLIENTI) for (const r of relCli) campi.push({ id: r, name: `relazione ${r}`, type: 'list_relationship', type_config: {} });
+      if (lista === LISTA_CLIENTI) for (const r of relCli) campi.push({ id: r, name: `relazione ${r}`, type: mondo.tipoRelCli ?? 'list_relationship', type_config: {} });
+      for (const x of mondo.campiExtra?.[lista] ?? []) campi.push({ ...x, type_config: {} });
       return risposta(200, { fields: campi });
     }
     if (metodo === 'GET' && parti[1] === 'list' && parti[3] === 'task') {
@@ -233,6 +241,7 @@ function ambiente(mondo: Mondo = {}) {
     uscita: '/finto/uscita',
     scrivi: false,
     campoProgetto: CAMPO_PROGETTO_DOCUMENTI,
+    clientiDaiDocumenti: false,
     contaCrm: false,
     rpm: 30,
     apiUrl: 'https://clickup.finto/api/v2',
@@ -247,6 +256,8 @@ function ambiente(mondo: Mondo = {}) {
 }
 
 const tuttoIlTesto = (a: ReturnType<typeof ambiente>) => [...a.file.values()].join('\n') + '\n' + a.righe.join('\n');
+const lista = (esito: Awaited<ReturnType<typeof esegui>>, id: string) =>
+  (esito!.json.liste as { id: string; saltata: { codice: string; testo: string } | null; campi_lista: { id: string; nome: string; tipo: string }[] | null; bloccata: boolean; task_totali: number; campo_relazione_id: string | null; origine: string }[]).find((l) => l.id === id)!;
 const esitoDi = (esito: Awaited<ReturnType<typeof esegui>>, id: string) => (esito!.json.task as { id: string; esito: string; motivo?: string; voce?: string; presente?: string }[]).find((x) => x.id === id);
 
 describe('anteprima: classificazione delle task', () => {
@@ -555,37 +566,201 @@ describe('campo o voce Business mancante, campo relazione', () => {
     expect(clienti.avvisi).toEqual(['campo_business_non_a_tendina']);
   });
 
-  it('campo relazione dei documenti: il predefinito è progetto-rif; se non è tra i campi di relazione si ferma con i candidati', async () => {
+  it('campo relazione dei documenti: il predefinito è progetto-rif; se non è tra i campi di relazione i documenti sono saltati con i candidati, i clienti procedono', async () => {
     const a = ambiente();
-    const errore = await a.vai(a.opz({ campoProgetto: 'altro-id' })).then(() => null, (e: unknown) => e as Error);
-    expect(errore!.message).toContain('altro-id');
-    expect(errore!.message).toContain('--campo-progetto');
-    expect(errore!.message).toContain(CAMPO_PROGETTO_DOCUMENTI);
-    expect(a.file.size).toBe(0);
+    const esito = await a.vai(a.opz({ campoProgetto: 'altro-id' }));
+    expect(esito).not.toBeNull();
+    const docs = lista(esito, LISTA_DOCUMENTI);
+    expect(docs.saltata!.codice).toBe('campo_relazione_inesistente');
+    expect(docs.saltata!.testo).toContain('altro-id');
+    expect(docs.saltata!.testo).toContain('--campo-progetto');
+    expect(docs.saltata!.testo).toContain(CAMPO_PROGETTO_DOCUMENTI);
+    expect(docs.task_totali).toBe(0);
+    expect(esitoDi(esito, 'C1')!.esito).toBe('scrivi');
+    expect(a.chiamate.some((c) => c.path.startsWith(`/list/${LISTA_DOCUMENTI}/task`))).toBe(false);
     // con il campo giusto passato esplicitamente funziona
     const b = ambiente();
-    expect(await b.vai(b.opz({ campoProgetto: CAMPO_PROGETTO_DOCUMENTI }))).not.toBeNull();
+    expect(lista(await b.vai(b.opz({ campoProgetto: CAMPO_PROGETTO_DOCUMENTI })), LISTA_DOCUMENTI).saltata).toBeNull();
     expect(leggiArgomenti([], {})).toMatchObject({ campoProgetto: CAMPO_PROGETTO_DOCUMENTI });
     expect(leggiArgomenti(['--campo-progetto', 'abc-123'], {})).toMatchObject({ campoProgetto: 'abc-123' });
   });
 
-  it('CLIENTI con un solo campo di relazione: si usa; con più di uno ci si ferma e si chiede --campo-progetto-clienti (prima di leggere le task dei clienti)', async () => {
+  it('CLIENTI con più campi di relazione: lista saltata con avviso e --campo-progetto-clienti; i documenti procedono (anteprima e scrittura); nessuna task di CLIENTI letta', async () => {
     const a = ambiente({ relazioniClienti: [F_REL_CLI, 'F-REFERENTI'] });
-    const errore = await a.vai().then(() => null, (e: unknown) => e as Error);
-    expect(errore!.message).toContain('--campo-progetto-clienti');
-    expect(errore!.message).toContain('F-REFERENTI');
+    const esito = await a.vai(a.opz({ scrivi: true }));
+    const cli = lista(esito, LISTA_CLIENTI);
+    expect(cli.saltata!.codice).toBe('piu_campi_relazione');
+    expect(cli.saltata!.testo).toContain('--campo-progetto-clienti');
+    expect(cli.saltata!.testo).toContain('F-REFERENTI');
     expect(a.chiamate.some((c) => c.path.startsWith(`/list/${LISTA_CLIENTI}/task`))).toBe(false);
-    // l'errore arriva subito: solo i campi delle due liste, nessuna lettura di task (nemmeno dei documenti) né di progetti
-    expect(a.chiamate.map((c) => c.path)).toEqual([`/list/${LISTA_DOCUMENTI}/field`, `/list/${LISTA_CLIENTI}/field`]);
-    expect(a.scritture().length).toBe(0);
-    expect(a.file.size).toBe(0);
+    expect(esito!.json.conteggi).toMatchObject({ liste_saltate: 1, da_scrivere: 4 });
+    expect(a.scritture().map((c) => c.path).sort()).toEqual(['/task/D1/field/CF-BIZ-D', '/task/D10/field/CF-BIZ-D', '/task/D11/field/CF-BIZ-D', '/task/D12/field/CF-BIZ-D']);
+    expect(esito!.markdown).toContain('Lista saltata: piu_campi_relazione');
+    expect(esito!.markdown).toContain('Liste saltate: 1 (clienti: piu_campi_relazione)');
+    expect(a.righe.join('\n')).toContain('LISTA SALTATA (piu_campi_relazione)');
+    // indicando il campo si procede
     const b = ambiente({ relazioniClienti: [F_REL_CLI, 'F-REFERENTI'] });
-    const esito = await b.vai(b.opz({ campoProgettoClienti: F_REL_CLI }));
-    expect(esitoDi(esito, 'C1')!.esito).toBe('scrivi');
+    const e2 = await b.vai(b.opz({ campoProgettoClienti: F_REL_CLI }));
+    expect(esitoDi(e2, 'C1')!.esito).toBe('scrivi');
+    expect(lista(e2, LISTA_CLIENTI).saltata).toBeNull();
+    // campo indicato inesistente: lista saltata
     const c = ambiente({ relazioniClienti: [F_REL_CLI, 'F-REFERENTI'] });
-    await expect(c.vai(c.opz({ campoProgettoClienti: 'non-esiste' }))).rejects.toThrow('non è tra i campi di relazione');
-    const d = ambiente({ relazioniClienti: [] });
-    await expect(d.vai()).rejects.toThrow('non ci sono campi di relazione');
+    expect(lista(await c.vai(c.opz({ campoProgettoClienti: 'non-esiste' })), LISTA_CLIENTI).saltata!.codice).toBe('campo_relazione_inesistente');
+  });
+
+  it('CLIENTI senza campi di relazione: lista saltata, elenco di TUTTI i campi (id, nome, tipo) senza valori; i documenti procedono, anche in --scrivi', async () => {
+    const a = ambiente({
+      relazioniClienti: [],
+      campiExtra: { [LISTA_CLIENTI]: [{ id: 'F-MAIL', name: 'mario.rossi@cliente.example', type: 'email' }, { id: 'F-LUNGO', name: 'x'.repeat(80), type: 'short_text' }, { id: 'F-STRANO', name: 'Referente ' + 'è', type: 'cose strane' }] },
+    });
+    const esito = await a.vai(a.opz({ scrivi: true }));
+    const cli = lista(esito, LISTA_CLIENTI);
+    expect(cli.saltata!.codice).toBe('nessun_campo_relazione');
+    expect(cli.saltata!.testo).toContain('--campo-progetto-clienti');
+    expect(cli.campi_lista).toEqual([
+      { id: 'CF-BIZ-C', nome: 'Business', tipo: 'drop_down' },
+      { id: 'CF-TXT', nome: 'Note', tipo: 'text' },
+      { id: 'F-MAIL', nome: '(nome non mostrabile)', tipo: 'email' },
+      { id: 'F-LUNGO', nome: '(nome non mostrabile)', tipo: 'short_text' },
+      { id: 'F-STRANO', nome: 'Referente è', tipo: '?' },
+    ]);
+    const testo = tuttoIlTesto(a);
+    expect(testo).toContain('| CF-TXT | Note | text |');
+    expect(testo).toContain('CF-TXT | Note | text');
+    for (const v of VIETATI) expect(testo, v).not.toContain(v);
+    expect(testo).not.toContain('xxxxxxxx');
+    expect(esito!.markdown).toContain('Lista saltata: nessun_campo_relazione');
+    expect(esito!.markdown).toContain('Le altre liste procedono');
+    expect(esito!.json.conteggi).toMatchObject({ liste_saltate: 1, da_scrivere: 4 });
+    expect(esito).toMatchObject({ scritte: 4, fallite: 0 });
+    expect(a.valoreDi('D1')).toBe(1);
+    expect(a.valoreDi('C1')).toBeUndefined();
+  });
+
+  it('i campi di tipo "tasks" (relazione generica) valgono come campi di relazione', async () => {
+    const a = ambiente({ tipoRelCli: 'tasks' });
+    const esito = await a.vai();
+    expect(lista(esito, LISTA_CLIENTI)).toMatchObject({ saltata: null, campo_relazione_id: F_REL_CLI });
+    expect(esitoDi(esito, 'C1')!.esito).toBe('scrivi');
+    // anche con due campi, uno list_relationship e uno tasks, si chiede di scegliere
+    const b = ambiente({ campiExtra: { [LISTA_CLIENTI]: [{ id: 'F-GEN', name: 'Collegamenti', type: 'tasks' }] } });
+    const e2 = await b.vai();
+    expect(lista(e2, LISTA_CLIENTI).saltata!.codice).toBe('piu_campi_relazione');
+    expect(lista(e2, LISTA_CLIENTI).saltata!.testo).toContain('F-GEN (Collegamenti, tasks)');
+    // un campo "tasks" nei documenti: --campo-progetto lo accetta
+    const c = ambiente({ campiExtra: { [LISTA_DOCUMENTI]: [{ id: 'F-DOC-GEN', name: 'Progetti generici', type: 'tasks' }] } });
+    expect(lista(await c.vai(c.opz({ campoProgetto: 'F-DOC-GEN' })), LISTA_DOCUMENTI).saltata).toBeNull();
+  });
+
+  it('i documenti con relazione sbagliata non fermano i clienti, e viceversa; entrambe saltate = nulla da scrivere', async () => {
+    const a = ambiente({ relazioniClienti: [] });
+    const esito = await a.vai(a.opz({ scrivi: true, campoProgetto: 'sbagliato' }));
+    expect(esito!.json.conteggi).toMatchObject({ liste_saltate: 2, da_scrivere: 0, task_totali: 0 });
+    expect(a.scritture().length).toBe(0);
+    expect(a.righe.join('\n')).toContain('Nulla da scrivere');
+    // una lista non leggibile (404 sui campi) si salta; un 5xx ferma tutto
+    const b = ambiente({ speciale: (m, p) => (p === `/list/${LISTA_CLIENTI}/field` ? risposta(404, {}) : undefined) });
+    const e2 = await b.vai();
+    expect(lista(e2, LISTA_CLIENTI).saltata!.codice).toBe('lista_non_leggibile');
+    expect(lista(e2, LISTA_DOCUMENTI).saltata).toBeNull();
+    const c = ambiente({ speciale: (m, p) => (p === `/list/${LISTA_CLIENTI}/field` ? risposta(500, {}) : undefined) });
+    await expect(c.vai()).rejects.toThrow('500');
+    const d = ambiente({ speciale: (m, p) => (p === `/list/${LISTA_CLIENTI}/field` ? risposta(401, {}) : undefined) });
+    await expect(d.vai()).rejects.toThrow('401');
+  });
+});
+
+describe('--clienti-dai-documenti', () => {
+  const docs: TaskFinta[] = [
+    { id: 'DA', lista: LISTA_DOCUMENTI, rel: ['P-reti'], cli: ['CA'] },
+    { id: 'DB', lista: LISTA_DOCUMENTI, rel: ['P-reti2'], cli: ['CA'] }, // CA: solo reti
+    { id: 'DC', lista: LISTA_DOCUMENTI, rel: ['P-visual'], cli: ['CB'] },
+    { id: 'DD', lista: LISTA_DOCUMENTI, rel: ['P-reti'], cli: ['CB'] }, // CB: visual e reti -> non deducibile
+    { id: 'DE', lista: LISTA_DOCUMENTI, rel: ['P-ignoto'], cli: ['CC'] }, // CC: l'unico documento non è deducibile
+    { id: 'DF', lista: LISTA_DOCUMENTI, rel: ['P-hey'], cli: ['CE'] },
+    { id: 'DG', lista: LISTA_DOCUMENTI, rel: ['P-piva'], cli: ['CE'] }, // CE: un documento heyciar e uno non deducibile -> non deducibile
+    { id: 'DH', lista: LISTA_DOCUMENTI, rel: ['P-visual'], cli: ['CF'] }, // CF: già visual
+    { id: 'DI', lista: LISTA_DOCUMENTI, archiviata: true, rel: ['P-hey'], cli: ['CG'] }, // CG: da un documento archiviato
+    { id: 'DJ', lista: LISTA_DOCUMENTI, parent: 'DA', rel: ['P-visual'], cli: ['CA'] }, // riga (subtask): non conta
+    { id: 'DK', lista: LISTA_DOCUMENTI, rel: ['P-reti'], cli: ['CZZ-fuori'] }, // cliente non in CLIENTI: ignorato
+    { id: 'CA', lista: LISTA_CLIENTI },
+    { id: 'CB', lista: LISTA_CLIENTI },
+    { id: 'CC', lista: LISTA_CLIENTI },
+    { id: 'CD', lista: LISTA_CLIENTI }, // nessun documento
+    { id: 'CE', lista: LISTA_CLIENTI },
+    { id: 'CF', lista: LISTA_CLIENTI, valore: 0 },
+    { id: 'CG', lista: LISTA_CLIENTI },
+    { id: 'CH', lista: LISTA_CLIENTI, parent: 'CA' }, // referente: saltato
+  ];
+  const mondo = (extra: Partial<Mondo> = {}): Mondo => ({ task: docs, relazioniClienti: [], ...extra });
+
+  it('l\'attività di un cliente è quella dei suoi documenti se tutti deducibili e nella stessa attività; un solo documento non deducibile o più attività = non deducibile (non si indovina); nessuna richiesta in più', async () => {
+    const a = ambiente(mondo());
+    const esito = await a.vai(a.opz({ clientiDaiDocumenti: true }));
+    expect(lista(esito, LISTA_CLIENTI)).toMatchObject({ saltata: null, origine: 'documenti', campo_relazione_id: null });
+    expect(esitoDi(esito, 'CA')).toMatchObject({ esito: 'scrivi', voce: 'reti' });
+    expect(esitoDi(esito, 'CB')).toMatchObject({ esito: 'non_deducibile', motivo: 'piu_attivita' });
+    expect(esitoDi(esito, 'CC')).toMatchObject({ esito: 'non_deducibile', motivo: 'documenti_non_deducibili', documenti_non_deducibili: 1 });
+    expect(esitoDi(esito, 'CD')).toMatchObject({ esito: 'non_deducibile', motivo: 'nessun_documento_deducibile' });
+    expect(esitoDi(esito, 'CE')).toMatchObject({ esito: 'non_deducibile', motivo: 'documenti_non_deducibili', documenti_non_deducibili: 1 });
+    expect(esitoDi(esito, 'CE')!.voce).toBeUndefined();
+    expect(esitoDi(esito, 'CF')).toMatchObject({ esito: 'gia_ok', voce: 'visual' });
+    expect(esitoDi(esito, 'CG')).toMatchObject({ esito: 'scrivi', voce: 'heyciar' });
+    expect(esitoDi(esito, 'CH')).toBeUndefined();
+    expect(esito!.markdown).toContain('CE [1 documenti non deducibili]');
+    expect(esito!.markdown).toContain('Attività dei clienti dedotta dai documenti');
+    // le richieste sono solo quelle già necessarie: nessuna lettura di singoli clienti, nessun duplicato
+    const percorsi = a.chiamate.map((c) => c.path);
+    expect(new Set(percorsi).size).toBe(percorsi.length);
+    expect(percorsi.some((p) => /^\/task\/(C|D)/.test(p))).toBe(false);
+    // 2 campi + 4 pagine di task (attive e archiviate, due liste) + 6 progetti diversi: nessuna richiesta in più per i clienti
+    expect(a.chiamate.length).toBe(12);
+  });
+
+  it('scrive solo i clienti deducibili e vuoti', async () => {
+    const a = ambiente(mondo());
+    const esito = await a.vai(a.opz({ clientiDaiDocumenti: true, scrivi: true }));
+    const sc = a.scritture().map((c) => c.path).filter((p) => p.includes('CF-BIZ-C')).sort();
+    expect(sc).toEqual(['/task/CA/field/CF-BIZ-C', '/task/CG/field/CF-BIZ-C']); // CE (un documento non deducibile), CB, CC, CD non si scrivono
+    expect(esito!.json.conteggi.da_scrivere).toBeGreaterThan(0);
+    expect(a.valoreDi('CA')).toBe(1);
+    expect(a.valoreDi('CB')).toBeUndefined();
+  });
+
+  it('--campo-cliente-documenti sceglie il campo (e implica l\'opzione); più candidati senza scelta: CLIENTI saltata, documenti procedono', async () => {
+    expect(leggiArgomenti(['--campo-cliente-documenti', 'F-ALTRA'], {})).toMatchObject({ clientiDaiDocumenti: true, campoClienteDocumenti: 'F-ALTRA' });
+    expect(leggiArgomenti(['--clienti-dai-documenti'], {})).toMatchObject({ clientiDaiDocumenti: true });
+    expect(() => leggiArgomenti(['--clienti-dai-documenti', '--campo-progetto-clienti', 'x'], {})).toThrow('alternative');
+    const extra = { campiExtra: { [LISTA_DOCUMENTI]: [{ id: 'F-SECONDA', name: 'altro legame', type: 'tasks' }] } };
+    const a = ambiente(mondo(extra));
+    const esito = await a.vai(a.opz({ clientiDaiDocumenti: true }));
+    expect(lista(esito, LISTA_CLIENTI).saltata!.codice).toBe('clienti_nei_documenti_piu_campi_relazione');
+    expect(lista(esito, LISTA_CLIENTI).saltata!.testo).toContain('--campo-cliente-documenti');
+    expect(lista(esito, LISTA_DOCUMENTI).saltata).toBeNull();
+    const b = ambiente(mondo(extra));
+    const e2 = await b.vai(b.opz({ campoClienteDocumenti: 'F-ALTRA', clientiDaiDocumenti: true }));
+    expect(lista(e2, LISTA_CLIENTI).saltata).toBeNull();
+    expect(esitoDi(e2, 'CA')!.esito).toBe('scrivi');
+    const c = ambiente(mondo(extra));
+    expect(lista(await c.vai(c.opz({ campoClienteDocumenti: 'non-esiste', clientiDaiDocumenti: true })), LISTA_CLIENTI).saltata!.codice).toBe('clienti_nei_documenti_campo_relazione_inesistente');
+  });
+
+  it('documenti saltati o senza campo Business: i clienti non si deducono (lista saltata con motivo), nessuna scrittura sbagliata', async () => {
+    const a = ambiente(mondo());
+    const esito = await a.vai(a.opz({ clientiDaiDocumenti: true, campoProgetto: 'sbagliato' }));
+    expect(lista(esito, LISTA_CLIENTI).saltata!.codice).toBe('documenti_non_disponibili');
+    const b = ambiente(mondo({ senzaBusiness: [LISTA_DOCUMENTI, L_CRM2] }));
+    const e2 = await b.vai(b.opz({ clientiDaiDocumenti: true }));
+    expect(lista(e2, LISTA_DOCUMENTI).bloccata).toBe(true);
+    expect(lista(e2, LISTA_CLIENTI).saltata!.codice).toBe('documenti_non_analizzati');
+  });
+
+  it('nessun valore in uscita', async () => {
+    const a = ambiente(mondo());
+    await a.vai(a.opz({ clientiDaiDocumenti: true, scrivi: true }));
+    const testo = tuttoIlTesto(a);
+    for (const v of VIETATI) expect(testo, v).not.toContain(v);
+    expect(testo).not.toContain(TOKEN);
   });
 });
 
@@ -766,7 +941,7 @@ describe('riga di comando, token, conferma', () => {
 
   it('predefiniti: solo anteprima, liste e campo noti; nessuna variabile d\'ambiente oltre al token', () => {
     const o = leggiArgomenti([], { CLICKUP_API_TOKEN: 'da-env', ALTRA: 'x' }) as Opzioni;
-    expect(o).toMatchObject({ scrivi: false, contaCrm: false, listaDocumenti: '901518874514', listaClienti: '901517949675', campoProgetto: 'ce95ab64-a43b-4a75-bc93-ec8a4cbb8410', rpm: 30, token: 'da-env' });
+    expect(o).toMatchObject({ scrivi: false, contaCrm: false, clientiDaiDocumenti: false, listaDocumenti: '901518874514', listaClienti: '901517949675', campoProgetto: 'ce95ab64-a43b-4a75-bc93-ec8a4cbb8410', rpm: 30, token: 'da-env' });
     expect(o.ripristina).toBeUndefined();
     expect(o.listeCrm).toEqual(['901524245091', '901524333690']);
   });
