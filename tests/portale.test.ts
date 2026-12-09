@@ -5,7 +5,6 @@ import { firma } from '../src/dashboard-auth.js';
 import { scadenze, PIANO_NESSUNO } from '../src/ticket.js';
 import { leggiSla } from '../src/sla.js';
 import { inCsv } from '../src/crm-ops.js';
-import { creaBackendHttp } from '../src/ticket-backend.js';
 import { admin, cfgTest, costruisci, poolApp, svuota, totaleDi } from './helpers.js';
 import { ENV_TEST } from './setup/env.js';
 
@@ -24,8 +23,6 @@ const ENV_DASH = {
   KEYCLOAK_CLIENT_SECRET: 'segreto-keycloak-di-prova',
   DASHBOARD_SESSION_SECRET: SEGRETO,
   DASHBOARD_URL_BASE: URL_BASE,
-  TICKET_BACKEND_URL_HEYCIAR: 'http://heyciar-backend.platform.svc.cluster.local:8080/api/ticket',
-  TICKET_BACKEND_TOKEN_HEYCIAR: 'backend-heyciar-token-di-prova-almeno-32-caratteri',
 };
 
 /** Come in produzione: 1201170000006998 senza piano a pagamento è senza SLA (best effort). */
@@ -72,12 +69,11 @@ describe('SLA a piani (#46)', () => {
     expect(() => scadenze(c, '1201170000006998', 'normale', t0, '9g')).toThrow('9g');
     expect(() => scadenze(c, '901510121735', 'normale', t0, '48h')).toThrow('48h');
   });
-  it('configurazione: backend https (http solo nel cluster) con token; le regole SLA non sono più nelle variabili', () => {
-    expect(() => cfgTest({ ...ENV_DASH, TICKET_BACKEND_URL_HEYCIAR: 'http://example.org/api' })).toThrow('https');
-    expect(() => cfgTest({ ...ENV_DASH, TICKET_BACKEND_TOKEN_HEYCIAR: undefined as never })).toThrow('TICKET_BACKEND_TOKEN_HEYCIAR');
-    expect(() => cfgTest({ ...ENV_DASH, TICKET_BACKEND_URL_HEYCIAR: 'https://user:pw@example.org/api' })).toThrow('credenziali');
-    expect(cfgTest(ENV_DASH).ticket.fonti.heyciar!.backend!.url).toBe('http://heyciar-backend.platform.svc.cluster.local:8080/api/ticket');
-    expect(cfgTest({ TICKET_SYNC_MIN: '2' }).ticket.syncMin).toBe(2);
+  it('configurazione: niente più backend ticket né fonti (#72); le regole SLA non sono nelle variabili; ClickUp a 40 richieste al minuto di default (#29)', () => {
+    const c = cfgTest({ ...ENV_DASH, TICKET_FONTI: 'heyciar:1201170000006998', TICKET_TOKEN_HEYCIAR: 'x'.repeat(40), TICKET_SYNC_MIN: '2', CRM_BUSINESS_ALIAS: 'reti=901510121735' });
+    expect(c).not.toHaveProperty('ticket');
+    expect(c.crm).not.toHaveProperty('alias');
+    expect(c.clickup!.rpm).toBe(40);
   });
 });
 
@@ -177,25 +173,6 @@ describe('impostazioni SLA dal portale (#46)', () => {
   });
 });
 
-describe('client dei backend ticket (disattivato: nessun ticket nel DB, #74)', () => {
-  it('il client HTTP legge con prudenza e non perde il token negli errori', async () => {
-    const chiamate: { url: string; auth: string }[] = [];
-    const fetchFn = (async (url: string, init: RequestInit) => {
-      chiamate.push({ url, auth: String((init.headers as Record<string, string>).Authorization) });
-      if (url.includes('/tickets?')) return new Response(JSON.stringify({ tickets: [{ id: 5, oggetto: 'Ok', aperto_il: '2026-11-01T10:00:00Z', stato: 'boh' }, { id: 'a b;x', oggetto: 'cattivo', aperto_il: '2026-11-01T10:00:00Z' }, { oggetto: 'senza id' }] }), { status: 200 });
-      return new Response('{}', { status: 500 });
-    }) as unknown as typeof fetch;
-    const b = creaBackendHttp({ url: 'https://b.example.org/api', token: 'tok-segretissimo-di-prova-123456789012', fetchFn });
-    const t = await b.elenca(new Date('2026-11-01T00:00:00Z'));
-    expect(t).toHaveLength(1);
-    expect(t[0]).toMatchObject({ id: '5', stato: 'aperto', priorita: 'normale' });
-    expect(chiamate[0]!.url).toContain('aggiornati_dopo=2026-11-01T00%3A00%3A00.000Z');
-    expect(chiamate[0]!.auth).toBe('Bearer tok-segretissimo-di-prova-123456789012');
-    await expect(b.aggiorna('5', { stato: 'chiuso' })).rejects.toThrow('500');
-    await expect(b.aggiorna('5', { stato: 'chiuso' })).rejects.not.toThrow('tok-segretissimo');
-  });
-});
-
 describe('CRM e ticket: liste vuote e scritture 501 finché non sono su ClickUp (S3, #72)', () => {
   const P = '/dashboard/api';
 
@@ -232,6 +209,69 @@ describe('CRM e ticket: liste vuote e scritture 501 finché non sono su ClickUp 
     }
     // la sincronizzazione a richiesta non esiste più
     expect((await app.inject({ method: 'POST', url: `${P}/sync`, headers: h, payload: {} })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: `${P}/sync/stato`, headers: OWNER })).statusCode).toBe(404);
+    await app.close();
+  });
+});
+
+describe('CRM e ticket: controlli di ruolo prima del 501 (S3-A)', () => {
+  const P = '/dashboard/api';
+  // Ruoli con la sola sessione necessaria: owner tutto; amministrazione anagrafica CRM e attività ma non i ticket; assistenza ticket e attività ma non l'anagrafica.
+  const OWN = cookie(['owner'], null, 'o1');
+  const AMM = cookie(['amministrazione'], ['901510121735'], 'a1');
+  const ASS = cookie(['assistenza'], ['901510121735'], 's1');
+  type Chi = 'owner' | 'amministrazione' | 'assistenza';
+  const TUTTI: Chi[] = ['owner', 'amministrazione', 'assistenza'];
+  const ANAGRAFICA: Chi[] = ['owner', 'amministrazione'];
+  const CRM_SCRIVE: Chi[] = TUTTI;
+  const TICKET: Chi[] = ['owner', 'assistenza'];
+  const rotte: [method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', url: string, ammessi: Chi[]][] = [
+    ['POST', '/clienti', ANAGRAFICA], ['PATCH', '/clienti/c1', ANAGRAFICA], ['PUT', '/clienti/c1/piano-sla', ANAGRAFICA],
+    ['POST', '/opportunita', ANAGRAFICA], ['PATCH', '/opportunita/1', ANAGRAFICA],
+    ['POST', '/clienti/c1/contatti', CRM_SCRIVE], ['PATCH', '/contatti/1', CRM_SCRIVE], ['DELETE', '/contatti/1', CRM_SCRIVE],
+    ['POST', '/clienti/c1/note', CRM_SCRIVE], ['PATCH', '/note/1', CRM_SCRIVE], ['DELETE', '/note/1', CRM_SCRIVE],
+    ['POST', '/attivita', CRM_SCRIVE], ['PATCH', '/attivita/1', CRM_SCRIVE], ['DELETE', '/attivita/1', CRM_SCRIVE],
+    ['POST', '/ticket', TICKET], ['PATCH', '/ticket/heyciar%7Ch1', TICKET], ['POST', '/ticket/heyciar%7Ch1/messaggi', TICKET], ['POST', '/ticket/bulk', TICKET],
+    ['POST', '/viste', TUTTI], ['DELETE', '/viste/1', TUTTI],
+  ];
+
+  it('ogni scrittura: il ruolo ammesso riceve 501, quello non ammesso 403', async () => {
+    const { app } = await portale();
+    const ruoli: [Chi, Record<string, string>][] = [['owner', OWN], ['amministrazione', AMM], ['assistenza', ASS]];
+    for (const [method, url, ammessi] of rotte) {
+      for (const [chi, sessione] of ruoli) {
+        const r = await app.inject({ method, url: `${P}${url}`, headers: { ...sessione, ...scrive }, payload: method === 'DELETE' ? undefined : ({} as never) });
+        const atteso = ammessi.includes(chi) ? 501 : 403;
+        expect([chi, method, url, r.statusCode]).toEqual([chi, method, url, atteso]);
+        if (atteso === 501) expect(r.json().codice).toBe('non_disponibile');
+        else expect(r.json().errore).toMatch(/^il tuo ruolo non può /);
+      }
+    }
+    await app.close();
+  });
+
+  it('il controllo di sessione e il CSRF vengono prima del ruolo', async () => {
+    const { app } = await portale();
+    for (const [method, url] of rotte) {
+      const payload = method === 'DELETE' ? undefined : ({} as never);
+      expect([method, url, (await app.inject({ method, url: `${P}${url}`, headers: scrive, payload })).statusCode]).toEqual([method, url, 401]);
+      expect([method, url, (await app.inject({ method, url: `${P}${url}`, headers: ASS, payload })).statusCode]).toEqual([method, url, 403]);
+      expect([method, url, (await app.inject({ method, url: `${P}${url}`, headers: { ...OWN, ...scrive, origin: 'https://altro.example.org' }, payload })).statusCode]).toEqual([method, url, 403]);
+    }
+    await app.close();
+  });
+
+  it('le letture richiedono solo la sessione: tutti i ruoli vedono CRM e ticket (anche se non possono scrivere)', async () => {
+    const { app } = await portale();
+    const get = (url: string, h: Record<string, string>) => app.inject({ method: 'GET', url: `${P}${url}`, headers: h });
+    for (const url of ['/clienti', '/clienti-duplicati', '/attivita', '/opportunita', '/ticket', '/kpi/assegnatari']) {
+      expect([url, (await get(url, {})).statusCode]).toEqual([url, 401]);
+      for (const h of [OWN, AMM, ASS]) expect([url, (await get(url, h)).statusCode]).toEqual([url, 200]);
+    }
+    for (const url of ['/clienti/c1', '/clienti/c1/scheda', '/ticket/heyciar%7Ch1', '/ticket/heyciar%7Ch1/conversazione']) {
+      expect([url, (await get(url, {})).statusCode]).toEqual([url, 401]);
+      for (const h of [OWN, AMM, ASS]) expect([url, (await get(url, h)).statusCode]).toEqual([url, 501]);
+    }
     await app.close();
   });
 });
@@ -354,12 +394,6 @@ describe('fatturazione in lettura', () => {
     expect(inCsv([{ a: 'x;y', b: 'riga\n2', c: 'di "cita"', d: null, e: 3 }], [{ chiave: 'a', titolo: 'A' }, { chiave: 'b', titolo: 'B' }, { chiave: 'c', titolo: 'C' }, { chiave: 'd', titolo: 'D' }, { chiave: 'e', titolo: 'E' }])).toBe(
       '﻿A;B;C;D;E\r\n"x;y";"riga\n2";"di ""cita""";;3\r\n',
     );
-  });
-});
-
-describe('ENV di prova', () => {
-  it('i token di prova restano distinti da quelli del backend', () => {
-    expect(ENV_TEST.OWNER_TOKEN).not.toBe(ENV_DASH.TICKET_BACKEND_TOKEN_HEYCIAR);
   });
 });
 

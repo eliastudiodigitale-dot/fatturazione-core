@@ -31,7 +31,7 @@ Note operative sul codice S2: (a) l'impronta HMAC del contenuto è derivata da `
 - `src/documenti.ts`: `riserva()` calcola il totale e chiama la nuova firma; `Documento.totale`; `ErroreTotale`.
 - `src/sql.ts`: `TOT_DOC` ora legge la colonna `d.totale` (prima sommava le righe del payload). Il totale arriva dal DB con due decimali (`"120.00"`).
 - `src/stripe.ts`, `src/gocardless.ts`: `ErroreTotale` diventa un rifiuto con avviso.
-- I valori di `STRIPE_BUSINESS_PER_ACCOUNT`, `GC_BUSINESS_PREDEFINITO`, `STRIPE_BUSINESS_PREDEFINITO`, `CRM_BUSINESS_ALIAS`, `CRM_BUSINESS_PREDEFINITO` e `TICKET_FONTI` (seconda parte di `fonte:attività`) diventano gli id degli spazi: nessuna mappa di traduzione nel codice. Esempi e documenti aggiornati (`docs/wiki/variabili.md`, test, `scripts/locale/portale-locale.ts`). `k8s/app.yaml` e `.env.example` non sono stati toccati: i valori reali li aggiorna Elia al rilascio.
+- I valori di `STRIPE_BUSINESS_PER_ACCOUNT`, `GC_BUSINESS_PREDEFINITO` e `STRIPE_BUSINESS_PREDEFINITO` diventano gli id degli spazi (`CRM_BUSINESS_ALIAS`, `CRM_BUSINESS_PREDEFINITO` e `TICKET_FONTI` sono state tolte in S3-A): nessuna mappa di traduzione nel codice. Esempi e documenti aggiornati (`docs/wiki/variabili.md`, test, `scripts/locale/portale-locale.ts`). `k8s/app.yaml` e `.env.example` non sono stati toccati: i valori reali li aggiorna Elia al rilascio.
 
 ## Scelte oltre il brief, da confermare
 - `totale` è `NOT NULL` senza default e senza CHECK sul segno: la busta già rifiuta i totali non positivi, e per i dati storici (Stripe, GoCardless) non si vuole far fallire la migrazione per un segno.

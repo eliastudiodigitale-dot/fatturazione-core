@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { caricaConfig } from '../src/config.js';
 import { ErroreCifratura, creaCifratura } from '../src/cifratura.js';
-import { ConfigStore, ErroreConfig, MARCATORE_REVOCA, catalogoPer, creaConfigStore, type Attore } from '../src/config-store.js';
+import { ConfigStore, ErroreConfig, MARCATORE_REVOCA, catalogoVariabili, creaConfigStore, type Attore } from '../src/config-store.js';
 import { firma } from '../src/dashboard-auth.js';
 import { admin, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
 import { ENV_TEST } from './setup/env.js';
@@ -120,14 +120,14 @@ describe('configurazione della chiave di cifratura', () => {
 });
 
 describe('catalogo', () => {
-  it('nessuna chiave libera: solo nomi del catalogo, con le chiavi delle fonti ticket dichiarate', () => {
-    const cat = catalogoPer(cfgTest());
+  it('nessuna chiave libera: solo nomi del catalogo; niente variabili dei backend ticket né del CRM sincronizzato (#72)', () => {
+    const cat = catalogoVariabili();
     const nomi = new Set(cat.map((v) => v.chiave));
     expect(nomi.size).toBe(cat.length); // niente doppioni
-    for (const k of ['STRIPE_API_KEY', 'STRIPE_WEBHOOK_SECRET', 'GC_API_TOKEN', 'CLICKUP_TOKEN', 'TELEGRAM_BOT_TOKEN', 'BREVO_SMTP_PASSWORD', 'TICKET_BACKEND_URL_HEYCIAR', 'TICKET_BACKEND_URL_SERRANDASU', 'TICKET_BACKEND_URL_RETI']) expect(nomi.has(k), k).toBe(true);
+    for (const k of ['STRIPE_API_KEY', 'STRIPE_WEBHOOK_SECRET', 'GC_API_TOKEN', 'CLICKUP_TOKEN', 'TELEGRAM_BOT_TOKEN', 'BREVO_SMTP_PASSWORD', 'CLICKUP_RPM', 'CLICKUP_RAFFICA', 'CLICKUP_CACHE_TTL_SEC', 'CLICKUP_CACHE_MAX_VECCHIO_SEC', 'CLICKUP_CACHE_MAX_ELEMENTI', 'CLICKUP_CACHE_RICARICA_COMPLETA_SEC']) expect(nomi.has(k), k).toBe(true);
     // variabili di avvio e di protezione del portale: fuori dal catalogo
-    // i token delle fonti ticket restano nel Secret (#58 D9)
-    for (const k of ['APP_PG_PASS', 'KEYCLOAK_CLIENT_SECRET', 'DASHBOARD_SESSION_SECRET', 'N8N_TOKEN', 'OWNER_TOKEN', 'CIFRATURA_CHIAVI', 'TICKET_BACKEND_TOKEN_HEYCIAR', 'TICKET_BACKEND_TOKEN_RETI', 'TICKET_TOKEN_HEYCIAR', 'TICKET_TOKEN_SERRANDASU']) expect(nomi.has(k), k).toBe(false);
+    // tolte con i backend ticket e la sincronizzazione CRM (S3-A)
+    for (const k of ['APP_PG_PASS', 'KEYCLOAK_CLIENT_SECRET', 'DASHBOARD_SESSION_SECRET', 'N8N_TOKEN', 'OWNER_TOKEN', 'CIFRATURA_CHIAVI', 'TICKET_BACKEND_URL_HEYCIAR', 'TICKET_BACKEND_URL_RETI', 'TICKET_BACKEND_TOKEN_HEYCIAR', 'TICKET_TOKEN_HEYCIAR', 'TICKET_SYNC_MIN', 'TICKET_FONTI', 'CRM_SYNC_CLIENTI_MIN', 'CRM_CREA_CLIENTI', 'CRM_BUSINESS_PREDEFINITO', 'CRM_BUSINESS_ALIAS']) expect(nomi.has(k), k).toBe(false);
     expect(cat.find((v) => v.chiave === 'STRIPE_API_KEY')!.segreto).toBe(true);
     expect(cat.find((v) => v.chiave === 'TELEGRAM_CHAT_ID')!.segreto).toBe(false);
   });
@@ -256,7 +256,7 @@ describe('segreti: sola scrittura', () => {
     }
     // la chiave Stripe vuole almeno 16 caratteri
     expect((await app.inject({ method: 'PUT', url: `${P}/STRIPE_API_KEY`, headers: h, payload: { valore: SEG2.slice(0, 12) } })).statusCode).toBe(400);
-    // i token delle fonti ticket non sono nel catalogo
+    // i token delle fonti ticket non esistono più
     expect((await app.inject({ method: 'PUT', url: `${P}/TICKET_BACKEND_TOKEN_HEYCIAR`, headers: h, payload: { valore: SEG2 } })).statusCode).toBe(400);
     expect((await admin.query('SELECT 1 FROM segreti')).rowCount).toBe(0);
     await app.close();
@@ -517,19 +517,21 @@ describe('impostazioni non segrete', () => {
     expect((await put('GC_TRIGGER_ACTION', 'paid_out')).json().valore).toBe('paid_out');
     expect((await put('CLICKUP_API_URL', 'https://api.clickup.com/api/v2/')).json().valore).toBe('https://api.clickup.com/api/v2');
     expect((await put('STRIPE_BUSINESS_PER_ACCOUNT', 'acct_1ABC=1201170000006998, acct_2DEF=900000000001')).json().valore).toContain('acct_2DEF');
-    expect((await put('TICKET_BACKEND_URL_HEYCIAR', 'http://heyciar-backend.platform.svc.cluster.local:8080/api/ticket')).statusCode).toBe(200);
+    expect((await put('CLICKUP_RAFFICA', 8)).json()).toMatchObject({ chiave: 'CLICKUP_RAFFICA', valore: 8, tipo: 'intero', min: 1, max: 100 });
+    expect((await put('CLICKUP_CACHE_TTL_SEC', 180)).statusCode).toBe(200);
 
     const rifiutati: [string, unknown][] = [
       ['CLICKUP_RPM', 0], ['CLICKUP_RPM', 10001], ['CLICKUP_RPM', 1.5], ['CLICKUP_RPM', '60'], ['STRIPE_LIVEMODE', 'true'], ['GC_TRIGGER_ACTION', 'altro'],
       ['CLICKUP_API_URL', 'http://example.com'], ['CLICKUP_API_URL', 'https://u:p@example.com'], ['CLICKUP_API_URL', 'non un url'], ['STRIPE_BUSINESS_PER_ACCOUNT', 'acct_1ABC'],
-      ['TELEGRAM_CHAT_ID', 'non-valido!'], ['CLICKUP_LIST_ID_FATTURA', ''], ['CLICKUP_LIST_ID_FATTURA', 'con spazi'], ['CRM_BUSINESS_PREDEFINITO', 'Maiuscole'],
+      ['TELEGRAM_CHAT_ID', 'non-valido!'], ['CLICKUP_LIST_ID_FATTURA', ''], ['CLICKUP_LIST_ID_FATTURA', 'con spazi'], ['STRIPE_BUSINESS_PREDEFINITO', 'Maiuscole'],
+      ['CLICKUP_RAFFICA', 0], ['CLICKUP_RAFFICA', 101], ['CLICKUP_CACHE_TTL_SEC', 3601], ['CLICKUP_CACHE_MAX_ELEMENTI', 9], ['TICKET_BACKEND_URL_HEYCIAR', 'https://b.example.org/api'], ['CRM_CREA_CLIENTI', true],
     ];
     for (const [k, v] of rifiutati) expect((await put(k, v)).statusCode, `${k}=${JSON.stringify(v)}`).toBe(400);
 
     const voci = (await app.inject({ method: 'GET', url: P, headers: OWNER })).json().voci as Record<string, unknown>[];
     expect(voci.find((v) => v.chiave === 'CLICKUP_RPM')).toMatchObject({ valore: 60, min: 1, max: 10000, tipo: 'intero' });
     expect(voci.find((v) => v.chiave === 'GC_TRIGGER_ACTION')).toMatchObject({ tipo: 'enum', valori: ['confirmed', 'paid_out'] });
-    expect(voci.find((v) => v.chiave === 'CRM_SYNC_CLIENTI_MIN')).toMatchObject({ impostata: false });
+    expect(voci.find((v) => v.chiave === 'CLICKUP_CACHE_RICARICA_COMPLETA_SEC')).toMatchObject({ impostata: false });
     await app.close();
   });
 
@@ -551,7 +553,7 @@ describe('impostazioni non segrete', () => {
 
   it('la cache dello store si svuota a ogni scrittura (e dura qualche secondo altrimenti)', async () => {
     const cfg = cfgTest({ ...ENV_DASH, ...ENV_CIFRATURA });
-    const store = new ConfigStore({ pool, catalogo: catalogoPer(cfg), cifratura: creaCifratura(cfg.cifratura!), ttlMs: 60_000 });
+    const store = new ConfigStore({ pool, catalogo: catalogoVariabili(), cifratura: creaCifratura(cfg.cifratura!), ttlMs: 60_000 });
     const attore: Attore = { chi: 'u', ruolo: 'owner', rete: null };
     expect(await store.get('CLICKUP_RPM')).toBeUndefined();
     await admin.query(`INSERT INTO impostazioni (chiave, valore) VALUES ('CLICKUP_RPM', '10')`);

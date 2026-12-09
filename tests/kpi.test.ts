@@ -1,7 +1,7 @@
 // KPI e ambiti (attività e importi visibili). CRM e ticket non sono nel DB (#59, #74): i loro KPI sono a zero finché non saranno su ClickUp (S3).
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { riservaTest as riserva } from './helpers.js';
-import { kpiAssegnatari, kpiClienti, kpiFatturato, kpiTicket, panoramica, serie, perBusiness, distribuzioni, statoSync, ErroreKpi } from '../src/kpi.js';
+import { kpiAssegnatari, kpiClienti, kpiFatturato, kpiTicket, panoramica, serie, perBusiness, distribuzioni, ErroreKpi } from '../src/kpi.js';
 import { AMBITO_TOTALE, type Ambito } from '../src/sql.js';
 import { mezzanotteRoma, periodo } from '../src/api-crm.js';
 import { AUTH, admin, costruisci, poolApp, svuota } from './helpers.js';
@@ -41,10 +41,9 @@ describe('KPI ticket e clienti da CRM: a zero finché non sono su ClickUp', () =
     expect(await kpiAssegnatari(pool, AMBITO_TOTALE, periodo30())).toEqual({ assegnatari: [] });
   });
 
-  it('distribuzioni dei ticket vuote e nessuna sincronizzazione', async () => {
+  it('distribuzioni dei ticket vuote', async () => {
     const d = await distribuzioni(pool, AMBITO_TOTALE, periodo30());
     expect(d).toEqual({ per_fonte: [], per_priorita: [], per_categoria: [], per_assegnato: [], per_stato: [] });
-    expect(await statoSync(pool)).toEqual([]);
   });
 });
 
@@ -123,7 +122,7 @@ describe('serie e panoramica', () => {
     expect(p.distribuzioni.per_stato).toEqual([]);
     expect(p.per_business.length).toBe(2);
     expect(p.serie.length).toBeGreaterThan(0);
-    expect(p.sync).toEqual([]);
+    expect(p).not.toHaveProperty('sync');
   });
 });
 
@@ -164,15 +163,9 @@ describe('API KPI, ticket e clienti', () => {
       expect(r.statusCode).toBe(501);
       expect(r.json().codice).toBe('non_disponibile');
     }
-    expect((await get('/v1/sync/stato')).json()).toEqual({ sync: [] });
-    // le scritture dei ticket: stessa autenticazione di prima, poi 501
-    const post = (url: string, headers: Record<string, string>) => app.inject({ method: 'POST', url, headers, payload: { id_esterno: 'x', oggetto: 'prova' } });
-    expect((await post('/v1/ticket', {})).statusCode).toBe(401);
-    expect((await post('/v1/ticket', AUTH.dashboard)).statusCode).toBe(403);
-    const r = await post('/v1/ticket', AUTH.n8n);
-    expect(r.statusCode).toBe(501);
-    expect(r.json().codice).toBe('non_disponibile');
-    expect((await post('/v1/ticket/heyciar%7CA/messaggi', AUTH.owner)).statusCode).toBe(501);
+    // niente più stato delle sincronizzazioni (nessuna copia nel DB, #59) né scritture dei ticket dalle fonti (backend tolti, #72)
+    expect((await get('/v1/sync/stato')).statusCode).toBe(404);
+    for (const url of ['/v1/ticket', '/v1/ticket/heyciar%7CA/messaggi']) expect((await app.inject({ method: 'POST', url, headers: AUTH.owner, payload: {} })).statusCode, url).toBe(404);
     // la sincronizzazione a richiesta non esiste più
     expect((await app.inject({ method: 'POST', url: '/v1/sync/esegui', headers: AUTH.owner, payload: {} })).statusCode).toBe(404);
     await app.close();

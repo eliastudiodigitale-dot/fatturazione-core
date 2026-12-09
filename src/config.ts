@@ -29,9 +29,7 @@ export interface Config {
     cache: { ttlMs: number; maxVecchioMs: number; maxElementi: number; ricaricaCompletaMs: number };
   };
   worker: { interniSec: number; esterniSec: number; attesaClickupMin: number };
-  /** Ticket in arrivo dalle fonti (un token per fonte, legato a un'attività). Senza fonti non si accettano ticket esterni. */
-  ticket: { fonti: Record<string, FonteTicket>; /** Ogni quanti minuti si rileggono i ticket dai backend dei business. */ syncMin: number };
-  /** Sincronizzazione CRM e ticket con ClickUp (decisione #45): attiva solo con ClickUp configurato e almeno una lista. */
+  /** Clienti su ClickUp (#42, #67): attivo solo con ClickUp configurato e la lista Clienti. */
   crm?: CrmConfig;
   /** Dashboard con login Keycloak: attiva solo con tutte le variabili impostate. */
   dashboard?: DashboardConfig;
@@ -40,13 +38,6 @@ export interface Config {
   riconciliazione: { oraRoma: number; riservatoMaxOre: number };
 }
 
-export interface FonteTicket {
-  /** Token che la fonte usa per chiamare questo servizio. */
-  token: string;
-  business: string;
-  /** Backend ticket del business (#46): se c'è, i ticket vivono lì e il portale li richiama via API (contratto in docs/ticket-backend-api.md). */
-  backend?: { url: string; token: string };
-}
 /**
  * Regole SLA lette dal DB (tabelle sla_business e sla_piani), modificabili dal portale (Impostazioni > SLA).
  * Le ore sono di calendario, dall'apertura del ticket.
@@ -74,12 +65,6 @@ export interface CampiClienti {
 export interface CrmConfig {
   clientiListId?: string;
   campiClienti: CampiClienti;
-  syncClientiMin: number;
-  /** Se true il servizio crea in ClickUp la scheda dei clienti pagati via Stripe/GoCardless che mancano (#42). Default spento. */
-  creaClienti: boolean;
-  businessPredefinito?: string;
-  /** Nomi usati in ClickUp → nome attività del servizio (es. "reti" → "901510121735", l'id dello spazio ClickUp, #73). */
-  alias: Record<string, string>;
 }
 /** Chiavi principali per la cifratura di campo e dei segreti del portale: kid -> 32 byte, e kid per le nuove scritture. Mai loggare né stampare. */
 export interface CifraturaConfig {
@@ -180,29 +165,11 @@ export function caricaConfig(env: Env = process.env): Config {
       // I documenti da n8n hanno la task creata dal workflow (dopo l'approvazione su Telegram): il servizio aspetta.
       attesaClickupMin: int(env, 'WORKER_ATTESA_CLICKUP_MIN', 45, 0, 1440),
     },
-    ticket: { fonti: {}, syncMin: int(env, 'TICKET_SYNC_MIN', 5, 1, 1440) },
     riconciliazione: {
       oraRoma: int(env, 'RICONCILIAZIONE_ORA', 6, 0, 23),
       riservatoMaxOre: int(env, 'RISERVATO_MAX_ORE', 24, 1, 720),
     },
   };
-
-  // Fonti ticket: TICKET_FONTI="reti:901510121735,heyciar:1201170000006998" (fonte:id dello spazio ClickUp) e un token per fonte in TICKET_TOKEN_<FONTE>.
-  const giaUsati = new Set<string>([cfg.tokens.n8n, cfg.tokens.dashboard, cfg.tokens.owner]);
-  for (const coppia of (opt(env, 'TICKET_FONTI') ?? '').split(',').map((x) => x.trim()).filter(Boolean)) {
-    const m = /^([a-z0-9][a-z0-9_-]{1,31}):([a-z0-9][a-z0-9._-]{0,63})$/.exec(coppia);
-    if (!m || FONTI_RISERVATE.includes(m[1]!)) throw new Error('valore non valido: TICKET_FONTI (formato fonte:attività, separati da virgola)');
-    const nomeVar = `TICKET_TOKEN_${m[1]!.toUpperCase().replace(/-/g, '_')}`;
-    const tk = token(env, nomeVar);
-    if (giaUsati.has(tk)) throw new Error(`token duplicato: ${nomeVar} deve essere diverso da tutti gli altri`);
-    giaUsati.add(tk);
-    const fonte: FonteTicket = { token: tk, business: m[2]! };
-    // Backend del business (#46): URL e token in uscita, entrambi o nessuno.
-    const suffisso = m[1]!.toUpperCase().replace(/-/g, '_');
-    const urlB = opt(env, `TICKET_BACKEND_URL_${suffisso}`);
-    if (urlB) fonte.backend = { url: urlBackend(urlB, `TICKET_BACKEND_URL_${suffisso}`), token: token(env, `TICKET_BACKEND_TOKEN_${suffisso}`) };
-    cfg.ticket.fonti[m[1]!] = fonte;
-  }
 
   const sws = opt(env, 'STRIPE_WEBHOOK_SECRET');
   const sk = opt(env, 'STRIPE_API_KEY');
@@ -253,7 +220,7 @@ export function caricaConfig(env: Env = process.env): Config {
     cfg.clickup = {
       token: ct,
       apiUrl: opt(env, 'CLICKUP_API_URL') ?? 'https://api.clickup.com/api/v2',
-      rpm: int(env, 'CLICKUP_RPM', 100, 1, 10000),
+      rpm: int(env, 'CLICKUP_RPM', 40, 1, 10000),
       raffica: int(env, 'CLICKUP_RAFFICA', 8, 1, 100),
       cache: {
         ttlMs: int(env, 'CLICKUP_CACHE_TTL_SEC', 180, 1, 3600) * 1000,
@@ -282,8 +249,8 @@ export function caricaConfig(env: Env = process.env): Config {
       },
     };
   }
-  // CRM su ClickUp (#42, #45): clienti in ClickUp. Servono il token ClickUp e la lista Clienti; gli ID dei campi sono facoltativi.
-  // I ticket NON stanno in ClickUp (#47): vivono nei backend dei business o nel DB del servizio.
+  // Clienti su ClickUp (#42, #45, #67): servono il token ClickUp e la lista Clienti; gli ID dei campi sono facoltativi.
+  // Anche i ticket staranno in ClickUp (#72): nessuna configurazione dei backend dei business.
   const listaClienti = opt(env, 'CLICKUP_LIST_ID_CLIENTI');
   if (cfg.clickup && listaClienti) {
     cfg.crm = {
@@ -295,10 +262,6 @@ export function caricaConfig(env: Env = process.env): Config {
         telefono: opt(env, 'CLICKUP_CLIENTI_CAMPO_TELEFONO_ID'),
         business: opt(env, 'CLICKUP_CLIENTI_CAMPO_BUSINESS_ID'),
       },
-      syncClientiMin: int(env, 'CRM_SYNC_CLIENTI_MIN', 60, 5, 1440),
-      creaClienti: opt(env, 'CRM_CREA_CLIENTI') === 'true',
-      businessPredefinito: opt(env, 'CRM_BUSINESS_PREDEFINITO'),
-      alias: aliasDaEnv(env),
     };
   }
 
@@ -372,33 +335,6 @@ function leggiCifratura(env: Env): CifraturaConfig | undefined {
   return { chiavi, attiva: Number(attivaRaw) };
 }
 
-/** CRM_BUSINESS_ALIAS="reti=901510121735,visual=90158195857": come si chiamano le attività in ClickUp e quale id di spazio (#73) corrispondono. */
-function aliasDaEnv(env: Env): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const coppia of (opt(env, 'CRM_BUSINESS_ALIAS') ?? '').split(',').map((x) => x.trim()).filter(Boolean)) {
-    const m = /^([^=]{1,64})=([a-z0-9][a-z0-9._-]{0,63})$/.exec(coppia);
-    if (!m) throw new Error('valore non valido: CRM_BUSINESS_ALIAS (formato nome=attività, separati da virgola)');
-    out[m[1]!.trim().toLowerCase()] = m[2]!;
-  }
-  return out;
-}
-
-const FONTI_RISERVATE = ['clickup', 'manuale', 'dashboard', 'stripe', 'gocardless', 'n8n', 'owner'];
-
-/** URL del backend ticket: https, oppure http solo dentro il cluster (*.svc.cluster.local) o su localhost. Senza barra finale. */
-function urlBackend(v: string, nome: string): string {
-  let u: URL;
-  try {
-    u = new URL(v);
-  } catch {
-    throw new Error(`valore non valido: ${nome}`);
-  }
-  const interno = u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname.endsWith('.svc.cluster.local') || u.hostname.endsWith('.svc');
-  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && interno)) throw new Error(`${nome} deve essere https (http solo dentro il cluster)`);
-  if (u.username || u.password) throw new Error(`${nome}: niente credenziali nell'URL`);
-  return v.replace(/\/+$/, '');
-}
-
 /** Elenco di ciò che è attivo, senza valori: va bene per i log. */
 export function riassuntoConfig(c: Config): Record<string, unknown> {
   return {
@@ -408,9 +344,7 @@ export function riassuntoConfig(c: Config): Record<string, unknown> {
     stripe: Boolean(c.stripe),
     gocardless: c.gocardless ? c.gocardless.trigger : false,
     stripeLivemode: c.stripe?.livemode ?? null,
-    fonteTicket: Object.keys(c.ticket.fonti),
-    backendTicket: Object.entries(c.ticket.fonti).filter(([, f]) => f.backend).map(([k]) => k),
-    crm: c.crm ? { clienti: Boolean(c.crm.clientiListId), creaClienti: c.crm.creaClienti } : false,
+    crm: c.crm ? { clienti: Boolean(c.crm.clientiListId) } : false,
     dashboard: Boolean(c.dashboard),
     cifratura: Boolean(c.cifratura),
     clickup: Boolean(c.clickup),

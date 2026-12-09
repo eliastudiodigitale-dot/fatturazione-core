@@ -661,13 +661,6 @@ function motivoPausa(c){
   if(c.inCorso)return 'Un’azione è in corso: riprova tra un momento';
   return null;
 }
-/** Nome leggibile di una sincronizzazione (oggi non ce ne sono: nessuna copia di clienti e ticket nel DB, #59). */
-function nomeSync(nome){
-  var n=String(nome==null?'':nome);
-  if(n==='clienti')return 'Clienti da ClickUp';
-  if(n.indexOf('ticket:')===0)return 'Ticket · '+n.slice(7);
-  return n;
-}
 var POLL={ok:null,coda:null,generato:null,errori:0,errore:null,offline:false,scaduta:false,volo:0,seq:0,manuale:false,timer:0};
 function sessioneScaduta(){return POLL.scaduta;}
 /** 401 visto da altre richieste (il badge): stesso invito ad accedere di nuovo, senza reindirizzare. */
@@ -699,7 +692,7 @@ function oggiIndicatore(){
   if(a.getAttribute('data-f')!==firma){ // si riscrive solo se cambia qualcosa (nessuna mutazione inutile, il fuoco non si perde)
     a.setAttribute('data-f',firma);a.className=cls;
     a.textContent='';a.appendChild(E('span',{class:'ag-a'},[E('i',{class:'ag-p'}),testo]));
-    a.setAttribute('aria-label',testo+'. Stato dei dati e sincronizzazione');
+    a.setAttribute('aria-label',testo+'. Stato dei dati');
   }
   var w=S.oggi.bw;if(!w)return;
   var tipo=st==='scaduta'||st==='offline'||st==='rete'?st:'';
@@ -800,32 +793,21 @@ function oggiAggiornaPezzi(r,cambi){
     if(S.badge.ticket!==tk||S.badge.attivita!==at){S.badge.ticket=tk;S.badge.attivita=at;if(!(lato&&lato.contains(document.activeElement)))menu();}
   }
 }
-/** Popover dell'indicatore: stato dei dati della pagina, ultime sincronizzazioni (ClickUp e ticket, con eventuali errori) e "Aggiorna ora". */
+/** Popover dell'indicatore: stato dei dati della pagina e "Aggiorna ora" (nessuna sincronizzazione da mostrare: i dati non sono copiati nel DB, #59). */
 function oggiPopover(ancora,daTastiera){
   var st=statoAgg({ok:POLL.ok,errore:POLL.errore,offline:POLL.offline,scaduta:POLL.scaduta,adesso:Date.now()});
   var nota={ok:'Si aggiorna da sola ogni minuto, mentre la scheda è visibile.',vecchi:'I dati hanno più di 5 minuti: sto aspettando il prossimo aggiornamento.',rete:'Non riesco ad aggiornare: resto sugli ultimi dati ricevuti.',offline:'Sei offline: resto sugli ultimi dati ricevuti.',scaduta:'La sessione è scaduta: accedi di nuovo per continuare.'}[st];
-  var elenco=E('div',{class:'ag-sy','aria-live':'polite'},E('span',{class:'s13 mut',text:'Caricamento…'}));
   var vai0=E('button',{type:'button',class:'btn sm ag-go',on:{click:function(){chiudiPop();oggiAggiorna(true);}}},[I('riapri','s'),'Aggiorna ora',E('kbd',{text:'R'})]);
   var corpo=E('div',{class:'ag-pc'},[
     E('div',{class:'h cap',text:'Dati di questa pagina'}),
     E('div',{class:'ag-r'},[E('span',{text:'Aggiornato'}),E('b',{class:'num',text:POLL.generato?orario(POLL.generato)+' · '+fa(POLL.generato):'–'})]),
     E('p',{class:'ag-n s13',text:nota}),
-    E('div',{class:'h cap',text:'Sincronizzazione dei dati'}),elenco,
     E('hr'),vai0
   ]);
   var p=popover(ancora,corpo);
   p.classList.add('ag-pop');p.setAttribute('role','dialog');p.setAttribute('aria-label','Stato dei dati');
   p.rendiFuoco=function(){if(ancora.isConnected)ancora.focus({preventScroll:true});}; // alla chiusura il fuoco torna sull'indicatore
   if(daTastiera)vai0.focus();
-  api('/sync/stato',null,{senzaLogin:true}).then(function(r){
-    elenco.textContent='';
-    var righe=r.sync||[];
-    if(!righe.length){elenco.appendChild(E('span',{class:'s13 mut',text:'Nessuna sincronizzazione registrata.'}));return;}
-    righe.forEach(function(x){
-      elenco.appendChild(E('div',{class:'ag-r'},[E('span',{text:nomeSync(x.nome)}),E('span',{class:'ag-v',title:x.ultimo_ok?data(x.ultimo_ok):null,text:x.ultimo_ok?fa(x.ultimo_ok):'mai'})]));
-      if(x.ultimo_errore)elenco.appendChild(E('div',{class:'ag-e s13'},[I('allarme','s'),'Ultimo tentativo non riuscito']));
-    });
-  }).catch(function(){elenco.textContent='';elenco.appendChild(E('span',{class:'s13 mut',text:'Stato della sincronizzazione non disponibile.'}));});
 }
 document.addEventListener('visibilitychange',function(){
   if(document.hidden){clearTimeout(POLL.timer);return;}

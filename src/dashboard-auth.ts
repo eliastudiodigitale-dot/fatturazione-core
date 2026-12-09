@@ -93,8 +93,6 @@ export interface Permessi {
   crmAnagrafica: boolean;
   /** Sezione Fatturazione (importi). */
   fatture: boolean;
-  /** Lanciare la sincronizzazione con ClickUp e con i backend. */
-  sync: boolean;
   /** Sezione Impostazioni (SLA e altre regole che cambiano nel tempo). */
   impostazioni: boolean;
   /** Impostazioni > Business, Variabili, Fatturazione, CRM; utenti e registro accessi (audit): solo owner (#58 D15). */
@@ -114,7 +112,7 @@ export function permessiDiSessione(s: Sessione): Permessi {
   const am = s.ruoli.includes('amministrazione');
   const as = s.ruoli.includes('assistenza');
   return {
-    ticketScrive: o || as, crmScrive: o || am || as, crmAnagrafica: o || am, fatture: o || am, sync: o, impostazioni: o,
+    ticketScrive: o || as, crmScrive: o || am || as, crmAnagrafica: o || am, fatture: o || am, impostazioni: o,
     impostazioniBusiness: o, impostazioniVariabili: o, impostazioniFatturazione: o, impostazioniCrm: o, utenti: o, audit: o,
     fattureScrive: o || am, fatturePagamenti: o || am,
   };

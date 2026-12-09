@@ -91,10 +91,10 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
 
   // ------------------------------------------------------------ me e utenti
   app.get(`${P}/utenti`, { preHandler: lettura }, async (req) => ({ utenti: await utentiAssegnabili(pool, ctx(req).ambito) }));
-  /** Attività che il portale conosce anche se non hanno ancora dati: fonti ticket, alias ClickUp, regole SLA e attività attive di Impostazioni > Business (le archiviate no). */
+  /** Attività che il portale conosce anche se non hanno ancora dati: regole SLA e attività attive di Impostazioni > Business (le archiviate no). */
   const attivitaConfigurate = async () => {
     const [sla, attive] = await Promise.all([d.sla.get(), businessAttivi(pool)]);
-    return [...new Set([...Object.values(cfg.ticket.fonti).map((f) => f.business), ...Object.values(cfg.crm?.alias ?? {}), ...Object.keys(sla.business), ...attive])].sort();
+    return [...new Set([...Object.keys(sla.business), ...attive])].sort();
   };
   /** Piani ammessi per attività (con "nessuno"), per i menu dei ticket e dei clienti. */
   app.get(`${P}/piani-sla`, { preHandler: lettura }, async (req) => {

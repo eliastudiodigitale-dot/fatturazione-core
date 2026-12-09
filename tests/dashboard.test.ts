@@ -185,7 +185,7 @@ describe('accesso', () => {
     expect(me).toEqual({
       nome: 'Elia Prova', email: 'elia@example.org', ruoli: ['owner'], business: null, soldi: true,
       permessi: {
-        ticketScrive: true, crmScrive: true, crmAnagrafica: true, fatture: true, sync: true, impostazioni: true,
+        ticketScrive: true, crmScrive: true, crmAnagrafica: true, fatture: true, impostazioni: true,
         impostazioniBusiness: true, impostazioniVariabili: true, impostazioniFatturazione: true, impostazioniCrm: true, utenti: true, audit: true, fattureScrive: true, fatturePagamenti: true,
       },
     });
@@ -485,7 +485,7 @@ describe('MFA e avvisi sugli accessi (#54.5)', () => {
 
 describe('permessi per ruolo (#58 D15)', () => {
   const sessione = (ruoli: Ruolo[]): Sessione => ({ sub: 'u', nome: 'Prova', email: null, ruoli, business: ruoli.includes('owner') ? null : ['1201170000006998'], exp: 9_999_999_999 });
-  const SOLO_OWNER = ['impostazioni', 'impostazioniBusiness', 'impostazioniVariabili', 'impostazioniFatturazione', 'impostazioniCrm', 'utenti', 'audit', 'sync'] as const;
+  const SOLO_OWNER = ['impostazioni', 'impostazioniBusiness', 'impostazioniVariabili', 'impostazioniFatturazione', 'impostazioniCrm', 'utenti', 'audit'] as const;
   const OWNER_E_AMMINISTRAZIONE = ['fatture', 'fattureScrive', 'fatturePagamenti', 'crmAnagrafica'] as const;
 
   it('owner: tutto', () => {
@@ -951,9 +951,10 @@ describe('aggiornamento automatico e stato dei dati (P8)', () => {
     expect(p({ visibile: false })).toBe(false);
   });
 
-  it('nomi delle sincronizzazioni nel popover', () => {
-    const n = compila<(x: unknown) => string>(['nomeSync'], 'nomeSync');
-    expect([n('clienti'), n('ticket:abc'), n('altro'), n(null)]).toEqual(['Clienti da ClickUp', 'Ticket · abc', 'altro', '']);
+  it('il popover non mostra più sincronizzazioni (nessuna copia nel DB, #59): niente nomeSync né chiamata a /sync/stato', () => {
+    expect(S).not.toContain('function nomeSync(');
+    expect(S).not.toContain('Sincronizzazione dei dati');
+    expect(S).not.toContain('id="sync"');
   });
 
   it('il ricaricamento usa visibilitychange, 401 senza reindirizzare, un solo timer, tasto r e il popover; l’aggiornamento non passa da carica()', () => {
@@ -966,7 +967,7 @@ describe('aggiornamento automatico e stato dei dati (P8)', () => {
     for (const nome of ['oggiAggiorna', 'oggiAggiornaPezzi', 'oggiPopover', 'oggiIndicatore', 'oggiFuoco', 'oggiRipristinaFuoco', 'oggiCostruisci']) expect(S).toContain(`function ${nome}(`);
     expect(S).toContain('Aggiorna ora');
     expect(S).toContain('Dati di ');
-    expect(S).toContain('/sync/stato');
+    expect(S).not.toContain('/sync/stato');
     // dall'aggiornamento automatico alla fine della testata niente carica() tranne il ripiego su errore di ridisegno
     const sorg = blocco('oggiAggiornaPezzi');
     expect(sorg).not.toMatch(/\bcarica\(/);

@@ -34,17 +34,11 @@ export const ENV_TEST: Record<string, string> = {
   CLICKUP_CAMPO_RAGIONE_ID: 'campo-ragione',
   CLICKUP_CAMPO_PAGATA_ID: 'campo-pagata',
   CLICKUP_CAMPO_DATA_INCASSO_ID: 'campo-incasso',
-  // CRM e ticket (#45)
+  // Clienti su ClickUp (#42, #67)
   CLICKUP_LIST_ID_CLIENTI: 'lista-clienti',
   CLICKUP_CLIENTI_CAMPO_EMAIL_ID: 'cc-email',
   CLICKUP_CLIENTI_CAMPO_PIVA_ID: 'cc-piva',
   CLICKUP_CLIENTI_CAMPO_CF_ID: 'cc-cf',
   CLICKUP_CLIENTI_CAMPO_TELEFONO_ID: 'cc-tel',
   CLICKUP_CLIENTI_CAMPO_BUSINESS_ID: 'cc-business',
-  CRM_BUSINESS_ALIAS: 'reti=901510121735,heyciar=1201170000006998',
-  TICKET_FONTI: 'heyciar:1201170000006998,serrandasu:900000000001,reti:901510121735',
-  TICKET_TOKEN_HEYCIAR: 'ticket-heyciar-token-di-prova-almeno-32-caratteri',
-  TICKET_TOKEN_SERRANDASU: 'ticket-serrandasu-token-di-prova-almeno-32-car',
-  TICKET_TOKEN_RETI: 'ticket-reti-token-di-prova-lungo-almeno-32-caratteri',
 };
-export const TOKEN_FONTE = { heyciar: 'ticket-heyciar-token-di-prova-almeno-32-caratteri', serrandasu: 'ticket-serrandasu-token-di-prova-almeno-32-car', reti: 'ticket-reti-token-di-prova-lungo-almeno-32-caratteri' };

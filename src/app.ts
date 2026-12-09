@@ -1,8 +1,7 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions } from 'fastify';
 import type pg from 'pg';
 import type { Config, Tipo } from './config.js';
-import { creaVerificaFonte, creaVerificaToken, type Chiamante } from './auth.js';
-import type { FonteAutenticata } from './auth.js';
+import { creaVerificaToken, type Chiamante } from './auth.js';
 import { creaRateLimit } from './ratelimit.js';
 import type { Blocco } from './blocco.js';
 import { avvisiBusta, controllaBusta, schemaBusta, type Busta } from './busta.js';
@@ -15,7 +14,7 @@ import type { Eventi } from './eventi.js';
 import type { StripeApi } from './stripe.js';
 import { firmaGcValida } from './gocardless.js';
 import { senzaEmail, type Notificatore } from './notifiche.js';
-import { AMBITO_TOTALE, ErroreKpi, ErroreRichiesta, registraLetture, registraScritture } from './api-crm.js';
+import { AMBITO_TOTALE, ErroreKpi, ErroreRichiesta, registraLetture } from './api-crm.js';
 import { ErroreTicket } from './ticket.js';
 import { ErroreCrm } from './crm-ops.js';
 import { ErroreMigrazioneMancante, MESSAGGIO_MIGRAZIONE_006, traduciErrorePagamenti } from './pagamenti.js';
@@ -43,7 +42,6 @@ export interface DepsApp {
 
 declare module 'fastify' {
   interface FastifyRequest {
-    fonteTicket?: FonteAutenticata;
     chiamante?: Chiamante;
   }
 }
@@ -155,19 +153,6 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
     req.chiamante = chi;
   };
   const tutti: Chiamante[] = ['n8n', 'dashboard', 'owner'];
-
-  // Scritture dei ticket: token n8n/owner oppure il token di una fonte (heyciar, serrandasu, reti...), che fissa fonte e attività.
-  const verificaFonte = creaVerificaFonte(cfg.ticket.fonti);
-  const autenticaScrittura = async (req: FastifyRequest, reply: FastifyReply) => {
-    const intestazione = req.headers.authorization;
-    const chi = verifica(intestazione);
-    const fonte = chi ? undefined : verificaFonte(intestazione);
-    if (!chi && !fonte) return reply.code(401).send({ errore: 'non autorizzato' });
-    if (!limite(chi ?? `fonte:${fonte!.fonte}`)) return reply.code(429).send({ errore: 'troppe richieste' });
-    if (chi === 'dashboard') return reply.code(403).send({ errore: 'non consentito' });
-    req.chiamante = chi;
-    req.fonteTicket = fonte;
-  };
 
   // --- salute
   app.get('/healthz', async () => ({ ok: true }));
@@ -321,11 +306,10 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
     },
   );
 
-  // --- CRM e ticket: letture vuote e scritture 501 finché non sono su ClickUp (#59, #74, S3)
+  // --- CRM e ticket: letture vuote finché non sono su ClickUp (#59, #74, S3)
   const notif: Notificatore = deps.notif ?? { anomalia() {} };
   registraLetture(app, { pool }, '/v1', [autentica(tutti)], () => AMBITO_TOTALE);
   const sla = deps.sla ?? new SlaStore(pool);
-  registraScritture(app, autenticaScrittura);
   if (cfg.dashboard)
     await registraDashboard(app, {
       pool,

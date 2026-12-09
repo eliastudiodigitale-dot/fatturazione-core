@@ -179,19 +179,13 @@ export async function serie(pool: Interrogabile, ambito: Ambito, f: FiltroKpi, g
 /** Tutto ciò che serve alla pagina iniziale della dashboard in una sola chiamata. */
 export async function panoramica(pool: Interrogabile, ambito: Ambito, f: FiltroKpi, gran: Granularita) {
   controllaPeriodo(f, gran);
-  const [ticket, clienti, fatturato, dist, business, andamento, sync] = await Promise.all([
+  const [ticket, clienti, fatturato, dist, business, andamento] = await Promise.all([
     kpiTicket(pool, ambito, f),
     kpiClienti(pool, ambito, f),
     kpiFatturato(pool, ambito, f),
     distribuzioni(pool, ambito, f),
     perBusiness(pool, ambito, f),
     serie(pool, ambito, f, gran),
-    statoSync(pool),
   ]);
-  return { periodo: { da: f.da.toISOString(), a: f.a.toISOString(), granularita: gran }, ticket, clienti, fatturato, distribuzioni: dist, per_business: business, serie: andamento, sync };
-}
-
-/** Stato delle sincronizzazioni con ClickUp: non ce ne sono più (nessuna copia nel DB, #59), l'elenco è vuoto. */
-export async function statoSync(_pool?: Interrogabile): Promise<{ nome: string; ultimo_inizio: Date | null; ultimo_ok: Date | null; ultimo_errore: string | null; dettaglio: unknown }[]> {
-  return [];
+  return { periodo: { da: f.da.toISOString(), a: f.a.toISOString(), granularita: gran }, ticket, clienti, fatturato, distribuzioni: dist, per_business: business, serie: andamento };
 }

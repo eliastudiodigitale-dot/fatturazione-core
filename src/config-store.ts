@@ -70,16 +70,13 @@ const CAMPI_CLICKUP: [string, string][] = [
   ['CLICKUP_CLIENTI_CAMPO_TELEFONO_ID', 'Clienti: telefono'], ['CLICKUP_CLIENTI_CAMPO_BUSINESS_ID', 'Clienti: attività'],
 ];
 
-/** Il suffisso delle variabili di una fonte ticket (come in config.ts). */
-const suffissoFonte = (fonte: string) => fonte.toUpperCase().replace(/-/g, '_');
-
 /**
  * Chiavi ammesse in Impostazioni > Variabili, con nome della variabile d'ambiente corrispondente (stessi nomi di src/config.ts).
  * Restano fuori di proposito le variabili di avvio, che servono prima che il DB sia raggiungibile o per proteggere il portale stesso:
  * PG_*, APP_PG_*, PORT, KEYCLOAK_*, DASHBOARD_*, N8N_TOKEN, OWNER_TOKEN, CIFRATURA_*, FORZA_BLOCCO, AVVIO_SENZA_CLICKUP.
- * TICKET_BACKEND_URL_<FONTE> esiste solo per le fonti già dichiarate in TICKET_FONTI; i token delle fonti restano nel Secret k8s (#58 D9).
+ * Nessuna variabile per i backend dei ticket né per la sincronizzazione del CRM: clienti e ticket stanno solo in ClickUp (#59, #67, #72).
  */
-export function catalogoPer(cfg: Pick<Config, 'ticket'>): VoceCatalogo[] {
+export function catalogoVariabili(): VoceCatalogo[] {
   const v: VoceCatalogo[] = [
     // Stripe
     segreto('STRIPE_API_KEY', 'Stripe', 'Chiave API di Stripe (di organizzazione, solo lettura se possibile)', { minLen: 16 }),
@@ -100,18 +97,17 @@ export function catalogoPer(cfg: Pick<Config, 'ticket'>): VoceCatalogo[] {
     // ClickUp
     segreto('CLICKUP_TOKEN', 'ClickUp', 'Token API di ClickUp (limite 100 richieste al minuto condiviso)'),
     { chiave: 'CLICKUP_API_URL', gruppo: 'ClickUp', descrizione: 'Indirizzo dell’API di ClickUp', segreto: false, tipo: 'url' },
-    intero('CLICKUP_RPM', 'ClickUp', 'Richieste al minuto usate dal servizio', 1, 10000),
+    intero('CLICKUP_RPM', 'ClickUp', 'Richieste al minuto usate dal servizio (mai oltre questo numero in qualunque 60 secondi)', 1, 10000),
+    intero('CLICKUP_RAFFICA', 'ClickUp', 'Richieste ammesse in raffica, entro il limite al minuto', 1, 100),
+    intero('CLICKUP_CACHE_TTL_SEC', 'ClickUp', 'Secondi di validità dei dati ClickUp tenuti in memoria (mai su disco)', 1, 3600),
+    intero('CLICKUP_CACHE_MAX_VECCHIO_SEC', 'ClickUp', 'Secondi oltre i quali un dato in memoria non si usa più nemmeno se ClickUp non risponde', 1, 86400),
+    intero('CLICKUP_CACHE_MAX_ELEMENTI', 'ClickUp', 'Numero massimo di elementi tenuti in memoria', 10, 1000000),
+    intero('CLICKUP_CACHE_RICARICA_COMPLETA_SEC', 'ClickUp', 'Secondi tra una ricarica completa e l’altra dei dati in memoria', 10, 86400),
     testo('CLICKUP_LIST_ID_FATTURA', 'ClickUp', 'Lista delle fatture', { controllo: idClickUp, maxLen: 64 }),
     testo('CLICKUP_LIST_ID_PROFORMA', 'ClickUp', 'Lista delle proforme', { controllo: idClickUp, maxLen: 64 }),
     testo('CLICKUP_LIST_ID_CLIENTI', 'ClickUp', 'Lista dei clienti', { controllo: idClickUp, maxLen: 64 }),
     ...CAMPI_CLICKUP.map(([k, nome]) => testo(k, 'ClickUp: campi', `Identificativo del campo «${nome}»`, { controllo: idClickUp, maxLen: 64 })),
-    // CRM
-    intero('CRM_SYNC_CLIENTI_MIN', 'CRM', 'Ogni quanti minuti si rileggono i clienti da ClickUp', 5, 1440),
-    { chiave: 'CRM_CREA_CLIENTI', gruppo: 'CRM', descrizione: 'Crea in ClickUp la scheda dei clienti pagati via Stripe o GoCardless', segreto: false, tipo: 'booleano' },
-    testo('CRM_BUSINESS_PREDEFINITO', 'CRM', 'Attività dei clienti senza attività indicata', { controllo: businessCtl, maxLen: 64 }),
-    testo('CRM_BUSINESS_ALIAS', 'CRM', 'Nomi delle attività in ClickUp (nome=attività, separati da virgola)', { controllo: coppie(/^[^=,]{1,64}=[a-z0-9][a-z0-9._-]{0,63}$/, 'nome=attività'), maxLen: 2000 }),
-    // Ticket, worker, riconciliazione
-    intero('TICKET_SYNC_MIN', 'Ticket', 'Ogni quanti minuti si rileggono i ticket dai backend', 1, 1440),
+    // Worker, riconciliazione
     intero('WORKER_INTERNI_SEC', 'Worker', 'Intervallo del worker sui documenti interni (secondi)', 30, 3600),
     intero('WORKER_ESTERNI_SEC', 'Worker', 'Intervallo del worker sui documenti esterni (secondi)', 60, 86400),
     intero('WORKER_ATTESA_CLICKUP_MIN', 'Worker', 'Minuti di attesa della task creata da n8n prima di crearla', 0, 1440),
@@ -125,11 +121,6 @@ export function catalogoPer(cfg: Pick<Config, 'ticket'>): VoceCatalogo[] {
     testo('BREVO_MITTENTE_EMAIL', 'Email (Brevo)', 'Indirizzo del mittente', { maxLen: 254, controllo: (x) => (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x) ? undefined : 'indirizzo email non valido') }),
     testo('BREVO_MITTENTE_NOME', 'Email (Brevo)', 'Nome del mittente', { maxLen: 120 }),
   ];
-  for (const fonte of Object.keys(cfg.ticket.fonti)) {
-    const s = suffissoFonte(fonte);
-    // Solo l'URL: i token (TICKET_BACKEND_TOKEN_*, TICKET_TOKEN_*) restano nel Secret k8s finché non è pianificata la migrazione dei segreti (#58 D9).
-    v.push({ chiave: `TICKET_BACKEND_URL_${s}`, gruppo: 'Ticket', descrizione: `Indirizzo del backend ticket della fonte «${fonte}»`, segreto: false, tipo: 'url' });
-  }
   return v;
 }
 
@@ -407,6 +398,6 @@ export class ConfigStore {
 }
 
 /** Store del servizio: cifratura dalla configurazione (assente = 503 sulle funzioni Variabili) e catalogo ricavato dalla configurazione. */
-export function creaConfigStore(pool: pg.Pool, cfg: Pick<Config, 'ticket' | 'cifratura'>): ConfigStore {
-  return new ConfigStore({ pool, catalogo: catalogoPer(cfg), cifratura: cfg.cifratura ? creaCifratura(cfg.cifratura) : undefined });
+export function creaConfigStore(pool: pg.Pool, cfg: Pick<Config, 'cifratura'>): ConfigStore {
+  return new ConfigStore({ pool, catalogo: catalogoVariabili(), cifratura: cfg.cifratura ? creaCifratura(cfg.cifratura) : undefined });
 }

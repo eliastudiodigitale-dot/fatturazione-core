@@ -254,7 +254,6 @@ html[data-tema="scuro"] .av.c0{background:#1a2c4f;color:#9dbcf8}
 .oggi-grid [hidden]{display:none!important}
 .g-h{grid-column:1/-1}.g-t{grid-column:span 3}.sx .g-t{grid-column:span 6}
 .g-fat{grid-column:span 8}.g-cd{grid-column:span 4}.sx .g-cd,.g-and{grid-column:span 6}.g-r{grid-column:span 4}
-#corpo:has(.oggi-grid) #sync{display:none}
 #vista.vista-in:has(.oggi-grid){animation-name:sfuma}
 @media (min-width:1440px) and (min-height:860px){.oggi-grid{grid-template-rows:40px minmax(0,132fr) minmax(0,344fr) minmax(0,244fr);gap:16px;padding:20px 24px}}
 @media (max-width:1179px),(max-height:719px){

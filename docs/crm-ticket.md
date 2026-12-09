@@ -1,12 +1,14 @@
-# Portale operativo: ticket, CRM, fatturazione (decisioni #42, #45, #46, #47)
+# Portale operativo: ticket, CRM, fatturazione (decisioni #42, #45, #46, #47, #59, #67, #72)
 
-Stato: scritto e testato in locale su Node 24 (suite completa e prova della pagina in un DOM simulato), **non ancora rilasciato**. Migrazione 005 da applicare, Keycloak da configurare, backend dei business da collegare. Il portale non è mai stato provato contro ClickUp, Keycloak o un backend ticket veri [NON VERIFICATO].
+Stato: scritto e testato in locale su Node 24, **non ancora rilasciato**. Migrazioni 005-007 da applicare, Keycloak da configurare. Il portale non è mai stato provato contro ClickUp o Keycloak veri [NON VERIFICATO].
+
+**CRM e ticket non hanno tabelle nel DB e non hanno backend dei business** (#59, #72, #74): clienti, contatti, note, attività, trattative e ticket staranno solo in ClickUp (clienti e CRM nello spazio P.Iva con il campo Business, #67; ticket con SLA, ore telefoniche e pacchetti di ore, #72). Oggi sono in costruzione (S3): le liste sono vuote, i dettagli e le scritture rispondono 501 `non_disponibile`, ma ogni scrittura controlla già il ruolo (403 se il ruolo non basta, vedi "Permessi e sicurezza"). Le parti di questo documento sui "backend dei business", sulle copie nel DB e sulla sincronizzazione descrivono il progetto precedente e restano solo come traccia di ciò che il portale dovrà fare quando sarà ricostruito su ClickUp.
 
 ## Provarlo in locale (Mac, Node 24, Docker)
 ```
 cd /Users/elia/offline/REPO-locali/fatturazione-core && source ~/.nvm/nvm.sh && nvm use && npm run locale
 ```
-Apre un Postgres 16 locale in Docker (`fatturazione-locale-pg`, porta 55433, dati in un volume), applica le migrazioni 001-005, inserisce dati di esempio la prima volta e avvia il servizio vero con un finto backend heyciar e un finto ClickUp. Poi apri **http://127.0.0.1:4380/dashboard** (nessun login: la sessione la mette lo script, solo su localhost). Altro ruolo: `npm run locale -- assistenza` (o `amministrazione`). Ctrl+C per fermare. Ripartire da zero: `docker rm -f fatturazione-locale-pg && docker volume rm fatturazione-locale-dati`. Il DB dei test è un altro container e non si tocca.
+Apre un Postgres 16 locale in Docker (`fatturazione-locale-pg`, porta 55433, dati in un volume), applica le migrazioni 001-005, inserisce dati di esempio la prima volta e avvia il servizio vero con un finto ClickUp. Poi apri **http://127.0.0.1:4380/dashboard** (nessun login: la sessione la mette lo script, solo su localhost). Altro ruolo: `npm run locale -- assistenza` (o `amministrazione`). Ctrl+C per fermare. Ripartire da zero: `docker rm -f fatturazione-locale-pg && docker volume rm fatturazione-locale-dati`. Il DB dei test è un altro container e non si tocca.
 
 ## Come funziona
 Il portale (`/dashboard`) è il centro operativo: ogni sezione legge e scrive. Aspetto da prodotto professionale (modello: Linear, Stripe Dashboard, Zendesk, HubSpot): carattere Inter, icone Lucide, card con bordo sottile, un solo colore di marca (rosso, ambra e verde solo per scadenze, priorità ed esiti), movimento discreto (rispetta "riduci movimento"). Barra laterale con selettore dell'attività, barra in alto con briciole, **palette comandi** (`⌘K` o `/`: cerca ticket, clienti e documenti ed esegue azioni), menu **Nuovo** (ticket, cliente, trattativa, attività), filtri a chip, viste salvate, tema chiaro/scuro/automatico e densità (Impostazioni > Personalizza, per browser), scorciatoie da tastiera (`?`). Font e icone sono incorporati: vedi [licenze-terze-parti.md](licenze-terze-parti.md).
@@ -14,23 +16,21 @@ Il portale (`/dashboard`) è il centro operativo: ogni sezione legge e scrive. A
 | Sezione | Cosa si fa | Dove stanno i dati |
 |---|---|---|
 | **Oggi** | solo ciò che richiede azione: ticket da prendere, SLA scaduti, SLA a rischio (entro 4 ore), mie attività scadute; elenchi brevi con "Vedi tutti" (ticket da prendere o in scadenza, miei ticket, mie attività di oggi, trattative ferme da 14 giorni, ultimi documenti) | letture dei dati sotto |
-| **Ticket** | tre colonne come negli help desk professionali: viste con i numeri (Da prendere, Assegnati a me, Non assegnati, In attesa del cliente, SLA scaduti, SLA a rischio, Tutti gli aperti, Risolti di recente, Tutti) più le tue viste salvate; elenco denso con barra di priorità e countdown SLA; area di lavoro con conversazione, risposta o nota interna, "Invia e risolvi", risposte rapide con segnaposto, proprietà modificabili al volo, cliente e suoi altri ticket; selezione multipla (assegna, cambia stato); `j`/`k`, `a`, `r`, `e` | nel **backend di ogni business**, richiamato via API (#47); i business senza backend: nel **DB Postgres** del servizio |
-| **CRM** | Clienti (elenco con filtri e viste; scheda a tre colonne: informazioni modificabili su ClickUp; note, attività e cronologia filtrabile; contatti, da fare, trattative, ticket, documenti); Trattative (colonne trascinabili, valori per fase, segnale "ferma da N giorni"); Da fare (Scadute, Oggi, Prossimi 7 giorni, Più avanti, inserimento in una riga); Duplicati | clienti in **ClickUp** (#42); contatti, note, attività, trattative e viste nel DB del portale |
+| **Ticket** | tre colonne come negli help desk professionali: viste con i numeri (Da prendere, Assegnati a me, Non assegnati, In attesa del cliente, SLA scaduti, SLA a rischio, Tutti gli aperti, Risolti di recente, Tutti) più le tue viste salvate; elenco denso con barra di priorità e countdown SLA; area di lavoro con conversazione, risposta o nota interna, "Invia e risolvi", risposte rapide con segnaposto, proprietà modificabili al volo, cliente e suoi altri ticket; selezione multipla (assegna, cambia stato); `j`/`k`, `a`, `r`, `e` | in **ClickUp** (#72); oggi in costruzione, nessuna tabella nel DB |
+| **CRM** | Clienti (elenco con filtri e viste; scheda a tre colonne: informazioni modificabili su ClickUp; note, attività e cronologia filtrabile; contatti, da fare, trattative, ticket, documenti); Trattative (colonne trascinabili, valori per fase, segnale "ferma da N giorni"); Da fare (Scadute, Oggi, Prossimi 7 giorni, Più avanti, inserimento in una riga); Duplicati | in **ClickUp** (#42, #67), nessuna copia nel DB; oggi in costruzione |
 | **Fatturazione** | documenti in **sola lettura**: filtri (tipo, stato, origine, anno, date, importo, testo), somma sulla selezione, importi per mese, dettaglio con righe e storico, CSV | DB del servizio (numerazione ufficiale, #1) |
-| **Report** | pochi numeri per tab, scelti perché servono a decidere: Ticket (aperti, SLA %, prima risposta mediana, tempo di risoluzione, arrivati/risolti, distribuzioni), Clienti (totali, nuovi, attivi, confronto tra attività), Fatturato (totale, media, serie, primi clienti); periodo a scelta | copie locali + documenti |
+| **Report** | pochi numeri per tab, scelti perché servono a decidere: Ticket (aperti, SLA %, prima risposta mediana, tempo di risoluzione, arrivati/risolti, distribuzioni), Clienti (totali, nuovi, attivi, confronto tra attività), Fatturato (totale, media, serie, primi clienti); periodo a scelta | documenti nel DB; ticket e clienti da ClickUp quando saranno costruiti |
 | **Impostazioni** | SLA per attività e Risposte rapide (solo owner); Personalizza: tema chiaro/scuro/automatico e densità (tutti) | DB (`sla_business`, `sla_piani`, `risposte_rapide`); preferenze nel browser |
 
 Chi lavora lì è un utente Keycloak: ogni accesso lo rende assegnabile ai ticket e alle attività.
 
 ### Nessun dato di esempio (#49)
-Il codice del portale non contiene nomi di clienti, attività, indirizzi o numeri di prova: tutto arriva dall'API e dal DB, e senza integrazioni collegate le pagine mostrano stati vuoti che dicono cosa aspettarsi. Un test lo verifica (`tests/dashboard.test.ts`). I dati di esempio esistono solo nello script di prova locale (`npm run locale`, DB e porta separati), mai in produzione. Valori che cambiano per ambiente stanno in configurazione: attività e fonti ticket (`TICKET_FONTI`, `CRM_BUSINESS_ALIAS`), URL dei backend, ID ClickUp, Keycloak; SLA e risposte rapide si gestiscono dal portale.
+Il codice del portale non contiene nomi di clienti, attività, indirizzi o numeri di prova: tutto arriva dall'API e dal DB, e senza integrazioni collegate le pagine mostrano stati vuoti che dicono cosa aspettarsi. Un test lo verifica (`tests/dashboard.test.ts`). I dati di esempio esistono solo nello script di prova locale (`npm run locale`, DB e porta separati), mai in produzione. Valori che cambiano per ambiente stanno in configurazione: attività (spazi ClickUp, Impostazioni > Business), ID ClickUp, Keycloak; SLA e risposte rapide si gestiscono dal portale.
 
-## Ticket (#47)
-- Ogni business espone un'API per i ticket: contratto in [ticket-backend-api.md](ticket-backend-api.md). Il servizio la rilegge ogni `TICKET_SYNC_MIN` minuti (5) in una copia locale per filtri, KPI e SLA; i messaggi non si copiano, si leggono dal backend quando apri il ticket.
-- Modifiche e risposte dal portale vanno **prima al backend, poi alla copia**: se il backend non risponde vedi l'errore e non cambia nulla.
-- Un business senza backend (`TICKET_BACKEND_URL_<FONTE>` assente) tiene i ticket nel servizio: li apre il portale o la fonte con `POST /v1/ticket`, con conversazione nel DB.
-- Le fonti possono anche avvisare subito con `POST /v1/ticket` (token della fonte): idempotente per `<fonte>|<id_esterno>`, il token fissa fonte e attività, ticket urgente = avviso Telegram. `POST /v1/ticket/<ref>/messaggi` registra un messaggio (cliente o staff); se il cliente scrive su un ticket chiuso risponde `da_riaprire: true` e arriva un avviso.
-- Nessun ticket in ClickUp (#47): la lista ticket e la sua sincronizzazione sono state tolte dal codice. ClickUp resta solo per i **clienti**.
+## Ticket (#47, #72)
+- I ticket stanno **solo in ClickUp**, costruiti lì con SLA, ore telefoniche e pacchetti di ore (#72); il portale è l'interfaccia di gestione. In coda dopo proforme e CRM.
+- Il codice per i backend dei business (`src/ticket-backend.ts`, contratto `ticket-backend-api.md`), le fonti (`TICKET_FONTI`, `TICKET_TOKEN_*`), la sincronizzazione (`TICKET_SYNC_MIN`) e le scritture dalle fonti (`POST /v1/ticket`) sono stati tolti (S3-A): i backend di heyciar e reti non sono più collegati al servizio.
+- Nessuna lista ticket del DB: le rotte `/ticket` rispondono liste vuote e 501 finché non sono costruite (le scritture dopo il controllo del ruolo `ticketScrive`).
 
 ## SLA a piani, configurabili dal portale (#46, #48)
 Ore di calendario, dall'apertura del ticket. Le regole sono **diverse per ogni attività** e stanno nel **DB** (tabelle `sla_business` e `sla_piani`): si cambiano da **Impostazioni > SLA** (solo `owner`), senza toccare file né riavviare. Per ogni attività:
@@ -44,17 +44,16 @@ La migrazione 005 NON semina i piani di nessuna attività: ha solo la regola gen
 - I ticket senza SLA non entrano nelle percentuali SLA dei KPI.
 
 ## CRM
-- **Clienti**: l'anagrafica è la lista Clienti di ClickUp (#42). Dal portale si **crea** una scheda (se esiste già un cliente con la stessa email o P.IVA il portale apre quella esistente) e si **modifica** (nome, email, telefono, P.IVA, codice fiscale, attività): la scrittura va a ClickUp e poi alla copia. Errore di ClickUp = 502, nulla cambia. Lista ClickUp ancora non configurata = schede in sola lettura.
+- **Clienti**: l'anagrafica è la lista "CLIENTI" di ClickUp, nello spazio P.Iva (#42, #67); i referenti sono subtask. Il portale la leggerà e la scriverà in diretta, con la sola cache in memoria di pochi minuti (#65), senza copie nel DB (S3).
 - **Scheda cliente**: anagrafica, piano di assistenza, contatti (uno principale), attività e promemoria, note (anche fissate), trattative, ticket, documenti e cronologia unica ordinata per data.
 - **Trattative**: pipeline Nuova → Contattato → Proposta → Trattativa → Vinta/Persa, per cliente o prospect, con valore, scadenza prevista e responsabile; spostare una trattativa la chiude o la riapre.
 - **Da fare**: attività (chiamata, email, riunione, promemoria) con scadenza e responsabile; filtri "scadute" e "solo le mie".
 - **Duplicati**: schede con la stessa P.IVA o email, da unire a mano in ClickUp.
-- Dati del portale (contatti, note, attività, trattative, viste) stanno nel DB: sono coperti dal backup notturno e dalla copia B2 (#22). Nessuna cancellazione fisica: gli elementi tolti restano marcati `eliminato`.
-- Il collegamento fattura→cliente è nel DB, per P.IVA (senza IT) o email; il campo cliente sulla task documento di ClickUp (#42) **non** è scritto da questo lavoro.
-- Facoltativo `CRM_CREA_CLIENTI=true`: al primo pagamento Stripe/GoCardless il servizio crea la scheda se manca.
+- Contatti, note, attività, trattative e viste saranno in ClickUp (#59, #74): nessuna tabella nel DB.
+- Il documento si collega alla scheda cliente col campo relazione di ClickUp (#42); nel DB nessun riferimento al cliente.
 
 ## Fatturazione
-Sola lettura: nessun pulsante scrive documenti o numeri. Gli importi sono la somma delle righe, prima del bollo. La somma sopra la tabella esclude gli annullati e vale su tutta la selezione, non solo sulla pagina. Solo `owner` e `amministrazione`: `assistenza` non vede la sezione.
+Il comportamento attuale della sezione (emissione dal portale, stato pagata, incassi) è in [portale-convenzioni.md](portale-convenzioni.md). Gli importi sono la somma delle righe, prima del bollo. La somma sopra la tabella esclude gli annullati e vale su tutta la selezione, non solo sulla pagina. Solo `owner` e `amministrazione`: `assistenza` non vede la sezione.
 
 ## Viste salvate e CSV
 Ogni elenco (ticket, clienti, fatturazione) salva i filtri come "vista" personale o condivisa. L'export CSV usa gli stessi filtri e l'ambito dell'utente (Excel italiano: separatore `;`, protezione dalle formule).
@@ -63,12 +62,13 @@ Ogni elenco (ticket, clienti, fatturazione) salva i filtri come "vista" personal
 | Ruolo Keycloak | Attività | Importi | Ticket | CRM | Fatturazione |
 |---|---|---|---|---|---|
 | `owner` | tutte | sì | tutto | tutto | sì |
-| `amministrazione` | assegnate (claim `business`) | sì | sola lettura | tutto | sì |
+| `amministrazione` | assegnate (claim `business`) | sì | sola lettura | tutto (anagrafica, trattative, note, attività, contatti) | sì |
 | `assistenza` | assegnate | **no** | gestisce | note, attività, contatti (non anagrafica né trattative) | no |
 - Un ruolo ristretto non vede né tocca ciò che non è della sua attività: risposta 404/403, dati tagliati nel DB.
 - Ogni scrittura richiede la sessione, l'intestazione `X-Richiesta: portale` e, se presente, un'origine uguale a `DASHBOARD_URL_BASE` (protezione dalle richieste fatte da altri siti). Nessun token in pagina: solo un cookie di sessione firmato (8 ore, HttpOnly, SameSite=Lax).
 - La pagina non carica nulla dall'esterno; la CSP ammette solo il suo script. Ogni testo dei dati passa da `esc()`.
-- Segreti (`KEYCLOAK_CLIENT_SECRET`, `DASHBOARD_SESSION_SECRET`, token dei backend) solo da variabili d'ambiente (Secret), mai nei log né nelle risposte.
+- Controlli di ruolo sulle scritture (S3-A, `src/api-crm-ops.ts`, `src/api-ticket-ops.ts`): prima la sessione e il CSRF, poi il ruolo (403 `il tuo ruolo non può …`), poi la risposta 501 finché il modulo non è costruito. Anagrafica del cliente (crea, modifica, piano SLA) e trattative: `crmAnagrafica` (owner, amministrazione); contatti, note e attività: `crmScrive` (tutti i ruoli); ticket (apri, modifica, rispondi, azioni su più ticket): `ticketScrive` (owner, assistenza); viste salvate: solo sessione. Le letture richiedono solo la sessione: nessun ruolo è escluso dal CRM o dai ticket.
+- Segreti (`KEYCLOAK_CLIENT_SECRET`, `DASHBOARD_SESSION_SECRET`) solo da variabili d'ambiente (Secret), mai nei log né nelle risposte.
 
 ## Keycloak (da configurare, Fase 3 della SPEC)
 1. Client **confidential** con *Standard flow* e PKCE; redirect URI `https://gestione.gazzolaelia.it/dashboard/callback`; post-logout `…/dashboard/login`.
@@ -81,11 +81,11 @@ Ogni elenco (ticket, clienti, fatturazione) salva i filtri come "vista" personal
 Filtri comuni: `business`, `fonte` (elenchi con virgola), periodo `giorni=30` oppure `da`/`a` (`AAAA-MM-GG`, ora di Roma, `a` inclusivo).
 | Percorso | Cosa dà |
 |---|---|
-| `GET /v1/ticket` | `stato`, `priorita`, `assegnato`, `non_assegnati=true`, `piano` (`standard`, `nessuno`, `48h`…), `cliente`, `q`, `scaduti=true`, `ordine`, `limite` (200), `offset` |
-| `GET /v1/ticket/<ref>` | dettaglio con cronologia e scheda cliente |
-| `GET /v1/clienti`, `/v1/clienti/<id>` | elenco (`q`, `stato`, `con_ticket_aperti`, `senza_fatture`, `ordine`) e scheda |
+| `GET /v1/ticket` | oggi elenco vuoto; filtri previsti: `stato`, `priorita`, `assegnato`, `non_assegnati=true`, `piano` (`standard`, `nessuno`, `48h`…), `cliente`, `q`, `scaduti=true`, `ordine`, `limite` (200), `offset` |
+| `GET /v1/ticket/<ref>` | oggi 501; previsto: dettaglio con cronologia e scheda cliente |
+| `GET /v1/clienti`, `/v1/clienti/<id>` | oggi elenco vuoto e 501; previsti: elenco (`q`, `stato`, `con_ticket_aperti`, `senza_fatture`, `ordine`) e scheda |
 | `GET /v1/kpi/panoramica`, `/kpi/serie`, `/kpi/business`, `/kpi/ticket`, `/kpi/clienti` | KPI |
-| `GET /v1/filtri`, `GET /v1/sync/stato` | menu dei filtri; ultimi aggiornamenti (ClickUp e backend: nome `ticket:<fonte>`) |
+| `GET /v1/filtri` | menu dei filtri (`/v1/sync/stato` è stato tolto: nessuna sincronizzazione, nessuna copia nel DB) |
 Solo dal portale (sessione): `/dashboard/api/documenti`, `/documenti/<ref>`, `/documenti-riepilogo`, `/attivita`, `/opportunita`, `/clienti-duplicati`, `/viste`, `/utenti`, `/piani-sla`, `/export/<ticket|clienti|documenti>` e tutte le scritture.
 
 ## KPI (definizioni)
@@ -97,13 +97,12 @@ Solo dal portale (sessione): `/dashboard/api/documenti`, `/documenti/<ref>`, `/d
 ## Messa in produzione (la fa Elia; nulla è stato applicato; i comandi completi li preparo quando tutto è pronto)
 Prima di ogni rilascio: commit, push (lo esegue Elia), test in locale su Node 24 sul commit di `origin/main`.
 1. **Migrazione 005** (riscritta: solo utenti del portale, risposte rapide e regole SLA, nessuna tabella CRM o ticket, #59, #74) col Job (`scripts/rilascio/migra.sh 005_sla_risposte_utenti.sql`): solo tabelle nuove e permessi; non tocca documenti e contatori.
-2. **Backend dei business**: implementare [ticket-backend-api.md](ticket-backend-api.md) e creare i token; poi `scripts/vps/imposta-chiavi-crm.sh` (i valori si digitano, non si vedono).
+2. **Chiavi della dashboard**: `scripts/vps/imposta-chiavi-crm.sh` (KEYCLOAK_CLIENT_SECRET e DASHBOARD_SESSION_SECRET; i valori si digitano, non si vedono). I `TICKET_TOKEN_*` e `TICKET_BACKEND_TOKEN_*` già presenti nel Secret li toglie Elia a mano (non servono più).
 3. **Rilascio 0.2.0** (versione da aggiornare in `package.json`, `package-lock.json`, `k8s/app.yaml`) con `scripts/rilascio/rilascia.sh`. Con la ConfigMap ancora vuota il servizio parte invariato.
 4. **Lista ClickUp**: solo **Clienti** (campi email, P.IVA, CF, telefono, attività); ID in ConfigMap. Poi gli SLA di ogni attività da Impostazioni > SLA.
-5. **Fonti e backend**: `TICKET_FONTI` e `TICKET_BACKEND_URL_<FONTE>` in ConfigMap (i token prima nel Secret, altrimenti l'avvio si ferma: voluto).
-6. **Esposizione**: `k8s/ingress-crm.yaml` e/o NetworkPolicy verso i namespace dei backend [DA VERIFICARE].
-7. **Keycloak** e variabili `KEYCLOAK_*`, `DASHBOARD_URL_BASE`; riavvio.
-Verifica dopo ogni passo: `scripts/rilascio/verifica.sh`; `GET /v1/sync/stato`.
+5. **Esposizione**: `k8s/ingress-crm.yaml` (solo `/dashboard`; il percorso `/v1/ticket` è stato tolto) [DA VERIFICARE].
+6. **Keycloak** e variabili `KEYCLOAK_*`, `DASHBOARD_URL_BASE`; riavvio.
+Verifica dopo ogni passo: `scripts/rilascio/verifica.sh`.
 
 ## Posta unificata (proposta, NON costruita)
 Richiesta: un solo posto per leggere le email di più caselle. Valutazione:
@@ -112,7 +111,7 @@ Richiesta: un solo posto per leggere le email di più caselle. Valutazione:
 - **Ricezione per webhook** (proposta): i domini inoltrano a un indirizzo di ingresso gestito da un servizio di posta in ingresso che chiama un URL HTTPS del servizio con il messaggio. Nessuna password di caselle nel servizio, un solo segreto di firma. Da decidere: quale servizio (costo, dove sono i DNS), se i messaggi diventano ticket o restano una sezione "Posta", e per quali indirizzi. Da trattare in una sessione dedicata dopo questa.
 
 ## Limiti noti
-- Mai provato contro ClickUp, Keycloak o backend ticket veri: formati reali (menu a tendina ClickUp, JWKS, API dei business) provati solo con finti costruiti sulla documentazione [NON VERIFICATO].
+- Mai provato contro ClickUp o Keycloak veri: formati reali (menu a tendina ClickUp, JWKS) provati solo con finti costruiti sulla documentazione [NON VERIFICATO].
 - La pagina è stata eseguita in un DOM simulato (jsdom) con tutti i passaggi principali; **l'aspetto grafico non è stato visto in un browser** (il browser headless non parte in questo ambiente): da guardare a mano in locale.
 - SLA in ore di calendario, non lavorative.
-- I ticket remoti non conservano il testo nel DB: se il backend è giù non si leggono i messaggi (la lista resta, dalla copia).
+- I ticket (quando saranno su ClickUp) dipendono dalla disponibilità di ClickUp: con ClickUp non raggiungibile il portale risponde 502 `clickup_non_disponibile`, salvo la cache in memoria di pochi minuti.

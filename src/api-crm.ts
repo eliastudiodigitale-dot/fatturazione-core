@@ -4,7 +4,7 @@
 import type { FastifyInstance, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
 import type { Interrogabile } from './db.js';
 import { nonDisponibile } from './crm-ops.js';
-import { ErroreKpi, controllaPeriodo, distribuzioni, kpiClienti, kpiFatturato, kpiTicket, panoramica, perBusiness, serie, statoSync, type FiltroKpi, type Granularita } from './kpi.js';
+import { ErroreKpi, controllaPeriodo, distribuzioni, kpiClienti, kpiFatturato, kpiTicket, panoramica, perBusiness, serie, type FiltroKpi, type Granularita } from './kpi.js';
 import { AMBITO_TOTALE, type Ambito } from './sql.js';
 import { PRIORITA, STATI_TICKET } from './ticket.js';
 
@@ -151,21 +151,6 @@ export function registraLetture(
   });
 
   app.get(`${prefisso}/filtri`, opz, async (req) => opzioniFiltri(pool, ambitoDi(req)));
-  app.get(`${prefisso}/sync/stato`, opz, async () => ({ sync: await statoSync(pool) }));
-}
-
-// ------------------------------------------------------------------ scritture dei ticket dalle fonti: non disponibili (S3)
-
-/**
- * POST /v1/ticket e /v1/ticket/:ref/messaggi: le fonti (backend dei business) non possono più depositare ticket nel DB (#74).
- * Rispondono 501 `non_disponibile` con l'autenticazione di sempre, finché il ticketing non sarà su ClickUp (#72, S3).
- */
-export function registraScritture(app: FastifyInstance, autenticaScrittura: preHandlerAsyncHookHandler) {
-  for (const url of ['/v1/ticket', '/v1/ticket/:ref/messaggi']) {
-    app.post(url, { preHandler: [autenticaScrittura] }, async () => {
-      throw nonDisponibile();
-    });
-  }
 }
 
 export { AMBITO_TOTALE, ErroreKpi };

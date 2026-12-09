@@ -97,12 +97,6 @@ export async function costruisci(o: {
   return { app, blocco, eventi, notif, cfg };
 }
 
-export const AUTH_FONTE = {
-  heyciar: { authorization: `Bearer ${ENV_TEST.TICKET_TOKEN_HEYCIAR}` },
-  serrandasu: { authorization: `Bearer ${ENV_TEST.TICKET_TOKEN_SERRANDASU}` },
-  reti: { authorization: `Bearer ${ENV_TEST.TICKET_TOKEN_RETI}` },
-};
-
 export const AUTH = {
   n8n: { authorization: `Bearer ${ENV_TEST.N8N_TOKEN}` },
   dashboard: { authorization: `Bearer ${ENV_TEST.DASHBOARD_TOKEN}` },

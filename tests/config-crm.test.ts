@@ -1,4 +1,4 @@
-// Configurazione di fonti ticket, CRM e dashboard: ciò che manca o è incoerente blocca l'avvio, niente "quasi attivo" in silenzio.
+// Configurazione di CRM, ClickUp e dashboard: ciò che manca o è incoerente blocca l'avvio, niente "quasi attivo" in silenzio.
 import { describe, expect, it } from 'vitest';
 import { caricaConfig, riassuntoConfig } from '../src/config.js';
 import { ENV_TEST } from './setup/env.js';
@@ -12,41 +12,33 @@ const DASH = {
   DASHBOARD_URL_BASE: 'https://gestione.example.org/',
 };
 
-describe('fonti ticket', () => {
-  it('ogni fonte ha il suo token e la sua attività', () => {
-    const c = cfg();
-    expect(Object.keys(c.ticket.fonti)).toEqual(['heyciar', 'serrandasu', 'reti']);
-    expect(c.ticket.fonti.reti!.business).toBe('901510121735');
-  });
-  it('senza TICKET_FONTI nessuna fonte esterna', () => {
-    expect(cfg({ TICKET_FONTI: undefined }).ticket.fonti).toEqual({});
-  });
-  it('token mancante, corto o uguale a un altro: errore di avvio', () => {
-    expect(() => cfg({ TICKET_TOKEN_RETI: undefined })).toThrow('TICKET_TOKEN_RETI');
-    expect(() => cfg({ TICKET_TOKEN_RETI: 'corto' })).toThrow('troppo corto');
-    expect(() => cfg({ TICKET_TOKEN_RETI: ENV_TEST.TICKET_TOKEN_HEYCIAR })).toThrow('duplicato');
-    expect(() => cfg({ TICKET_TOKEN_RETI: ENV_TEST.OWNER_TOKEN })).toThrow('duplicato');
-  });
-  it('formato errato o fonte riservata: errore', () => {
-    expect(() => cfg({ TICKET_FONTI: 'heyciar' })).toThrow('TICKET_FONTI');
-    expect(() => cfg({ TICKET_FONTI: 'stripe:1201170000006998', TICKET_TOKEN_STRIPE: 'x'.repeat(40) })).toThrow('TICKET_FONTI');
-    expect(() => cfg({ TICKET_FONTI: 'Heyciar:1201170000006998' })).toThrow('TICKET_FONTI');
-  });
-});
-
 describe('CRM con ClickUp', () => {
-  it('attivo con ClickUp e almeno una lista; alias e tempi letti', () => {
+  it('attivo con ClickUp e la lista Clienti; gli id dei campi letti', () => {
     const c = cfg().crm!;
-    expect(c).toMatchObject({ clientiListId: 'lista-clienti', syncClientiMin: 60, creaClienti: false });
-    expect(c.alias).toEqual({ reti: '901510121735', heyciar: '1201170000006998' });
-    expect(cfg({ CRM_CREA_CLIENTI: 'true', CRM_SYNC_CLIENTI_MIN: '5' }).crm).toMatchObject({ creaClienti: true, syncClientiMin: 5 });
+    expect(c).toEqual({
+      clientiListId: 'lista-clienti',
+      campiClienti: { email: 'cc-email', partitaIva: 'cc-piva', codiceFiscale: 'cc-cf', telefono: 'cc-tel', business: 'cc-business' },
+    });
   });
   it('spento senza lista Clienti (anche con ClickUp configurato)', () => {
     expect(cfg({ CLICKUP_LIST_ID_CLIENTI: undefined }).crm).toBeUndefined();
   });
-  it('intervalli fuori misura e alias malformati: errore', () => {
-    expect(() => cfg({ CRM_SYNC_CLIENTI_MIN: '1' })).toThrow('CRM_SYNC_CLIENTI_MIN');
-    expect(() => cfg({ CRM_BUSINESS_ALIAS: 'reti' })).toThrow('CRM_BUSINESS_ALIAS');
+  it('le variabili dei backend ticket e della sincronizzazione CRM non sono più lette (S3-A, #72): nessun errore e nessun effetto', () => {
+    const c = cfg({
+      TICKET_FONTI: 'stripe:1201170000006998', TICKET_TOKEN_STRIPE: 'corto', TICKET_SYNC_MIN: '0', TICKET_BACKEND_URL_HEYCIAR: 'http://example.org',
+      CRM_SYNC_CLIENTI_MIN: '1', CRM_CREA_CLIENTI: 'true', CRM_BUSINESS_ALIAS: 'reti', CRM_BUSINESS_PREDEFINITO: 'x',
+    });
+    expect(c).not.toHaveProperty('ticket');
+    expect(Object.keys(c.crm!).sort()).toEqual(['campiClienti', 'clientiListId']);
+  });
+});
+
+describe('ClickUp: limiti', () => {
+  it('default 40 richieste al minuto (#29) e raffica 8; valori fuori misura: errore', () => {
+    expect(cfg().clickup).toMatchObject({ rpm: 40, raffica: 8 });
+    expect(cfg({ CLICKUP_RPM: '25' }).clickup!.rpm).toBe(25);
+    expect(() => cfg({ CLICKUP_RPM: '0' })).toThrow('CLICKUP_RPM');
+    expect(() => cfg({ CLICKUP_RAFFICA: '101' })).toThrow('CLICKUP_RAFFICA');
   });
 });
 
@@ -76,8 +68,9 @@ describe('dashboard', () => {
     expect(cfg({ ...DASH, DASHBOARD_URL_BASE: 'http://localhost:8080', KEYCLOAK_ISSUER: 'http://localhost:8180/realms/x' }).dashboard).toBeDefined();
   });
   it('il riassunto per i log non contiene segreti', () => {
-    const testo = JSON.stringify(riassuntoConfig(cfg({ ...DASH, CRM_CREA_CLIENTI: 'true' })));
-    for (const v of [DASH.KEYCLOAK_CLIENT_SECRET, DASH.DASHBOARD_SESSION_SECRET, ENV_TEST.TICKET_TOKEN_HEYCIAR!, ENV_TEST.OWNER_TOKEN!]) expect(testo).not.toContain(v);
-    expect(JSON.parse(testo)).toMatchObject({ dashboard: true, fonteTicket: ['heyciar', 'serrandasu', 'reti'], crm: { clienti: true, creaClienti: true } });
+    const testo = JSON.stringify(riassuntoConfig(cfg(DASH)));
+    for (const v of [DASH.KEYCLOAK_CLIENT_SECRET, DASH.DASHBOARD_SESSION_SECRET, ENV_TEST.N8N_TOKEN!, ENV_TEST.OWNER_TOKEN!]) expect(testo).not.toContain(v);
+    expect(JSON.parse(testo)).not.toHaveProperty('fonteTicket');
+    expect(JSON.parse(testo)).toMatchObject({ dashboard: true, crm: { clienti: true } });
   });
 });

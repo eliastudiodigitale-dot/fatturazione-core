@@ -16,14 +16,14 @@ GoCardless: GC_WEBHOOK_SECRET, GC_API_TOKEN, GC_TRIGGER_ACTION (`confirmed` o `p
 
 Telegram: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (senza entrambe le notifiche restano nei log)
 
-ClickUp: CLICKUP_TOKEN, CLICKUP_API_URL, CLICKUP_RPM, CLICKUP_LIST_ID_FATTURA, CLICKUP_LIST_ID_PROFORMA, CLICKUP_CAMPO_CHIAVE_ID (obbligatorio se ClickUp è attivo), e gli altri `CLICKUP_CAMPO_*_ID` per anno, numeri, flag, totali, date, email, ragione, progetto, cliente, pagata, metodo, area, rata. ClickUp configurato a metà = errore di avvio.
+ClickUp: CLICKUP_TOKEN, CLICKUP_API_URL, CLICKUP_RPM (default 40, #29: mai oltre questo numero di richieste in qualunque 60 secondi), CLICKUP_RAFFICA (default 8: richieste ammesse in raffica), CLICKUP_CACHE_TTL_SEC (180), CLICKUP_CACHE_MAX_VECCHIO_SEC (900), CLICKUP_CACHE_MAX_ELEMENTI (5000), CLICKUP_CACHE_RICARICA_COMPLETA_SEC (600) per la cache in memoria dei dati letti da ClickUp (#65, mai su disco), CLICKUP_LIST_ID_FATTURA, CLICKUP_LIST_ID_PROFORMA, CLICKUP_CAMPO_CHIAVE_ID (obbligatorio se ClickUp è attivo), e gli altri `CLICKUP_CAMPO_*_ID` per anno, numeri, flag, totali, date, email, ragione, progetto, cliente, pagata, metodo, area, rata. ClickUp configurato a metà = errore di avvio.
 
-CRM, ticket e dashboard (#45, dettagli in docs/crm-ticket.md): 
-- fonti ticket: TICKET_FONTI (`fonte:id dello spazio ClickUp`), un TICKET_TOKEN_<FONTE> per ognuna (min 32 caratteri, tutti diversi)
-- backend ticket dei business (#46): TICKET_BACKEND_URL_<FONTE> (https, o http dentro il cluster) e TICKET_BACKEND_TOKEN_<FONTE> (token in uscita, min 32 caratteri); TICKET_SYNC_MIN (default 5)
+Clienti, SLA e dashboard (#42, #45, #67, #72, dettagli in docs/crm-ticket.md):
+- ticket e CRM stanno solo in ClickUp: **nessuna variabile** per le fonti o i backend dei ticket (`TICKET_FONTI`, `TICKET_TOKEN_<FONTE>`, `TICKET_BACKEND_URL_<FONTE>`, `TICKET_BACKEND_TOKEN_<FONTE>`, `TICKET_SYNC_MIN`) né per la sincronizzazione del CRM (`CRM_SYNC_CLIENTI_MIN`, `CRM_CREA_CLIENTI`, `CRM_BUSINESS_PREDEFINITO`, `CRM_BUSINESS_ALIAS`): tolte in S3-A, ignorate se ancora presenti nell'ambiente; quelle già nel Secret sul VPS le toglie Elia a mano al rilascio
 - SLA: non sono variabili. Le regole (valori di partenza, SLA standard e piani per attività) stanno nel DB (`sla_business`, `sla_piani`) e si cambiano dal portale, Impostazioni > SLA (#46, #48)
-- ClickUp CRM: CLICKUP_LIST_ID_CLIENTI (attiva la sync dei clienti), CLICKUP_CLIENTI_CAMPO_{EMAIL,PIVA,CF,TELEFONO,BUSINESS}_ID, CRM_BUSINESS_ALIAS (`nome=id dello spazio`), CRM_BUSINESS_PREDEFINITO (id dello spazio), CRM_SYNC_CLIENTI_MIN, CRM_CREA_CLIENTI. I ticket non stanno in ClickUp (#47)
-- dashboard (tutte o nessuna): KEYCLOAK_ISSUER, KEYCLOAK_CLIENT_ID, KEYCLOAK_CLIENT_SECRET, DASHBOARD_SESSION_SECRET (min 32 caratteri), DASHBOARD_URL_BASE, KEYCLOAK_CLAIM_BUSINESS (default `business`)
+- ClickUp clienti: CLICKUP_LIST_ID_CLIENTI, CLICKUP_CLIENTI_CAMPO_{EMAIL,PIVA,CF,TELEFONO,BUSINESS}_ID (servono a S3, #67)
+- dashboard (tutte o nessuna): KEYCLOAK_ISSUER, KEYCLOAK_CLIENT_ID, KEYCLOAK_CLIENT_SECRET, DASHBOARD_SESSION_SECRET (min 32 caratteri), DASHBOARD_URL_BASE, KEYCLOAK_CLAIM_BUSINESS (default `business`), KEYCLOAK_ACR_RICHIESTO (default `mfa`), KEYCLOAK_AMR_AMMESSI (default `otp,hwk,swk,webauthn`)
+- cifratura (#54, #58): CIFRATURA_CHIAVI (`kid:base64`, 32 byte per chiave), CIFRATURA_KID_ATTIVO; insieme o nessuna
 
 Secret in k8s: `fatturazione-secrets` (ns `platform`) con PG_USER, PG_PASS, PG_DB (owner, solo migrazioni/backup/pulizia) e APP_PG_USER, APP_PG_PASS (servizio). Secret API da creare con `scripts/vps/crea-secret.sh`.
 

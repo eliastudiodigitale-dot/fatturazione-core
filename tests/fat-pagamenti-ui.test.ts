@@ -441,7 +441,7 @@ describe('dettaglio: link alla fattura collegata, indirizzo e chiusura', () => {
   });
 
   it('carica() non chiude il pannello su #/fatture/<rif>: lo lascia e fatture() lo riapre aggiornato', () => {
-    const carica = S.slice(S.indexOf('function carica('), S.indexOf('function piedePagina'));
+    const carica = S.slice(S.indexOf('function carica('), S.indexOf('function avvia('));
     expect(carica).toContain("if(!(R.sez==='fatture'&&R.sub))chiudiDrawer();");
     expect(blocco('fatture')).toContain('if(R.sub)dettaglioDocumento(R.sub);');
   });
