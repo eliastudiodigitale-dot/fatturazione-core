@@ -53,16 +53,25 @@ export async function businessDiAttivita(api: Pick<ClickUpApi, 'nomeSpazio'>, ca
 }
 
 /**
+ * Verso opposto, per tanti clienti con una sola lettura dei nomi: legge una volta il nome di ogni attività data (cache di 3 minuti in `nomeSpazio`) e
+ * restituisce la funzione voce Business -> id dello spazio. Le richieste dipendono dalle attività, non dai clienti.
+ * Gli spazi non trovati (4xx) si saltano; ClickUp non disponibile: l'errore sale.
+ */
+export async function traduttoreVoci(api: Pick<ClickUpApi, 'nomeSpazio'>, attivita: string[]): Promise<(voce: string) => string | undefined> {
+  const nomi = new Map<string, string[]>();
+  for (const id of new Set(attivita)) nomi.set(id, (await nomiDellAttivita(api, id)).nomi);
+  return (voce) => {
+    const campo: CampoLista = { id: '', name: NOME_CAMPO_BUSINESS, type: 'drop_down', options: [{ id: 'voce', name: voce }] };
+    const trovate = [...nomi].filter(([, n]) => opzionePerNome(campo, n)).map(([id]) => id);
+    return trovate.length === 1 ? trovate[0] : undefined;
+  };
+}
+
+/**
  * Verso opposto: voce Business (come la restituisce `valoreCampo` per un menu a tendina: il nome della voce, es. "reti") -> id dello spazio
  * tra le attività date. undefined se nessuna attività ha un nome che coincide con la voce, o se coincidono più attività (ambiguo: non si indovina).
  * Gli spazi non trovati (4xx) si saltano; ClickUp non disponibile: l'errore sale.
  */
 export async function attivitaDiVoce(api: Pick<ClickUpApi, 'nomeSpazio'>, voce: string, attivita: string[]): Promise<string | undefined> {
-  const campo: CampoLista = { id: '', name: NOME_CAMPO_BUSINESS, type: 'drop_down', options: [{ id: 'voce', name: voce }] };
-  const trovate: string[] = [];
-  for (const id of [...new Set(attivita)]) {
-    const { nomi } = await nomiDellAttivita(api, id);
-    if (opzionePerNome(campo, nomi)) trovate.push(id);
-  }
-  return trovate.length === 1 ? trovate[0] : undefined;
+  return (await traduttoreVoci(api, attivita))(voce);
 }

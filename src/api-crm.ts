@@ -1,9 +1,10 @@
 // API di lettura comuni a token e portale (/v1 e /dashboard/api): KPI, filtri e, per ora vuoti, elenchi di ticket e clienti.
-// CRM e ticket NON sono nel DB (#59, #74): le liste tornano vuote e le scritture rispondono 501 `non_disponibile` finché non saranno
-// ricostruite su ClickUp (S3, #72).
+// CRM e ticket NON sono nel DB (#59, #74): le liste dei ticket tornano vuote e le scritture rispondono 501 `non_disponibile` finché non saranno
+// ricostruite su ClickUp (S3, #72). I clienti (S3-B, #89) si leggono da ClickUp, solo nel portale e in sola lettura; sulle rotte a token restano vuoti.
 import type { FastifyInstance, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
 import type { Interrogabile } from './db.js';
 import { nonDisponibile } from './crm-ops.js';
+import type { ClientiCrm } from './clienti-crm.js';
 import { ErroreKpi, controllaPeriodo, distribuzioni, kpiClienti, kpiFatturato, kpiTicket, panoramica, perBusiness, serie, type FiltroKpi, type Granularita } from './kpi.js';
 import { AMBITO_TOTALE, type Ambito } from './sql.js';
 import { PRIORITA, STATI_TICKET } from './ticket.js';
@@ -72,6 +73,7 @@ const schemaQuery = (nomi: string[]) => ({
   additionalProperties: false,
   properties: Object.fromEntries(nomi.map((n) => [n, { type: 'string', maxLength: 200 }])),
 });
+const QUERY_CLIENTI = schemaQuery(['q', 'business', 'limite', 'offset']);
 const QUERY_KPI = schemaQuery(['business', 'fonte', 'da', 'a', 'giorni', 'granularita']);
 
 // ------------------------------------------------------------------ opzioni dei filtri
@@ -108,22 +110,28 @@ async function coloriBusiness(pool: Interrogabile, b: string[] | null): Promise<
 /** Rotte di sola lettura: stesse risposte per i token (ambito totale) e per la dashboard (ambito della sessione). */
 export function registraLetture(
   app: FastifyInstance,
-  d: { pool: Interrogabile },
+  d: { pool: Interrogabile; /** Clienti letti da ClickUp (solo il portale; le rotte a token non lo ricevono: n8n non tratta dati dei clienti, #62). */ clienti?: ClientiCrm },
   prefisso: string,
   preHandler: preHandlerAsyncHookHandler[],
   ambitoDi: (req: FastifyRequest) => Ambito,
 ) {
-  const { pool } = d;
+  const { pool, clienti } = d;
   const opz = { preHandler };
 
-  // Ticket e clienti non sono nel DB (#59, #74): elenchi vuoti, dettagli 501 `non_disponibile` finché non saranno su ClickUp (S3, #72).
+  // Ticket non sono nel DB (#59, #74): elenco vuoto, dettaglio 501 `non_disponibile` finché non saranno su ClickUp (S3, #72).
   app.get(`${prefisso}/ticket`, opz, async () => ({ totale: 0, ticket: [] }));
   app.get(`${prefisso}/ticket/:ref`, opz, async () => {
     throw nonDisponibile();
   });
-  app.get(`${prefisso}/clienti`, opz, async () => ({ totale: 0, clienti: [] }));
-  app.get(`${prefisso}/clienti/:id`, opz, async () => {
-    throw nonDisponibile();
+  // Clienti (S3-B): dalla lista CLIENTI di ClickUp, con l'ambito della sessione. Senza `clienti` o con il CRM spento: elenco vuoto e dettaglio 501 come prima.
+  app.get<{ Querystring: Query }>(`${prefisso}/clienti`, { ...opz, schema: { querystring: QUERY_CLIENTI } }, async (req) => {
+    if (!clienti) return { totale: 0, clienti: [] };
+    const q = req.query.q?.trim();
+    return clienti.elenco(ambitoDi(req), { q: q || undefined, business: lista(req.query.business), limite: intero(req.query.limite, 'limite', 1, 200), offset: intero(req.query.offset, 'offset', 0, 1_000_000) });
+  });
+  app.get<{ Params: { id: string } }>(`${prefisso}/clienti/:id`, opz, async (req) => {
+    if (!clienti) throw nonDisponibile();
+    return clienti.scheda(ambitoDi(req), req.params.id);
   });
 
   app.get<{ Querystring: Query }>(`${prefisso}/kpi/panoramica`, { ...opz, schema: { querystring: QUERY_KPI } }, async (req) =>

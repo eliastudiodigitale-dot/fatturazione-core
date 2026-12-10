@@ -5,7 +5,7 @@
 import type { Config, Tipo } from './config.js';
 import { ErroreClickUp, ErroreCodaClickUpPiena, listeUniche, type RelazioneCampo, type TaskCrm } from './clickup.js';
 import { clickUpNonDisponibile, ErroreClickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
-import { scopriCampiCliente, scopriCampoClienteDocumenti, type ChiaveCampoCliente } from './clickup-campi.js';
+import { campiAffidabili as sceltiAffidabili, scopriCampiCliente, scopriCampoClienteDocumenti, type ChiaveCampoCliente } from './clickup-campi.js';
 import { norm } from './business-clickup.js';
 import { ErroreCrm, nonDisponibile } from './crm-ops.js';
 
@@ -25,6 +25,11 @@ export interface ClientiDocumenti {
   scheda(taskDocumentoId: string, tipo: Tipo): Promise<{ stato: StatoClienti; scheda: SchedaCliente | null }>;
   /** Id delle task dei documenti collegati ai clienti il cui nome contiene `testo`. ClickUp non disponibile: ErroreClickUpNonDisponibile (502). */
   documentiDelCliente(testo: string): Promise<string[]>;
+  /**
+   * Id delle task dei documenti collegati a un cliente (S3-B, scheda cliente): solo i documenti con un unico cliente, come in tabella. Un guasto di
+   * ClickUp o il campo cliente assente/ambiguo non rompono la scheda: `non_disponibile`.
+   */
+  documentiDiCliente(clienteId: string): Promise<{ stato: StatoClienti; taskIds: string[] }>;
 }
 
 export interface DepsClientiDocumenti {
@@ -39,15 +44,19 @@ const NOME_MAX = 200;
 const MINIMO_RICERCA = 2;
 const DOCUMENTI_MAX = 5000;
 
-const testoDi = (v: string | string[] | null | undefined, max = NOME_MAX): string | null => {
+/** Testo di un campo su una riga sola e di lunghezza limitata; vuoto o non testuale = null. */
+export const testoDi = (v: string | string[] | null | undefined, max = NOME_MAX): string | null => {
   if (typeof v !== 'string') return null;
   const t = v.trim().replace(/\s+/g, ' ');
   return t === '' ? null : t.slice(0, max);
 };
 
 /** Un guasto di ClickUp (rete, 429, 5xx, coda piena, richiesta rifiutata) non rompe la pagina: gli altri errori sono bug e salgono. */
-const guasto = (e: unknown) => clickUpNonDisponibile(e) || e instanceof ErroreClickUp;
-const nonTrovata = (e: unknown) => e instanceof ErroreClickUp && e.status === 404;
+export const guasto = (e: unknown) => clickUpNonDisponibile(e) || e instanceof ErroreClickUp;
+export const nonTrovata = (e: unknown) => e instanceof ErroreClickUp && e.status === 404;
+
+/** Nome del cliente: titolo della task, e se è vuoto il campo Azienda (se affidabile). */
+export const nomeDi = (t: TaskCrm, azienda?: string): string | null => testoDi(t.nome) ?? (azienda ? testoDi(t.campi[azienda]) : null);
 
 export function creaClientiDocumenti(deps: DepsClientiDocumenti): ClientiDocumenti {
   const { portale, cfg, log } = deps;
@@ -86,17 +95,10 @@ export function creaClientiDocumenti(deps: DepsClientiDocumenti): ClientiDocumen
 
   /** Un campo della scheda cliente si usa solo se trovato per nome senza dubbi: mancante, ambiguo o di tipo incerto = ignorato, con un avviso. */
   const campiAffidabili = async (p: PortaleClickUp, voluti: ChiaveCampoCliente[]): Promise<Partial<Record<ChiaveCampoCliente, string>>> => {
-    const r = await scopriCampiCliente(p, cfg.crm);
-    const ids: Partial<Record<ChiaveCampoCliente, string>> = {};
-    for (const k of voluti) {
-      const motivo = r.mancanti.includes(k) ? 'mancante' : r.ambigui.includes(k) ? 'ambiguo' : r.incerti.includes(k) ? 'incerto' : undefined;
-      if (motivo || !r.ids[k]) avvisa('campo_cliente_ignorato', { campo: k, motivo: motivo ?? 'mancante' });
-      else ids[k] = r.ids[k];
-    }
+    const { ids, scartati } = sceltiAffidabili(await scopriCampiCliente(p, cfg.crm), voluti);
+    for (const s of scartati) avvisa('campo_cliente_ignorato', { campo: s.campo, motivo: s.motivo });
     return ids;
   };
-
-  const nomeDi = (t: TaskCrm, azienda?: string): string | null => testoDi(t.nome) ?? (azienda ? testoDi(t.campi[azienda]) : null);
 
   return {
     async nomi(taskIds) {
@@ -151,6 +153,21 @@ export function creaClientiDocumenti(deps: DepsClientiDocumenti): ClientiDocumen
         if (nonTrovata(e)) return { stato: 'ok', scheda: null };
         if (!guasto(e)) throw e;
         return { stato: 'non_disponibile', scheda: null };
+      }
+    },
+
+    async documentiDiCliente(clienteId) {
+      if (!portale || !cfg.clickup) return { stato: 'non_disponibile', taskIds: [] };
+      try {
+        const { rel, campoTrovato } = await relazioniDocumenti(portale, null);
+        // Campo cliente assente o ambiguo: non si sa quali documenti sono del cliente (il motivo è già nell'avviso).
+        if (!campoTrovato) return { stato: 'non_disponibile', taskIds: [] };
+        const out: string[] = [];
+        for (const [doc, r] of rel) if (r.length === 1 && r[0]!.id === clienteId) out.push(doc);
+        return { stato: 'ok', taskIds: out.slice(0, DOCUMENTI_MAX) };
+      } catch (e) {
+        if (!guasto(e)) throw e;
+        return { stato: 'non_disponibile', taskIds: [] };
       }
     },
 

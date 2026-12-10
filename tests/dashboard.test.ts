@@ -1219,7 +1219,6 @@ describe('accessibilità (P9, WCAG 2.2 AA)', () => {
 
   it('nomi accessibili: pulsanti solo icona con nome, avatar con nome, pallino decorativo, campi con etichetta', () => {
     expect(blocco('btn')).toContain('NOMI_ICONE[icona]');
-    expect(S).toContain("'ghost ic sm','piu','Aggiungi un contatto'");
     expect(S).toContain("'ic','scarica','Esporta i ticket in CSV'");
     // l'avatar accanto al nome e' decorativo; da solo (assegnatario in una riga) e' un'immagine col nome
     expect(blocco('av')).toContain("{role:'img','aria-label':nome||'Non assegnato'}:{'aria-hidden':'true'}");
@@ -1238,11 +1237,10 @@ describe('accessibilità (P9, WCAG 2.2 AA)', () => {
 
   it('tastiera: righe cliccabili raggiungibili, ordinamento con pulsante e aria-sort, trattative spostabili senza trascinare, frecce nella coda', () => {
     expect(S).toContain("else if(k==='tasto'){");
-    expect(S.match(/tasto:'link',on/g)?.length).toBe(4);
+    expect(S.match(/tasto:'link',on/g)?.length).toBe(2); // documenti nella scheda cliente e schede dei duplicati
     expect(S).toContain("class:'rl',text:(x.tipo==='fattura'");
     expect(S).toContain("E('a',{class:'rl',href:'#/crm/clienti/'");
     expect(S).toContain("E('button',{type:'button',class:'rl','aria-current'");
-    expect(S).toContain("'aria-sort']=su?(k==='nome'?'ascending':'descending'):'none'");
     expect(S).toContain("E('caption',{class:'sr',text:'Clienti in anagrafica'})");
     expect(S).toContain("E('caption',{class:'sr',text:'Documenti emessi'})");
     // WCAG 2.5.7: alternativa al trascinamento delle trattative

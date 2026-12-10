@@ -15,7 +15,8 @@ import { registraCrmOps } from './api-crm-ops.js';
 import { registraTicketOps } from './api-ticket-ops.js';
 import { inCsv, nonDisponibile, utentiAssegnabili } from './crm-ops.js';
 import { cruscotto } from './cruscotto.js';
-import { creaClientiDocumenti } from './clienti-documenti.js';
+import { creaClientiDocumenti, type ClientiDocumenti } from './clienti-documenti.js';
+import type { ClientiCrm } from './clienti-crm.js';
 import { dettaglioDocumento, elencoDocumenti, riepilogoMensile, type FiltroDocumenti } from './fatture.js';
 import { STATI_PAGAMENTO, giornoValido, type StatoPagamento } from './pagamenti.js';
 import { pianiAmmessi } from './ticket.js';
@@ -39,6 +40,9 @@ export interface DepsOperativo {
   transito?: ArchivioTransito;
   /** Strato ClickUp del portale (corsia interattiva + cache di 3 minuti, #59, #65). Senza ClickUp configurato manca: il portale funziona come prima. */
   clickup?: PortaleClickUp;
+  /** Cliente dei documenti (S3-D) e clienti del CRM (S3-B): le istanze create da registraDashboard, così documenti e CRM condividono la stessa mappa. */
+  clientiDocumenti?: ClientiDocumenti;
+  clientiCrm?: ClientiCrm;
 }
 
 type Q = Record<string, string | undefined>;
@@ -211,7 +215,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
 
   // ------------------------------------------------------------ fatturazione: letture (le scritture sono in api-fatture.ts)
   // Cliente dei documenti letto da ClickUp (S3-D, #84): nome in tabella, scheda nel dettaglio, filtro per nome. Mai nel DB né nei log.
-  const clienti = creaClientiDocumenti({ portale: d.clickup, cfg, log: app.log });
+  const clienti = d.clientiDocumenti ?? creaClientiDocumenti({ portale: d.clickup, cfg, log: app.log });
   const filtroDocumenti = (q: Q): FiltroDocumenti => {
     const ordine = q.ordine as FiltroDocumenti['ordine'] | undefined;
     if (ordine && !['recenti', 'vecchi', 'importo', 'numero'].includes(ordine)) throw new ErroreRichiesta('ordine non valido');

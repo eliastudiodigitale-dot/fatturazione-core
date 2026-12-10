@@ -1,5 +1,5 @@
-// Sezione CRM: elenco clienti, scheda cliente a tre colonne (informazioni | cronologia | collegamenti), trattative a colonne trascinabili,
-// attività raggruppate per scadenza, duplicati. Modello: i CRM professionali (HubSpot, Pipedrive).
+// Sezione CRM: elenco clienti e scheda cliente a tre colonne (informazioni | referenti e note | documenti e progetti), in sola lettura da ClickUp (S3-B);
+// trattative a colonne trascinabili, attività raggruppate per scadenza, duplicati (ancora senza dati). Modello: i CRM professionali (HubSpot, Pipedrive).
 export const CRM = String.raw`
 function chipToggle(testo,attivo,onChange){
   var b=E('button',{type:'button',class:'fchip'+(attivo?' on':''),role:'switch','aria-checked':attivo?'true':'false',on:{click:function(){onChange(!attivo);}}},[attivo?I('fatto','s'):null,testo]);
@@ -22,178 +22,128 @@ function barraViste(sezione,stato,ricarica){
   return apri;
 }
 
+// ---------------------------------------------------------------- clienti: sola lettura da ClickUp (S3-B, #89)
+var CRM_SEQ=0;
+/** Pulsante spento con il motivo scritto accanto (non solo nel title): in questa versione i clienti si consultano soltanto, la modifica arriva dopo. */
+function crm_prossimamente(testo,icona){
+  var id='crm-pb'+(++CRM_SEQ);
+  return E('span',{class:'row'},[E('button',{type:'button',class:'btn sm',disabled:true,'aria-describedby':id},[icona?I(icona,'s'):null,testo]),E('span',{class:'mut',id:id,text:'disponibile a breve'})]);
+}
+/** ClickUp non risponde (502) o ha la coda piena (503): messaggio chiaro e Riprova, mai una pagina rotta. */
+function crm_guasto(titolo,e){
+  var pg=pagina(titolo);
+  pg.appendChild(E('div',{class:'err',role:'alert'},[I('allarme'),E('span',null,[E('b',{text:'Dati non disponibili. '}),e&&e.status===503?'ClickUp ha troppe richieste in coda: riprova tra qualche secondo.':'ClickUp non risponde in questo momento: riprova tra poco.']),E('span',{class:'sp'}),btn('Riprova',carica,'sm')]));
+  S.tasti=null;
+}
+/** Valore di un campo, o un trattino letto come "non indicato". */
+function crm_v(x){return x?x:E('span',{class:'mut'},[E('span',{'aria-hidden':'true',text:'—'}),E('span',{class:'sr',text:'non indicato'})]);}
+/** Attività del cliente: il pallino se la voce Business si traduce in un'attività, e sempre il nome scritto. */
+function crm_attivita(x){
+  if(!x.business_nome)return crm_v(null);
+  return E('span',{class:'row'},[x.business?puntoBiz(x.business):null,E('span',{text:x.business_nome})]);
+}
+function crm_righeInfo(c,ha){
+  var r=[];
+  if(ha('azienda'))r.push(['Azienda',crm_v(c.azienda)]);
+  if(ha('partita_iva'))r.push(['P.IVA',crm_v(c.partita_iva)]);
+  if(ha('email'))r.push(['Email',crm_v(c.email)]);
+  if(ha('telefono'))r.push(['Telefono',crm_v(c.telefono)]);
+  if(ha('cellulare'))r.push(['Cellulare',crm_v(c.cellulare)]);
+  if(ha('indirizzo'))r.push(['Indirizzo',crm_v(c.indirizzo)]);
+  if(ha('pec'))r.push(['PEC',crm_v(c.pec)]);
+  if(ha('sdi'))r.push(['Codice SDI',crm_v(c.sdi)]);
+  if(ha('business'))r.push(['Attività',crm_attivita(c)]);
+  if(c.creato_il)r.push(['Cliente dal',giorno(c.creato_il)]);
+  return r;
+}
+
 // ---------------------------------------------------------------- elenco clienti
-function parametriClienti(){var c=S.c;return {business:bz(),q:c.q,stato:c.stato,ordine:c.ordine||'nome',con_ticket_aperti:c.tk?'true':'',senza_fatture:c.sf?'true':''};}
+function parametriClienti(){return {business:bz(),q:S.c.q};}
 function clienti(){
   var c=S.c;
   return Promise.all([api('/viste',{sezione:'clienti'}).catch(function(){return {viste:[]};}),api('/clienti',Object.assign(parametriClienti(),{limite:PAG,offset:c.offset||0}))]).then(function(r){
     S.viste=r[0].viste;var d=r[1];
     c.righe=(c.offset?(c.righe||[]):[]).concat(d.clienti);
-    var pg=pagina('Clienti',[btn('Esporta',function(){var p=parametriClienti();delete p.ordine;scarica('/export/clienti',p);},'','scarica'),puo('crmAnagrafica')?btn('Nuovo cliente',nuovoCliente,'pri','piu'):null],num(d.totale)+' clienti in anagrafica');
-    var q=E('input',{type:'search',id:'c-q',value:c.q||'',placeholder:'Cerca per nome, email, P.IVA, telefono','aria-label':'Cerca clienti'});
+    var cp=d.campi||[],ha=function(k){return cp.indexOf(k)>=0;};
+    var pg=pagina('Clienti',[puo('crmAnagrafica')?crm_prossimamente('Nuovo cliente','piu'):null],num(d.totale)+' clienti in anagrafica');
+    var q=E('input',{type:'search',id:'c-q',value:c.q||'',placeholder:'Cerca per nome del cliente','aria-label':'Cerca clienti per nome'});
     var rifai=function(){c.offset=0;carica();};
-    q.addEventListener('keydown',function(e){if(e.key==='Enter'){c.q=q.value.trim();rifai();}});
-    var tb=E('div',{class:'fbar'},[q,
-      fchip('Stato',(S.opz.stati_cliente||[]).map(function(x){return [x,x];}),c.stato,function(v){c.stato=v;rifai();}),
-      chipToggle('Con ticket aperti',c.tk,function(v){c.tk=v;rifai();})
-    ].concat(S.me.soldi?[chipToggle('Senza fatture',c.sf,function(v){c.sf=v;rifai();})]:[]).concat([E('span',{class:'sp'}),barraViste('clienti',c,carica)]));
-    var ord=function(k){return function(){c.ordine=k;c.offset=0;carica();};};
-    // intestazioni: scope e, per quelle ordinabili, un pulsante con aria-sort sulla cella (prima il clic era sulla cella, senza tastiera)
-    var th=function(t,k,n){
-      var su=Boolean(k)&&(c.ordine||'nome')===k,a={scope:'col',class:n?'n':''};
-      if(k)a['aria-sort']=su?(k==='nome'?'ascending':'descending'):'none';
-      return E('th',a,k?E('button',{type:'button',class:'es-ord'+(su?' on':''),title:'Ordina per '+t.toLowerCase(),on:{click:ord(k)}},[t,su?E('span',{'aria-hidden':'true',text:k==='nome'?' ↑':' ↓'}):null]):t);
-    };
+    q.addEventListener('keydown',function(e){if(e.key==='Enter'){var t=q.value.trim();if(t!==''&&t.length<2){avviso('Scrivi almeno 2 caratteri',true);return;}c.q=t;rifai();}});
+    var tb=E('div',{class:'fbar'},[q,E('span',{class:'sp'}),barraViste('clienti',c,carica)]);
     var corpo=E('tbody');
     c.righe.forEach(function(x){
       corpo.appendChild(E('tr',{class:'cl',on:{click:function(){vai('crm/clienti/'+enc(x.clickup_task_id));}}},[
-        E('td',null,E('span',{class:'cm'},[av(x.nome,'g'),E('span',null,[E('b',null,E('a',{class:'rl',href:'#/crm/clienti/'+enc(x.clickup_task_id),text:x.nome,on:{click:function(ev){ev.stopPropagation();}}})),E('span',{class:'s',text:x.stato||'—'})])])),
-        E('td',null,x.businesses.map(function(b){return tag(b,'blu');})),
-        E('td',null,[x.email||'',x.telefono?E('span',{class:'s mut',text:x.telefono}):null].map(function(n,i){return i&&n?E('div',{class:'mut'},n):n;})),
-        E('td',{class:'n'},x.ticket_aperti?tag(String(x.ticket_aperti),'ambra'):E('span',{class:'mut',text:'0'}))
-      ].concat(S.me.soldi?[E('td',{class:'n num',text:euro(x.fatturato_12m)}),E('td',{class:'mut',text:giorno(x.ultima_fattura)})]:[])));
+        E('td',null,E('span',{class:'cm'},[av(x.nome,'g'),E('span',null,[E('b',null,E('a',{class:'rl',href:'#/crm/clienti/'+enc(x.clickup_task_id),text:x.nome,on:{click:function(ev){ev.stopPropagation();}}})),x.azienda?E('span',{class:'s',text:x.azienda}):null])])),
+        E('td',null,crm_attivita(x)),
+        ha('partita_iva')?E('td',null,crm_v(x.partita_iva)):null,
+        E('td',null,x.email||x.telefono?[x.email?E('div',{text:x.email}):null,x.telefono?E('div',{class:x.email?'mut':'',text:x.telefono}):null]:crm_v(null))
+      ]));
     });
-    var tab=E('table',{class:'tbl'},[E('caption',{class:'sr',text:'Clienti in anagrafica'}),E('thead',null,E('tr',null,[th('Cliente','nome'),th('Attività'),th('Contatto'),th('Ticket aperti','ticket',true)].concat(S.me.soldi?[th('Fatturato 12 mesi','fatturato',true),th('Ultima fattura')]:[]))),corpo]);
-    var pn=E('div',{class:'card sp0'},[tb,E('div',{class:'scroll'},tab)]);
-    if(!c.righe.length)pn.appendChild(vuoto('Nessun cliente con questi filtri','I clienti arrivano dalla lista Clienti di ClickUp e dai primi pagamenti.','crm'));
+    var tab=E('table',{class:'tbl'},[E('caption',{class:'sr',text:'Clienti in anagrafica'}),E('thead',null,E('tr',null,[E('th',{scope:'col',text:'Cliente'}),E('th',{scope:'col',text:'Attività'}),ha('partita_iva')?E('th',{scope:'col',text:'P.IVA'}):null,E('th',{scope:'col',text:'Contatto'})])),corpo]);
+    var pn=E('div',{class:'card sp0'},[tb,d.vecchio?E('div',{class:'mut',role:'status',text:'ClickUp non risponde: si vedono dati di qualche minuto fa.'}):null,E('div',{class:'scroll'},tab)]);
+    if(!c.righe.length)pn.appendChild(vuoto(c.q?'Nessun cliente con questa ricerca':'Nessun cliente da mostrare',c.q?'Prova con un altro nome.':'I clienti arrivano dalla lista Clienti di ClickUp.','crm'));
     if(c.righe.length<d.totale)pn.appendChild(E('div',{class:'more'},btn('Carica altri ('+num(d.totale-c.righe.length)+')',function(){c.offset=c.righe.length;carica();},'sm')));
     pg.appendChild(pn);
     S.tasti=null;
+  }).catch(function(e){
+    // Ricerca rifiutata dal server (troppo corta): si toglie e si ricarica l'elenco.
+    if(e&&e.status===400&&c.q){var m=e.message;c.q='';c.offset=0;avviso(m,true);return clienti();}
+    if(e&&(e.status===502||e.status===503)){crm_guasto('Clienti',e);return;}
+    throw e;
   });
 }
-function nuovoCliente(){
-  var bus=S.me.business||S.opz.business||[];
-  var box=E('div',{class:'l'},[E('div',{class:'cap',text:'Attività'}),E('div',{class:'row w'},bus.map(function(b,i){return E('label',{class:'ck'},[E('input',{type:'checkbox',id:'nc-b'+i,'data-b':b,checked:S.business===b}),b]);}))]);
-  var corpo=E('div',{class:'campi'},[campo('Nome o ragione sociale',inp('nc-nome','','text',{maxlength:'200'}),'l'),campo('Email',inp('nc-mail','','email')),campo('Telefono',inp('nc-tel','')),campo('Partita IVA',inp('nc-piva','')),campo('Codice fiscale',inp('nc-cf','')),box]);
-  modale('Nuovo cliente (scheda su ClickUp)',corpo,[{testo:'Annulla'},{testo:'Crea cliente',pri:true,fn:function(){
-    var b={nome:val('nc-nome')};if(!b.nome){avviso('Scrivi il nome',true);return;}
-    if(val('nc-mail'))b.email=val('nc-mail');if(val('nc-tel'))b.telefono=val('nc-tel');if(val('nc-piva'))b.partita_iva=val('nc-piva');if(val('nc-cf'))b.codice_fiscale=val('nc-cf');
-    b.businesses=$$('[data-b]',$('#modale')).filter(function(e){return e.checked;}).map(function(e){return e.getAttribute('data-b');});
-    chiama('POST','/clienti',b).then(function(r){chiudiModale();avviso('Cliente creato');vai('crm/clienti/'+enc(r.clickup_task_id));}).catch(function(e){
-      if(e.status===409&&e.dati&&e.dati.clickup_task_id){chiudiModale();avviso('Esiste già un cliente con questa email o P.IVA: apro la scheda',true);vai('crm/clienti/'+enc(e.dati.clickup_task_id));}else fallita(e);});
-  }}]);
-}
+/** Creare clienti non c'è ancora (S3-C): chi lo chiede da "Nuovo" o dalla palette riceve il motivo. */
+function nuovoCliente(){avviso('Nuovo cliente: disponibile a breve. Per ora i clienti si possono solo consultare.');}
 
-// ---------------------------------------------------------------- scheda cliente
+// ---------------------------------------------------------------- scheda cliente (sola lettura)
 function schedaCliente(id){
   return api('/clienti/'+enc(id)+'/scheda').then(function(c){
-    var anag=puo('crmAnagrafica'),scr=puo('crmScrive'),v=$('#vista');v.textContent='';
-    var ric=function(){return carica();};
-    var docs=c.documenti||null;
-    var fatt12=docs?docs.filter(function(d){return d.tipo==='fattura'&&d.stato!=='annullato'&&Date.now()-new Date(d.data_riserva).getTime()<365*864e5;}).reduce(function(s,d){return s+Number(d.totale);},0):null;
+    var v=$('#vista');v.textContent='';
+    var ha=function(k){return c.campi.indexOf(k)>=0;};
     var pg=E('div',{class:'pg'});v.appendChild(pg);
     pg.appendChild(E('div',{class:'hero'},[
       E('button',{class:'btn ghost ic',type:'button','aria-label':'Torna ai clienti',on:{click:function(){vai('crm/clienti');}}},I('indietro')),
       av(c.nome,'xl'),
-      E('div',null,[E('h1',{text:c.nome}),E('div',{class:'row w'},c.businesses.map(function(b){return tag(b,'blu');}).concat([c.stato?tag(c.stato):null,tag('Assistenza: '+nomePiano(c.piano_sla),c.piano_sla&&c.piano_sla!=='nessuno'?'verde':'')]))]),
-      E('span',{class:'sp'}),
-      puo('ticketScrive')?btn('Nuovo ticket',function(){ticketPerCliente(c);},'','ticket'):null,
-      anag?btn('Nuova trattativa',function(){modaleTrattativa(c);},'pri','trattativa'):null
+      E('div',null,[E('h1',{text:c.nome}),E('div',{class:'row w'},[c.azienda?E('span',{class:'mut',text:c.azienda}):null,c.business_nome&&ha('business')?E('span',{class:'tag blu'},[c.business?puntoBiz(c.business):null,c.business_nome]):null])])
     ]));
+    pg.appendChild(E('p',{class:'mut',role:'note',text:'Sola lettura: la modifica dei clienti sarà disponibile a breve.'}));
+    if(c.vecchio)pg.appendChild(E('p',{class:'mut',role:'status',text:'ClickUp non risponde: si vedono dati di qualche minuto fa.'}));
     var colonne=E('div',{class:'rec'});pg.appendChild(colonne);
 
-    // sinistra: informazioni
-    var info=E('div',{class:'card'},[E('div',{class:'h'},['Informazioni',E('span',{class:'sp'}),anag?btn('Modifica',function(){modificaCliente(c);},'ghost sm','modifica'):null])]);
-    info.appendChild(E('div',{class:'b',id:'info-c'},schedaInfo(c,fatt12)));
-    colonne.appendChild(info);
+    // sinistra: dati del cliente
+    colonne.appendChild(E('div',{class:'card'},[E('div',{class:'h'},['Informazioni',E('span',{class:'sp'}),puo('crmAnagrafica')?crm_prossimamente('Modifica','modifica'):null]),E('div',{class:'b',id:'info-c'},kv(crm_righeInfo(c,ha)))]));
 
-    // centro: scrivi + note + cronologia
+    // centro: referenti e note interne
     var centro=E('div',{class:'col'});colonne.appendChild(centro);
-    if(scr)centro.appendChild(compositoreCliente(c));
-    var note=E('div',{class:'card sp0'},[E('div',{class:'h'},['Note',E('span',{class:'mut',text:String(c.note.length)})])]);
-    var noteC=E('div',{class:'b'});note.appendChild(noteC);
-    if(!c.note.length)noteC.appendChild(vuoto('Nessuna nota','Scrivi qui sopra ciò che serve ricordare del cliente.','nota'));
-    c.note.forEach(function(n){noteC.appendChild(E('div',{class:'nota-c'+(n.fissata?' fissata':'')},[n.testo,E('span',{class:'m'},[n.autore+' · '+data(n.creato_il)+(n.fissata?' · fissata':''),scr?[' · ',E('a',{href:'#',text:n.fissata?'stacca':'fissa',on:{click:function(e){e.preventDefault();chiama('PATCH','/note/'+n.id,{fissata:!n.fissata}).then(ric).catch(fallita);}}}),' · ',E('a',{href:'#',text:'elimina',on:{click:function(e){e.preventDefault();chiedi('Eliminare la nota?','La nota non sarà più visibile.','Elimina',function(){chiama('DELETE','/note/'+n.id).then(ric).catch(fallita);});}}})]:null])]));});
-    centro.appendChild(note);
-    var filtro=S.c.cron||'tutto';
-    var chips=E('div',{class:'seg'},[['tutto','Tutto'],['ticket','Ticket'],['documento','Documenti'],['attivita','Attività'],['trattativa','Trattative']].map(function(f){return E('button',{type:'button',class:filtro===f[0]?'on':'',text:f[1],on:{click:function(){S.c.cron=f[0];carica();}}});}));
-    var tl=E('div',{class:'card sp0'},[E('div',{class:'h'},['Cronologia',E('span',{class:'sp'}),chips])]);
-    var ev=c.cronologia.filter(function(e){return filtro==='tutto'||e.tipo===filtro;});
-    var lista=E('div',{class:'tl'});
-    if(!ev.length)lista.appendChild(vuoto('Niente da mostrare','','orologio'));
-    var IC={ticket:'ticket',nota:'nota',attivita:'attivita',trattativa:'trattativa',documento:'documento'};
-    ev.forEach(function(e){
-      var clic=e.tipo==='ticket'?function(){S.t.vista='tutti';vai('ticket/'+enc(e.dettaglio.ref));}:e.tipo==='documento'?function(){vai('fatture/'+enc(e.dettaglio.ref));}:null;
-      lista.appendChild(E('div',{class:'ev '+e.tipo+(clic?' cl':''),on:clic?{click:clic}:{}},[E('span',{class:'ic'},I(IC[e.tipo]||'nota','s')),E('div',{class:'bd'},[E('b',{text:e.titolo}),E('div',{class:'mut',text:data(e.quando)+' · '+e.tipo+(e.dettaglio&&e.dettaglio.stato?' · '+e.dettaglio.stato:'')+(e.dettaglio&&e.dettaglio.fase?' · '+FASI[e.dettaglio.fase]:'')+(e.dettaglio&&e.dettaglio.totale!=null?' · '+euro2(Number(e.dettaglio.totale)):'')})])]));
-    });
-    tl.appendChild(E('div',{class:'b'},lista));centro.appendChild(tl);
+    var rc=E('div',{class:'b'});
+    if(!c.referenti.length)rc.appendChild(vuoto('Nessun referente','I referenti sono le sottotask del cliente in ClickUp.','utente'));
+    c.referenti.forEach(function(x){rc.appendChild(E('div',{class:'li'},[av(x.nome),E('div',{class:'tt'},[E('b',{text:x.nome}),E('span',{text:[x.email,x.telefono,x.cellulare].filter(Boolean).join(' · ')})])]));});
+    centro.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h'},['Referenti',E('span',{class:'mut',text:String(c.referenti.length)})]),rc]));
+    if(ha('note'))centro.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h',text:'Note interne'}),E('div',{class:'b'},c.note?E('div',{class:'nota-c',text:c.note}):vuoto('Nessuna nota','Le note si scrivono nel campo "note interne" della scheda in ClickUp.','nota'))]));
 
-    // destra: collegamenti
+    // destra: documenti e progetti collegati
     var dx=E('div',{class:'col'});colonne.appendChild(dx);
-    dx.appendChild(pannelloContatti(c,scr,ric));
-    dx.appendChild(pannelloAttivita(c,scr,ric));
-    dx.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h',text:'Trattative'}),E('div',{class:'b'},c.trattative.length?c.trattative.map(function(o){return E('div',{class:'li',tasto:'link',on:{click:function(){vai('crm/trattative');}}},[E('div',{class:'tt'},[E('b',{text:o.titolo}),E('span',{text:o.business})]),tag(FASI[o.fase]||o.fase,o.fase==='vinta'?'verde':o.fase==='persa'?'rosso':'blu'),o.valore!=null?E('span',{class:'nb num',text:euro(o.valore)}):null]);}):vuoto('Nessuna trattativa','','trattativa'))]));
-    dx.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h',text:'Ticket'}),E('div',{class:'b'},c.ticket.length?c.ticket.slice(0,6).map(function(t){return E('div',{class:'li',tasto:'link',on:{click:function(){S.t.vista='tutti';vai('ticket/'+enc(t.ref));}}},[prio(t.priorita),E('div',{class:'tt'},[E('b',{text:t.oggetto}),E('span',{text:fa(t.aperto_il)})]),stDot(t.stato)]);}):vuoto('Nessun ticket','','ticket'))]));
-    if(docs)dx.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h',text:'Documenti'}),E('div',{class:'b'},docs.length?docs.slice(0,6).map(function(d){return E('div',{class:'li',tasto:'link',on:{click:function(){vai('fatture/'+enc(d.ref));}}},[E('div',{class:'tt'},[E('b',{text:(d.tipo==='fattura'?'Fattura ':'Proforma ')+d.numero+'/'+d.anno}),E('span',{text:giorno(d.data_riserva)+' · '+d.stato})]),E('span',{class:'nb num',text:euro2(Number(d.totale))})]);}):vuoto('Nessun documento','','documento'))]));
+    if(c.documenti_stato!=='riservato'){
+      var dc=E('div',{class:'b'});
+      if(c.documenti_stato==='non_disponibile')dc.appendChild(E('div',{class:'mut',role:'status',text:'Documenti non disponibili: ClickUp non risponde o il collegamento ai clienti non è leggibile.'}));
+      else if(!c.documenti.length)dc.appendChild(vuoto('Nessun documento','','documento'));
+      else{
+        c.documenti.forEach(function(d){dc.appendChild(E('div',{class:'li',tasto:'link',on:{click:function(){vai('fatture/'+enc(d.ref));}}},[E('div',{class:'tt'},[E('b',{text:(d.tipo==='fattura'?'Fattura ':'Proforma ')+d.numero+'/'+d.anno}),E('span',{text:giorno(d.data_riserva)+' · '+d.stato})]),E('span',{class:'nb num',text:euro2(Number(d.totale))})]));});
+        if(c.documenti_totale>c.documenti.length)dc.appendChild(E('div',{class:'mut',text:'Altri '+num(c.documenti_totale-c.documenti.length)+' documenti: li trovi in Fatturazione.'}));
+      }
+      dx.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h'},['Documenti',c.documenti_stato==='ok'?E('span',{class:'mut',text:String(c.documenti_totale)}):null]),dc]));
+    }
+    if(ha('progetti')&&c.progetti.length)dx.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h'},['Progetti collegati',E('span',{class:'mut',text:String(c.progetti.length)})]),E('div',{class:'b'},c.progetti.map(function(p){return E('div',{class:'li'},E('div',{class:'tt'},E('b',{text:p.nome||'Progetto senza nome'})));}))]));
     S.tasti=null;
+  },function(e){
+    if(e&&e.status===404){
+      var pg=pagina('Cliente non trovato',[btn('Torna ai clienti',function(){vai('crm/clienti');},'sm','indietro')]);
+      pg.appendChild(E('div',{class:'card'},vuoto('Cliente non trovato','Non esiste, oppure non è tra i clienti della tua attività.','crm')));
+      S.tasti=null;return;
+    }
+    if(e&&(e.status===502||e.status===503)){crm_guasto('Cliente',e);return;}
+    throw e;
   });
-}
-function schedaInfo(c,fatt12){
-  return kv([
-    ['Email',c.email||'-'],['Telefono',c.telefono||'-'],['P.IVA',c.partita_iva||'-'],['Cod. fiscale',c.codice_fiscale||'-'],
-    ['Attività',c.businesses.length?c.businesses.join(', '):'-'],['Cliente dal',giorno(c.creato_il)],
-    fatt12!=null?['Fatturato 12 mesi',euro(fatt12)]:null,['Piano assistenza',nomePiano(c.piano_sla)]
-  ]);
-}
-function modificaCliente(c){
-  var box=$('#info-c');box.textContent='';
-  var bus=S.me.business||S.opz.business||[];
-  var piano=sel('a-piano',pianiOpz(c.businesses,true),c.piano_sla||'');
-  box.appendChild(E('div',{class:'col'},[
-    campo('Nome',inp('a-nome',c.nome)),campo('Email',inp('a-mail',c.email,'email')),campo('Telefono',inp('a-tel',c.telefono)),campo('Partita IVA',inp('a-piva',c.partita_iva)),campo('Codice fiscale',inp('a-cf',c.codice_fiscale)),
-    E('div',null,[E('div',{class:'cap',text:'Attività'}),E('div',{class:'row w'},bus.map(function(b,i){return E('label',{class:'ck'},[E('input',{type:'checkbox',id:'a-b'+i,'data-b':b,checked:c.businesses.indexOf(b)>=0}),b]);}))]),
-    campo('Piano di assistenza',piano),
-    E('div',{class:'row'},[btn('Salva su ClickUp',function(){
-      var b={nome:val('a-nome'),email:val('a-mail')||null,telefono:val('a-tel')||null,partita_iva:val('a-piva')||null,codice_fiscale:val('a-cf')||null,businesses:$$('[data-b]',box).filter(function(e){return e.checked;}).map(function(e){return e.getAttribute('data-b');})};
-      chiama('PATCH','/clienti/'+enc(c.clickup_task_id),b).then(function(){return chiama('PUT','/clienti/'+enc(c.clickup_task_id)+'/piano-sla',{piano_sla:val('a-piano')||null});}).then(function(){avviso('Scheda salvata su ClickUp');carica();}).catch(fallita);
-    },'pri sm'),btn('Annulla',carica,'sm')])
-  ]));
-}
-function compositoreCliente(c){
-  var id=c.clickup_task_id,modo='nota';
-  var area=E('textarea',{id:'no-testo',maxlength:'4000',placeholder:'Scrivi una nota sul cliente…'});
-  var titolo=inp('n-tit','','text',{maxlength:'300',placeholder:'Cosa fare (es. richiamare per il rinnovo)'});
-  var tipo=sel('n-tipo',Object.keys(TIPI).map(function(k){return [k,TIPI[k]];}),'promemoria');
-  var scad=inp('n-scad','','datetime-local');
-  var ass=sel('n-ass',utentiOpz(),io());
-  var formAtt=E('div',{class:'hid col',id:'f-att'},[titolo,E('div',{class:'row w'},[tipo,scad,ass])]);
-  var tn=E('button',{type:'button',class:'btn sm pri'},[I('nota','s'),'Nota']),ta=E('button',{type:'button',class:'btn sm ghost'},[I('attivita','s'),'Attività']);
-  var ok=btn('Aggiungi nota',function(){
-    if(modo==='nota'){var tx=area.value.trim();if(!tx){avviso('Scrivi la nota',true);return;}chiama('POST','/clienti/'+enc(id)+'/note',{testo:tx}).then(function(){avviso('Nota aggiunta');carica();}).catch(fallita);}
-    else{var b={titolo:titolo.value.trim(),tipo:tipo.value,cliente:id};if(!b.titolo){avviso('Scrivi cosa fare',true);return;}if(scad.value)b.scadenza=new Date(scad.value).toISOString();if(ass.value)b.assegnato_a=ass.value;chiama('POST','/attivita',b).then(function(){avviso('Attività aggiunta');aggiornaBadge();carica();}).catch(fallita);}
-  },'pri sm');
-  function imposta(m){modo=m;tn.className='btn sm '+(m==='nota'?'pri':'ghost');ta.className='btn sm '+(m==='attivita'?'pri':'ghost');area.classList.toggle('hid',m!=='nota');formAtt.classList.toggle('hid',m==='nota');ok.lastChild.textContent=m==='nota'?'Aggiungi nota':'Aggiungi attività';}
-  tn.addEventListener('click',function(){imposta('nota');});ta.addEventListener('click',function(){imposta('attivita');});
-  return E('div',{class:'card'},[E('div',{class:'b col'},[E('div',{class:'row'},[tn,ta]),area,formAtt,E('div',{class:'row'},[E('span',{class:'sp'}),ok])])]);
-}
-function pannelloContatti(c,scr,ric){
-  var corpo=E('div',{class:'b'});
-  if(!c.contatti.length)corpo.appendChild(vuoto('Nessun contatto','','utente'));
-  c.contatti.forEach(function(x){corpo.appendChild(E('div',{class:'li'},[av(x.nome),E('div',{class:'tt'},[E('b',{text:x.nome+(x.ruolo?' · '+x.ruolo:'')}),E('span',{text:[x.email,x.telefono].filter(Boolean).join(' · ')})]),x.principale?tag('principale','verde'):null,scr?E('button',{class:'btn ghost ic sm',type:'button','aria-label':'Elimina contatto',on:{click:function(e){e.stopPropagation();chiama('DELETE','/contatti/'+x.id).then(ric).catch(fallita);}}},I('chiudi','s')):null]));});
-  var p=E('div',{class:'card sp0'},[E('div',{class:'h'},['Contatti',E('span',{class:'sp'}),scr?btn('',function(){
-    modale('Nuovo contatto',E('div',{class:'campi'},[campo('Nome',inp('k-nome','')),campo('Ruolo',inp('k-ruolo','')),campo('Email',inp('k-mail','','email')),campo('Telefono',inp('k-tel',''))]),[{testo:'Annulla'},{testo:'Aggiungi',pri:true,fn:function(){
-      var b={nome:val('k-nome')};if(!b.nome){avviso('Scrivi il nome',true);return;}if(val('k-ruolo'))b.ruolo=val('k-ruolo');if(val('k-mail'))b.email=val('k-mail');if(val('k-tel'))b.telefono=val('k-tel');b.principale=!c.contatti.length;
-      chiama('POST','/clienti/'+enc(c.clickup_task_id)+'/contatti',b).then(function(){chiudiModale();ric();}).catch(fallita);
-    }}]);
-  },'ghost ic sm','piu','Aggiungi un contatto'):null]),corpo]);
-  return p;
-}
-function pannelloAttivita(c,scr,ric){
-  var corpo=E('div',{class:'b'});
-  var aperte=c.attivita.filter(function(x){return !x.completata_il;});
-  if(!aperte.length)corpo.appendChild(vuoto('Niente in sospeso','','attivita'));
-  aperte.forEach(function(x){corpo.appendChild(E('div',{class:'li'},[
-    scr?E('input',{type:'checkbox','aria-label':'Fatta',on:{change:function(e){chiama('PATCH','/attivita/'+x.id,{completata:e.target.checked}).then(function(){aggiornaBadge();ric();}).catch(fallita);}}}):null,
-    E('div',{class:'tt'},[E('b',{text:x.titolo}),E('span',{text:[TIPI[x.tipo],x.assegnato_a].filter(Boolean).join(' · ')})]),x.scadenza?tag(data(x.scadenza),x.scaduta?'rosso':''):null]));});
-  return E('div',{class:'card sp0'},[E('div',{class:'h',text:'Da fare'}),corpo]);
-}
-function ticketPerCliente(c){
-  var bus=c.businesses.length?c.businesses:(S.me.business||S.opz.business||[]);
-  modale('Nuovo ticket per '+c.nome,E('div',{class:'campi'},[campo('Attività',sel('nt-bus',bus.map(function(x){return [x,x];}),bus[0])),campo('Priorità',sel('nt-prio',['normale','urgente','alta','bassa'].map(function(x){return [x,PR[x]];}),'normale')),campo('Oggetto',inp('nt-ogg','','text',{maxlength:'300'}),'l'),campo('Descrizione',E('textarea',{id:'nt-txt',maxlength:'8000'}),'l')]),[{testo:'Annulla'},{testo:'Apri ticket',pri:true,fn:function(){
-    var b={business:val('nt-bus'),oggetto:val('nt-ogg'),priorita:val('nt-prio'),cliente:{nome:c.nome}};if(!b.business||!b.oggetto){avviso('Servono attività e oggetto',true);return;}
-    if(val('nt-txt'))b.testo=val('nt-txt');if(c.email)b.cliente.email=c.email;if(c.partita_iva)b.cliente.partita_iva=c.partita_iva;
-    chiama('POST','/ticket',b).then(function(r){chiudiModale();avviso('Ticket aperto');S.t.vista='tutti';vai('ticket/'+enc(r.ref));}).catch(fallita);
-  }}]);
 }
 /** Nuova attività generica (dalla barra in alto o da Da fare). */
 function nuovaAttivita(){

@@ -130,6 +130,23 @@ export async function scopriCampiCliente(api: Pick<ClickUpApi, 'campiLista'>, cr
   return out;
 }
 
+export type MotivoCampoScartato = 'mancante' | 'ambiguo' | 'incerto';
+
+/**
+ * Un campo della scheda cliente si usa (si mostra, si confronta) solo se trovato per nome senza dubbi: mancante, ambiguo o di tipo incerto = scartato.
+ * Chi chiama avvisa una volta per campo, con il nome del campo e il motivo, mai con valori.
+ */
+export function campiAffidabili(r: CampiClienteRisolti, voluti: ChiaveCampoCliente[]): { ids: Partial<Record<ChiaveCampoCliente, string>>; scartati: { campo: ChiaveCampoCliente; motivo: MotivoCampoScartato }[] } {
+  const ids: Partial<Record<ChiaveCampoCliente, string>> = {};
+  const scartati: { campo: ChiaveCampoCliente; motivo: MotivoCampoScartato }[] = [];
+  for (const k of voluti) {
+    const motivo: MotivoCampoScartato | undefined = r.mancanti.includes(k) ? 'mancante' : r.ambigui.includes(k) ? 'ambiguo' : r.incerti.includes(k) ? 'incerto' : undefined;
+    if (motivo || !r.ids[k]) scartati.push({ campo: k, motivo: motivo ?? 'mancante' });
+    else ids[k] = r.ids[k];
+  }
+  return { ids, scartati };
+}
+
 /** Nomi attesi del campo relazione verso la scheda cliente nella lista dei documenti ("proforme e fatture": cliente-rif, #80). */
 export const NOMI_CAMPO_CLIENTE_DOCUMENTI = ['Cliente', 'Clienti', 'cliente-rif'];
 

@@ -1,6 +1,7 @@
 // API del portale: sezione CRM (clienti, contatti, note, attività, trattative, viste salvate). Registrata da registraOperativo (src/dashboard-api.ts).
-// Il CRM non ha tabelle nel DB (#59, #74): vive solo in ClickUp e sarà ricostruito lì (S3, #72). Per ora le liste sono vuote e le scritture e
-// i dettagli rispondono 501 `non_disponibile` (src/crm-ops.ts), con la stessa autenticazione e lo stesso CSRF di sempre, così il portale non si rompe.
+// Il CRM non ha tabelle nel DB (#59, #74): vive solo in ClickUp e sarà ricostruito lì (S3, #72). Clienti e scheda cliente si leggono da ClickUp in sola
+// lettura (S3-B, #89: src/clienti-crm.ts); il resto ha liste vuote e le scritture rispondono 501 `non_disponibile` (src/crm-ops.ts), con la stessa
+// autenticazione e lo stesso CSRF di sempre, così il portale non si rompe.
 // Ogni scrittura controlla prima il ruolo (403, come in tutte le altre rotte con consenti e ctx) e poi risponde 501: CSRF, sessione e ruolo restano
 // quelli di sempre quando il CRM sarà su ClickUp. Le letture richiedono la sessione: tutti i ruoli del portale vedono il CRM (src/dashboard-auth.ts).
 // Il controllo dell'attività (attivitaConsentita) si metterà con S3, quando le rotte avranno il corpo della richiesta.
@@ -12,7 +13,7 @@ import { nonDisponibile } from './crm-ops.js';
 
 const FASI = ['nuova', 'contattato', 'proposta', 'trattativa', 'vinta', 'persa'] as const;
 
-export function registraCrmOps(app: FastifyInstance, _deps: DepsOperativo, guardie: Guardie): void {
+export function registraCrmOps(app: FastifyInstance, deps: DepsOperativo, guardie: Guardie): void {
   const P = '/dashboard/api';
   const { lettura, scrittura } = guardie;
 
@@ -22,9 +23,10 @@ export function registraCrmOps(app: FastifyInstance, _deps: DepsOperativo, guard
   app.get(`${P}/opportunita`, { preHandler: lettura }, async () => ({ opportunita: [], per_fase: FASI.map((fase) => ({ fase, n: 0, valore: null })) }));
   app.get(`${P}/viste`, { preHandler: lettura }, async () => ({ viste: [] }));
 
-  // Dettagli: 501.
-  app.get(`${P}/clienti/:id/scheda`, { preHandler: lettura }, async () => {
-    throw nonDisponibile();
+  // Scheda cliente (S3-B, sola lettura da ClickUp, con l'ambito della sessione): CRM spento = 501 come prima; fuori ambito o inesistente = 404.
+  app.get<{ Params: { id: string } }>(`${P}/clienti/:id/scheda`, { preHandler: lettura }, async (req) => {
+    if (!deps.clientiCrm) throw nonDisponibile();
+    return deps.clientiCrm.scheda(ctx(req).ambito, req.params.id);
   });
 
   // Scritture: prima il ruolo (403), poi 501. /viste (viste salvate) resta con la sola sessione e il CSRF.
