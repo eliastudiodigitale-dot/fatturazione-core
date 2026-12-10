@@ -15,6 +15,7 @@ import { registraCrmOps } from './api-crm-ops.js';
 import { registraTicketOps } from './api-ticket-ops.js';
 import { inCsv, nonDisponibile, utentiAssegnabili } from './crm-ops.js';
 import { cruscotto } from './cruscotto.js';
+import { creaClientiDocumenti } from './clienti-documenti.js';
 import { dettaglioDocumento, elencoDocumenti, riepilogoMensile, type FiltroDocumenti } from './fatture.js';
 import { STATI_PAGAMENTO, giornoValido, type StatoPagamento } from './pagamenti.js';
 import { pianiAmmessi } from './ticket.js';
@@ -209,20 +210,22 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
   });
 
   // ------------------------------------------------------------ fatturazione: letture (le scritture sono in api-fatture.ts)
+  // Cliente dei documenti letto da ClickUp (S3-D, #84): nome in tabella, scheda nel dettaglio, filtro per nome. Mai nel DB né nei log.
+  const clienti = creaClientiDocumenti({ portale: d.clickup, cfg, log: app.log });
   const filtroDocumenti = (q: Q): FiltroDocumenti => {
     const ordine = q.ordine as FiltroDocumenti['ordine'] | undefined;
     if (ordine && !['recenti', 'vecchi', 'importo', 'numero'].includes(ordine)) throw new ErroreRichiesta('ordine non valido');
     const anno = numero(q.anno, 'anno');
     return {
-      tipo: lista(q.tipo), stato: lista(q.stato), fonte: lista(q.fonte), business: lista(q.business), anno, q: q.q?.trim() || undefined, cliente: q.cliente || undefined,
+      tipo: lista(q.tipo), stato: lista(q.stato), fonte: lista(q.fonte), business: lista(q.business), anno, q: unico(q.q, 'q')?.trim() || undefined, cliente: unico(q.cliente, 'cliente')?.trim() || undefined,
       da: giorno(q.da, 'da'), a: giorno(q.a, 'a', true), importoMin: numero(q.importo_min, 'importo_min'), importoMax: numero(q.importo_max, 'importo_max'), ordine,
       pagamento: statiPagamento(q.pagamento), scadenzaDa: giornoCalendario(q.scadenza_da, 'scadenza_da'), scadenzaA: giornoCalendario(q.scadenza_a, 'scadenza_a'),
       limite: numero(q.limite, 'limite'), offset: numero(q.offset, 'offset'),
     };
   };
-  app.get<{ Querystring: Q }>(`${P}/documenti`, { preHandler: lettura }, async (req) => elencoDocumenti(pool, ctx(req).ambito, filtroDocumenti(req.query)));
+  app.get<{ Querystring: Q }>(`${P}/documenti`, { preHandler: lettura }, async (req) => elencoDocumenti(pool, ctx(req).ambito, filtroDocumenti(req.query), false, clienti));
   app.get<{ Params: { ref: string } }>(`${P}/documenti/:ref`, { preHandler: lettura }, async (req, reply) => {
-    const x = await dettaglioDocumento(pool, ctx(req).ambito, req.params.ref);
+    const x = await dettaglioDocumento(pool, ctx(req).ambito, req.params.ref, clienti);
     if (!x) return reply.code(404).send({ errore: 'documento non trovato' });
     return x;
   });
@@ -236,7 +239,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
     const q = req.query;
     let csv: string;
     if (req.params.cosa === 'documenti') {
-      const r = await elencoDocumenti(pool, ambito, filtroDocumenti(q), true);
+      const r = await elencoDocumenti(pool, ambito, filtroDocumenti(q), true, clienti);
       csv = inCsv(r.documenti, [
         { chiave: 'ref', titolo: 'Rif' }, { chiave: 'tipo', titolo: 'Tipo' }, { chiave: 'anno', titolo: 'Anno' }, { chiave: 'numero', titolo: 'Numero' }, { chiave: 'data_riserva', titolo: 'Data' },
         { chiave: 'stato', titolo: 'Stato' }, { chiave: 'business', titolo: 'Attività' }, { chiave: 'totale', titolo: 'Importo' },

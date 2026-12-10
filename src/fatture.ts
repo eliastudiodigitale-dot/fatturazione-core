@@ -1,6 +1,8 @@
 // Sezione Fatturazione del portale (#46): letture filtrabili (le scritture stanno in api-fatture.ts e pagamenti.ts). Chi non vede gli importi (ruolo assistenza) non ha questa sezione.
 import type { Interrogabile } from './db.js';
-import { ErroreCrm, MESSAGGIO_NON_DISPONIBILE } from './crm-ops.js';
+import type { Tipo } from './config.js';
+import { ErroreCrm, nonDisponibile } from './crm-ops.js';
+import type { ClientiDocumenti, SchedaCliente, StatoClienti } from './clienti-documenti.js';
 import { COLONNE_PAGAMENTO, STATO_PAGAMENTO, type StatoPagamento } from './pagamenti.js';
 import { TOT_DOC, Condizioni, businessEffettivi, fatturaDiProforma, limiteOffset, perIlike, type Ambito } from './sql.js';
 
@@ -11,6 +13,7 @@ export interface FiltroDocumenti {
   business?: string[];
   anno?: number;
   q?: string;
+  /** Testo da cercare nel nome del cliente (S3-D): si traduce in clienti di ClickUp e poi nei documenti collegati. Non è mai salvato né registrato. */
   cliente?: string;
   da?: string;
   a?: string;
@@ -46,8 +49,12 @@ function richiedi(ambito: Ambito) {
   if (!ambito.soldi) throw new ErroreCrm(403, 'la sezione Fatturazione non è disponibile per questo ruolo');
 }
 
-/** `esporta` toglie il limite di pagina (fino a 5000 righe) per il CSV. */
-export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: FiltroDocumenti, esporta = false) {
+/**
+ * `esporta` toglie il limite di pagina (fino a 5000 righe) per il CSV: il cliente non c'è mai nel CSV (niente dati personali su file, #59).
+ * `clienti` (S3-D) dà il nome del cliente alle righe della pagina, letto da ClickUp senza salvarlo, e risolve il filtro per cliente;
+ * senza, il filtro per cliente non è disponibile (501) e le righe hanno `cliente: null` e `clienti_stato: 'non_disponibile'`.
+ */
+export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: FiltroDocumenti, esporta = false, clienti?: ClientiDocumenti) {
   richiedi(ambito);
   const cond = new Condizioni();
   const b = businessEffettivi(ambito, f.business);
@@ -58,8 +65,12 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
   if (f.anno) cond.aggiungi('d.anno = ?', f.anno);
   if (f.da) cond.aggiungi('d.data_riserva >= ?::timestamptz', f.da);
   if (f.a) cond.aggiungi('d.data_riserva < ?::timestamptz', f.a);
-  // Il filtro per scheda cliente passava dalla copia dei clienti nel DB, che non c'è più (#59, #74): tornerà con i documenti collegati alla task ClickUp (S2/S3).
-  if (f.cliente) throw new ErroreCrm(501, MESSAGGIO_NON_DISPONIBILE, { codice: 'non_disponibile' });
+  // Il filtro per cliente non passa più dalla copia dei clienti nel DB (#59, #74): si cerca il nome tra i clienti di ClickUp, si prendono i documenti
+  // collegati (relazione cliente-rif) e si restringe il DB per id della task. ClickUp giù = 502: un filtro non si ignora in silenzio.
+  if (f.cliente) {
+    if (!clienti) throw nonDisponibile();
+    cond.aggiungi('d.clickup_task_id = ANY(?)', await clienti.documentiDelCliente(f.cliente));
+  }
   if (f.q) {
     cond.aggiungi(
       `(d.ref ILIKE ? OR (d.numero::text || '/' || d.anno::text) ILIKE ?)`,
@@ -72,7 +83,7 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
   if (f.scadenzaDa) cond.aggiungi('d.scadenza >= ?::date', f.scadenzaDa);
   if (f.scadenzaA) cond.aggiungi('d.scadenza <= ?::date', f.scadenzaA);
   const { limite, offset } = esporta ? { limite: 5000, offset: 0 } : limiteOffset(f.limite, f.offset);
-  // Dei documenti il portale mostra solo numero, data, stato, totale e attività (#84): nome, P.IVA ed email del cliente tornano con S3, letti da ClickUp.
+  // Il cliente non è nel DB (#84, #92): si legge da ClickUp solo per le righe della pagina (sotto), mai per riga.
   const r = await pool.query(
     `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.data_riserva, d.clickup_task_id, ${COLONNE_PAGAMENTO},
             ${esporta ? 'NULL::jsonb' : FATTURA_COLLEGATA} AS fattura_collegata, ${TOT_DOC} AS totale, count(*) OVER()::int AS n_totale,
@@ -80,16 +91,27 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
        FROM documenti d ${cond.where} ORDER BY ${ORDINI[f.ordine ?? 'recenti']} LIMIT ${cond.parametro(limite)} OFFSET ${cond.parametro(offset)}`,
     cond.params,
   );
-  const righe = r.rows as (Record<string, unknown> & { n_totale: number; somma_totale: string })[];
-  return {
+  const righe = r.rows as (Record<string, unknown> & { n_totale: number; somma_totale: string; clickup_task_id: string | null })[];
+  const base = {
     totale: righe[0]?.n_totale ?? 0,
     // Somma dei documenti non annullati che corrispondono ai filtri (su tutta la selezione, non solo sulla pagina).
     somma: Number(righe[0]?.somma_totale ?? 0),
-    documenti: righe.map(({ n_totale: _n, somma_totale: _s, ...resto }) => resto),
+  };
+  const pulite = righe.map(({ n_totale: _n, somma_totale: _s, ...resto }) => resto);
+  if (esporta) return { ...base, documenti: pulite };
+  const letti: { stato: StatoClienti; nomi: Map<string, string> } = clienti
+    ? await clienti.nomi(pulite.map((x) => x.clickup_task_id).filter((t): t is string => Boolean(t)))
+    : { stato: 'non_disponibile', nomi: new Map() };
+  return {
+    ...base,
+    /** `ok` o `non_disponibile` (ClickUp non risponde o non è configurato): le righe hanno comunque tutti i dati del DB. */
+    clienti_stato: letti.stato,
+    documenti: pulite.map((x) => ({ ...x, cliente: (x.clickup_task_id && letti.nomi.get(x.clickup_task_id)) || null })),
   };
 }
 
-export async function dettaglioDocumento(pool: Interrogabile, ambito: Ambito, ref: string) {
+/** Dettaglio di un documento; `clienti` (S3-D) aggiunge `scheda_cliente` (nome, P.IVA, email letti da ClickUp, mai salvati) e `cliente_stato`. */
+export async function dettaglioDocumento(pool: Interrogabile, ambito: Ambito, ref: string, clienti?: ClientiDocumenti) {
   richiedi(ambito);
   const cond = new Condizioni();
   cond.aggiungi('d.ref = ?', ref);
@@ -109,7 +131,14 @@ export async function dettaglioDocumento(pool: Interrogabile, ambito: Ambito, re
       [ref],
     ),
   ]);
-  return { ...d, storico: storico.rows, pagamenti: pagamenti.rows, scheda_cliente: null };
+  // Il cliente si legge da ClickUp solo dopo aver verificato che il documento è nell'ambito (la query sopra); senza task del documento non c'è cliente.
+  const taskId = d.clickup_task_id as string | null;
+  const cliente: { stato: StatoClienti; scheda: SchedaCliente | null } = !clienti
+    ? { stato: 'non_disponibile', scheda: null }
+    : taskId
+      ? await clienti.scheda(taskId, d.tipo as Tipo)
+      : { stato: 'ok', scheda: null };
+  return { ...d, storico: storico.rows, pagamenti: pagamenti.rows, scheda_cliente: cliente.scheda, cliente_stato: cliente.stato };
 }
 
 /** Totali per mese e tipo, per la barra di riepilogo della sezione (non annullati). */

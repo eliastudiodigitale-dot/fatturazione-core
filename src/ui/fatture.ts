@@ -1,6 +1,6 @@
 // Fatturazione: filtri (anche per pagamento), somma sulla selezione, importi per mese, dettaglio con stato pagata (azioni in fat-pagamenti.ts), CSV. L'emissione dal portale è di U-F2.
 export const FATTURE = String.raw`
-function parametriFatture(){var f=S.f;return {business:bz(),q:f.q,tipo:f.tipo,stato:f.stato,fonte:f.fonte,anno:f.anno,da:f.da,a:f.a,importo_min:f.min,importo_max:f.max,pagamento:f.pagamento,scadenza_da:f.scadenza_da,scadenza_a:f.scadenza_a,ordine:f.ordine||'recenti'};}
+function parametriFatture(){var f=S.f;return {business:bz(),q:f.q,cliente:f.cliente,tipo:f.tipo,stato:f.stato,fonte:f.fonte,anno:f.anno,da:f.da,a:f.a,importo_min:f.min,importo_max:f.max,pagamento:f.pagamento,scadenza_da:f.scadenza_da,scadenza_a:f.scadenza_a,ordine:f.ordine||'recenti'};}
 /** Colonne verticali per mese (12 valori). */
 function colonneMesi(mesi){return adatta(E('div',{class:'chw'}),function(W){return disegnaColonne(W,mesi);});}
 function disegnaColonne(W,mesi){
@@ -25,7 +25,12 @@ function etichettaDate(da,a){
 function fatture(){
   var f=S.f,R=rotta(),anni=[];
   for(var y=new Date().getFullYear();y>=new Date().getFullYear()-4;y--)anni.push([String(y),String(y)]);
-  return Promise.all([api('/documenti',Object.assign(parametriFatture(),{limite:PAG,offset:f.offset||0})),api('/documenti-riepilogo',{business:bz(),anno:f.anno}),api('/viste',{sezione:'fatture'}).catch(function(){return {viste:[]};})]).then(function(r){
+  // Il filtro per cliente passa da ClickUp: se ClickUp non risponde il filtro si toglie e l'elenco si mostra comunque (con un avviso), invece di bloccare la pagina.
+  var docs=function(){return api('/documenti',Object.assign(parametriFatture(),{limite:PAG,offset:f.offset||0}));};
+  return Promise.all([docs().catch(function(e){
+    if(f.cliente&&[400,500,501,502,503].indexOf(e.status)>=0){f.cliente='';f.offset=0;avviso('Il filtro per cliente non ha funzionato (ClickUp non risponde, campo cliente non trovato o testo non valido). Filtro tolto.',true);return docs();}
+    throw e;
+  }),api('/documenti-riepilogo',{business:bz(),anno:f.anno}),api('/viste',{sezione:'fatture'}).catch(function(){return {viste:[]};})]).then(function(r){
     var d=r[0],mesi=r[1].mesi;S.viste=r[2].viste;
     f.righe=(f.offset?(f.righe||[]):[]).concat(d.documenti);
     // Azioni della pagina: array estendibile. U-F2 vi aggiunge "Nuova fattura / proforma" (con puo('fattureScrive')) prima di pagina().
@@ -41,21 +46,23 @@ function fatture(){
     var rifai=function(){f.offset=0;carica();};
     var q=E('input',{type:'search',id:'f-q',value:f.q||'',placeholder:'Numero o riferimento','aria-label':'Cerca documenti'});
     q.addEventListener('keydown',function(e){if(e.key==='Enter'){f.q=q.value.trim();rifai();}});
+    var qc=E('input',{type:'search',id:'f-cl',value:f.cliente||'',placeholder:'Cliente','aria-label':'Cerca per nome del cliente',maxlength:'100'});
+    qc.addEventListener('keydown',function(e){if(e.key==='Enter'){var t=qc.value.trim();if(t!==''&&t.length<2){avviso('Scrivi almeno 2 caratteri',true);return;}f.cliente=t;rifai();}});
     var altri=btn('Date e importi'+((f.da||f.a||f.min||f.max||f.scadenza_da||f.scadenza_a)?' •':''),function(){
       modale('Date e importi',E('div',{class:'campi'},[campo('Dal',inp('f-da',f.da,'date')),campo('Al',inp('f-a',f.a,'date')),campo('Scadenza dal',inp('f-sd',f.scadenza_da,'date')),campo('Scadenza al',inp('f-sa',f.scadenza_a,'date')),campo('Importo da (€)',inp('f-min',f.min,'number',{step:'1'})),campo('Importo fino a (€)',inp('f-max',f.max,'number',{step:'1'}))]),[{testo:'Azzera',fn:function(){f.da=f.a=f.min=f.max=f.scadenza_da=f.scadenza_a='';chiudiModale();rifai();}},{testo:'Applica',pri:true,fn:function(){f.da=val('f-da');f.a=val('f-a');f.scadenza_da=val('f-sd');f.scadenza_a=val('f-sa');f.min=val('f-min');f.max=val('f-max');chiudiModale();rifai();}}]);
     },'sm','calendario');
     var corpo=E('tbody');
     f.righe.forEach(function(x){
       corpo.appendChild(E('tr',{class:'cl'+(x.stato==='annullato'?' ann':''),on:{click:function(){dettaglioDocumento(x.ref);}}},[
-        E('td',{class:'nb'},E('b',null,E('button',{type:'button',class:'rl',text:(x.tipo==='fattura'?'Fattura ':'Proforma ')+x.numero+'/'+x.anno,on:{click:function(ev){ev.stopPropagation();dettaglioDocumento(x.ref);}}}))),E('td',{class:'mut',text:giorno(x.data_riserva)}),
+        E('td',{class:'nb'},E('b',null,E('button',{type:'button',class:'rl',text:(x.tipo==='fattura'?'Fattura ':'Proforma ')+x.numero+'/'+x.anno,on:{click:function(ev){ev.stopPropagation();dettaglioDocumento(x.ref);}}}))),E('td',null,fat_cellaCliente(x,d.clienti_stato)),E('td',{class:'mut',text:giorno(x.data_riserva)}),
         E('td',{text:x.business||''}),E('td',null,tag(x.fonte)),E('td',null,E('span',{class:'dot '+(x.stato==='annullato'?'rosso':x.stato==='consegnato'?'verde':x.stato==='inviato_sdi'?'blu':''),text:DOCST[x.stato]||x.stato})),
         E('td',{class:'nb'},fat_cellaPagamento(x)),
         E('td',{class:'n num',text:euro2(Number(x.totale))})
       ]));
     });
-    var tab=E('table',{class:'tbl'},[E('caption',{class:'sr',text:'Documenti emessi'}),E('thead',null,E('tr',null,['Documento','Data','Attività','Origine','Stato','Pagamento'].map(function(h){return E('th',{scope:'col',text:h});}).concat([E('th',{scope:'col',class:'n',text:'Importo'})]))),corpo]);
+    var tab=E('table',{class:'tbl'},[E('caption',{class:'sr',text:'Documenti emessi'}),E('thead',null,E('tr',null,['Documento','Cliente','Data','Attività','Origine','Stato','Pagamento'].map(function(h){return E('th',{scope:'col',text:h});}).concat([E('th',{scope:'col',class:'n',text:'Importo'})]))),corpo]);
     var pn=E('div',{class:'card sp0'},[
-      E('div',{class:'fbar'},[q,
+      E('div',{class:'fbar'},[q,qc,
         fchip('Tipo',[['fattura','Fatture'],['proforma','Proforme']],f.tipo,function(v){f.tipo=v;rifai();}),
         fchip('Stato',Object.keys(DOCST).map(function(k){return [k,DOCST[k]];}),f.stato,function(v){f.stato=v;rifai();}),
         fchip('Pagamento',FAT_PAGAMENTO_OPZ,f.pagamento,function(v){f.pagamento=v;rifai();}),
@@ -76,6 +83,22 @@ function fatture(){
     if(R.sub)dettaglioDocumento(R.sub);
   });
 }
+/** Cella "Cliente" dell'elenco: il nome letto da ClickUp, "non disponibile" se ClickUp non risponde, altrimenti un trattino (per il lettore di schermo: "Nessun cliente"). Mai dal DB. */
+function fat_cellaCliente(x,stato){
+  if(x.cliente)return E('span',{text:x.cliente});
+  if(stato==='non_disponibile')return E('span',{class:'mut',text:'non disponibile'});
+  return E('span',{class:'mut'},[E('span',{'aria-hidden':'true',text:'—'}),E('span',{class:'sr',text:'Nessun cliente collegato'})]);
+}
+/** Sezione "Cliente" del dettaglio: nome, P.IVA ed email letti da ClickUp (mai salvati). Un campo che manca o non è affidabile resta un trattino. */
+function fat_cliente(d){
+  var corpo;
+  if(d.cliente_stato==='non_disponibile')corpo=E('div',{class:'mut',text:'Dati del cliente non disponibili: ClickUp non risponde o non è configurato.'});
+  else{
+    var s=d.scheda_cliente||{},v=function(x){return x?x:E('span',{class:'mut'},[E('span',{'aria-hidden':'true',text:'—'}),E('span',{class:'sr',text:'non indicato'})]);};
+    corpo=kv([['Nome',v(s.nome)],['P.IVA',v(s.partita_iva)],['Email',v(s.email)]]);
+  }
+  return E('div',null,[E('div',{class:'cap',text:'Cliente'}),corpo]);
+}
 /** Cella "Pagamento" dell'elenco: tag dello stato e, sotto, la scadenza (o la data di incasso se pagata). Proforme e annullati: niente. */
 function fat_cellaPagamento(x){
   var t=fat_tagPagamento(x.stato_pagamento);
@@ -90,11 +113,12 @@ function fat_collegata(fc){
 }
 function dettaglioDocumento(ref){
   return api('/documenti/'+enc(ref)).then(function(d){
-    // Del documento il portale mostra solo numero, data, stato, totale e attività (#84): cliente e righe non sono nel DB, tornano con S3 letti da ClickUp.
+    // Del documento il DB ha solo numero, data, stato, totale e attività (#84); il cliente (nome, P.IVA, email) è letto da ClickUp e non è salvato; le righe non ci sono.
     var corpo=E('div',{class:'col'},[
       E('div',{class:'row w'},[E('span',{class:'dot '+(d.stato==='annullato'?'rosso':'verde'),text:DOCST[d.stato]||d.stato}),fat_tagPagamento(d.stato_pagamento),tag(d.business||'-','blu'),tag(d.fonte)]),
       kv([['Riferimento',d.ref],['Data',data(d.data_riserva)],['Totale (prima del bollo)',euro2(Number(d.totale))],
         fat_collegata(d.fattura_collegata),d.note_annullo?['Annullo',d.note_annullo]:null]),
+      fat_cliente(d),
       fat_blocco(d),
       E('div',null,[E('div',{class:'cap',text:'Storico stati'}),d.storico.length?d.storico.map(function(s){return E('div',{class:'mut',text:data(s.quando)+' · '+(s.da_stato||'—')+' → '+s.a_stato});}):'Nessun passaggio.'])
     ]);
