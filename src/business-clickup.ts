@@ -52,19 +52,29 @@ export async function businessDiAttivita(api: Pick<ClickUpApi, 'nomeSpazio'>, ca
   return opzioneId ? { ok: true, campoId: campo.id, opzioneId } : { ok: false, motivo: 'voce_mancante', spazio };
 }
 
+/** Nomi con cui si cerca la voce del menu per ogni attività (una lettura per attività, cache di 3 minuti in `nomeSpazio`). Gli spazi non trovati (4xx) hanno nomi vuoti; ClickUp non disponibile: l'errore sale. */
+export async function nomiDelleAttivita(api: Pick<ClickUpApi, 'nomeSpazio'>, attivita: string[]): Promise<Map<string, string[]>> {
+  const nomi = new Map<string, string[]>();
+  for (const id of new Set(attivita)) nomi.set(id, (await nomiDellAttivita(api, id)).nomi);
+  return nomi;
+}
+
+/** Funzione voce Business -> id dello spazio, dai nomi già letti: undefined se nessuna attività coincide o se coincidono più attività (ambiguo). */
+export function traduttoreDaNomi(nomi: Map<string, string[]>): (voce: string) => string | undefined {
+  return (voce) => {
+    const campo: CampoLista = { id: '', name: NOME_CAMPO_BUSINESS, type: 'drop_down', options: [{ id: 'voce', name: voce }] };
+    const trovate = [...nomi].filter(([, n]) => opzionePerNome(campo, n)).map(([id]) => id);
+    return trovate.length === 1 ? trovate[0] : undefined;
+  };
+}
+
 /**
  * Verso opposto, per tanti clienti con una sola lettura dei nomi: legge una volta il nome di ogni attività data (cache di 3 minuti in `nomeSpazio`) e
  * restituisce la funzione voce Business -> id dello spazio. Le richieste dipendono dalle attività, non dai clienti.
  * Gli spazi non trovati (4xx) si saltano; ClickUp non disponibile: l'errore sale.
  */
 export async function traduttoreVoci(api: Pick<ClickUpApi, 'nomeSpazio'>, attivita: string[]): Promise<(voce: string) => string | undefined> {
-  const nomi = new Map<string, string[]>();
-  for (const id of new Set(attivita)) nomi.set(id, (await nomiDellAttivita(api, id)).nomi);
-  return (voce) => {
-    const campo: CampoLista = { id: '', name: NOME_CAMPO_BUSINESS, type: 'drop_down', options: [{ id: 'voce', name: voce }] };
-    const trovate = [...nomi].filter(([, n]) => opzionePerNome(campo, n)).map(([id]) => id);
-    return trovate.length === 1 ? trovate[0] : undefined;
-  };
+  return traduttoreDaNomi(await nomiDelleAttivita(api, attivita));
 }
 
 /**

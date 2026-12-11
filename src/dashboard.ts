@@ -10,6 +10,8 @@ import { creaBloccoRifiuti, creaRateLimit } from './ratelimit.js';
 import { reteDi } from './notifiche.js';
 import { registraLetture } from './api-crm.js';
 import { creaClientiCrm } from './clienti-crm.js';
+import { creaAmbitoClienti } from './clienti-ambito.js';
+import { creaClientiScrittura } from './clienti-scrittura.js';
 import { creaClientiDocumenti } from './clienti-documenti.js';
 import { DURATA_SESSIONE_S, ambitoDiSessione, permessiDiSessione, apri, creaOidc, ErroreLogin, ErroreServizioLogin, firma, impostaCookie, leggiCookie, nuovoTentativo, uguali, type Oidc, type Sessione } from './dashboard-auth.js';
 import { paginaDashboard } from './dashboard-ui.js';
@@ -152,7 +154,10 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
 
   // Clienti dei documenti (S3-D) e clienti del CRM (S3-B): un'istanza sola, letta da ClickUp e mai salvata (#59, #74).
   const clientiDocumenti = creaClientiDocumenti({ portale: d.clickup, cfg: d.appCfg, log: app.log });
-  const clientiCrm = creaClientiCrm({ pool: d.pool, portale: d.clickup, cfg: d.appCfg, documenti: clientiDocumenti, log: app.log });
+  // Ambito e campi dei clienti: una sola istanza per lettura (S3-B) e scrittura (S3-C), così la regola è una e gli avvisi non si ripetono.
+  const ambitoClienti = creaAmbitoClienti({ pool: d.pool, portale: d.clickup, cfg: d.appCfg, log: app.log });
+  const clientiCrm = creaClientiCrm({ pool: d.pool, portale: d.clickup, cfg: d.appCfg, documenti: clientiDocumenti, ambito: ambitoClienti, log: app.log });
+  const clientiScrittura = creaClientiScrittura({ pool: d.pool, portale: d.clickup, cfg: d.appCfg, ambito: ambitoClienti, log: app.log });
   registraLetture(app, { pool: d.pool, clienti: clientiCrm }, '/dashboard/api', [richiediSessione], (req) => ambitoDiSessione(req.sessione!));
-  registraOperativo(app, { pool: d.pool, cfg: d.appCfg, notif: d.notif, sla: d.sla, blocco: d.blocco, transito: d.transito, clickup: d.clickup, clientiDocumenti, clientiCrm }, richiediSessione, cfg.urlBase);
+  registraOperativo(app, { pool: d.pool, cfg: d.appCfg, notif: d.notif, sla: d.sla, blocco: d.blocco, transito: d.transito, clickup: d.clickup, clientiDocumenti, clientiCrm, clientiScrittura }, richiediSessione, cfg.urlBase);
 }

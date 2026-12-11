@@ -61,6 +61,8 @@ const CAMPI_CLIENTI = (): CampoLista[] => [
   campo('f-sdi', 'sdi', 'short_text'),
   campo('f-note', 'note interne', 'text'),
   campo('f-prj', 'progetti collegati', 'tasks'),
+  campo('f-cf', 'C.F.', 'short_text'),
+  campo('f-ruolo', 'Ruolo', 'drop_down', ['titolare', 'tecnico']),
 ];
 
 // Dati personali di prova: non devono comparire in DB, log o file.
@@ -155,7 +157,8 @@ describe('elenco: solo i clienti, dalla lista CLIENTI', () => {
     // titolo vuoto: il nome è l'Azienda (e non si ripete)
     const vuoto = r.corpo.clienti.find((c) => c.clickup_task_id === 'c-vuoto')!;
     expect(vuoto).toMatchObject({ nome: 'Arancio Spa', azienda: null, business: VISUAL });
-    expect(r.corpo.campi).toEqual(['business', 'azienda', 'partita_iva', 'email', 'telefono', 'cellulare']);
+    expect(r.corpo.campi).toEqual(['business', 'azienda', 'partita_iva', 'email', 'telefono']);
+    expect(r.testo).not.toContain('333 1234567'); // il cellulare non si legge più
     expect(r.corpo.vecchio).toBe(false);
     await a.close();
   });
@@ -296,17 +299,17 @@ describe('campi mancanti, ambigui o incerti non si mostrano', () => {
     const { app: a } = await app({ clickup: finto, logger });
     for (let i = 0; i < 3; i++) {
       const r = await elenco(a);
-      expect(r.corpo.campi).toEqual(['business', 'azienda', 'cellulare']);
+      expect(r.corpo.campi).toEqual(['business', 'azienda']);
       const mario = r.corpo.clienti.find((c) => c.clickup_task_id === 'c-reti1')!;
       expect(mario).toMatchObject({ partita_iva: null, email: null, business: RETI });
-      expect(mario.telefono).toBe('+39 333 1234567'); // il telefono è scartato: ripiego sul cellulare, che è affidabile
+      expect(mario.telefono).toBeNull(); // il telefono è scartato e non c'è più il ripiego sul cellulare
       for (const v of ['01234567890', 'mario@rossi.example', '+39 06 1234567']) expect(r.testo).not.toContain(v);
       const s = await scheda(a, 'c-reti1');
       expect(s.stato).toBe(200);
       expect(s.corpo.campi).not.toContain('partita_iva');
       expect(s.corpo.campi).not.toContain('email');
       expect(s.corpo.campi).not.toContain('telefono');
-      expect(s.corpo.campi).toContain('cellulare');
+      expect(s.corpo.campi).not.toContain('cellulare');
       for (const v of ['01234567890', 'mario@rossi.example', '+39 06 1234567']) expect(s.testo).not.toContain(v);
     }
     await a.close();
@@ -338,14 +341,18 @@ describe('scheda cliente', () => {
     const c = r.corpo;
     expect(c).toMatchObject({
       clickup_task_id: 'c-reti1', nome: 'Mario Rossi', azienda: 'Rossi Srl', business: RETI, business_nome: 'reti', partita_iva: 'IT01234567890',
-      email: 'mario@rossi.example', telefono: '+39 06 1234567', cellulare: '+39 333 1234567', indirizzo: 'Via Roma 1', pec: 'rossi.pec@example.org', sdi: 'SDI0001',
+      email: 'mario@rossi.example', telefono: '+39 06 1234567', codice_fiscale: null, indirizzo: 'Via Roma 1', pec: 'rossi.pec@example.org', sdi: 'SDI0001',
       note: 'Chiamare il lunedì\nsenza fretta', creato_il: '2025-03-04T10:00:00.000Z', vecchio: false, documenti_stato: 'ok', documenti_totale: 3,
     });
-    expect(c.campi).toEqual(['business', 'azienda', 'partita_iva', 'email', 'telefono', 'cellulare', 'indirizzo', 'pec', 'sdi', 'note', 'progetti']);
+    expect(c.campi).toEqual(['business', 'azienda', 'partita_iva', 'codice_fiscale', 'email', 'telefono', 'indirizzo', 'pec', 'sdi', 'note', 'progetti', 'ruolo']);
+    expect(r.testo).not.toContain('333 1234567');
     expect(c.referenti).toEqual([
-      { nome: 'Anna Referente', email: null, telefono: null, cellulare: null },
-      { nome: 'Luca Referente', email: 'luca@referente.example', telefono: '+39 06 1234567', cellulare: null },
+      { id: 'ref-anna', nome: 'Anna Referente', email: null, telefono: null, ruolo: null },
+      { id: 'ref-luca', nome: 'Luca Referente', email: 'luca@referente.example', telefono: '+39 06 1234567', ruolo: null },
     ]);
+    // Voci dei menu per il modulo: l'owner può scegliere tra le attività attive con la voce che hanno in ClickUp; i ruoli dal campo Ruolo.
+    expect(c.menu.business).toEqual([{ id: RETI, nome: 'reti' }, { id: VISUAL, nome: 'visual' }, { id: HEY, nome: 'heyciar' }].sort((a, b) => a.id.localeCompare(b.id)));
+    expect(c.menu.ruolo).toEqual([{ id: 'o-titolare', nome: 'titolare' }, { id: 'o-tecnico', nome: 'tecnico' }]);
     expect(c.progetti).toEqual([{ nome: 'Progetto Alfa' }, { nome: null }]);
     // Documenti del cliente (non quello con due clienti): per l'owner anche quello di un'altra attività; dal più recente.
     expect((c.documenti as { ref: string }[]).map((d) => d.ref).sort()).toEqual(['d1', 'd2', 'd3']);
@@ -640,10 +647,10 @@ describe('niente dati del cliente nel DB, nei log, su file; nessun dato alle rot
 
 describe('interfaccia', () => {
   const S = _perTest.SCRIPT;
-  it('elenco con attività, P.IVA, contatto e ricerca per nome; "Nuovo cliente" spento con il motivo', () => {
-    expect(S).toContain('function crm_prossimamente(');
-    expect(S).toContain("text:'disponibile a breve'");
-    expect(S).toContain("crm_prossimamente('Nuovo cliente','piu')");
+  it('elenco con attività, P.IVA, contatto e ricerca per nome; "Nuovo cliente" acceso solo a chi può scrivere l\'anagrafica', () => {
+    expect(S).not.toContain('crm_prossimamente');
+    expect(S).not.toContain('disponibile a breve');
+    expect(S).toContain("puo('crmAnagrafica')?btn('Nuovo cliente',nuovoCliente,'pri','piu')");
     expect(S).toContain("placeholder:'Cerca per nome del cliente'");
     expect(S).toContain('function crm_attivita(');
     expect(S).toContain('puntoBiz(x.business)');
@@ -654,15 +661,53 @@ describe('interfaccia', () => {
     const elencoJs = S.slice(i, S.indexOf('\n}\n', i));
     for (const x of ['fatturato_12m', 'ticket_aperti', 'senza_fatture', 'stati_cliente', 'Esporta']) expect(elencoJs).not.toContain(x);
   });
-  it('scheda a tre colonne in sola lettura: informazioni, referenti, note, documenti, progetti; nessun pulsante che scrive', () => {
-    for (const t of ["'Informazioni'", "'Referenti'", "'Note interne'", "'Documenti'", "'Progetti collegati'", 'Sola lettura: la modifica dei clienti sarà disponibile a breve.']) expect(S).toContain(t);
-    expect(S).toContain("crm_prossimamente('Modifica','modifica')");
+  it('scheda a tre colonne: informazioni, referenti, note, documenti, progetti; Modifica e referenti secondo il permesso', () => {
+    for (const t of ["'Informazioni'", "'Referenti'", "'Note interne'", "'Documenti'", "'Progetti collegati'", "'Aggiungi referente'"]) expect(S).toContain(t);
+    expect(S).not.toContain('Sola lettura');
+    expect(S).toContain("puo('crmAnagrafica')?E('button',{type:'button',class:'btn sm',id:'crm-modifica'");
+    expect(S).toContain("puo('crmScrive')&&x.id!=='nuovo'");
     expect(S).toContain("c.documenti_stato!=='riservato'");
     expect(S).toContain('Documenti non disponibili');
     expect(S).toContain('Non esiste, oppure non è tra i clienti della tua attività.');
+    expect(S).not.toContain("'Cellulare'");
     for (const f of ['function modificaCliente(', 'function compositoreCliente(', 'function pannelloContatti(', 'function pannelloAttivita(', 'function ticketPerCliente(', 'function schedaInfo(']) expect(S).not.toContain(f);
     // Restano le parti comuni usate da Fatturazione e dalle altre viste.
     for (const f of ['function barraViste(', 'function chipToggle(']) expect(S).toContain(f);
+  });
+  it('moduli: Business obbligatorio alla creazione, menu da voci di ClickUp, modifica ottimistica con ritorno al valore precedente, referenti archiviati e non cancellati', () => {
+    for (const f of ['function nuovoCliente(', 'function crm_form(', 'function crm_modulo(', 'function crm_ottimistico(', 'function crm_modificaCliente(', 'function crm_modificaReferente(', 'function crm_archiviaReferente(', 'function crm_disegna(']) expect(S).toContain(f);
+    expect(S).toContain("api('/clienti-menu')");
+    expect(S).toContain("{k:'business',t:'Attività',voci:m.business,obbl:true,attuale:pre}");
+    expect(S).toContain("chiama('POST','/clienti',v)");
+    expect(S).toContain("chiama('PATCH','/clienti/'+enc(c.clickup_task_id),v)");
+    expect(S).toContain("chiama('DELETE','/contatti/'+enc(x.id))");
+    // Nessuna cancellazione di clienti dal portale.
+    expect(S).not.toMatch(/chiama\('DELETE','\/clienti/);
+    // Il cambio di attività si offre solo all'owner.
+    expect(S).toContain('var proprietario=S.me.business===null;');
+    // Ottimistico: copia di prima, ridisegno, ritorno al valore precedente in caso di errore.
+    const i = S.indexOf('function crm_ottimistico(');
+    const js = S.slice(i, S.indexOf('\n}\n', i));
+    expect(js).toContain('JSON.parse(JSON.stringify(c))');
+    expect(js).toContain('crm_disegna(prima)');
+    // Il cellulare non è nel modulo.
+    expect(S).not.toContain("k:'cellulare'");
+  });
+  it('dopo una richiesta lenta la scheda si ridisegna solo se la pagina è ancora quella (rilettura e ritorno al valore precedente)', () => {
+    expect(S).toContain('function crm_inScheda(');
+    const i = S.indexOf('function crm_ottimistico(');
+    const js = S.slice(i, S.indexOf('\n}\n', i));
+    expect(js).toContain('if(crm_inScheda(id)){S.cl.dati=n;crm_disegna(n);}');
+    expect(js).toContain('if(crm_inScheda(id)){S.cl.dati=prima;crm_disegna(prima);}');
+    expect(js).not.toMatch(/if\(S\.cl&&S\.cl\.id===id\)/);
+    const k = S.indexOf('function crm_inScheda(');
+    expect(S.slice(k, S.indexOf('\n}\n', k))).toContain("R.sez==='crm'&&R.sub==='clienti'&&R.id===id");
+  });
+  it('menu a tendina facoltativi (ruolo): la voce vuota c\'è sempre, anche in modifica; quello obbligatorio (attività) no se ha già un valore', () => {
+    expect(S).toContain("m.obbl?(m.attuale?null:'Scegli…'):'Nessuno'");
+    expect(S).toContain("m.attuale||(m.obbl&&m.voci.length===1?m.voci[0].id:'')");
+    expect(S).toContain("voci:c.menu.business,obbl:true,attuale:c.business||''");
+    expect(S).not.toContain("m.obbl||m.attuale?");
   });
   it('ClickUp giù o coda piena: messaggio chiaro con Riprova (502 e 503), mai una pagina rotta', () => {
     expect(S).toContain('function crm_guasto(');
@@ -671,8 +716,12 @@ describe('interfaccia', () => {
     expect(S).toContain("if(e&&(e.status===502||e.status===503)){crm_guasto('Clienti',e);return;}");
     expect(S).toContain("if(e&&(e.status===502||e.status===503)){crm_guasto('Cliente',e);return;}");
   });
-  it('accessibilità: pulsante spento collegato al motivo, intestazioni di colonna, trattino letto "non indicato"', () => {
-    expect(S).toContain("'aria-describedby':id");
+  it('accessibilità: campi con etichetta collegata, errore annunciato (role alert) e campo segnato aria-invalid, intestazioni di colonna, trattino letto "non indicato"', () => {
+    expect(S).toContain("E('label',{for:pref+d.k");
+    expect(S).toContain("id:'crm-err',role:'alert'");
+    expect(S).toContain("setAttribute('aria-invalid','true')");
+    expect(S).toContain("'aria-required':d.obbl?'true':null");
+    expect(S).toContain("'Modifica il referente '+x.nome");
     expect(S).toContain("E('th',{scope:'col',text:'Cliente'})");
     expect(S).toContain("text:'non indicato'");
     expect(S).toContain("role:'alert'");

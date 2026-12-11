@@ -21,6 +21,8 @@ export interface NuovaTask {
   campi: { id: string; value: ValoreCampo; value_options?: { time: boolean } }[];
   /** ID della task madre: la nuova task diventa un subtask (POST /list/{id}/task con `parent`). */
   parent?: string;
+  /** Nome dello stato iniziale (`status`); senza, ClickUp usa lo stato predefinito della lista. */
+  stato?: string;
 }
 
 /** Task di una lista CRM (clienti o ticket) già normalizzata: i campi custom sono testo, per ID campo. */
@@ -43,6 +45,8 @@ export interface TaskCrm {
    * Il nome c'è solo se ClickUp lo manda nel valore del campo [DA VERIFICARE: forma reale `[{ id, name, ... }]`, specie per `list_relationship`].
    */
   relazioni: Record<string, RelazioneCampo[]>;
+  /** Presente (e vero) solo se ClickUp segnala la task come archiviata: una subtask archiviata non è più un referente. */
+  archiviata?: boolean;
 }
 
 /** Task collegata da un campo relazione: `nome` assente se ClickUp non l'ha mandato nel valore. */
@@ -228,6 +232,7 @@ type RawTaskCrm = {
   tags?: { name?: string }[];
   custom_fields?: RawCampoCompleto[];
   parent?: string | null;
+  archived?: boolean;
 };
 
 const dataMs = (v: unknown): Date | null => {
@@ -298,6 +303,7 @@ export function taskCrm(t: RawTaskCrm): TaskCrm {
     campi,
     parent: t.parent ? String(t.parent) : null,
     relazioni,
+    ...(t.archived === true ? { archiviata: true } : {}),
   };
 }
 
@@ -629,6 +635,7 @@ export function creaClickUp(o: {
           markdown_description: t.descrizione,
           custom_fields: t.campi,
           ...(t.parent ? { parent: t.parent } : {}),
+          ...(t.stato ? { status: t.stato } : {}),
         })) as { id: string };
         return r.id;
       },

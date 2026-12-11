@@ -17,6 +17,7 @@ import { inCsv, nonDisponibile, utentiAssegnabili } from './crm-ops.js';
 import { cruscotto } from './cruscotto.js';
 import { creaClientiDocumenti, type ClientiDocumenti } from './clienti-documenti.js';
 import type { ClientiCrm } from './clienti-crm.js';
+import type { ClientiScrittura } from './clienti-scrittura.js';
 import { dettaglioDocumento, elencoDocumenti, riepilogoMensile, type FiltroDocumenti } from './fatture.js';
 import { STATI_PAGAMENTO, giornoValido, type StatoPagamento } from './pagamenti.js';
 import { pianiAmmessi } from './ticket.js';
@@ -43,6 +44,8 @@ export interface DepsOperativo {
   /** Cliente dei documenti (S3-D) e clienti del CRM (S3-B): le istanze create da registraDashboard, così documenti e CRM condividono la stessa mappa. */
   clientiDocumenti?: ClientiDocumenti;
   clientiCrm?: ClientiCrm;
+  /** Scrittura di clienti e referenti su ClickUp (S3-C). Senza, le rotte di scrittura rispondono 501 come prima. */
+  clientiScrittura?: ClientiScrittura;
 }
 
 type Q = Record<string, string | undefined>;

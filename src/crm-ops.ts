@@ -6,7 +6,7 @@ import type { Ambito } from './sql.js';
 
 export class ErroreCrm extends Error {
   constructor(
-    readonly codice: 400 | 403 | 404 | 409 | 501 | 502,
+    readonly codice: 400 | 401 | 403 | 404 | 409 | 422 | 501 | 502,
     msg: string,
     readonly extra?: Record<string, unknown>,
   ) {

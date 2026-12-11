@@ -229,6 +229,10 @@ html[data-tema="scuro"] .av.c0{background:#1a2c4f;color:#9dbcf8}
 .empty .ill{width:44px;height:44px;border-radius:12px;background:var(--gryS);color:var(--mut);display:flex;align-items:center;justify-content:center;margin-bottom:6px}
 .empty b{color:var(--ink);font-weight:600;font-size:var(--fs2)}.empty p{margin:0;max-width:380px}
 .err{background:var(--redSoft);border:1px solid var(--red);color:var(--redInk);border-radius:var(--rc);padding:12px 14px;margin:20px 28px;display:flex;align-items:center;gap:10px}
+.campi>div.f{display:flex;flex-direction:column;gap:5px;min-width:0}.campi>div.f>label{font-size:13px;font-weight:500;color:var(--ink2)}.campi>div.f>input,.campi>div.f>select{font-weight:400;color:var(--ink);font-size:var(--fs)}.campi>div.f>.mut{font-size:12px}
+.crm-err{margin:10px 0 0;min-height:1.4em;color:var(--redInk);font-weight:500}.crm-err:empty{min-height:0;margin:0}
+[aria-invalid="true"]{border-color:var(--red)!important}
+.crm-ref .row{gap:2px;flex:none}
 .imp-err{display:flex;gap:8px;align-items:flex-start;font:var(--t-body);color:var(--redInk);overflow-wrap:anywhere}.imp-err .i{flex:none;margin-top:2px}
 .li{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--line);cursor:pointer;transition:background .1s}
 .li:last-child{border-bottom:0}.li:hover{background:var(--hov)}

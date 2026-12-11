@@ -1,18 +1,17 @@
-// CRM del portale, sola lettura (S3-B, #89): elenco clienti e scheda cliente letti dalla lista ClickUp "CLIENTI" (#67, #80). Nessuna scrittura (S3-C).
+// CRM del portale, lettura (S3-B, #89): elenco clienti e scheda cliente letti dalla lista ClickUp "CLIENTI" (#67, #80). La scrittura è in src/clienti-scrittura.ts (S3-C).
 // I dati si leggono con lo strato ClickUp del portale (corsia interattiva, cache in RAM di 3 minuti, #65, #87) e non entrano mai nel DB, su disco o nei log
 // (#59, #74): qui si registrano solo codici e nomi di campi, mai valori né testi cercati. Il filtro per attività è sempre applicato qui, prima di rispondere.
 //
-// Ambito (#67, #88, #90): la voce del campo Business del cliente si traduce nell'id dello spazio (attività) con `traduttoreVoci`. Un ruolo limitato vede
-// solo i clienti con Business nella sua attività; senza Business, con voce non traducibile, o con il campo Business non affidabile (mancante, ambiguo,
-// incerto) li vede solo l'owner (fail closed, #4).
+// Ambito (#67, #88, #90): la voce del campo Business del cliente si traduce nell'id dello spazio (attività). Un ruolo limitato vede solo i clienti con
+// Business nella sua attività; senza Business, con voce non traducibile, o con il campo Business non affidabile (mancante, ambiguo, incerto) li vede
+// solo l'owner (fail closed, #4). La regola è in src/clienti-ambito.ts, la stessa che usa la scrittura.
 import type { Config } from './config.js';
 import type { Interrogabile } from './db.js';
-import { ErroreCodaClickUpPiena, type RelazioneCampo, type TaskCrm } from './clickup.js';
-import { ErroreClickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
-import { campiAffidabili, scopriCampiCliente, type ChiaveCampoCliente } from './clickup-campi.js';
-import { norm, traduttoreVoci } from './business-clickup.js';
-import { businessAttivi } from './business.js';
-import { guasto, nomeDi, nonTrovata, testoDi, type ClientiDocumenti, type StatoClienti } from './clienti-documenti.js';
+import type { RelazioneCampo, TaskCrm } from './clickup.js';
+import type { PortaleClickUp } from './clickup-cache.js';
+import { norm } from './business-clickup.js';
+import { creaAmbitoClienti, idDi, DA_CLICKUP, type AmbitoClienti, type ChiaveRisposta, type IdCampi, type MenuCrm } from './clienti-ambito.js';
+import { nomeDi, testoDi, type ClientiDocumenti, type StatoClienti } from './clienti-documenti.js';
 import { ErroreCrm, nonDisponibile } from './crm-ops.js';
 import { Condizioni, TOT_DOC, businessEffettivi, type Ambito } from './sql.js';
 
@@ -22,8 +21,6 @@ const REFERENTI_MAX = 100;
 const PROGETTI_MAX = 50;
 const DOCUMENTI_PAGINA = 50;
 const DOCUMENTI_ID_MAX = 2000;
-/** Id di una task ClickUp: solo lettere, cifre, trattino e sottolineato (mai un percorso o un parametro). */
-const ID_TASK = /^[A-Za-z0-9_-]{1,40}$/;
 
 export interface FiltroClienti {
   /** Testo cercato nel nome (titolo o Azienda); almeno 2 caratteri utili. Mai salvato né registrato. */
@@ -34,22 +31,7 @@ export interface FiltroClienti {
   offset?: number;
 }
 
-/** Nomi dei campi nella risposta (e nell'elenco `campi`, quelli affidabili: gli altri non si mostrano). */
-type ChiaveRisposta = 'business' | 'azienda' | 'partita_iva' | 'email' | 'telefono' | 'cellulare' | 'indirizzo' | 'pec' | 'sdi' | 'note' | 'progetti';
-const DA_CLICKUP: Record<ChiaveRisposta, ChiaveCampoCliente> = {
-  business: 'business',
-  azienda: 'azienda',
-  partita_iva: 'partitaIva',
-  email: 'email',
-  telefono: 'telefono',
-  cellulare: 'cellulare',
-  indirizzo: 'indirizzo',
-  pec: 'pec',
-  sdi: 'sdi',
-  note: 'note',
-  progetti: 'progettiCollegati',
-};
-const CAMPI_ELENCO: ChiaveRisposta[] = ['business', 'azienda', 'partita_iva', 'email', 'telefono', 'cellulare'];
+const CAMPI_ELENCO: ChiaveRisposta[] = ['business', 'azienda', 'partita_iva', 'email', 'telefono'];
 const CAMPI_SCHEDA = Object.keys(DA_CLICKUP) as ChiaveRisposta[];
 
 export interface ClienteElenco {
@@ -63,7 +45,6 @@ export interface ClienteElenco {
   business_nome: string | null;
   partita_iva: string | null;
   email: string | null;
-  /** Telefono, o il cellulare se manca. */
   telefono: string | null;
 }
 
@@ -77,10 +58,13 @@ export interface RispostaElencoClienti {
 }
 
 export interface Referente {
+  /** Id della task ClickUp del referente (l'identificativo nelle rotte di modifica e archiviazione). */
+  id: string;
   nome: string;
   email: string | null;
   telefono: string | null;
-  cellulare: string | null;
+  /** Voce del campo Ruolo com'è in ClickUp. */
+  ruolo: string | null;
 }
 
 export interface DocumentoCliente {
@@ -95,8 +79,7 @@ export interface DocumentoCliente {
 }
 
 export interface SchedaClienteCrm extends ClienteElenco {
-  /** Nella scheda `telefono` è solo il campo telefono (il cellulare ha il suo). */
-  cellulare: string | null;
+  codice_fiscale: string | null;
   indirizzo: string | null;
   pec: string | null;
   sdi: string | null;
@@ -110,6 +93,8 @@ export interface SchedaClienteCrm extends ClienteElenco {
   /** `ok`, `non_disponibile` (ClickUp non risponde o il campo cliente dei documenti non è affidabile) o `riservato` (ruolo senza importi). */
   documenti_stato: StatoClienti | 'riservato';
   campi: ChiaveRisposta[];
+  /** Voci dei menu per il modulo di modifica (attività consentite a chi chiede, ruoli dei referenti): le legge da ClickUp. */
+  menu: MenuCrm;
   creato_il: string | null;
   vecchio: boolean;
 }
@@ -129,66 +114,23 @@ export interface DepsClientiCrm {
   cfg: Pick<Config, 'clickup' | 'crm'>;
   /** Il collegamento documento-cliente è quello di Fatturazione (S3-D): una sola mappa. */
   documenti: ClientiDocumenti;
+  /** Regole di ambito e campi condivise con la scrittura; se manca se ne crea una (stessi `pool`, `portale`, `cfg`, `log`). */
+  ambito?: AmbitoClienti;
   /** Solo codici e nomi di campi: mai valori. */
   log: { warn(o: object, msg: string): void };
 }
 
-const idDi = (ids: Partial<Record<ChiaveCampoCliente, string>>, k: ChiaveRisposta) => ids[DA_CLICKUP[k]];
-
 export function creaClientiCrm(deps: DepsClientiCrm): ClientiCrm {
-  const { pool, portale, cfg, documenti, log } = deps;
-  const lista = cfg.crm?.clientiListId;
-  const attivo = Boolean(portale && cfg.clickup && lista);
-  const avvisati = new Set<string>();
-  /** Un avviso per codice e dettaglio, per istanza (cioè per avvio del servizio), non a ogni pagina. Mai valori. */
-  const avvisa = (codice: string, dettaglio: Record<string, string | number>) => {
-    const chiave = `${codice}:${JSON.stringify(dettaglio)}`;
-    if (avvisati.has(chiave)) return;
-    avvisati.add(chiave);
-    log.warn({ evento: `clienti_crm_${codice}`, ...dettaglio }, 'Clienti CRM: configurazione di ClickUp da controllare');
-  };
+  const { pool, portale, documenti } = deps;
+  const am = deps.ambito ?? creaAmbitoClienti({ pool, portale, cfg: deps.cfg, log: deps.log });
+  const { lista, attivo, proteggi, leggiCampi, voceDi, traduttore, ammesso } = am;
 
-  /** Coda piena: resta com'è (503). Ogni altro errore di ClickUp, anche un 403 o un 400, è un 502: mai un 500 per un guasto che non è del servizio. */
-  const proteggi = async <T>(f: () => Promise<T>): Promise<T> => {
-    try {
-      return await f();
-    } catch (e) {
-      if (e instanceof ErroreCodaClickUpPiena) throw e;
-      if (guasto(e)) throw new ErroreClickUpNonDisponibile();
-      throw e;
-    }
-  };
-
-  /** Campi affidabili della scheda cliente (id per ogni chiave) e quali sono scartati, con un avviso per campo. */
-  const leggiCampi = async (p: PortaleClickUp, voluti: ChiaveRisposta[]) => {
-    const { ids, scartati } = campiAffidabili(await scopriCampiCliente(p, cfg.crm), voluti.map((k) => DA_CLICKUP[k]));
-    for (const s of scartati) avvisa('campo_ignorato', { campo: s.campo, motivo: s.motivo });
-    return ids;
-  };
-
-  const voceDi = (t: TaskCrm, idBusiness?: string): string | null => {
-    const v = idBusiness ? t.campi[idBusiness] : null;
-    return typeof v === 'string' ? testoDi(v, 100) : null; // un solo Business per cliente (#88): una lista di voci non si traduce
-  };
-
-  /** Voce Business -> id dello spazio, con le attività attive e quelle dell'ambito (una lettura dei nomi per richiesta, non per cliente). */
-  const traduttore = async (p: PortaleClickUp, ambito: Ambito, voci: Set<string>): Promise<(voce: string) => string | undefined> => {
-    if (!voci.size) return () => undefined;
-    const candidati = [...new Set([...(await businessAttivi(pool)), ...(ambito.business ?? [])])];
-    const traduci = await traduttoreVoci(p, candidati);
-    if ([...voci].some((v) => traduci(v) === undefined)) avvisa('voce_business_non_traducibile', {});
-    return traduci;
-  };
-
-  /** `eff` null = nessun limite (owner senza filtro). Con un limite, un cliente senza attività riconosciuta non passa mai (#90). */
-  const ammesso = (eff: string[] | null, attivita: string | undefined) => eff === null || (attivita !== undefined && eff.includes(attivita));
-
-  const disponibili = (ids: Partial<Record<ChiaveCampoCliente, string>>, chiavi: ChiaveRisposta[]) => chiavi.filter((k) => idDi(ids, k) !== undefined);
-  const valore = (t: TaskCrm, ids: Partial<Record<ChiaveCampoCliente, string>>, k: ChiaveRisposta, max?: number): string | null => {
+  const disponibili = (ids: IdCampi, chiavi: ChiaveRisposta[]) => chiavi.filter((k) => idDi(ids, k) !== undefined);
+  const valore = (t: TaskCrm, ids: IdCampi, k: ChiaveRisposta, max?: number): string | null => {
     const id = idDi(ids, k);
     return id ? testoDi(t.campi[id], max) : null;
   };
-  const riga = (t: TaskCrm, ids: Partial<Record<ChiaveCampoCliente, string>>, attivita: string | undefined, voce: string | null): ClienteElenco => {
+  const riga = (t: TaskCrm, ids: IdCampi, attivita: string | undefined, voce: string | null): ClienteElenco => {
     const nome = nomeDi(t, ids.azienda) ?? '(senza nome)';
     const azienda = valore(t, ids, 'azienda');
     return {
@@ -199,11 +141,9 @@ export function creaClientiCrm(deps: DepsClientiCrm): ClientiCrm {
       business_nome: voce,
       partita_iva: valore(t, ids, 'partita_iva'),
       email: valore(t, ids, 'email'),
-      telefono: valore(t, ids, 'telefono') ?? valore(t, ids, 'cellulare'),
+      telefono: valore(t, ids, 'telefono'),
     };
   };
-
-  const nonTrovato = () => new ErroreCrm(404, 'cliente non trovato');
 
   const documentiDi = async (ambito: Ambito, clienteId: string): Promise<{ stato: SchedaClienteCrm['documenti_stato']; righe: DocumentoCliente[] | null; totale: number }> => {
     if (!ambito.soldi) return { stato: 'riservato', righe: null, totale: 0 };
@@ -238,7 +178,7 @@ export function creaClientiCrm(deps: DepsClientiCrm): ClientiCrm {
         const letto = await portale.elenco(lista, { soloPadri: true });
         const ids = await leggiCampi(portale, CAMPI_ELENCO);
         const voci = new Map<string, string | null>(letto.valore.map((t) => [t.id, voceDi(t, ids.business)]));
-        const traduci = await traduttore(portale, ambito, new Set([...voci.values()].filter((v): v is string => v !== null)));
+        const { traduci } = await traduttore(portale, ambito, new Set([...voci.values()].filter((v): v is string => v !== null)));
         const eff = businessEffettivi(ambito, f.business);
         // Prima l'ambito, poi la ricerca: un nome fuori ambito e uno inesistente non si distinguono (nessun oracolo).
         const righe = letto.valore
@@ -260,36 +200,25 @@ export function creaClientiCrm(deps: DepsClientiCrm): ClientiCrm {
 
     async scheda(ambito, id) {
       if (!portale || !lista || !attivo) throw nonDisponibile();
-      if (!ID_TASK.test(id)) throw nonTrovato();
       return proteggi(async () => {
-        let letto;
-        try {
-          letto = await portale.task(id);
-        } catch (e) {
-          if (nonTrovata(e)) throw nonTrovato();
-          throw e;
-        }
-        const t = letto.valore;
-        // Solo i clienti della lista CLIENTI: né un referente (subtask, #67), né una task archiviata o di un'altra lista (progetti, documenti, CRM).
-        if (String(t.lista ?? '') !== lista || t.parent || t.archiviata) throw nonTrovato();
-        const ids = await leggiCampi(portale, CAMPI_SCHEDA);
-        const voce = voceDi(t, ids.business);
-        const attivita = voce ? (await traduttore(portale, ambito, new Set([voce])))(voce) : undefined;
-        if (!ammesso(businessEffettivi(ambito), attivita)) throw nonTrovato();
+        // Solo i clienti della lista CLIENTI nell'ambito di chi chiede: la regola (404 per ogni caso negativo) è in `clienteInAmbito`, la stessa della scrittura.
+        const c = await am.clienteInAmbito(portale, ambito, id, { voluti: CAMPI_SCHEDA });
+        const { t, voce, attivita } = c;
+        const ids = c.campi.ids;
 
         const rel: RelazioneCampo[] = ids.progettiCollegati ? (t.relazioni[ids.progettiCollegati] ?? []) : [];
         const noteId = ids.note;
         const nota = noteId && typeof t.campi[noteId] === 'string' ? (t.campi[noteId] as string).trim().slice(0, NOTE_MAX) : '';
         const referenti: Referente[] = t.sottotask
+          .filter((x) => !x.archiviata)
           .slice(0, REFERENTI_MAX)
-          .map((x) => ({ nome: nomeDi(x, ids.azienda) ?? '(senza nome)', email: valore(x, ids, 'email'), telefono: valore(x, ids, 'telefono'), cellulare: valore(x, ids, 'cellulare') }))
+          .map((x) => ({ id: x.id, nome: nomeDi(x, ids.azienda) ?? '(senza nome)', email: valore(x, ids, 'email'), telefono: valore(x, ids, 'telefono'), ruolo: valore(x, ids, 'ruolo', 100) }))
           .sort((a, b) => a.nome.localeCompare(b.nome, 'it', { sensitivity: 'base' }));
         const docs = await documentiDi(ambito, t.id);
         const base = riga(t, ids, attivita, voce);
         return {
           ...base,
-          telefono: valore(t, ids, 'telefono'),
-          cellulare: valore(t, ids, 'cellulare'),
+          codice_fiscale: valore(t, ids, 'codice_fiscale'),
           indirizzo: valore(t, ids, 'indirizzo'),
           pec: valore(t, ids, 'pec'),
           sdi: valore(t, ids, 'sdi'),
@@ -300,8 +229,9 @@ export function creaClientiCrm(deps: DepsClientiCrm): ClientiCrm {
           documenti_totale: docs.totale,
           documenti_stato: docs.stato,
           campi: disponibili(ids, CAMPI_SCHEDA),
+          menu: am.menuDi(ambito, c.campi, c.trad),
           creato_il: t.creata ? t.creata.toISOString() : null,
-          vecchio: letto.vecchio,
+          vecchio: c.vecchio,
         };
       });
     },

@@ -20,7 +20,8 @@ export type ChiaveCampoCliente =
   | 'indirizzo'
   | 'pec'
   | 'sdi'
-  | 'progettiCollegati';
+  | 'progettiCollegati'
+  | 'ruolo';
 
 interface AttesoCampo {
   /** Nomi accettati, confrontati con `norm` (minuscole, solo lettere e cifre): "P. IVA" e "p.iva" sono uguali. */
@@ -52,6 +53,8 @@ export const CAMPI_CLIENTE_ATTESI: Record<ChiaveCampoCliente, AttesoCampo> = {
   pec: { nomi: ['pec', 'PEC'], tipi: ['short_text', 'text'] },
   sdi: { nomi: ['sdi', 'Codice SDI'], tipi: ['short_text', 'text'] },
   progettiCollegati: { nomi: ['progetti collegati'], tipi: TIPI_RELAZIONE },
+  /** Ruolo del referente (menu a tendina): sta sulle subtask di CLIENTI. */
+  ruolo: { nomi: ['Ruolo'], tipi: ['drop_down'] },
 };
 
 /** Variabili esistenti che, se impostate, valgono più della scoperta per nome (`CampiClienti` di config.ts). Per gli altri campi (note, cellulare, azienda, nome, cognome, indirizzo, pec, sdi, progetti collegati) non c'è variabile: solo nome (#86). */
@@ -70,6 +73,7 @@ const SOVRASCRITTURA: Record<ChiaveCampoCliente, keyof CrmConfig['campiClienti']
   pec: undefined,
   sdi: undefined,
   progettiCollegati: undefined,
+  ruolo: undefined,
 };
 
 export interface CampiClienteRisolti {
@@ -83,6 +87,8 @@ export interface CampiClienteRisolti {
   incerti: ChiaveCampoCliente[];
   /** Il campo Business com'è nella lista (con le voci), se si è trovato nella lista; serve per tradurre le attività in voci. */
   campoBusiness?: CampoLista;
+  /** Il campo Ruolo com'è nella lista (con le voci), se trovato: serve per scegliere il ruolo di un referente da menu. */
+  campoRuolo?: CampoLista;
 }
 
 /**
@@ -127,6 +133,8 @@ export async function scopriCampiCliente(api: Pick<ClickUpApi, 'campiLista'>, cr
   }
   const idBusiness = out.ids.business;
   out.campoBusiness = idBusiness ? campi.find((c) => c.id === idBusiness) : undefined;
+  const idRuolo = out.ids.ruolo;
+  out.campoRuolo = idRuolo ? campi.find((c) => c.id === idRuolo) : undefined;
   return out;
 }
 

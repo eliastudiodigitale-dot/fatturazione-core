@@ -238,6 +238,11 @@ export function creaPortaleClickUp(api: ClickUpApi, cache: CacheClickUp) {
   };
   return {
     task: (id: string): Promise<Letto<TaskDettaglio>> => cache.leggi(kTask(id), () => ia.leggiTask(id)),
+    /** Task riletta da ClickUp senza passare dal dato in cache (che si butta): serve prima di scrivere, per decidere su valori attuali (ambito, attività). */
+    taskFresca: (id: string): Promise<Letto<TaskDettaglio>> => {
+      cache.invalida(kTask(id));
+      return cache.leggi(kTask(id), () => ia.leggiTask(id));
+    },
     commenti: (id: string): Promise<Letto<Commento[]>> => cache.leggi(kCommenti(id), () => ia.commenti(id)),
     /**
      * Elenco di una lista (task non archiviate), incrementale. Una task tolta o archiviata direttamente in ClickUp sparisce

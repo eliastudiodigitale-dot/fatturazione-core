@@ -162,8 +162,23 @@ export class ClickUpFinto implements ClickUpApi {
     if (this.rifiutaLista.has(listId)) throw new ErroreClickUp(400, 'lista non valida');
     return [...this.task].filter(([, v]) => v.lista === listId && v.chiave === chiave).map(([k]) => k);
   }
+  /** Guasto simulato su una scrittura (crea, aggiorna, campo, archivia): se restituisce un errore, la scrittura lo lancia dopo `check()`. */
+  faiFallire: ((op: 'crea' | 'aggiorna' | 'campo' | 'archivia', arg: { taskId?: string; campoId?: string }) => Error | undefined) | undefined;
+  private fallisci(op: 'crea' | 'aggiorna' | 'campo' | 'archivia', arg: { taskId?: string; campoId?: string } = {}) {
+    const e = this.faiFallire?.(op, arg);
+    if (e) throw e;
+  }
+  /** Come ClickUp rilegge un valore: i menu a tendina di una lista con campi propri tornano col nome della voce (come `valoreCampo`). */
+  private letto(lista: string | undefined, campoId: string, valore: unknown): string | string[] | null {
+    if (valore === null || valore === undefined) return null;
+    if (Array.isArray(valore)) return valore.map(String);
+    const campo = lista !== undefined ? this.campiPerLista.get(lista)?.find((x) => x.id === campoId) : undefined;
+    if (campo?.type === 'drop_down') return campo.options.find((o) => o.id === String(valore))?.name ?? String(valore);
+    return String(valore);
+  }
   async creaTask(listId: string, t: NuovaTask) {
     this.check();
+    this.fallisci('crea');
     if (this.rifiutaLista.has(listId)) throw new ErroreClickUp(400, 'lista non valida');
     const id = `t${++this.seq}`;
     const chiave = String(t.campi.find((c) => c.id === 'campo-chiave')?.value ?? '');
@@ -228,19 +243,21 @@ export class ClickUpFinto implements ClickUpApi {
       .map(([id, v]): TaskCrm => ({
         id,
         nome: v.t!.nome,
-        stato: { nome: 'to do', tipo: 'open' },
+        stato: { nome: v.t!.stato ?? 'to do', tipo: 'open' },
         priorita: null,
         creata: new Date(),
         modificata: new Date(),
         chiusa: null,
         assegnati: [],
         tag: [],
-        campi: Object.fromEntries(v.t!.campi.map((c) => [c.id, c.value === null ? null : Array.isArray(c.value) ? (c.value as unknown[]).map(String) : String(c.value)])),
+        campi: Object.fromEntries(v.t!.campi.map((c) => [c.id, this.letto(listId, c.id, c.value)])),
         parent: this.parentDi.get(id) ?? null,
         relazioni: {},
         ...this.modifiche.get(id),
       }));
-    return [...(this.crm.get(listId) ?? []), ...create].map((t) => (t.parent || !this.parentDi.has(t.id) ? t : { ...t, parent: this.parentDi.get(t.id)! }));
+    return [...(this.crm.get(listId) ?? []), ...create]
+      .map((t) => (t.parent || !this.parentDi.has(t.id) ? t : { ...t, parent: this.parentDi.get(t.id)! }))
+      .map((t) => (this.archiviate.has(t.id) ? { ...t, archiviata: true } : t));
   }
   async elencaTaskCrm(listId: string, o: FiltriTask = {}): Promise<TaskCrm[]> {
     this.check();
@@ -287,6 +304,7 @@ export class ClickUpFinto implements ClickUpApi {
   }
   async archiviaTask(taskId: string): Promise<void> {
     this.check();
+    this.fallisci('archivia', { taskId });
     this.archiviate.add(taskId);
   }
   /** Scritture fatte dal portale sulle schede cliente. */
@@ -294,10 +312,18 @@ export class ClickUpFinto implements ClickUpApi {
   campiImpostati: { taskId: string; campoId: string; valore: unknown }[] = [];
   async aggiornaTask(taskId: string, mod: { nome?: string; stato?: string }): Promise<void> {
     this.check();
+    this.fallisci('aggiorna', { taskId });
     this.aggiornamenti.push({ taskId, mod });
+    // Il nuovo nome o stato si rilegge, come farebbe ClickUp.
+    const nuovo: Partial<TaskCrm> = { ...(mod.nome !== undefined ? { nome: mod.nome } : {}), ...(mod.stato !== undefined ? { stato: { nome: mod.stato, tipo: 'open' } } : {}), modificata: new Date() };
+    for (const [lista, task] of this.crm) {
+      if (task.some((x) => x.id === taskId)) this.crm.set(lista, task.map((x) => (x.id === taskId ? { ...x, ...nuovo } : x)));
+    }
+    if (this.task.get(taskId)?.t) this.modifiche.set(taskId, { ...this.modifiche.get(taskId), ...nuovo });
   }
   async impostaCampo(taskId: string, campoId: string, valore: unknown): Promise<void> {
     this.check();
+    this.fallisci('campo', { taskId, campoId });
     this.campiImpostati.push({ taskId, campoId, valore });
     // Come ClickUp: il valore scritto si rilegge (la chiave serve a riconoscere una task già trasformata).
     const t = this.task.get(taskId);
@@ -311,7 +337,7 @@ export class ClickUpFinto implements ClickUpApi {
       const i = task.findIndex((x) => x.id === taskId);
       if (i < 0) continue;
       const vecchia = task[i]!;
-      const campi = { ...vecchia.campi, [campoId]: valore === null ? null : Array.isArray(valore) ? valore.map(String) : String(valore) };
+      const campi = { ...vecchia.campi, [campoId]: this.letto(lista, campoId, valore) };
       this.crm.set(lista, task.map((x, j) => (j === i ? { ...vecchia, campi, modificata: new Date() } : x)));
     }
   }

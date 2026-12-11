@@ -1,4 +1,4 @@
-// Sezione CRM: elenco clienti e scheda cliente a tre colonne (informazioni | referenti e note | documenti e progetti), in sola lettura da ClickUp (S3-B);
+// Sezione CRM: elenco clienti e scheda cliente a tre colonne (informazioni | referenti e note | documenti e progetti), letti e scritti su ClickUp (S3-B, S3-C);
 // trattative a colonne trascinabili, attività raggruppate per scadenza, duplicati (ancora senza dati). Modello: i CRM professionali (HubSpot, Pipedrive).
 export const CRM = String.raw`
 function chipToggle(testo,attivo,onChange){
@@ -22,13 +22,7 @@ function barraViste(sezione,stato,ricarica){
   return apri;
 }
 
-// ---------------------------------------------------------------- clienti: sola lettura da ClickUp (S3-B, #89)
-var CRM_SEQ=0;
-/** Pulsante spento con il motivo scritto accanto (non solo nel title): in questa versione i clienti si consultano soltanto, la modifica arriva dopo. */
-function crm_prossimamente(testo,icona){
-  var id='crm-pb'+(++CRM_SEQ);
-  return E('span',{class:'row'},[E('button',{type:'button',class:'btn sm',disabled:true,'aria-describedby':id},[icona?I(icona,'s'):null,testo]),E('span',{class:'mut',id:id,text:'disponibile a breve'})]);
-}
+// ---------------------------------------------------------------- clienti e referenti: lettura e scrittura su ClickUp (S3-B, S3-C)
 /** ClickUp non risponde (502) o ha la coda piena (503): messaggio chiaro e Riprova, mai una pagina rotta. */
 function crm_guasto(titolo,e){
   var pg=pagina(titolo);
@@ -46,15 +40,124 @@ function crm_righeInfo(c,ha){
   var r=[];
   if(ha('azienda'))r.push(['Azienda',crm_v(c.azienda)]);
   if(ha('partita_iva'))r.push(['P.IVA',crm_v(c.partita_iva)]);
+  if(ha('codice_fiscale'))r.push(['Codice fiscale',crm_v(c.codice_fiscale)]);
   if(ha('email'))r.push(['Email',crm_v(c.email)]);
   if(ha('telefono'))r.push(['Telefono',crm_v(c.telefono)]);
-  if(ha('cellulare'))r.push(['Cellulare',crm_v(c.cellulare)]);
   if(ha('indirizzo'))r.push(['Indirizzo',crm_v(c.indirizzo)]);
   if(ha('pec'))r.push(['PEC',crm_v(c.pec)]);
   if(ha('sdi'))r.push(['Codice SDI',crm_v(c.sdi)]);
   if(ha('business'))r.push(['Attività',crm_attivita(c)]);
   if(c.creato_il)r.push(['Cliente dal',giorno(c.creato_il)]);
   return r;
+}
+
+// ---------------------------------------------------------------- moduli (nuovo cliente, modifica, referenti)
+var CRM_CAMPI=[
+  {k:'nome',t:'Nome',max:200,obbl:true},
+  {k:'azienda',t:'Azienda',max:200},
+  {k:'partita_iva',t:'Partita IVA',max:20,hint:'11 cifre, anche con IT davanti'},
+  {k:'codice_fiscale',t:'Codice fiscale',max:20},
+  {k:'email',t:'Email',max:254,tipo:'email'},
+  {k:'telefono',t:'Telefono',max:40,tipo:'tel',hint:'con prefisso internazionale; se manca si aggiunge +39'},
+  {k:'indirizzo',t:'Indirizzo',max:300},
+  {k:'pec',t:'PEC',max:254,tipo:'email'},
+  {k:'sdi',t:'Codice SDI',max:20,hint:'7 lettere o cifre'},
+  {k:'note',t:'Note interne',max:4000,area:true}
+];
+var CRM_CAMPI_REF=[
+  {k:'nome',t:'Nome',max:200,obbl:true},
+  {k:'email',t:'Email',max:254,tipo:'email'},
+  {k:'telefono',t:'Telefono',max:40,tipo:'tel',hint:'con prefisso internazionale; se manca si aggiunge +39'}
+];
+/**
+ * Costruisce i campi di un modulo. def: campi di testo; voci: elenco dei campi che il servizio sa scrivere (se un campo non c'è, non si mostra);
+ * menu: [{k,t,voci:[{id,nome}],obbl,attuale}] per i menu a tendina; orig: valori attuali (modifica) o null (creazione).
+ * leggi() restituisce i campi da mandare: tutti quelli compilati in creazione, solo quelli cambiati in modifica (un campo svuotato parte vuoto).
+ */
+function crm_form(def,voci,menu,orig){
+  var campi=E('div',{class:'campi'}),pref='crm-f-';
+  def.forEach(function(d){
+    if(d.k!=='nome'&&voci.indexOf(d.k)<0)return;
+    var v=orig&&orig[d.k]!=null?orig[d.k]:'';
+    var hid=pref+d.k+'-h';
+    var ctrl=d.area?E('textarea',{id:pref+d.k,rows:'5',maxlength:String(d.max),'aria-describedby':'crm-err'+(d.hint?' '+hid:''),'aria-required':d.obbl?'true':null,text:v}):inp(pref+d.k,v,d.tipo||'text',{maxlength:String(d.max),autocomplete:'off','aria-describedby':'crm-err'+(d.hint?' '+hid:''),'aria-required':d.obbl?'true':null});
+    campi.appendChild(E('div',{class:'f'+(d.area?' l':'')},[E('label',{for:pref+d.k,text:d.t+(d.obbl?' (obbligatorio)':'')}),ctrl,d.hint?E('span',{class:'mut',id:hid,text:d.hint}):null]));
+  });
+  (menu||[]).forEach(function(m){
+    var opz=m.voci.map(function(x){return [x.id,x.nome];});
+    // Menu obbligatorio (attività): niente voce vuota se c'è già un valore; facoltativo (ruolo): la voce vuota c'è sempre, anche in modifica (vuoto = svuota).
+    var s=sel(pref+m.k,opz,m.attuale||(m.obbl&&m.voci.length===1?m.voci[0].id:''),m.obbl?(m.attuale?null:'Scegli…'):'Nessuno');
+    if(m.obbl)s.setAttribute('aria-required','true');
+    s.setAttribute('aria-describedby','crm-err');
+    campi.appendChild(E('div',{class:'f'},[E('label',{for:pref+m.k,text:m.t+(m.obbl?' (obbligatorio)':'')}),s]));
+  });
+  var err=E('p',{id:'crm-err',role:'alert',class:'crm-err'});
+  var corpo=E('div',null,[campi,err]);
+  function leggi(){
+    var o={};
+    def.forEach(function(d){
+      var e=$('#'+pref+d.k);if(!e)return;
+      var v=e.value.trim();
+      if(orig){if(v!==(orig[d.k]!=null?String(orig[d.k]).trim():''))o[d.k]=v;}
+      else if(v!=='')o[d.k]=v;
+    });
+    (menu||[]).forEach(function(m){
+      var e=$('#'+pref+m.k);if(!e)return;
+      var v=e.value;
+      if(orig){if(v!==(m.attuale||''))o[m.k]=v;}
+      else if(v!=='')o[m.k]=v;
+    });
+    return o;
+  }
+  /** Mostra l'errore nel modulo (resta aperto) e segna il campo sbagliato. */
+  function mostraErrore(e){
+    $$('[aria-invalid]',corpo).forEach(function(x){x.removeAttribute('aria-invalid');});
+    err.textContent='';
+    var msg=e&&e.message?e.message:'Non è stato possibile salvare';
+    if(e&&e.status===409&&e.dati&&e.dati.id){
+      err.appendChild(T(msg+'. '));
+      err.appendChild(E('a',{href:'#/crm/clienti/'+enc(e.dati.id),text:'Apri la scheda esistente'}));
+    }else err.textContent=msg;
+    var c=e&&e.dati&&e.dati.campo?$('#'+pref+e.dati.campo):null;
+    if(c){c.setAttribute('aria-invalid','true');c.focus();}
+  }
+  return {corpo:corpo,leggi:leggi,mostraErrore:mostraErrore};
+}
+/** Apre il modulo: Salva e' disabilitato mentre la richiesta e' in corso; invia(valori) restituisce una promessa, se riesce il modulo si chiude. */
+function crm_modulo(titolo,form,invia){
+  modale(titolo,form.corpo,[{testo:'Annulla'},{testo:'Salva',pri:true,fn:function(){
+    var b=$('#modale .btn.pri'),v=form.leggi();
+    if(!Object.keys(v).length){chiudiModale();return;}
+    if(b){b.disabled=true;b.textContent='Salvataggio…';}
+    invia(v).then(function(){chiudiModale();crm_fuoco();},function(e){
+      if(b){b.disabled=false;b.textContent='Salva';}
+      if(e&&e.dati&&e.dati.rifai_login){fallita(e);return;}
+      form.mostraErrore(e);
+    });
+  }}]);
+}
+/** La pagina e' stata ridisegnata: il pulsante da cui si e' partiti non esiste piu', il fuoco va sul titolo (o su Modifica) invece di perdersi. */
+function crm_fuoco(){
+  if(document.activeElement&&document.activeElement!==document.body)return;
+  var f=$('#crm-modifica')||$('h1');
+  if(f){if(f.tagName==='H1')f.setAttribute('tabindex','-1');f.focus({preventScroll:true});}
+}
+/** Vero se la pagina aperta e' ancora la scheda di questo cliente: dopo una richiesta lenta l'utente puo' essere andato altrove e la scheda non va ridisegnata sopra la pagina nuova. */
+function crm_inScheda(id){
+  var R=rotta();
+  return Boolean(S.cl&&S.cl.id===id&&R.sez==='crm'&&R.sub==='clienti'&&R.id===id);
+}
+/** Modifica ottimistica: la pagina mostra subito il nuovo valore; se il servizio rifiuta, si torna al valore precedente (#65). Restituisce la promessa della richiesta. */
+function crm_ottimistico(c,muta,chiamata,okMsg){
+  var id=c.clickup_task_id,prima=JSON.parse(JSON.stringify(c));
+  muta(c);crm_disegna(c);
+  return chiamata().then(function(r){
+    avviso(okMsg);
+    return api('/clienti/'+enc(id)+'/scheda').then(function(n){if(crm_inScheda(id)){S.cl.dati=n;crm_disegna(n);}},function(){});
+  },function(e){
+    if(crm_inScheda(id)){S.cl.dati=prima;crm_disegna(prima);}
+    throw e;
+  });
 }
 
 // ---------------------------------------------------------------- elenco clienti
@@ -65,7 +168,7 @@ function clienti(){
     S.viste=r[0].viste;var d=r[1];
     c.righe=(c.offset?(c.righe||[]):[]).concat(d.clienti);
     var cp=d.campi||[],ha=function(k){return cp.indexOf(k)>=0;};
-    var pg=pagina('Clienti',[puo('crmAnagrafica')?crm_prossimamente('Nuovo cliente','piu'):null],num(d.totale)+' clienti in anagrafica');
+    var pg=pagina('Clienti',[puo('crmAnagrafica')?btn('Nuovo cliente',nuovoCliente,'pri','piu'):null],num(d.totale)+' clienti in anagrafica');
     var q=E('input',{type:'search',id:'c-q',value:c.q||'',placeholder:'Cerca per nome del cliente','aria-label':'Cerca clienti per nome'});
     var rifai=function(){c.offset=0;carica();};
     q.addEventListener('keydown',function(e){if(e.key==='Enter'){var t=q.value.trim();if(t!==''&&t.length<2){avviso('Scrivi almeno 2 caratteri',true);return;}c.q=t;rifai();}});
@@ -92,49 +195,27 @@ function clienti(){
     throw e;
   });
 }
-/** Creare clienti non c'è ancora (S3-C): chi lo chiede da "Nuovo" o dalla palette riceve il motivo. */
-function nuovoCliente(){avviso('Nuovo cliente: disponibile a breve. Per ora i clienti si possono solo consultare.');}
+/** Nuovo cliente: nome, dati facoltativi e attività (obbligatoria, anche per l'owner). Il cliente nasce nello stato "in lavorazione" in ClickUp. */
+function nuovoCliente(){
+  if(!puo('crmAnagrafica'))return;
+  api('/clienti-menu').then(function(m){
+    if(!m.business.length){avviso('Nessuna attività disponibile per creare un cliente',true);return;}
+    var pre=S.business&&m.business.some(function(x){return x.id===S.business;})?S.business:'';
+    var form=crm_form(CRM_CAMPI,m.campi,[{k:'business',t:'Attività',voci:m.business,obbl:true,attuale:pre}],null);
+    crm_modulo('Nuovo cliente',form,function(v){
+      return chiama('POST','/clienti',v).then(function(r){avviso('Cliente creato');vai('crm/clienti/'+enc(r.clickup_task_id));});
+    });
+  },function(e){
+    if(e&&(e.status===502||e.status===503)){avviso('ClickUp non risponde: riprova tra poco.',true);return;}
+    fallita(e);
+  });
+}
 
-// ---------------------------------------------------------------- scheda cliente (sola lettura)
+// ---------------------------------------------------------------- scheda cliente
 function schedaCliente(id){
   return api('/clienti/'+enc(id)+'/scheda').then(function(c){
-    var v=$('#vista');v.textContent='';
-    var ha=function(k){return c.campi.indexOf(k)>=0;};
-    var pg=E('div',{class:'pg'});v.appendChild(pg);
-    pg.appendChild(E('div',{class:'hero'},[
-      E('button',{class:'btn ghost ic',type:'button','aria-label':'Torna ai clienti',on:{click:function(){vai('crm/clienti');}}},I('indietro')),
-      av(c.nome,'xl'),
-      E('div',null,[E('h1',{text:c.nome}),E('div',{class:'row w'},[c.azienda?E('span',{class:'mut',text:c.azienda}):null,c.business_nome&&ha('business')?E('span',{class:'tag blu'},[c.business?puntoBiz(c.business):null,c.business_nome]):null])])
-    ]));
-    pg.appendChild(E('p',{class:'mut',role:'note',text:'Sola lettura: la modifica dei clienti sarà disponibile a breve.'}));
-    if(c.vecchio)pg.appendChild(E('p',{class:'mut',role:'status',text:'ClickUp non risponde: si vedono dati di qualche minuto fa.'}));
-    var colonne=E('div',{class:'rec'});pg.appendChild(colonne);
-
-    // sinistra: dati del cliente
-    colonne.appendChild(E('div',{class:'card'},[E('div',{class:'h'},['Informazioni',E('span',{class:'sp'}),puo('crmAnagrafica')?crm_prossimamente('Modifica','modifica'):null]),E('div',{class:'b',id:'info-c'},kv(crm_righeInfo(c,ha)))]));
-
-    // centro: referenti e note interne
-    var centro=E('div',{class:'col'});colonne.appendChild(centro);
-    var rc=E('div',{class:'b'});
-    if(!c.referenti.length)rc.appendChild(vuoto('Nessun referente','I referenti sono le sottotask del cliente in ClickUp.','utente'));
-    c.referenti.forEach(function(x){rc.appendChild(E('div',{class:'li'},[av(x.nome),E('div',{class:'tt'},[E('b',{text:x.nome}),E('span',{text:[x.email,x.telefono,x.cellulare].filter(Boolean).join(' · ')})])]));});
-    centro.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h'},['Referenti',E('span',{class:'mut',text:String(c.referenti.length)})]),rc]));
-    if(ha('note'))centro.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h',text:'Note interne'}),E('div',{class:'b'},c.note?E('div',{class:'nota-c',text:c.note}):vuoto('Nessuna nota','Le note si scrivono nel campo "note interne" della scheda in ClickUp.','nota'))]));
-
-    // destra: documenti e progetti collegati
-    var dx=E('div',{class:'col'});colonne.appendChild(dx);
-    if(c.documenti_stato!=='riservato'){
-      var dc=E('div',{class:'b'});
-      if(c.documenti_stato==='non_disponibile')dc.appendChild(E('div',{class:'mut',role:'status',text:'Documenti non disponibili: ClickUp non risponde o il collegamento ai clienti non è leggibile.'}));
-      else if(!c.documenti.length)dc.appendChild(vuoto('Nessun documento','','documento'));
-      else{
-        c.documenti.forEach(function(d){dc.appendChild(E('div',{class:'li',tasto:'link',on:{click:function(){vai('fatture/'+enc(d.ref));}}},[E('div',{class:'tt'},[E('b',{text:(d.tipo==='fattura'?'Fattura ':'Proforma ')+d.numero+'/'+d.anno}),E('span',{text:giorno(d.data_riserva)+' · '+d.stato})]),E('span',{class:'nb num',text:euro2(Number(d.totale))})]));});
-        if(c.documenti_totale>c.documenti.length)dc.appendChild(E('div',{class:'mut',text:'Altri '+num(c.documenti_totale-c.documenti.length)+' documenti: li trovi in Fatturazione.'}));
-      }
-      dx.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h'},['Documenti',c.documenti_stato==='ok'?E('span',{class:'mut',text:String(c.documenti_totale)}):null]),dc]));
-    }
-    if(ha('progetti')&&c.progetti.length)dx.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h'},['Progetti collegati',E('span',{class:'mut',text:String(c.progetti.length)})]),E('div',{class:'b'},c.progetti.map(function(p){return E('div',{class:'li'},E('div',{class:'tt'},E('b',{text:p.nome||'Progetto senza nome'})));}))]));
-    S.tasti=null;
+    S.cl={id:id,dati:c};
+    crm_disegna(c);
   },function(e){
     if(e&&e.status===404){
       var pg=pagina('Cliente non trovato',[btn('Torna ai clienti',function(){vai('crm/clienti');},'sm','indietro')]);
@@ -144,6 +225,89 @@ function schedaCliente(id){
     if(e&&(e.status===502||e.status===503)){crm_guasto('Cliente',e);return;}
     throw e;
   });
+}
+function crm_modificaCliente(c){
+  var ha=function(k){return c.campi.indexOf(k)>=0;};
+  var proprietario=S.me.business===null;
+  var menu=[];
+  if(proprietario&&ha('business')&&c.menu.business.length)menu.push({k:'business',t:'Attività',voci:c.menu.business,obbl:true,attuale:c.business||''});
+  var form=crm_form(CRM_CAMPI,c.campi,menu,c);
+  crm_modulo('Modifica cliente',form,function(v){
+    return crm_ottimistico(c,function(x){
+      Object.keys(v).forEach(function(k){
+        if(k==='business'){var vc=c.menu.business.filter(function(o){return o.id===v[k];})[0];x.business=v[k];x.business_nome=vc?vc.nome:x.business_nome;}
+        else x[k]=v[k]===''?null:v[k];
+      });
+    },function(){return chiama('PATCH','/clienti/'+enc(c.clickup_task_id),v);},'Cliente aggiornato');
+  });
+}
+function crm_modificaReferente(c,x){
+  var ha=function(k){return c.campi.indexOf(k)>=0;};
+  var voci=['email','telefono'].filter(ha);
+  var orig=x?{nome:x.nome,email:x.email,telefono:x.telefono}:null;
+  var menu=[];
+  if(ha('ruolo')&&c.menu.ruolo.length){
+    var cur=x&&x.ruolo?c.menu.ruolo.filter(function(o){return o.nome===x.ruolo;})[0]:null;
+    menu.push({k:'ruolo',t:'Ruolo',voci:c.menu.ruolo,attuale:cur?cur.id:''});
+  }
+  var form=crm_form(CRM_CAMPI_REF,voci,menu,orig);
+  crm_modulo(x?'Modifica referente':'Nuovo referente',form,function(v){
+    var nomeRuolo=function(){var o=c.menu.ruolo.filter(function(r){return r.id===v.ruolo;})[0];return o?o.nome:null;};
+    return crm_ottimistico(c,function(d){
+      if(x){
+        var r=d.referenti.filter(function(y){return y.id===x.id;})[0];
+        if(r)Object.keys(v).forEach(function(k){r[k==='ruolo'?'ruolo':k]=k==='ruolo'?nomeRuolo():(v[k]===''?null:v[k]);});
+      }else d.referenti.push({id:'nuovo',nome:v.nome,email:v.email||null,telefono:v.telefono||null,ruolo:v.ruolo?nomeRuolo():null});
+    },function(){return x?chiama('PATCH','/contatti/'+enc(x.id),v):chiama('POST','/clienti/'+enc(c.clickup_task_id)+'/contatti',v);},x?'Referente aggiornato':'Referente aggiunto');
+  });
+}
+/** Archiviare un referente lo toglie dalla scheda ma non lo cancella: in ClickUp resta tra le task archiviate. */
+function crm_archiviaReferente(c,x){
+  chiedi('Archivia referente','Il referente sparisce dalla scheda ma non viene cancellato: in ClickUp resta tra le task archiviate.','Archivia',function(){
+    crm_ottimistico(c,function(d){d.referenti=d.referenti.filter(function(y){return y.id!==x.id;});},function(){return chiama('DELETE','/contatti/'+enc(x.id));},'Referente archiviato').then(crm_fuoco,fallita);
+  });
+}
+function crm_disegna(c){
+  var v=$('#vista');v.textContent='';v.removeAttribute('aria-busy');
+  var ha=function(k){return c.campi.indexOf(k)>=0;};
+  var pg=E('div',{class:'pg'});v.appendChild(pg);
+  pg.appendChild(E('div',{class:'hero'},[
+    E('button',{class:'btn ghost ic',type:'button','aria-label':'Torna ai clienti',on:{click:function(){vai('crm/clienti');}}},I('indietro')),
+    av(c.nome,'xl'),
+    E('div',null,[E('h1',{text:c.nome}),E('div',{class:'row w'},[c.azienda?E('span',{class:'mut',text:c.azienda}):null,c.business_nome&&ha('business')?E('span',{class:'tag blu'},[c.business?puntoBiz(c.business):null,c.business_nome]):null])])
+  ]));
+  if(c.vecchio)pg.appendChild(E('p',{class:'mut',role:'status',text:'ClickUp non risponde: si vedono dati di qualche minuto fa.'}));
+  var colonne=E('div',{class:'rec'});pg.appendChild(colonne);
+
+  // sinistra: dati del cliente
+  colonne.appendChild(E('div',{class:'card'},[E('div',{class:'h'},['Informazioni',E('span',{class:'sp'}),puo('crmAnagrafica')?E('button',{type:'button',class:'btn sm',id:'crm-modifica',on:{click:function(){crm_modificaCliente(c);}}},[I('modifica','s'),'Modifica']):null]),E('div',{class:'b',id:'info-c'},kv(crm_righeInfo(c,ha)))]));
+
+  // centro: referenti e note interne
+  var centro=E('div',{class:'col'});colonne.appendChild(centro);
+  var rc=E('div',{class:'b'});
+  if(!c.referenti.length)rc.appendChild(vuoto('Nessun referente','I referenti sono le sottotask del cliente in ClickUp.','utente'));
+  c.referenti.forEach(function(x){
+    var dettaglio=[x.ruolo,x.email,x.telefono].filter(Boolean).join(' · ');
+    rc.appendChild(E('div',{class:'li crm-ref'},[av(x.nome),E('div',{class:'tt'},[E('b',{text:x.nome}),E('span',{text:dettaglio})]),
+      puo('crmScrive')&&x.id!=='nuovo'?E('span',{class:'row'},[btn('',function(){crm_modificaReferente(c,x);},'ghost ic sm','modifica','Modifica il referente '+x.nome),btn('',function(){crm_archiviaReferente(c,x);},'ghost ic sm','elimina','Archivia il referente '+x.nome)]):null]));
+  });
+  centro.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h'},['Referenti',E('span',{class:'mut',text:String(c.referenti.length)}),E('span',{class:'sp'}),puo('crmScrive')?E('button',{type:'button',class:'btn sm',on:{click:function(){crm_modificaReferente(c,null);}}},[I('piu','s'),'Aggiungi referente']):null]),rc]));
+  if(ha('note'))centro.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h',text:'Note interne'}),E('div',{class:'b'},c.note?E('div',{class:'nota-c',text:c.note}):vuoto('Nessuna nota',puo('crmAnagrafica')?'Le note si scrivono da Modifica.':'Nessuna nota sul cliente.','nota'))]));
+
+  // destra: documenti e progetti collegati
+  var dx=E('div',{class:'col'});colonne.appendChild(dx);
+  if(c.documenti_stato!=='riservato'){
+    var dc=E('div',{class:'b'});
+    if(c.documenti_stato==='non_disponibile')dc.appendChild(E('div',{class:'mut',role:'status',text:'Documenti non disponibili: ClickUp non risponde o il collegamento ai clienti non è leggibile.'}));
+    else if(!c.documenti.length)dc.appendChild(vuoto('Nessun documento','','documento'));
+    else{
+      c.documenti.forEach(function(d){dc.appendChild(E('div',{class:'li',tasto:'link',on:{click:function(){vai('fatture/'+enc(d.ref));}}},[E('div',{class:'tt'},[E('b',{text:(d.tipo==='fattura'?'Fattura ':'Proforma ')+d.numero+'/'+d.anno}),E('span',{text:giorno(d.data_riserva)+' · '+d.stato})]),E('span',{class:'nb num',text:euro2(Number(d.totale))})]));});
+      if(c.documenti_totale>c.documenti.length)dc.appendChild(E('div',{class:'mut',text:'Altri '+num(c.documenti_totale-c.documenti.length)+' documenti: li trovi in Fatturazione.'}));
+    }
+    dx.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h'},['Documenti',c.documenti_stato==='ok'?E('span',{class:'mut',text:String(c.documenti_totale)}):null]),dc]));
+  }
+  if(ha('progetti')&&c.progetti.length)dx.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h'},['Progetti collegati',E('span',{class:'mut',text:String(c.progetti.length)})]),E('div',{class:'b'},c.progetti.map(function(p){return E('div',{class:'li'},E('div',{class:'tt'},E('b',{text:p.nome||'Progetto senza nome'})));}))]));
+  S.tasti=null;
 }
 /** Nuova attività generica (dalla barra in alto o da Da fare). */
 function nuovaAttivita(){

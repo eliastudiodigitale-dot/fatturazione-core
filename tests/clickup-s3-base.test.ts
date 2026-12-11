@@ -288,6 +288,7 @@ describe('scoperta dei campi per nome, con sovrascrittura', () => {
     f('x-pec', 'pec', 'short_text'),
     f('x-sdi', 'sdi', 'short_text'),
     f('x-prog', 'progetti collegati', 'tasks'),
+    f('x-ruolo', 'Ruolo', 'drop_down', ['titolare', 'amministrativo']),
     f('x-area', 'AREA', 'drop_down', ['a']),
   ];
   const crmDa = (extra: Record<string, string | undefined>) => cfgTest({ CLICKUP_CLIENTI_CAMPO_EMAIL_ID: undefined, CLICKUP_CLIENTI_CAMPO_PIVA_ID: undefined, CLICKUP_CLIENTI_CAMPO_CF_ID: undefined, CLICKUP_CLIENTI_CAMPO_TELEFONO_ID: undefined, CLICKUP_CLIENTI_CAMPO_BUSINESS_ID: undefined, ...extra }).crm!;
@@ -301,13 +302,14 @@ describe('scoperta dei campi per nome, con sovrascrittura', () => {
     const r = await scopriCampiCliente(conCampi(CAMPI_REALI), crmDa({}));
     expect(r.ids).toEqual({
       business: 'x-biz', note: 'x-note', partitaIva: 'x-piva', email: 'x-mail', telefono: 'x-tel', cellulare: 'x-cell', codiceFiscale: 'x-cf',
-      azienda: 'x-az', nome: 'x-nome', cognome: 'x-cogn', indirizzo: 'x-ind', pec: 'x-pec', sdi: 'x-sdi', progettiCollegati: 'x-prog',
+      azienda: 'x-az', nome: 'x-nome', cognome: 'x-cogn', indirizzo: 'x-ind', pec: 'x-pec', sdi: 'x-sdi', progettiCollegati: 'x-prog', ruolo: 'x-ruolo',
     });
     expect(Object.keys(r.ids).sort()).toEqual(Object.keys(CAMPI_CLIENTE_ATTESI).sort());
     expect(r.mancanti).toEqual([]);
     expect(r.ambigui).toEqual([]);
     expect(r.incerti).toEqual([]);
     expect(r.campoBusiness?.options.map((o) => o.name)).toEqual(['visual', 'reti', 'heyciar']);
+    expect(r.campoRuolo?.options.map((o) => o.name)).toEqual(['titolare', 'amministrativo']);
   });
 
   it('le variabili CLICKUP_CLIENTI_CAMPO_* esistenti valgono più del nome, anche se il campo non è nella lista; le note non hanno variabile', async () => {
@@ -327,7 +329,7 @@ describe('scoperta dei campi per nome, con sovrascrittura', () => {
   it('telefono e cellulare sono due campi distinti: un solo "cellulare" non vale come telefono; campi mancanti elencati, mai id inventati', async () => {
     const r = await scopriCampiCliente(conCampi([f('b', 'Business', 'drop_down'), f('n', 'note interne', 'text'), f('t', 'cellulare', 'phone'), f('r', 'Ragione sociale', 'short_text')]), crmDa({}));
     expect(r.ids).toEqual({ business: 'b', note: 'n', cellulare: 't', azienda: 'r' });
-    expect(r.mancanti).toEqual(['partitaIva', 'email', 'telefono', 'codiceFiscale', 'nome', 'cognome', 'indirizzo', 'pec', 'sdi', 'progettiCollegati']);
+    expect(r.mancanti).toEqual(['partitaIva', 'email', 'telefono', 'codiceFiscale', 'nome', 'cognome', 'indirizzo', 'pec', 'sdi', 'progettiCollegati', 'ruolo']);
   });
 
   it('più campi con lo stesso nome: vince il tipo atteso; se non basta si prende il primo e si segnala come ambiguo', async () => {
@@ -470,6 +472,6 @@ describe('privacy: nessun dato personale nei log dello strato ClickUp', () => {
     const r = await scopriCampiCliente(finto, cfgTest().crm);
     const testo = JSON.stringify(r);
     expect(testo).not.toMatch(/@|IT\d{11}/);
-    expect(Object.keys(r).sort()).toEqual(['ambigui', 'campoBusiness', 'ids', 'incerti', 'mancanti']);
+    expect(Object.keys(r).sort()).toEqual(['ambigui', 'campoBusiness', 'campoRuolo', 'ids', 'incerti', 'mancanti']);
   });
 });
