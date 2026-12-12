@@ -186,7 +186,7 @@ describe('accesso', () => {
       nome: 'Elia Prova', email: 'elia@example.org', ruoli: ['owner'], business: null, soldi: true,
       permessi: {
         ticketScrive: true, crmScrive: true, crmAnagrafica: true, fatture: true, impostazioni: true,
-        impostazioniBusiness: true, impostazioniVariabili: true, impostazioniFatturazione: true, impostazioniCrm: true, utenti: true, audit: true, fattureScrive: true, fatturePagamenti: true,
+        impostazioniBusiness: true, impostazioniVariabili: true, impostazioniFatturazione: true, impostazioniCrm: true, utenti: true, audit: true, avvisi: true, fattureScrive: true, fatturePagamenti: true,
       },
     });
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/ticket', headers: h })).json().totale).toBe(0); // i ticket non sono più nel DB (#74)
@@ -388,14 +388,15 @@ describe('MFA e avvisi sugli accessi (#54.5)', () => {
     }
   });
 
-  it('rifiuto per MFA mancante: avviso con nome e ruolo, nessuna email, e la sessione non nasce', async () => {
+  it('rifiuto per MFA mancante: avviso con ruolo e rete, mai il nome né l’email (#76, #102), e la sessione non nasce', async () => {
     const accessi: EventoAccesso[] = [];
     const { app, kc } = await costruisciDash(undefined, { accessi });
     const a = await accedi(app, kc, (n) => claimsBase({ amr: ['pwd'] }, n));
     expect(a.cb.statusCode).toBe(403);
     expect(a.sessione).toBeUndefined();
-    expect(accessi).toEqual([{ motivo: 'mfa_mancante', sub: 'utente-1', nome: 'Elia Prova', ruolo: 'owner', ip: '127.0.0.1' }]);
+    expect(accessi).toEqual([{ motivo: 'mfa_mancante', sub: 'utente-1', ruolo: 'owner', ip: '127.0.0.1' }]);
     expect(JSON.stringify(accessi)).not.toContain('elia@example.org');
+    expect(JSON.stringify(accessi)).not.toContain('Elia Prova');
     await app.close();
   });
 
@@ -405,7 +406,7 @@ describe('MFA e avvisi sugli accessi (#54.5)', () => {
     await accedi(app, kc, (n) => claimsBase({ realm_access: { roles: ['offline_access'] } }, n));
     await accedi(app, kc, (n) => claimsBase({}, n));
     expect(accessi.map((e) => e.motivo)).toEqual(['ruolo_mancante', 'login_owner']);
-    expect(accessi[1]).toMatchObject({ sub: 'utente-1', nome: 'Elia Prova', ruolo: 'owner' });
+    expect(accessi[1]).toMatchObject({ sub: 'utente-1', ruolo: 'owner' });
     await app.close();
   });
 
@@ -485,7 +486,7 @@ describe('MFA e avvisi sugli accessi (#54.5)', () => {
 
 describe('permessi per ruolo (#58 D15)', () => {
   const sessione = (ruoli: Ruolo[]): Sessione => ({ sub: 'u', nome: 'Prova', email: null, ruoli, business: ruoli.includes('owner') ? null : ['1201170000006998'], exp: 9_999_999_999 });
-  const SOLO_OWNER = ['impostazioni', 'impostazioniBusiness', 'impostazioniVariabili', 'impostazioniFatturazione', 'impostazioniCrm', 'utenti', 'audit'] as const;
+  const SOLO_OWNER = ['impostazioni', 'impostazioniBusiness', 'impostazioniVariabili', 'impostazioniFatturazione', 'impostazioniCrm', 'utenti', 'audit', 'avvisi'] as const;
   const OWNER_E_AMMINISTRAZIONE = ['fatture', 'fattureScrive', 'fatturePagamenti', 'crmAnagrafica'] as const;
 
   it('owner: tutto', () => {

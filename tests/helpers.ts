@@ -25,11 +25,13 @@ export async function impostaSlaTest() {
 }
 
 export async function svuota() {
-  // audit_log ha un trigger anti-TRUNCATE (migrazione 006): nei test, come superutente, lo si sospende solo per lo svuotamento (una transazione sola).
+  // audit_log (006) e avvisi (008) hanno un trigger anti-TRUNCATE: nei test, come superutente, lo si sospende solo per lo svuotamento (una transazione sola).
   await admin.query(
     `ALTER TABLE audit_log DISABLE TRIGGER USER;
-     TRUNCATE storico, documenti, eventi_ricevuti, contatori, utenti_dashboard, risposte_rapide, pagamenti, impostazioni, segreti, audit_log, sessioni, business RESTART IDENTITY CASCADE;
-     ALTER TABLE audit_log ENABLE TRIGGER USER;`,
+     ALTER TABLE avvisi DISABLE TRIGGER USER;
+     TRUNCATE storico, documenti, eventi_ricevuti, contatori, utenti_dashboard, risposte_rapide, pagamenti, impostazioni, segreti, audit_log, avvisi, sessioni, business RESTART IDENTITY CASCADE;
+     ALTER TABLE audit_log ENABLE TRIGGER USER;
+     ALTER TABLE avvisi ENABLE TRIGGER USER;`,
   );
   await impostaBusinessTest();
   await impostaSlaTest();

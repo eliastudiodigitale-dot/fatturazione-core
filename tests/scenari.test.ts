@@ -323,7 +323,7 @@ describe('Guasti e modalità bloccata', () => {
     expect(n).toBe(4);
   }, 20_000);
 
-  it('notifiche Telegram: inviate una volta per anomalia, senza token nei log', async () => {
+  it('notifiche Telegram: solo i critici, una volta per anomalia, senza token nei log (#102)', async () => {
     const inviati: { url: string; body: string }[] = [];
     const fetchFn = (async (url: string, init: RequestInit) => {
       inviati.push({ url, body: String(init.body) });
@@ -332,8 +332,9 @@ describe('Guasti e modalità bloccata', () => {
     const { righe, logger } = logCatturato();
     const { app } = await costruisci({ pool, logger });
     const notif = creaNotificatore(app.log, { telegram: { token: 'TOKEN-SEGRETO', chatId: '42' }, fetchFn });
-    notif.anomalia('prova', { ref: 'x|fattura|unica' });
-    notif.anomalia('prova', { ref: 'x|fattura|unica' });
+    notif.anomalia('avvio_bloccato', { causa: 'prova' });
+    notif.anomalia('avvio_bloccato', { causa: 'prova' });
+    notif.anomalia('prova', { ref: 'x|fattura|unica' }); // codice non critico: solo nel portale, mai su Telegram
     await new Promise((x) => setTimeout(x, 50));
     expect(inviati).toHaveLength(1);
     expect(JSON.parse(inviati[0]!.body)).toMatchObject({ chat_id: '42' });

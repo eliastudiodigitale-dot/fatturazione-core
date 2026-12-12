@@ -416,9 +416,10 @@ var VOCI=[
   {id:'fatture',nome:'Fatturazione',ic:'fatture',perm:'fatture'},
   {sec:'Gestione'},
   {id:'report',nome:'Report',ic:'report'},
+  {id:'avvisi',nome:'Avvisi',ic:'campana',perm:'avvisi',badge:'avvisi'},
   {id:'impostazioni',nome:'Impostazioni',ic:'impostazioni',vai:'impostazioni/'}
 ];
-var NOMI_SEZ={oggi:'Oggi',ticket:'Ticket',crm:'CRM',fatture:'Fatturazione',report:'Report',impostazioni:'Impostazioni'};
+var NOMI_SEZ={oggi:'Oggi',ticket:'Ticket',crm:'CRM',fatture:'Fatturazione',report:'Report',avvisi:'Avvisi',impostazioni:'Impostazioni'};
 var SOTTO_NOMI={clienti:'Clienti',trattative:'Trattative',dafare:'Da fare',duplicati:'Duplicati',sla:'SLA',risposte:'Risposte rapide',variabili:'Variabili',business:'Business',utenti:'Utenti',registro:'Registro attività',personalizza:'Personalizza',ticket:'Ticket',clienti2:'Clienti',fatturato:'Fatturato'};
 var ULTIMO_TITOLO='';
 /** Titolo della pagina per la rotta corrente: dal particolare al generale, per esempio "Clienti · CRM · Gestione" (WCAG 2.4.2). */
@@ -503,6 +504,7 @@ function aggiornaBadge(){
   function ko(e){if(e&&e.status===401&&S.oggiVivo)segnaScaduta();}
   var p=[api('/ticket-viste',{business:bz()},opz).then(function(c){S.badge.ticket=c.da_prendere||0;}).catch(ko),
     api('/attivita',{assegnato:io(),scadute:'true',limite:1,business:bz()},opz).then(function(c){S.badge.attivita=c.totale||0;}).catch(ko)];
+  if(puo('avvisi'))p.push(av_conteggio(opz)); // campanella e badge della voce Avvisi (solo owner)
   return Promise.all(p).then(menu);
 }
 function menuNuovo(ancora){
@@ -519,6 +521,7 @@ function disegnaBarra(){
   b.appendChild(E('button',{class:'btn ghost ic sm',type:'button',title:'Comprimi o espandi il menu','aria-label':'Comprimi o espandi il menu laterale','aria-pressed':pref('lato','largo')==='stretto'?'true':'false',on:{click:function(ev){var st=pref('lato','largo')==='stretto';setPref('lato',st?'largo':'stretto');applicaTema();ev.currentTarget.setAttribute('aria-pressed',st?'false':'true');}}},I('pannello')));
   b.appendChild(E('nav',{class:'crumb',id:'crumb','aria-label':'Percorso'}));
   b.appendChild(E('span',{class:'sp'}));
+  var camp=av_campanella();if(camp)b.appendChild(camp);
   b.appendChild(E('button',{type:'button',class:'cmd',on:{click:function(){paletta();}},'aria-label':'Cerca o esegui un comando'},[I('cerca','s'),E('span',{class:'sp',text:'Cerca o esegui un comando'}),E('kbd',{text:'⌘K'})]));
   if(puo('ticketScrive')||puo('crmScrive'))b.appendChild(E('button',{type:'button','data-pop':'1',class:'btn pri','aria-label':'Nuovo',on:{click:function(e){menuNuovo(e.currentTarget);}}},[I('piu','s'),E('span',{class:'bt',text:'Nuovo'})]));
   aggiornaBriciole();
@@ -547,6 +550,7 @@ function paletta(){
     [['Oggi','oggi','oggi'],['Ticket','ticket','ticket'],['Clienti','crm','crm/clienti'],['Trattative','trattativa','crm/trattative'],['Da fare','attivita','crm/dafare'],['Duplicati','unisci','crm/duplicati']].forEach(function(x){c.push(['Vai a',x[0],x[1],function(){vai(x[2]);}]);});
     if(puo('fatture'))c.push(['Vai a','Fatturazione','fatture',function(){vai('fatture');}]);
     c.push(['Vai a','Report','report',function(){vai('report');}]);
+    if(puo('avvisi'))c.push(['Vai a','Avvisi','campana',function(){vai('avvisi');}]);
     c.push(['Vai a','Impostazioni','impostazioni',function(){vai('impostazioni/'+(puo('impostazioni')?'sla':'personalizza'));}]);
     c.push(['Aspetto','Tema chiaro','sole',function(){setPref('tema','chiaro');applicaTema();}]);
     c.push(['Aspetto','Tema scuro','luna',function(){setPref('tema','scuro');applicaTema();}]);

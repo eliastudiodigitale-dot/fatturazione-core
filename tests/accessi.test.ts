@@ -10,6 +10,13 @@ import { logMuto } from './helpers.js';
 
 afterEach(() => vi.useRealTimers());
 
+/** Log di prova che registra le righe di warn: serve a contare gli avvisi emessi (non più a Telegram, #102). */
+function logContato() {
+  const righe: unknown[] = [];
+  const log = { ...(logMuto as object), warn: (...a: unknown[]) => void righe.push(a) } as never;
+  return { log, righe };
+}
+
 describe('rate limit del callback e blocco dopo i rifiuti', () => {
   it('10 richieste al minuto per chiave, l’undicesima no; la finestra riparte dopo un minuto; le chiavi sono indipendenti', () => {
     let t = 1_000_000;
@@ -128,18 +135,14 @@ describe('memoria dei limiti: potatura e tetto', () => {
   it('avvisi sugli accessi: la deduplica ricorda al massimo 2000 utenti, scartando i più vecchi (e dopo un\u2019ora ricomincia)', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-03T10:00:00Z'));
-    const chiamate: string[] = [];
-    const fetchFn = (async (_u: string, init: RequestInit) => {
-      chiamate.push(JSON.parse(String(init.body)).text);
-      return new Response('{}');
-    }) as unknown as typeof fetch;
-    const n = creaNotificatore(logMuto, { telegram: { token: 'T'.repeat(20), chatId: '1' }, fetchFn });
-    for (let i = 0; i < 2500; i++) n.accesso!({ motivo: 'login_owner', sub: `u${i}`, nome: 'A', ruolo: 'owner', ip: '10.0.0.1' });
-    expect(chiamate).toHaveLength(2500);
-    n.accesso!({ motivo: 'login_owner', sub: 'u2499', nome: 'A', ruolo: 'owner', ip: '10.0.0.1' }); // recente: ancora dedotto
-    expect(chiamate).toHaveLength(2500);
-    n.accesso!({ motivo: 'login_owner', sub: 'u0', nome: 'A', ruolo: 'owner', ip: '10.0.0.1' }); // il più vecchio è stato scartato dal tetto
-    expect(chiamate).toHaveLength(2501);
+    const { log, righe } = logContato();
+    const n = creaNotificatore(log, {});
+    for (let i = 0; i < 2500; i++) n.accesso!({ motivo: 'login_owner', sub: `u${i}`, ruolo: 'owner', ip: '10.0.0.1' });
+    expect(righe).toHaveLength(2500);
+    n.accesso!({ motivo: 'login_owner', sub: 'u2499', ruolo: 'owner', ip: '10.0.0.1' }); // recente: ancora dedotto
+    expect(righe).toHaveLength(2500);
+    n.accesso!({ motivo: 'login_owner', sub: 'u0', ruolo: 'owner', ip: '10.0.0.1' }); // il più vecchio è stato scartato dal tetto
+    expect(righe).toHaveLength(2501);
   });
 });
 
@@ -152,7 +155,7 @@ describe('URL nei log', () => {
   });
 });
 
-describe('avvisi sugli accessi', () => {
+describe('avvisi sugli accessi (#102: solo nel portale e nel log, mai il nome, mai su Telegram)', () => {
   const telegram = { token: 'TOKEN-SEGRETO-DI-PROVA', chatId: '42' };
   const finto = () => {
     const chiamate: { url: string; corpo: { chat_id: string; text: string } }[] = [];
@@ -163,65 +166,59 @@ describe('avvisi sugli accessi', () => {
     return { chiamate, fetchFn };
   };
 
-  it('messaggio senza dati personali: solo nome visualizzato, ruolo, rete /24 e motivo', () => {
+  it('nel log solo ruolo, rete /24 e motivo; mai l\u2019IP intero né l\u2019identificativo; nessun messaggio Telegram', () => {
     const { chiamate, fetchFn } = finto();
-    const n = creaNotificatore(logMuto, { telegram, fetchFn });
-    n.accesso!({ motivo: 'mfa_mancante', sub: 'abc-123', nome: 'Elia Prova', ruolo: 'owner', ip: '203.0.113.77' });
-    expect(chiamate).toHaveLength(1);
-    const testo = chiamate[0]!.corpo.text;
-    expect(testo).toContain('nome: Elia Prova');
-    expect(testo).toContain('ruolo: owner');
-    expect(testo).toContain('rete: 203.0.113.0/24');
-    expect(testo).toContain('motivo: mfa_mancante');
-    for (const vietato of ['203.0.113.77', 'abc-123', '@']) expect(testo).not.toContain(vietato);
+    const { log, righe } = logContato();
+    const n = creaNotificatore(log, { telegram, fetchFn });
+    n.accesso!({ motivo: 'mfa_mancante', sub: 'abc-123', ruolo: 'owner', ip: '203.0.113.77' });
+    expect(chiamate).toHaveLength(0);
+    expect(righe).toHaveLength(1);
+    const testo = JSON.stringify(righe);
+    expect(testo).toContain('"ruolo":"owner"');
+    expect(testo).toContain('203.0.113.0/24');
+    expect(testo).toContain('mfa_mancante');
+    for (const vietato of ['203.0.113.77', 'abc-123', '@', 'Elia']) expect(testo).not.toContain(vietato);
   });
 
   it('deduplica per utente e motivo entro un’ora; motivo o utente diversi passano; scaduta l’ora si riavvisa', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-03T10:00:00Z'));
-    const { chiamate, fetchFn } = finto();
-    const n = creaNotificatore(logMuto, { telegram, fetchFn });
-    const e = { motivo: 'login_owner' as const, sub: 'u1', nome: 'A', ruolo: 'owner', ip: '10.0.0.1' };
+    const { log, righe } = logContato();
+    const n = creaNotificatore(log, {});
+    const e = { motivo: 'login_owner' as const, sub: 'u1', ruolo: 'owner', ip: '10.0.0.1' };
     n.accesso!(e);
     n.accesso!({ ...e, ip: '10.0.9.9' }); // stesso utente e motivo, anche da un'altra rete
-    expect(chiamate).toHaveLength(1);
+    expect(righe).toHaveLength(1);
     n.accesso!({ ...e, motivo: 'mfa_mancante' });
     n.accesso!({ ...e, sub: 'u2' });
-    expect(chiamate).toHaveLength(3);
+    expect(righe).toHaveLength(3);
     vi.advanceTimersByTime(59 * 60_000);
     n.accesso!(e);
-    expect(chiamate).toHaveLength(3);
+    expect(righe).toHaveLength(3);
     vi.advanceTimersByTime(2 * 60_000);
     n.accesso!(e);
-    expect(chiamate).toHaveLength(4);
+    expect(righe).toHaveLength(4);
   });
 
   it('tentativi ripetuti (senza utente): la deduplica vale per rete', () => {
-    const { chiamate, fetchFn } = finto();
-    const n = creaNotificatore(logMuto, { telegram, fetchFn });
+    const { log, righe } = logContato();
+    const n = creaNotificatore(log, {});
     n.accesso!({ motivo: 'tentativi_ripetuti', ip: '198.51.100.5' });
     n.accesso!({ motivo: 'tentativi_ripetuti', ip: '198.51.100.200' });
     n.accesso!({ motivo: 'tentativi_ripetuti', ip: '192.0.2.1' });
-    expect(chiamate).toHaveLength(2);
+    expect(righe).toHaveLength(2);
   });
 
-  it('senza Telegram solo log; il token non finisce mai nel testo del messaggio', () => {
-    const righe: unknown[] = [];
-    const log = { ...(logMuto as object), warn: (...a: unknown[]) => void righe.push(a) } as never;
+  it('il token di Telegram non finisce mai nei log; un ruolo con righe a capo o email non altera il log', () => {
     const { chiamate, fetchFn } = finto();
-    creaNotificatore(log, { fetchFn }).accesso!({ motivo: 'login_owner', sub: 'u1', nome: 'A', ruolo: 'owner', ip: '10.0.0.1' });
+    const { log, righe } = logContato();
+    creaNotificatore(log, { telegram, fetchFn }).accesso!({ motivo: 'login_owner', sub: 'u1', ruolo: 'owner\nrete: finta mario@esempio.it', ip: '10.0.0.1' });
     expect(chiamate).toHaveLength(0);
-    expect(righe).toHaveLength(1);
-    expect(JSON.stringify(righe)).not.toContain('10.0.0.1');
-    const { chiamate: c2, fetchFn: f2 } = finto();
-    creaNotificatore(logMuto, { telegram, fetchFn: f2 }).accesso!({ motivo: 'login_owner', sub: 'u1', nome: 'A', ruolo: 'owner', ip: '10.0.0.1' });
-    expect(c2[0]!.corpo.text).not.toContain(telegram.token);
-  });
-
-  it('un nome con righe a capo non può falsificare altre righe del messaggio', () => {
-    const { chiamate, fetchFn } = finto();
-    creaNotificatore(logMuto, { telegram, fetchFn }).accesso!({ motivo: 'login_owner', sub: 'u1', nome: 'X\nruolo: niente', ruolo: 'owner', ip: '10.0.0.1' });
-    expect(chiamate[0]!.corpo.text.split('\n').filter((r) => r.startsWith('ruolo:'))).toEqual(['ruolo: owner']);
+    const testo = JSON.stringify(righe);
+    expect(testo).not.toContain(telegram.token);
+    expect(testo).not.toContain('\\n');
+    expect(testo).not.toContain('mario');
+    expect(testo).not.toContain('10.0.0.1');
   });
 
   it('reteDi: /24 per IPv4 (anche IPv4 mappato), /48 per IPv6, "sconosciuta" altrimenti', () => {

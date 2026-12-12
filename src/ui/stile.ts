@@ -739,6 +739,33 @@ svg.ch.gx .hit[data-clic]{cursor:pointer}
   .esp-bt{display:none!important}
 }
 
+/* ---------- centro avvisi (campanella in barra, pagina Avvisi): gravita' sempre anche a parole, testi almeno 14 px (#57) */
+.av-camp{position:relative}
+.av-camp .bd{position:absolute;top:-4px;right:-4px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--acc);color:var(--onacc);font-size:11px;font-weight:600;line-height:18px;text-align:center;font-variant-numeric:tabular-nums;pointer-events:none}
+.av-camp.crit .bd{background:var(--red);color:#fff}
+.av-camp .bd[hidden]{display:none}
+.av-filtri{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;padding:12px 14px;border-bottom:1px solid var(--line)}
+.av-gruppo{display:flex;flex-wrap:wrap;gap:6px;align-items:center;border:0;margin:0;padding:0;min-width:0}
+.av-gruppo legend{float:left;margin-right:4px;padding:0;color:var(--ink2);font-size:14px;font-weight:500}
+.av-gruppo .fchip{border-style:solid;font-size:14px;height:30px}
+.av-lista{list-style:none;margin:0;padding:0}
+.av-voce{border-bottom:1px solid var(--line);padding:12px 16px}
+.av-voce:last-child{border-bottom:0}
+.av-voce.nl{border-left:3px solid var(--acc);padding-left:13px}
+.av-voce.nl.critico{border-left-color:var(--red)}
+.av-voce.nl .av-t{font-weight:600}
+.av-top{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap}
+.av-top .av-c{flex:1;min-width:220px}
+.av-t{font-size:14px;color:var(--ink)}
+.av-meta{font-size:14px;color:var(--mut);margin-top:2px}
+.av-az{display:flex;gap:6px;flex-wrap:wrap}
+.av-corpo{margin-top:10px;padding:10px 12px;background:var(--gryS);border-radius:var(--r);font-size:14px}
+.av-corpo[hidden]{display:none}
+.av-corpo p{margin:0 0 8px}
+.av-corpo ol{margin:4px 0 10px;padding-left:22px}
+.av-corpo li{margin:3px 0}
+.av-cmd{display:block;margin:6px 0;padding:8px 10px;background:var(--sup);border:1px solid var(--line2);border-radius:var(--r);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;white-space:pre-wrap;word-break:break-all;user-select:all}
+
 /* ---------- contrasto forzato (Windows): i bordi e l'anello del fuoco passano ai colori di sistema */
 @media (forced-colors:active){
   :focus-visible{outline:2px solid Highlight}

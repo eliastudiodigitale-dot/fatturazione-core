@@ -8,7 +8,7 @@ Stato: scritta e provata solo sul Postgres Docker di prova. **Non applicata sul 
 1. La 006 NON dipende dalla 005 (SLA, risposte rapide, utenti: `migrations/005_sla_risposte_utenti.sql`, riscritta) e viceversa: bastano 001-004. Si applicano entrambe prima del rilascio 0.2.0, con un Job ciascuna; l'ordine tra le due non conta (qui sotto prima la 005). Nessuna delle due è applicata sul VPS.
 2. Applicare PRIMA del rilascio del codice che usa le tabelle nuove. Il codice attuale (0.1.4) non le conosce e continua a funzionare.
 3. **Non rieseguire una 006 già applicata**: il file non è idempotente (CREATE TABLE senza IF NOT EXISTS) e la seconda esecuzione fallirebbe (senza danni, è una sola transazione). Dopo l'applicazione si verifica e basta.
-4. La Row Level Security non è qui: è in una 008 dedicata (#58 D2). La 007 (totale nei documenti, id degli spazi, conversione di `documenti.business`) è scritta in bozza: `docs/migrazione-007.md`; si applica dopo la 006.
+4. La Row Level Security non è qui: è in una 009 dedicata (#58 D2; la 008 è il centro avvisi, `docs/migrazione-008.md`, #102). La 007 (totale nei documenti, id degli spazi, conversione di `documenti.business`) è scritta in bozza: `docs/migrazione-007.md`; si applica dopo la 006.
 5. `business` parte VUOTA (#73): le righe con gli id degli spazi ClickUp e la conversione di `documenti.business` arrivano con la 007 (`docs/migrazione-007.md`). Finché la tabella è vuota, l'emissione dal portale non trova attività attive e non emette (fail closed).
 
 ## Cosa cambia
@@ -40,7 +40,7 @@ Scelte oltre il brief iniziale, da confermare:
 ## Limiti noti e lavoro futuro
 - **Segreti**: con un solo ruolo di app il servizio deve poter leggere `segreti` per decifrare. La vista `segreti_meta` separa solo l'elenco (una `SELECT *` non può far trapelare il cifrato). Una separazione vera richiederebbe un secondo ruolo DB: tocca l'autenticazione, decide Elia. Il cifrato da solo è inutile senza la chiave principale nel Secret k8s.
 - **Retention audit**: la 006 consente la cancellazione delle righe oltre 365 giorni, ma il **Job periodico di pulizia non esiste ancora** (lavoro futuro: CronJob come owner con `DELETE FROM audit_log WHERE quando < now() - interval '365 days'`). Non serve prima di un anno di dati.
-- **Promemoria per la 008 (RLS)**: `pagamenti`, `impostazioni` e `sessioni` non hanno la colonna `business` (`audit_log` ce l'ha come testo libero, `business` non ha FK da nessuna parte). La 008 dovrà decidere: `pagamenti` si lega al business tramite `documenti.business`; `impostazioni` e `sessioni` sono globali o richiedono una colonna.
+- **Promemoria per la 009 (RLS)**: `pagamenti`, `impostazioni` e `sessioni` non hanno la colonna `business` (`audit_log` ce l'ha come testo libero, `business` non ha FK da nessuna parte). La 009 dovrà decidere: `pagamenti` si lega al business tramite `documenti.business`; `impostazioni` e `sessioni` sono globali o richiedono una colonna.
 
 ## Come approvarla
 Leggere `migrations/006_impostazioni_business_pagata.sql` (la testata riassume tutto). Se va bene, rispondere "approvo la 006"; se vuoi cambiare qualcosa, indicare quali delle scelte oltre il brief togliere.

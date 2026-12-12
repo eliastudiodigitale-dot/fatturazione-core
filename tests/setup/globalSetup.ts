@@ -1,5 +1,5 @@
 // Postgres di PROVA in Docker sul Mac (mai il VPS). Ricrea da zero DB e ruoli a ogni esecuzione,
-// applica le migrazioni del repo nello stesso modo previsto in produzione (001 owner, 002 superutente, 003-007 owner).
+// applica le migrazioni del repo nello stesso modo previsto in produzione (001 owner, 002 superutente, 003-008 owner).
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { CONTAINER, PORTA } from './env.js';
@@ -47,4 +47,6 @@ export default function setup() {
   psql('fatturazione', 'fatturazione', mig('006_impostazioni_business_pagata.sql'));
   // 007: totale nei documenti, riserva_numero con il totale, attività = id dello spazio ClickUp (bozza, non applicata sul VPS).
   psql('fatturazione', 'fatturazione', mig('007_documenti_totale_attivita.sql'), [], true); // come il Job: psql -1, una sola transazione
+  // 008: centro avvisi (bozza, non applicata sul VPS), indipendente da 005-007.
+  psql('fatturazione', 'fatturazione', mig('008_avvisi.sql'), [], true);
 }

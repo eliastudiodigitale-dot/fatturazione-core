@@ -259,12 +259,12 @@ describe('migrazione 006: pagamenti', () => {
 });
 
 describe('migrazione 006: privilegi dell\'app', () => {
-  it('DELETE concesso solo su sessioni', async () => {
+  it('DELETE concesso solo su sessioni (e, dalla 008, su avvisi: limitato dal trigger alle righe oltre 90 giorni)', async () => {
     const r = await admin.query(
       `SELECT table_name FROM information_schema.role_table_grants
        WHERE grantee = 'fatturazione_app' AND privilege_type = 'DELETE' AND table_schema = 'public'`,
     );
-    expect(r.rows.map((x) => x.table_name)).toEqual(['sessioni']);
+    expect(r.rows.map((x) => x.table_name).sort()).toEqual(['avvisi', 'sessioni']);
   });
 
   it('nessun TRUNCATE per l\'app, su nessuna tabella', async () => {

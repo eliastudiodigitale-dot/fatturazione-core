@@ -1,27 +1,33 @@
 import type { FastifyBaseLogger } from 'fastify';
 import { potaTesta } from './ratelimit.js';
+import { dettagliAnonimi, senzaEmail } from './anonimizza.js';
+import { MAX_TESTO, codiceValido, messaggioTelegram, testoAvviso, voceDi } from './avvisi-catalogo.js';
+import { businessDi, improntaAvviso, migrazione008Mancante, type ArchivioAvvisi } from './avvisi.js';
 
 /**
- * Canale delle anomalie (decisione #21): sempre nei log con tag ANOMALIA e, se configurato, su Telegram.
+ * Canale degli avvisi del servizio (decisioni #21, #101, #102): sempre nei log con tag ANOMALIA e, se c'è l'archivio, salvati nel DB (tabella `avvisi`,
+ * migrazione 008) per il centro avvisi del portale, con deduplica persistente. Su Telegram vanno SOLO gli avvisi critici del catalogo
+ * (src/avvisi-catalogo.ts), con la soluzione e il comando da lanciare; tutti gli altri si leggono nel portale.
  * Mai PII nei dettagli (#59): `anomalia` lascia passare solo le chiavi tecniche di CHIAVI_DETTAGLIO_AMMESSE (e numeri/booleani,
- * cioè conteggi); le altre chiavi diventano "[omesso]", sia nel log sia su Telegram. I valori ammessi sono ripuliti dagli indirizzi email.
- * La stessa anomalia non si ripete prima di `finestraMs`.
+ * cioè conteggi); le altre chiavi diventano "[omesso]", sia nel log sia nel DB sia su Telegram. I valori ammessi sono ripuliti dagli indirizzi email.
+ * La stessa anomalia non si ripete prima di `finestraMs` (6 ore): con l'archivio la deduplica regge anche a un riavvio (impronta, ripetizioni, ultimo_il).
+ * `anomalia` non fallisce mai e non aspetta il DB: se l'archivio non risponde (o la 008 manca, 42P01) si ripiega sul log e, per i critici, su Telegram.
  */
 export interface Notificatore {
   anomalia(codice: string, dettagli: Record<string, string | number | boolean | null>): void;
   /** Avviso sugli accessi al portale (#54.5). Facoltativo: un notificatore di prova può ometterlo. */
   accesso?(evento: EventoAccesso): void;
+  /** Aspetta che i salvataggi degli avvisi già richiesti siano finiti (prove e arresto). Facoltativo. */
+  attendi?(): Promise<void>;
 }
 
 export type MotivoAccesso = 'mfa_mancante' | 'ruolo_mancante' | 'tentativi_ripetuti' | 'login_owner';
 export interface EventoAccesso {
   motivo: MotivoAccesso;
-  /** Identificativo Keycloak (solo per la deduplica, mai nel messaggio). */
+  /** Identificativo Keycloak (solo per la deduplica in memoria, mai nell'avviso né nel log; il nome della persona non si passa nemmeno, #76). */
   sub?: string;
-  /** Nome visualizzato. */
-  nome?: string;
   ruolo?: string;
-  /** IP del client: nel messaggio Telegram e nel log di questo avviso compare solo la rete (/24 per IPv4, /48 per IPv6). L'IP intero non viene più registrato da nessuna parte (#58 D12, #59). */
+  /** IP del client: nell'avviso e nel log compare solo la rete (/24 per IPv4, /48 per IPv6). L'IP intero non viene più registrato da nessuna parte (#58 D12, #59). */
   ip?: string;
 }
 
@@ -38,56 +44,26 @@ export function reteDi(ip: string | undefined): string {
   return gruppi.length === 8 ? `${gruppi.slice(0, 3).map((g) => g.toLowerCase().replace(/^0+(?=.)/, '')).join(':')}::/48` : 'sconosciuta';
 }
 
-/** Chiavi dei dettagli di un'anomalia che possono portare testo: identificativi e descrizioni tecniche scritte dal codice. */
-export const CHIAVI_DETTAGLIO_AMMESSE = new Set([
-  'ref', 'business', 'evento', 'pagamento', 'id', 'codice', 'tipo', 'numero', 'anno', 'rete',
-  'fonte', 'riferimento', 'tipo_evento', 'id_oggetto', 'causa', 'invoice', 'payment_intent', 'account', 'attivita', 'errori',
-  'risorsa', 'azione', 'azione_gc', 'stato', 'status', 'task', 'chiave', 'dettaglio', 'errore',
-]);
-
-const RE_EMAIL = /[^\s@<>()"',;:]+@[^\s@<>()"',;]+\.[^\s@<>()"',;]+/g;
-/** Toglie gli indirizzi email da un testo. */
-export const senzaEmail = (testo: string): string => testo.replace(RE_EMAIL, '[email]');
-
-/** Lunghezza massima di un valore testuale di un'anomalia. */
-const MAX_VALORE_ANOMALIA = 120;
-/** Testo di un dettaglio: senza caratteri di controllo, senza email (prima del taglio, così un indirizzo non resta a metà), al massimo 120 caratteri. */
-const valorePulito = (x: unknown): string => senzaEmail(String(x).replace(/[\u0000-\u001f\u007f]+/g, ' ')).trim().slice(0, MAX_VALORE_ANOMALIA);
-
-/**
- * Dettagli dell'anomalia ripuliti: chiavi non ammesse -> "[omesso]"; i testi ammessi senza email, caratteri di controllo e oltre 120 caratteri
- * (un array, come `errori`, si pulisce elemento per elemento e si unisce con " | "). Numeri, booleani e null (conteggi) passano.
- */
-export function dettagliAnonimi(dettagli: Record<string, unknown>): Record<string, string | number | boolean | null> {
-  const out: Record<string, string | number | boolean | null> = {};
-  for (const [k, v] of Object.entries(dettagli)) {
-    if (v === null || v === undefined || typeof v === 'number' || typeof v === 'boolean') out[k] = v ?? null;
-    else if (!CHIAVI_DETTAGLIO_AMMESSE.has(k)) out[k] = '[omesso]';
-    else out[k] = Array.isArray(v) ? v.map(valorePulito).join(' | ') : valorePulito(v);
-  }
-  return out;
-}
+export { CHIAVI_DETTAGLIO_AMMESSE, senzaEmail, dettagliAnonimi } from './anonimizza.js';
 
 /** Tetto di utenti/reti ricordati per la deduplica degli avvisi sugli accessi. */
 const MAX_VOCI_ACCESSI = 2000;
 
-const ETICHETTA_ACCESSO: Record<MotivoAccesso, string> = {
-  mfa_mancante: 'accesso rifiutato, MFA mancante',
-  ruolo_mancante: 'accesso rifiutato, ruolo o attività mancante',
-  tentativi_ripetuti: 'troppi accessi rifiutati, IP bloccato per 15 minuti',
-  login_owner: 'accesso come owner',
-};
-const pulito = (x: string | undefined, max: number) => (x ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max);
+/** Codice dell'avviso di un accesso: accesso_<motivo>. */
+const codiceAccesso = (m: MotivoAccesso) => `accesso_${m}`;
+const pulito = (x: string | undefined, max: number) => senzaEmail((x ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ')).trim().slice(0, max);
 
 export function creaNotificatore(
   log: FastifyBaseLogger,
-  o: { telegram?: { token: string; chatId: string }; fetchFn?: typeof fetch; finestraMs?: number; finestraAccessiMs?: number } = {},
+  o: { telegram?: { token: string; chatId: string }; fetchFn?: typeof fetch; finestraMs?: number; finestraAccessiMs?: number; archivio?: ArchivioAvvisi } = {},
 ): Notificatore {
   const finestra = o.finestraMs ?? 6 * 3600_000;
   const f = o.fetchFn ?? fetch;
   const finestraAccessi = o.finestraAccessiMs ?? 3600_000;
   const ultime = new Map<string, number>();
   const ultimeAccessi = new Map<string, number>();
+  let coda: Promise<void> = Promise.resolve();
+  let migrazioneSegnalata = false;
   const invia = (text: string) => {
     if (!o.telegram) return;
     // L'URL contiene il token: non va mai nei log, nemmeno negli errori.
@@ -102,39 +78,93 @@ export function creaNotificatore(
       })
       .catch(() => log.error('Telegram non raggiungibile'));
   };
+  /** True se questa chiave è già stata vista in memoria entro la finestra (e la segna vista adesso). Le voci scadute e oltre il tetto si potano. */
+  const giaVista = (mappa: Map<string, number>, k: string, finestraMs: number): boolean => {
+    const t = Date.now();
+    const prima = mappa.get(k);
+    if (prima !== undefined && t - prima < finestraMs) return true;
+    mappa.delete(k);
+    potaTesta(mappa, (v) => t - v >= finestraMs, MAX_VOCI_ACCESSI);
+    mappa.set(k, t);
+    return false;
+  };
+  /** Log e (solo per i critici) Telegram di un avviso nuovo. */
+  const emetti = (codice: string, dettagli: Record<string, string | number | boolean | null>, critico: boolean) => {
+    log.warn({ anomalia: codice, ...dettagli }, `ANOMALIA ${codice}`);
+    if (critico) invia(messaggioTelegram(codice, dettagli));
+  };
+  const accoda = (lavoro: () => Promise<void>) => {
+    coda = coda.then(lavoro).catch(() => undefined);
+  };
+  /** Il DB non ha salvato l'avviso: 42P01 = migrazione 008 mancante (stato normale prima del rilascio), altrimenti un errore; mai il messaggio (può citare valori). */
+  const archivioKo = (e: unknown) => {
+    if (migrazione008Mancante(e)) {
+      if (!migrazioneSegnalata) log.warn('avvisi non salvati nel DB: migrazione 008 non applicata, restano nei log');
+      migrazioneSegnalata = true;
+    } else log.error({ codicePg: (e as { code?: string })?.code ?? null }, 'avviso non salvato nel DB: resta nei log');
+  };
   return {
-    anomalia(codice, dettagliGrezzi) {
-      const dettagli = dettagliAnonimi(dettagliGrezzi);
-      const k = `${codice}|${JSON.stringify(dettagli)}`;
-      const t = Date.now();
-      const prima = ultime.get(k);
-      if (prima !== undefined && t - prima < finestra) return;
-      ultime.set(k, t);
-      log.warn({ anomalia: codice, ...dettagli }, `ANOMALIA ${codice}`);
-      const righe = Object.entries(dettagli)
-        .filter(([, v]) => v !== null && v !== '')
-        .map(([kk, v]) => `${kk}: ${v}`);
-      invia([`⚠️ fatturazione-core: ${codice}`, ...righe].join('\n'));
+    anomalia(codiceGrezzo, dettagliGrezzi) {
+      try {
+        const codice = codiceValido(String(codiceGrezzo));
+        const dettagli = dettagliAnonimi(dettagliGrezzi);
+        const v = voceDi(codice);
+        const critico = v.gravita === 'critico';
+        const k = `${codice}|${JSON.stringify(dettagli)}`;
+        if (!o.archivio) {
+          if (!giaVista(ultime, k, finestra)) emetti(codice, dettagli, critico);
+          return;
+        }
+        const archivio = o.archivio;
+        accoda(async () => {
+          let nuovo: boolean;
+          try {
+            ({ nuovo } = await archivio.registra({ gravita: v.gravita, codice, testo: testoAvviso(codice, dettagli), business: businessDi(dettagli), impronta: improntaAvviso(codice, dettagli) }, finestra));
+          } catch (e) {
+            archivioKo(e);
+            if (!giaVista(ultime, k, finestra)) emetti(codice, dettagli, critico);
+            return;
+          }
+          // Avviso già visto (qui o prima di un riavvio): niente log né Telegram nuovi. Il controllo in memoria evita un secondo Telegram se la riga è stata tolta a mano.
+          const vistaInMemoria = giaVista(ultime, k, finestra);
+          if (nuovo && !vistaInMemoria) emetti(codice, dettagli, critico);
+        });
+      } catch {
+        // Mai un'eccezione al chiamante: un avviso che non si riesce a costruire non deve fermare il lavoro che lo ha generato.
+        log.error('avviso non costruibile');
+      }
     },
     accesso(e) {
-      const rete = reteDi(e.ip);
-      // Stesso utente e stesso motivo: un solo avviso all'ora. Senza utente (tentativi ripetuti) vale la rete.
-      const k = `${e.sub ?? rete}|${e.motivo}`;
-      const t = Date.now();
-      const prima = ultimeAccessi.get(k);
-      if (prima !== undefined && t - prima < finestraAccessi) return;
-      // Voce in coda (ordine = ultimo avviso); si potano scadute e oltre il tetto di 2000, senza scansioni complete.
-      ultimeAccessi.delete(k);
-      potaTesta(ultimeAccessi, (v) => t - v >= finestraAccessi, MAX_VOCI_ACCESSI);
-      ultimeAccessi.set(k, t);
-      // Nessun dato personale (#21): solo nome visualizzato, ruolo, rete e motivo.
-      const nome = pulito(e.nome, 60);
-      const ruolo = pulito(e.ruolo, 60);
-      log.warn({ accesso: e.motivo, ruolo: ruolo || null, rete }, `ACCESSO ${e.motivo}`);
-      invia(
-        [`🔐 fatturazione-core: ${ETICHETTA_ACCESSO[e.motivo]}`, nome && `nome: ${nome}`, ruolo && `ruolo: ${ruolo}`, `rete: ${rete}`, `motivo: ${e.motivo}`].filter(Boolean).join('\n'),
-      );
+      try {
+        const rete = reteDi(e.ip);
+        const codice = codiceAccesso(e.motivo);
+        // Nessun dato personale (#21, #76): solo ruolo, rete e motivo. Mai il nome, né l'identificativo.
+        const ruolo = pulito(e.ruolo, 60);
+        const scrivi = () => log.warn({ accesso: e.motivo, ruolo: ruolo || null, rete }, `ACCESSO ${e.motivo}`);
+        // Stesso utente e stesso motivo: un solo avviso all'ora. Senza utente (tentativi ripetuti) vale la rete.
+        const k = `${e.sub ?? rete}|${e.motivo}`;
+        const archivio = o.archivio;
+        if (!archivio) {
+          if (!giaVista(ultimeAccessi, k, finestraAccessi)) scrivi();
+          return;
+        }
+        const v = voceDi(codice);
+        const testo = `${v.titolo}. ${[ruolo && `ruolo: ${ruolo}`, `rete: ${rete}`, `motivo: ${e.motivo}`].filter(Boolean).join('; ')}`.slice(0, MAX_TESTO);
+        const impronta = improntaAvviso(codice, { ruolo: ruolo || null, rete, motivo: e.motivo });
+        accoda(async () => {
+          try {
+            const { nuovo } = await archivio.registra({ gravita: v.gravita, codice, testo, business: null, impronta }, finestraAccessi);
+            if (nuovo) scrivi();
+          } catch (err) {
+            archivioKo(err);
+            if (!giaVista(ultimeAccessi, k, finestraAccessi)) scrivi();
+          }
+        });
+      } catch {
+        log.error('avviso di accesso non costruibile');
+      }
     },
+    attendi: () => coda,
   };
 }
 

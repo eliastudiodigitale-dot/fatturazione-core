@@ -9,6 +9,7 @@ import { Blocco, controlloContatori } from './blocco.js';
 import { creaApp } from './app.js';
 import { creaEventi, type Elaboratore } from './eventi.js';
 import { creaNotificatore } from './notifiche.js';
+import { creaArchivioAvvisi, pianificaPulizia } from './avvisi.js';
 import { creaStripe, elaboratoreStripe } from './stripe.js';
 import { creaGc, elaboratoreGc } from './gocardless.js';
 import { creaClickUp } from './clickup.js';
@@ -21,13 +22,15 @@ import { SlaStore } from './sla.js';
 // Se il DB non si legge, un valore non vale o la configurazione risultante non si carica, il servizio parte con l'ambiente e avvisa (src/variabili-attive.ts).
 const cfgEnv = caricaConfig();
 const pool = creaPool(cfgEnv.pg);
+// Centro avvisi (#101, #102): ogni avviso del servizio si salva anche nel DB (migrazione 008); senza la 008 restano i log e, per i critici, Telegram.
+const archivioAvvisi = creaArchivioAvvisi(pool);
 
 // Logger provvisorio per costruire le dipendenze; l'app ha il suo (stessa configurazione).
 const { default: Fastify } = await import('fastify');
 const boot = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'info' } }).log;
-const { cfg, store: configStore, stato: statoVariabili } = await caricaConfigAttiva({ env: process.env, pool, log: boot, creaNotifica: (c) => creaNotificatore(boot, { telegram: c.telegram }) });
+const { cfg, store: configStore, stato: statoVariabili } = await caricaConfigAttiva({ env: process.env, pool, log: boot, creaNotifica: (c) => creaNotificatore(boot, { telegram: c.telegram, archivio: archivioAvvisi }) });
 const blocco = new Blocco(cfg.forzaBlocco);
-const notif = creaNotificatore(boot, { telegram: cfg.telegram });
+const notif = creaNotificatore(boot, { telegram: cfg.telegram, archivio: archivioAvvisi });
 
 const stripe = cfg.stripe ? creaStripe(cfg.stripe.apiKey, cfg.stripe.webhookSecret) : undefined;
 const gc = cfg.gocardless ? creaGc(cfg.gocardless.apiUrl, cfg.gocardless.apiToken) : undefined;
@@ -87,6 +90,8 @@ ogni(60, 'controllo', async () => {
   if (blocco.bloccato) await controllo(); // ritenta lo sblocco finché il controllo non passa
 });
 ogni(300, 'ripresa eventi', () => eventi.riprendi());
+// Pulizia degli avvisi oltre 90 giorni, ogni ora (#101, #102); senza la 008 non fa nulla.
+pianificaPulizia(ogni, pool, app.log);
 if (depsWorker) {
   ogni(cfg.worker.interniSec, 'worker interni', async () => !blocco.bloccato && giroWorker(depsWorker, FONTI_INTERNE, cfg.worker.attesaClickupMin));
   ogni(cfg.worker.esterniSec, 'worker esterni', async () => !blocco.bloccato && giroWorker(depsWorker, FONTI_ESTERNE));
@@ -112,7 +117,10 @@ const chiudi = creaArresto({
   log: app.log,
   ferma: () => pianificatore.ferma(),
   chiudiApp: () => app.close(),
-  chiudiPool: () => pool.end(),
+  chiudiPool: async () => {
+    await notif.attendi?.(); // gli avvisi già richiesti arrivano nel DB prima che il pool si chiuda
+    await pool.end();
+  },
   lavori,
   uscita: (codice) => process.exit(codice),
 });

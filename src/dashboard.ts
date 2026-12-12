@@ -134,13 +134,13 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
         req.log.error({ evento: 'login', esito: 'errore', rete, ...cause }, 'login dashboard: errore durante lo scambio con Keycloak');
         return reply.code(502).type('text/html').header('Set-Cookie', impostaCookie(COOKIE_LOGIN, '', { maxAgeS: 0, sicuro })).send(pagina('Accesso non disponibile', '<p>Il servizio di accesso non risponde. Riprova più tardi.</p><p><a href="/dashboard/login">Riprova</a></p>'));
       }
-      if (err.codice) d.notif.accesso?.({ motivo: err.codice, sub: err.soggetto?.sub, nome: err.soggetto?.nome, ruolo: err.soggetto?.ruolo, ip: req.ip });
+      if (err.codice) d.notif.accesso?.({ motivo: err.codice, sub: err.soggetto?.sub, ruolo: err.soggetto?.ruolo, ip: req.ip });
       return negato(403, 'Accesso non consentito per questo utente.', err.codice ?? err.message, { sub: err.soggetto?.sub, ruolo: err.soggetto?.ruolo });
     }
     reply.header('Set-Cookie', [impostaCookie(COOKIE_LOGIN, '', { maxAgeS: 0, sicuro }), impostaCookie(COOKIE_SESSIONE, firma(s, cfg.sessionSecret), { maxAgeS: DURATA_SESSIONE_S, sicuro })]);
     // Solo identificativo, ruoli e metodi: niente email né token.
     req.log.info({ evento: 'login', esito: 'ok', sub: s.sub, ruoli: s.ruoli, acr: s.acr, amr: s.amr, rete }, 'login dashboard');
-    if (s.ruoli.includes('owner')) d.notif.accesso?.({ motivo: 'login_owner', sub: s.sub, nome: s.nome, ruolo: 'owner', ip: req.ip });
+    if (s.ruoli.includes('owner')) d.notif.accesso?.({ motivo: 'login_owner', sub: s.sub, ruolo: 'owner', ip: req.ip });
     return reply.redirect('/dashboard');
   });
 

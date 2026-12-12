@@ -1,0 +1,197 @@
+// Catalogo degli avvisi del servizio (#101, #102): per ogni codice di anomalia la gravità, il titolo e, per i critici, la soluzione da applicare.
+// Un codice che non è nel catalogo è un "errore" (mai ignorato, mai critico): serve solo un nome più parlante. I critici sono gli unici che vanno anche
+// su Telegram, con i passi e il comando completo da lanciare; tutti gli altri si leggono solo nel portale (Gestione > Avvisi).
+// Nessun valore né dato personale qui dentro: i comandi contengono solo percorsi del repo e nomi di script (scripts/rilascio/). I valori dei segreti non compaiono mai.
+import { dettagliAnonimi } from './anonimizza.js';
+
+export type Gravita = 'critico' | 'errore' | 'normale';
+export const GRAVITA: readonly Gravita[] = ['critico', 'errore', 'normale'];
+export const ETICHETTA_GRAVITA: Record<Gravita, string> = { critico: 'Critico', errore: 'Errore', normale: 'Normale' };
+
+/** Cartella del repo sul Mac di Elia: i comandi partono sempre da qui (cd assoluto). */
+export const REPO = '/Users/elia/offline/REPO-locali/fatturazione-core';
+const DA_REPO = (comando: string) => `cd ${REPO} && ${comando}`;
+
+export interface Soluzione {
+  /** Dove si lavora: sul Mac (terminale), sul VPS o dal portale. */
+  dove: 'Mac' | 'VPS' | 'portale';
+  passi: string[];
+  /** Comando intero da copiare e incollare: parte da `cd <repo assoluto> && scripts/rilascio/<script esistente> ...`. */
+  comando?: string;
+  /** Comando già compilato con i numeri dell'avviso (ricavati dal suo testo, che il codice stesso ha scritto); se non si riesce vale `comando`. */
+  comandoDa?: (testo: string) => string | undefined;
+}
+export interface VoceCatalogo {
+  gravita: Gravita;
+  titolo: string;
+  soluzione?: Soluzione;
+}
+
+/** contatore: il testo dice "contatore 2026|fattura = 5 < massimo trovato 9" (src/blocco.ts): anno, tipo e massimo vanno al riallineamento. */
+const RIALLINEA = /contatore (20\d{2})\|(fattura|proforma) = \d{1,7} < massimo trovato (\d{1,6})(?!\d)/;
+const riallineaDa = (testo: string): string | undefined => {
+  const m = RIALLINEA.exec(testo);
+  return m ? DA_REPO(`scripts/rilascio/riallinea.sh ${m[1]} ${m[2]} ${m[3]}`) : undefined;
+};
+
+export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
+  // ---------------------------------------------------------------- critici (anche su Telegram, con la soluzione)
+  contatore: {
+    gravita: 'critico',
+    titolo: 'Contatore dei numeri indietro rispetto ai documenti già usati: il servizio è bloccato',
+    soluzione: {
+      dove: 'Mac',
+      passi: [
+        'Il servizio resta bloccato e non emette numeri finché il contatore non è riallineato: nessun numero viene consumato.',
+        'Il dettaglio dell’avviso dice anno, tipo e il massimo numero trovato (nel DB o scritto a mano in ClickUp). Controlla che coincida con il cassetto fiscale.',
+        `Il riallineamento porta il contatore al massimo trovato (può solo salire) e chiede di scrivere SI. Se il comando qui sotto non è già compilato, sostituisci anno, tipo e massimo trovato: ${DA_REPO('scripts/rilascio/riallinea.sh <anno> <fattura|proforma> <massimo trovato>')}`,
+        `Entro un minuto il servizio ripete il controllo e si sblocca da solo. Per vedere lo stato: ${DA_REPO('scripts/rilascio/verifica.sh')}`,
+      ],
+      comando: DA_REPO('scripts/rilascio/verifica.sh'),
+      comandoDa: riallineaDa,
+    },
+  },
+  avvio_bloccato: {
+    gravita: 'critico',
+    titolo: 'Avvio bloccato: il controllo dei contatori non è riuscito (DB o ClickUp non raggiungibili)',
+    soluzione: {
+      dove: 'Mac',
+      passi: [
+        'Il servizio resta bloccato (nessun numero emesso) e ritenta il controllo ogni minuto.',
+        'Guarda lo stato del pod, l’esito di readyz e gli ultimi errori con il comando qui sotto (sola lettura).',
+        'Se l’errore riguarda il DB, controlla che services-postgres sia attivo; se riguarda ClickUp, controlla che ClickUp risponda e che il token sia valido.',
+        `Se l’errore è di configurazione, riapplicala e riavvia il servizio: ${DA_REPO('scripts/rilascio/correggi-config.sh')}`,
+        'Appena il controllo passa il servizio si sblocca da solo.',
+      ],
+      comando: DA_REPO('scripts/rilascio/verifica.sh'),
+    },
+  },
+  pagamenti_migrazione_006_mancante: {
+    gravita: 'critico',
+    titolo: 'Migrazione 006 mancante: gli eventi Stripe e GoCardless restano da elaborare',
+    soluzione: {
+      dove: 'Mac',
+      passi: [
+        'Finché manca la migrazione 006 gli eventi Stripe e GoCardless non vengono elaborati: restano in coda e si riprovano da soli, nessun incasso va perso.',
+        `Controlla che ci sia un backup recente (sola lettura): ${DA_REPO('scripts/rilascio/log-backup.sh')}`,
+        `Applica la 006 (Job di migrazione, una sola transazione); deve finire con ESITO: OK 006_impostazioni_business_pagata.sql: ${DA_REPO('scripts/rilascio/migra.sh 006_impostazioni_business_pagata.sql')}`,
+        `Verifica in sola lettura; deve finire con ESITO: OK verifica 006: ${DA_REPO('scripts/rilascio/verifica-006.sh')}`,
+        'Gli eventi in coda si riprendono entro 5 minuti.',
+      ],
+      comando: DA_REPO('scripts/rilascio/migra.sh 006_impostazioni_business_pagata.sql'),
+    },
+  },
+  variabili_ripiego: {
+    gravita: 'critico',
+    titolo: 'Variabili del portale non caricate: il servizio è partito solo con i valori dell’ambiente',
+    soluzione: {
+      dove: 'portale',
+      passi: [
+        'I valori salvati dal portale non si caricano insieme: il servizio usa solo quelli dell’ambiente (Secret e ConfigMap). Il dettaglio dell’avviso dice il motivo (solo nomi di variabili, mai valori).',
+        'Apri Impostazioni > Variabili: le voci con origine "portale" sono quelle salvate. Correggi il valore sbagliato oppure usa «Ripristina» per tornare al valore dell’ambiente.',
+        'Dopo ogni salvataggio il servizio si riavvia da solo e rilegge le Variabili.',
+        'Controlla lo stato dal Mac con il comando qui sotto (sola lettura): l’avviso non deve più comparire.',
+      ],
+      comando: DA_REPO('scripts/rilascio/verifica.sh'),
+    },
+  },
+
+  // ---------------------------------------------------------------- errori (solo nel portale)
+  variabili_db_non_lette: { gravita: 'errore', titolo: 'Variabili del portale non lette dal DB: il servizio è partito con i valori dell’ambiente' },
+  variabili_scartate: { gravita: 'errore', titolo: 'Valori delle Variabili del portale scartati perché non utilizzabili: vale l’ambiente' },
+  riconciliazione: { gravita: 'errore', titolo: 'La riconciliazione notturna ha trovato differenze da guardare' },
+  fonte_senza_elaboratore: { gravita: 'errore', titolo: 'Evento ricevuto da una fonte non attiva: resta in coda' },
+  stripe_incasso_su_documento_annullato: { gravita: 'errore', titolo: 'Incasso Stripe su un documento annullato: da guardare a mano' },
+  stripe_correzione_da_fare: { gravita: 'errore', titolo: 'Stripe: rimborso o contestazione, valutare una nota di credito' },
+  stripe_business_non_attivo: { gravita: 'errore', titolo: 'Stripe: attività sconosciuta o archiviata, l’evento resta in coda' },
+  stripe_totale_non_calcolabile: { gravita: 'errore', titolo: 'Stripe: importi non validi, nessun documento emesso' },
+  stripe_evento_senza_account: { gravita: 'errore', titolo: 'Stripe: evento senza account, la destinazione va creata a livello di organizzazione' },
+  stripe_account_sconosciuto: { gravita: 'errore', titolo: 'Stripe: account non presente in STRIPE_BUSINESS_PER_ACCOUNT' },
+  stripe_valuta_non_eur: { gravita: 'errore', titolo: 'Stripe: valuta diversa dall’euro, nessun documento emesso' },
+  stripe_iva_presente: { gravita: 'errore', titolo: 'Stripe: IVA presente, ma il regime è forfettario' },
+  stripe_pagato_diverso_dal_totale: { gravita: 'errore', titolo: 'Stripe: importo pagato diverso dal totale della fattura' },
+  stripe_business_ambiguo: { gravita: 'errore', titolo: 'Stripe: una fattura riguarda più attività' },
+  stripe_business_mancante: { gravita: 'errore', titolo: 'Stripe: attività non indicata, nessun documento emesso' },
+  stripe_righe_diverse_dal_totale: { gravita: 'errore', titolo: 'Stripe: la somma delle righe non coincide con il totale' },
+  stripe_charge_mancante: { gravita: 'errore', titolo: 'Stripe: pagamento senza addebito, nessun documento emesso' },
+  gc_correzione_da_fare: { gravita: 'errore', titolo: 'GoCardless: rimborso o storno, valutare una nota di credito' },
+  gc_stato_incoerente: { gravita: 'errore', titolo: 'GoCardless: stato del pagamento incoerente con l’evento' },
+  gc_evento_senza_pagamento: { gravita: 'errore', titolo: 'GoCardless: evento senza pagamento collegato' },
+  gc_valuta_non_eur: { gravita: 'errore', titolo: 'GoCardless: valuta diversa dall’euro, nessun documento emesso' },
+  gc_business_mancante: { gravita: 'errore', titolo: 'GoCardless: attività non indicata, nessun documento emesso' },
+  gc_business_non_attivo: { gravita: 'errore', titolo: 'GoCardless: attività sconosciuta o archiviata, l’evento resta in coda' },
+  gc_totale_non_calcolabile: { gravita: 'errore', titolo: 'GoCardless: importo non valido, nessun documento emesso' },
+  gc_incasso_su_documento_annullato: { gravita: 'errore', titolo: 'Incasso GoCardless su un documento annullato: da guardare a mano' },
+  clickup_task_doppie: { gravita: 'errore', titolo: 'ClickUp: più task con la stessa chiave documento' },
+  clickup_documento_rifiutato: { gravita: 'errore', titolo: 'ClickUp ha rifiutato la task del documento: lista o campi da controllare' },
+  clickup_campo_business_mancante: { gravita: 'errore', titolo: 'ClickUp: la lista non ha il campo Business' },
+  clickup_business_voce_mancante: { gravita: 'errore', titolo: 'ClickUp: manca la voce del campo Business per l’attività' },
+  documento_cliente_non_collegato: { gravita: 'errore', titolo: 'Documento senza collegamento alla scheda cliente: da collegare a mano in ClickUp' },
+  documento_task_minima: { gravita: 'errore', titolo: 'Documento creato in ClickUp senza cliente né righe: da completare a mano' },
+  accesso_mfa_mancante: { gravita: 'errore', titolo: 'Accesso rifiutato: verifica in due passaggi (MFA) mancante' },
+  accesso_ruolo_mancante: { gravita: 'errore', titolo: 'Accesso rifiutato: ruolo o attività mancante' },
+  accesso_tentativi_ripetuti: { gravita: 'errore', titolo: 'Troppi accessi rifiutati: rete bloccata per 15 minuti' },
+
+  // ---------------------------------------------------------------- normali (solo nel portale)
+  stripe_incasso_su_fattura_gia_pagata: { gravita: 'normale', titolo: 'Incasso Stripe su una fattura già pagata: registrato, stato invariato' },
+  gc_incasso_su_fattura_gia_pagata: { gravita: 'normale', titolo: 'Incasso GoCardless su una fattura già pagata: registrato, stato invariato' },
+  stripe_evento_account_collegato: { gravita: 'normale', titolo: 'Evento Stripe di un account collegato: ignorato' },
+  clickup_task_dal_servizio: { gravita: 'normale', titolo: 'Task creata dal servizio senza conferma del flusso n8n: controllare l’invio della proforma' },
+  accesso_login_owner: { gravita: 'normale', titolo: 'Accesso come owner' },
+};
+
+const RE_CODICE = /^[a-z0-9_]{1,80}$/;
+/** Il codice come si salva (la tabella accetta solo minuscole, cifre e trattino basso). */
+export const codiceValido = (codice: string): string => (RE_CODICE.test(codice) ? codice : 'codice_non_valido');
+
+/** Voce del catalogo; un codice sconosciuto è un errore con il codice stesso come titolo. */
+export function voceDi(codice: string): VoceCatalogo & { noto: boolean } {
+  const v = Object.hasOwn(CATALOGO, codice) ? CATALOGO[codice] : undefined;
+  return v ? { ...v, noto: true } : { gravita: 'errore', titolo: codice, noto: false };
+}
+
+export const MAX_TESTO = 1000;
+/** Testo dell'avviso: titolo del catalogo e dettagli già ripuliti (chiave: valore). Mai valori grezzi: passa sempre da dettagliAnonimi. */
+export function testoAvviso(codice: string, dettagli: Record<string, unknown>): string {
+  const righe = Object.entries(dettagliAnonimi(dettagli))
+    .filter(([, v]) => v !== null && v !== '')
+    .map(([k, v]) => `${k}: ${v}`);
+  const titolo = voceDi(codice).titolo;
+  return (righe.length ? `${titolo}. ${righe.join('; ')}` : titolo).slice(0, MAX_TESTO);
+}
+
+/** Soluzione come la vede il portale: i passi e il comando (compilato dal testo dell'avviso, se il catalogo sa farlo). */
+export function soluzioneDi(codice: string, testo = ''): { dove: Soluzione['dove']; passi: string[]; comando?: string } | undefined {
+  const s = voceDi(codice).soluzione;
+  if (!s) return undefined;
+  const comando = s.comandoDa?.(testo) ?? s.comando;
+  return { dove: s.dove, passi: [...s.passi], ...(comando ? { comando } : {}) };
+}
+
+/** Telegram: sotto questa lunghezza (il limite del servizio è 4096). */
+export const MAX_TELEGRAM = 3500;
+/**
+ * Messaggio Telegram di un avviso critico, testo semplice: prima riga gravità e titolo, poi i passi, poi il comando, in fondo il dettaglio (già ripulito).
+ * Se supera il limite si accorcia il dettaglio, mai il comando. Senza soluzione (non succede per i critici del catalogo) resta titolo e dettaglio.
+ */
+export function messaggioTelegram(codice: string, dettagli: Record<string, unknown>): string {
+  const v = voceDi(codice);
+  const testo = testoAvviso(codice, dettagli);
+  const sol = soluzioneDi(codice, testo);
+  const righeDett = Object.entries(dettagliAnonimi(dettagli))
+    .filter(([, x]) => x !== null && x !== '')
+    .map(([k, x]) => `${k}: ${x}`);
+  const testa = `${ETICHETTA_GRAVITA[v.gravita].toUpperCase()}: ${v.titolo}`;
+  const corpo: string[] = [];
+  if (sol) {
+    corpo.push('', `Dove: ${sol.dove}`, 'Cosa fare:', ...sol.passi.map((p, i) => `${i + 1}. ${p}`));
+    if (sol.comando) corpo.push('', 'Comando (copia e incolla):', sol.comando);
+  }
+  corpo.push('', 'Tutti gli avvisi: portale > Gestione > Avvisi.');
+  const base = [testa, ...corpo].join('\n');
+  if (!righeDett.length) return base.slice(0, MAX_TELEGRAM);
+  const intestazione = '\n\nDettaglio:\n';
+  const spazio = Math.max(0, MAX_TELEGRAM - base.length - intestazione.length);
+  const dett = righeDett.join('\n').slice(0, spazio);
+  return (dett ? base + intestazione + dett : base).slice(0, MAX_TELEGRAM);
+}

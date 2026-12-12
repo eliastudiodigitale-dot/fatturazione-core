@@ -83,7 +83,7 @@ describe('avvisi di anomalia (#59)', () => {
     }) as unknown as typeof fetch;
     const { app } = await costruisci({ pool, logger });
     const n = creaNotificatore(app.log, { telegram: { token: 'T'.repeat(20), chatId: '1' }, fetchFn });
-    n.anomalia('prova', { ref: 'dashboard|1|fattura', nome: 'Mario Rossi', cliente: 'Rossi Srl', email: 'mario@esempio.it', errore: 'risposta di mario.rossi@esempio.it non valida', clientiInCache: 7 });
+    n.anomalia('contatore', { ref: 'dashboard|1|fattura', nome: 'Mario Rossi', cliente: 'Rossi Srl', email: 'mario@esempio.it', errore: 'risposta di mario.rossi@esempio.it non valida', clientiInCache: 7 });
     await new Promise((r) => setTimeout(r, 20));
     const log = righe.join('');
     const telegram = inviati.join('');
@@ -151,7 +151,8 @@ describe('whitelist degli avvisi: rinomine, troncamento e riconciliazione (#59)'
     await app.close();
     const log = righe.join('');
     const telegram = inviati.join('');
-    expect(telegram).toContain('errori: gocardless: GoCardless ha rifiutato [email]');
+    // 'riconciliazione' non è critico (#102): niente Telegram, l'avviso sta nel log (e nel portale).
+    expect(telegram).toBe('');
     expect(log).toContain('gocardless: GoCardless ha rifiutato [email]');
     for (const t of [log, telegram]) {
       expect(t).not.toContain('cliente.finto');

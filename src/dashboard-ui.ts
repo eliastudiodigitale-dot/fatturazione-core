@@ -14,6 +14,7 @@ import { FAT_PAGAMENTI } from './ui/fat-pagamenti.js';
 import { IMPOSTAZIONI } from './ui/impostazioni.js';
 import { IMP_VARIABILI } from './ui/imp-variabili.js';
 import { IMP_BUSINESS } from './ui/imp-business.js';
+import { AVVISI } from './ui/avvisi.js';
 
 const AVVIO = String.raw`
 /**
@@ -41,6 +42,7 @@ function carica(soloHash){
   else if(R.sez==='crm')f=R.id?function(){return schedaCliente(R.id);}:R.sub==='trattative'?trattative:R.sub==='dafare'?dafare:R.sub==='duplicati'?duplicati:clienti;
   else if(R.sez==='fatture')f=puo('fatture')?fatture:oggi;
   else if(R.sez==='report')f=report;
+  else if(R.sez==='avvisi')f=avvisiPagina;
   else if(R.sez==='impostazioni')f=impostazioni;
   caricamento(f===oggi);
   var p;try{p=f();}catch(e){errVista(e);return;}
@@ -65,7 +67,7 @@ function avvia(){
 avvia();
 `;
 
-const SCRIPT = ["'use strict';", NUCLEO, GRAFICI, WIDGET, OGGI, VISTE_ESPANSE, TICKET, CRM, FATTURE, FAT_PAGAMENTI, IMPOSTAZIONI, IMP_VARIABILI, IMP_BUSINESS, AVVIO].join('\n');
+const SCRIPT = ["'use strict';", NUCLEO, GRAFICI, WIDGET, OGGI, VISTE_ESPANSE, TICKET, CRM, FATTURE, FAT_PAGAMENTI, IMPOSTAZIONI, IMP_VARIABILI, IMP_BUSINESS, AVVISI, AVVIO].join('\n');
 
 /** Pagina completa; `nonce` è quello della Content-Security-Policy di questa risposta. */
 export function paginaDashboard(nonce: string): string {
