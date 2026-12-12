@@ -40,6 +40,8 @@ export interface DepsApp {
   transito?: ArchivioTransito;
   /** Strato ClickUp del portale (corsia interattiva + cache, #59, #65). Senza ClickUp configurato manca e il portale funziona come prima. */
   clickup?: PortaleClickUp;
+  /** Variabili attive (#91, #100): store condiviso, stato delle variabili in uso, riavvio automatico e verifica delle integrazioni. Opzionali: senza, il portale funziona come prima. */
+  variabili?: Pick<DepsDashboard, 'configStore' | 'statoVariabili' | 'riavvio' | 'verificaIntegrazioni'>;
 }
 
 declare module 'fastify' {
@@ -322,6 +324,7 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
       blocco,
       transito: ctxEmissione.transito,
       clickup: deps.clickup,
+      ...deps.variabili,
       ...deps.dashboard,
     });
 

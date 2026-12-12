@@ -3,11 +3,14 @@
 //
 // Variabili (#54.1, #58 D7-D9, D15): solo owner. I segreti si scrivono e si revocano ma non si rileggono mai.
 // Le scritture richiedono un accesso recente (15 minuti, #58 D11) e finiscono in audit_log senza il valore.
+// Variabili attive (#91, #99, #100): dopo ogni scrittura riuscita il servizio pianifica il proprio riavvio (src/riavvio.ts); `/stato` fa una prova in sola
+// lettura per integrazione (src/integrazioni.ts); `/servizio` dice solo quale processo risponde, per riconoscere il riavvio. Sempre solo owner.
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { DepsOperativo } from './dashboard-api.js';
 import { consenti, ctx, obj, type Guardie } from './api-comune.js';
 import { ConfigStore, ErroreConfig, creaConfigStore, validaValore, type Attore, type MetaSegreto, type ValoreImpostazione, type VoceCatalogo } from './config-store.js';
 import { richiediAccessoRecente } from './dashboard-auth.js';
+import { origineDi } from './variabili-attive.js';
 
 const MINUTI_ACCESSO_RECENTE = 15;
 const P = '/dashboard/api/impostazioni/variabili';
@@ -22,8 +25,9 @@ function attoreDi(req: FastifyRequest): Attore {
 type Meta = MetaSegreto & { revocata: boolean };
 
 /** Una voce del catalogo con il suo stato. Per i segreti mai il valore: solo chi/quando. */
-function vista(v: VoceCatalogo, valore: ValoreImpostazione | undefined, meta: Meta | undefined, cifraturaPronta = true) {
+function vista(v: VoceCatalogo, valore: ValoreImpostazione | undefined, meta: Meta | undefined, cifraturaPronta = true, uso: Record<string, unknown> = {}) {
   const base = {
+    ...uso,
     chiave: v.chiave,
     descrizione: v.descrizione,
     gruppo: v.gruppo,
@@ -46,7 +50,7 @@ function vista(v: VoceCatalogo, valore: ValoreImpostazione | undefined, meta: Me
   return { ...base, impostata: true, valore: valore.valore, impostata_il: valore.aggiornata_il, impostata_da: valore.aggiornata_da };
 }
 
-export function registraImpostazioni(app: FastifyInstance, deps: DepsOperativo, guardie: Guardie, store: ConfigStore = creaConfigStore(deps.pool, deps.cfg)): void {
+export function registraImpostazioni(app: FastifyInstance, deps: DepsOperativo, guardie: Guardie, store: ConfigStore = deps.configStore ?? creaConfigStore(deps.pool, deps.cfg)): void {
   /** Solo il permesso (403): le voci non segrete funzionano anche senza chiave di cifratura. */
   const accesso = (req: FastifyRequest) => consenti(ctx(req).p.impostazioniVariabili, 'gestire le variabili');
   /** Ogni operazione sui segreti senza chiave di cifratura: 503, fail closed (#4). */
@@ -61,9 +65,22 @@ export function registraImpostazioni(app: FastifyInstance, deps: DepsOperativo, 
       throw e;
     }
   };
+  /** Cosa vale davvero in questo processo (non nel DB adesso): da dove viene il valore e se quello del portale è stato scartato all'avvio. Mai valori. */
+  const uso = (chiave: string): Record<string, unknown> => {
+    const st = deps.statoVariabili;
+    if (!st) return {};
+    const scartata = st.scartate.get(chiave);
+    return { origine: origineDi(st, chiave), ...(scartata ? { scartata } : {}) };
+  };
   const una = async (chiave: string) => {
     const v = store.voce(chiave)!;
-    return vista(v, v.segreto ? undefined : await store.dettaglio(chiave), v.segreto && store.pronta ? await store.metaDi(chiave) : undefined, store.pronta);
+    return vista(v, v.segreto ? undefined : await store.dettaglio(chiave), v.segreto && store.pronta ? await store.metaDi(chiave) : undefined, store.pronta, uso(chiave));
+  };
+  /** Dopo una scrittura riuscita: pianifica il riavvio (i valori nuovi si leggono all'avvio, #91). Senza riavvio cablato (prove) non fa nulla. */
+  const dopoScrittura = async (chiave: string) => {
+    if (!deps.riavvio) return {};
+    await deps.riavvio.richiedi(chiave);
+    return { riavvio: true };
   };
 
   app.get(P, { preHandler: guardie.lettura }, async (req, reply) =>
@@ -71,8 +88,14 @@ export function registraImpostazioni(app: FastifyInstance, deps: DepsOperativo, 
       accesso(req);
       const meta = new Map((store.pronta ? await store.elenco() : []).map((m) => [m.chiave, m]));
       const voci = [];
-      for (const v of store.catalogo) voci.push(vista(v, v.segreto ? undefined : await store.dettaglio(v.chiave), meta.get(v.chiave), store.pronta));
-      return { cifratura: store.pronta, voci };
+      for (const v of store.catalogo) voci.push(vista(v, v.segreto ? undefined : await store.dettaglio(v.chiave), meta.get(v.chiave), store.pronta, uso(v.chiave)));
+      const st = deps.statoVariabili;
+      return {
+        cifratura: store.pronta,
+        voci,
+        ...(deps.riavvio ? { servizio: deps.riavvio.stato() } : {}),
+        ...(st ? { lettura_db: st.letturaDb, ripiego: st.ripiego } : {}),
+      };
     }),
   );
 
@@ -96,7 +119,7 @@ export function registraImpostazioni(app: FastifyInstance, deps: DepsOperativo, 
         if (voce.segreto) await store.imposta(chiave, req.body.valore, attoreDi(req));
         else await store.set(chiave, req.body.valore, attoreDi(req));
         req.log.info({ evento: 'variabile', azione: voce.segreto ? 'segreto.impostato' : 'impostazione.modificata', chiave }, 'impostazioni');
-        return una(chiave);
+        return { ...(await una(chiave)), ...(await dopoScrittura(chiave)) };
       }),
   );
 
@@ -113,7 +136,25 @@ export function registraImpostazioni(app: FastifyInstance, deps: DepsOperativo, 
       if (voce.segreto) await store.revoca(chiave, attoreDi(req));
       else await store.rimuovi(chiave, attoreDi(req));
       req.log.info({ evento: 'variabile', azione: voce.segreto ? 'segreto.revocato' : 'impostazione.rimossa', chiave }, 'impostazioni');
-      return una(chiave);
+      return { ...(await una(chiave)), ...(await dopoScrittura(chiave)) };
+    }),
+  );
+
+  // ------------------------------------------------------------ servizio e integrazioni (solo owner)
+  /** Quale processo risponde: l'interfaccia lo chiama dopo un salvataggio per accorgersi che il servizio si è riavviato. Nessun dato oltre a questo. */
+  app.get(`${P}/servizio`, { preHandler: guardie.lettura }, async (req, reply) =>
+    senzaErroriConfig(reply, async () => {
+      accesso(req);
+      return deps.riavvio?.stato() ?? { avvio_id: null, avviato_il: null, riavvio_in_attesa: false };
+    }),
+  );
+
+  /** Verifica delle integrazioni: una prova in sola lettura ciascuna (src/integrazioni.ts), esito e origine dei valori, mai valori né corpi di risposta. */
+  app.get(`${P}/stato`, { preHandler: guardie.lettura }, async (req, reply) =>
+    senzaErroriConfig(reply, async () => {
+      accesso(req);
+      if (!deps.verificaIntegrazioni) return reply.code(501).send({ errore: 'verifica non disponibile' });
+      return deps.verificaIntegrazioni();
     }),
   );
 }

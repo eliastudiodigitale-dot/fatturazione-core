@@ -18,6 +18,10 @@ import { cruscotto } from './cruscotto.js';
 import { creaClientiDocumenti, type ClientiDocumenti } from './clienti-documenti.js';
 import type { ClientiCrm } from './clienti-crm.js';
 import type { ClientiScrittura } from './clienti-scrittura.js';
+import type { ConfigStore } from './config-store.js';
+import type { VerificaIntegrazioni } from './integrazioni.js';
+import type { Riavvio } from './riavvio.js';
+import type { StatoVariabili } from './variabili-attive.js';
 import { dettaglioDocumento, elencoDocumenti, riepilogoMensile, type FiltroDocumenti } from './fatture.js';
 import { STATI_PAGAMENTO, giornoValido, type StatoPagamento } from './pagamenti.js';
 import { pianiAmmessi } from './ticket.js';
@@ -46,6 +50,11 @@ export interface DepsOperativo {
   clientiCrm?: ClientiCrm;
   /** Scrittura di clienti e referenti su ClickUp (S3-C). Senza, le rotte di scrittura rispondono 501 come prima. */
   clientiScrittura?: ClientiScrittura;
+  /** Variabili attive (#91): lo store condiviso col resto del servizio, come sono state caricate all'avvio, il riavvio automatico e la verifica delle integrazioni. Senza (prove) il portale funziona come prima. */
+  configStore?: ConfigStore;
+  statoVariabili?: StatoVariabili;
+  riavvio?: Riavvio;
+  verificaIntegrazioni?: VerificaIntegrazioni;
 }
 
 type Q = Record<string, string | undefined>;

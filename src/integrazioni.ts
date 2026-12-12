@@ -1,0 +1,151 @@
+// Verifica delle integrazioni (#100): per ognuna una prova in SOLA LETTURA e senza effetti, con tempo massimo breve, e un esito verde/rosso.
+// Nessun reindirizzamento seguito (3xx = non riuscita). Stripe: un endpoint che il servizio usa davvero (fatture), così una chiave ristretta senza altri permessi non dà un falso rosso. Mai valori né corpi di risposta: solo l'esito e un motivo generico scelto qui dentro. Telegram: solo getMe, mai sendMessage. Brevo: nessuna prova
+// senza invio, quindi solo "configurato / non verificabile". ClickUp: una sola richiesta, nella corsia interattiva, con i metodi che esistono già.
+import type { ClickUpApi } from './clickup.js';
+import { ErroreClickUp, ErroreCodaClickUpPiena } from './clickup.js';
+import type { Config } from './config.js';
+import { origineDi, type OrigineVariabile, type StatoVariabili } from './variabili-attive.js';
+
+export type IdIntegrazione = 'clickup' | 'stripe' | 'gocardless' | 'telegram' | 'brevo';
+export type EsitoProva = 'ok' | 'errore' | 'non_configurata' | 'non_verificabile';
+/** Da dove vengono i valori in uso: tutti dal portale, tutti dall'ambiente, misti, oppure nessuno. */
+export type OrigineIntegrazione = OrigineVariabile | 'mista';
+
+export interface EsitoIntegrazione {
+  id: IdIntegrazione;
+  nome: string;
+  esito: EsitoProva;
+  /** Motivo generico (mai un valore né il testo di una risposta). */
+  motivo?: string;
+  origine: OrigineIntegrazione;
+}
+
+export interface RisultatoVerifica {
+  controllato_il: string;
+  integrazioni: EsitoIntegrazione[];
+}
+
+export type VerificaIntegrazioni = () => Promise<RisultatoVerifica>;
+
+export interface DepsVerifica {
+  cfg: Config;
+  stato: StatoVariabili;
+  /** ClickUp (la corsia background: la prova passa da `interattivo()`). Assente = ClickUp non configurato. */
+  clickup?: ClickUpApi;
+  fetchFn?: typeof fetch;
+  /** Tempo massimo di una prova (default 6 s). */
+  timeoutMs?: number;
+}
+
+/** Chiavi che decidono se un'integrazione è "configurata" e da dove vengono (nomi, mai valori). */
+const CHIAVI: Record<IdIntegrazione, string[]> = {
+  clickup: ['CLICKUP_TOKEN', 'CLICKUP_LIST_ID_FATTURA', 'CLICKUP_LIST_ID_PROFORMA', 'CLICKUP_CAMPO_CHIAVE_ID'],
+  stripe: ['STRIPE_API_KEY', 'STRIPE_WEBHOOK_SECRET'],
+  gocardless: ['GC_API_TOKEN', 'GC_WEBHOOK_SECRET', 'GC_TRIGGER_ACTION'],
+  telegram: ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID'],
+  brevo: ['BREVO_SMTP_HOST', 'BREVO_SMTP_PORT', 'BREVO_SMTP_UTENTE', 'BREVO_SMTP_PASSWORD'],
+};
+const NOMI: Record<IdIntegrazione, string> = { clickup: 'ClickUp', stripe: 'Stripe', gocardless: 'GoCardless', telegram: 'Telegram', brevo: 'Email (Brevo)' };
+
+/** Origine complessiva di un'integrazione, dalle sue chiavi in uso. */
+export function origineIntegrazione(stato: StatoVariabili, id: IdIntegrazione): OrigineIntegrazione {
+  const o = new Set(CHIAVI[id].map((k) => origineDi(stato, k)).filter((x) => x !== 'nessuna'));
+  if (o.size === 0) return 'nessuna';
+  return o.size === 1 ? [...o][0]! : 'mista';
+}
+
+const motivoHttp = (status: number): string => {
+  if (status === 401 || status === 403) return 'credenziali rifiutate';
+  if (status === 404) return 'indirizzo non trovato';
+  if (status === 429) return 'troppe richieste: riprova tra poco';
+  if (status >= 500) return 'servizio esterno non disponibile';
+  return 'risposta inattesa';
+};
+const motivoRete = (e: unknown): string => {
+  const nome = (e as { name?: string } | null)?.name;
+  return nome === 'TimeoutError' || nome === 'AbortError' ? 'tempo scaduto' : 'non raggiungibile';
+};
+
+/** Una GET senza corpo né effetti: conta solo lo stato HTTP, il corpo non si legge e si scarta. */
+async function prova(fetchFn: typeof fetch, url: string, headers: Record<string, string>, timeoutMs: number): Promise<Pick<EsitoIntegrazione, 'esito' | 'motivo'>> {
+  try {
+    const r = await fetchFn(url, { method: 'GET', redirect: 'manual', headers: { Accept: 'application/json', ...headers }, signal: AbortSignal.timeout(timeoutMs) });
+    await r.body?.cancel().catch(() => undefined);
+    // Un reindirizzamento non si segue (il token non va mandato altrove) e conta come prova non riuscita.
+    return r.status >= 200 && r.status < 300 ? { esito: 'ok' } : { esito: 'errore', motivo: motivoHttp(r.status) };
+  } catch (e) {
+    return { esito: 'errore', motivo: motivoRete(e) };
+  }
+}
+
+async function provaClickUp(api: ClickUpApi, listId: string, timeoutMs: number): Promise<Pick<EsitoIntegrazione, 'esito' | 'motivo'>> {
+  let timer: NodeJS.Timeout | undefined;
+  const scaduto = new Promise<'scaduto'>((ok) => {
+    timer = setTimeout(() => ok('scaduto'), timeoutMs);
+  });
+  try {
+    // Una sola richiesta, nella corsia interattiva (passa davanti ai lavori in background): l'elenco dei campi della lista dei documenti.
+    const r = await Promise.race([api.interattivo().campiLista(listId).then(() => 'ok' as const), scaduto]);
+    return r === 'ok' ? { esito: 'ok' } : { esito: 'errore', motivo: 'tempo scaduto' };
+  } catch (e) {
+    if (e instanceof ErroreClickUp) {
+      if (e instanceof ErroreCodaClickUpPiena) return { esito: 'errore', motivo: 'coda delle richieste piena: riprova tra poco' };
+      return { esito: 'errore', motivo: e.status === 0 ? 'non raggiungibile' : motivoHttp(e.status) };
+    }
+    return { esito: 'errore', motivo: 'non raggiungibile' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** La verifica: tutte le prove in parallelo, ognuna con il suo tempo massimo. Le chiamate contemporanee condividono la stessa esecuzione. */
+export function creaVerificaIntegrazioni(d: DepsVerifica): VerificaIntegrazioni {
+  const f = d.fetchFn ?? fetch;
+  const timeoutMs = d.timeoutMs ?? 6000;
+  let inCorso: Promise<RisultatoVerifica> | undefined;
+
+  async function esegui(): Promise<RisultatoVerifica> {
+    const { cfg, stato } = d;
+    const voce = (id: IdIntegrazione, r: Pick<EsitoIntegrazione, 'esito' | 'motivo'>): EsitoIntegrazione => ({ id, nome: NOMI[id], ...r, origine: origineIntegrazione(stato, id) });
+    const nonConf = (id: IdIntegrazione) => voce(id, { esito: 'non_configurata' });
+
+    const clickup = async () => {
+      if (!cfg.clickup) return nonConf('clickup');
+      if (!d.clickup) return voce('clickup', { esito: 'non_verificabile', motivo: 'client non disponibile' });
+      return voce('clickup', await provaClickUp(d.clickup, cfg.clickup.listId.fattura, timeoutMs + 2000));
+    };
+    const stripe = async () => {
+      if (!cfg.stripe) return nonConf('stripe');
+      const headers: Record<string, string> = { Authorization: `Bearer ${cfg.stripe.apiKey}` };
+      // La chiave di organizzazione chiede l'account su cui leggere (Stripe-Context, #37): si usa il primo della mappa.
+      if (cfg.stripe.chiaveOrganizzazione) {
+        const account = Object.keys(cfg.stripe.businessPerAccount)[0];
+        if (!account) return voce('stripe', { esito: 'non_verificabile', motivo: 'chiave di organizzazione senza account in mappa' });
+        headers['Stripe-Context'] = account;
+      }
+      return voce('stripe', await prova(f, 'https://api.stripe.com/v1/invoices?limit=1', headers, timeoutMs));
+    };
+    const gocardless = async () => {
+      if (!cfg.gocardless) return nonConf('gocardless');
+      const base = cfg.gocardless.apiUrl.replace(/\/+$/, '');
+      return voce('gocardless', await prova(f, `${base}/creditors?limit=1`, { Authorization: `Bearer ${cfg.gocardless.apiToken}`, 'GoCardless-Version': '2015-07-06' }, timeoutMs));
+    };
+    const telegram = async () => {
+      if (!cfg.telegram) return nonConf('telegram');
+      // Solo getMe: non manda nessun messaggio. L'indirizzo contiene il token e non va mai nei log né nei risultati.
+      return voce('telegram', await prova(f, `https://api.telegram.org/bot${cfg.telegram.token}/getMe`, {}, timeoutMs));
+    };
+    const brevo = async () => {
+      const configurata = CHIAVI.brevo.every((k) => origineDi(stato, k) !== 'nessuna');
+      if (!configurata) return nonConf('brevo');
+      return voce('brevo', { esito: 'non_verificabile', motivo: 'configurata, ma non si può provare senza inviare un messaggio' });
+    };
+    const integrazioni = await Promise.all([clickup(), stripe(), gocardless(), telegram(), brevo()]);
+    return { controllato_il: new Date().toISOString(), integrazioni };
+  }
+
+  return () => {
+    inCorso ??= esegui().finally(() => (inCorso = undefined));
+    return inCorso;
+  };
+}

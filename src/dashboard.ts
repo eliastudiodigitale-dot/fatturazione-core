@@ -28,6 +28,11 @@ export interface DepsDashboard {
   transito?: DepsOperativo['transito'];
   /** Strato ClickUp del portale (cache + corsia interattiva); assente senza ClickUp. */
   clickup?: DepsOperativo['clickup'];
+  /** Variabili attive (#91): vedi DepsOperativo. */
+  configStore?: DepsOperativo['configStore'];
+  statoVariabili?: DepsOperativo['statoVariabili'];
+  riavvio?: DepsOperativo['riavvio'];
+  verificaIntegrazioni?: DepsOperativo['verificaIntegrazioni'];
   /** Prove: finto Keycloak e orologio. */
   fetchFn?: typeof fetch;
   ora?: () => number;
@@ -159,5 +164,5 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
   const clientiCrm = creaClientiCrm({ pool: d.pool, portale: d.clickup, cfg: d.appCfg, documenti: clientiDocumenti, ambito: ambitoClienti, log: app.log });
   const clientiScrittura = creaClientiScrittura({ pool: d.pool, portale: d.clickup, cfg: d.appCfg, ambito: ambitoClienti, log: app.log });
   registraLetture(app, { pool: d.pool, clienti: clientiCrm }, '/dashboard/api', [richiediSessione], (req) => ambitoDiSessione(req.sessione!));
-  registraOperativo(app, { pool: d.pool, cfg: d.appCfg, notif: d.notif, sla: d.sla, blocco: d.blocco, transito: d.transito, clickup: d.clickup, clientiDocumenti, clientiCrm, clientiScrittura }, richiediSessione, cfg.urlBase);
+  registraOperativo(app, { pool: d.pool, cfg: d.appCfg, notif: d.notif, sla: d.sla, blocco: d.blocco, transito: d.transito, clickup: d.clickup, clientiDocumenti, clientiCrm, clientiScrittura, configStore: d.configStore, statoVariabili: d.statoVariabili, riavvio: d.riavvio, verificaIntegrazioni: d.verificaIntegrazioni }, richiediSessione, cfg.urlBase);
 }

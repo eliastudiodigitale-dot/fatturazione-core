@@ -223,6 +223,13 @@ const daSub = (prefisso: string, sub: string) => `${prefisso}${sub}`;
  */
 export const MARCATORE_REVOCA = '\u0000revocata';
 
+export type MotivoScarto = 'non_valido' | 'non_decifrabile' | 'cifratura_assente';
+/** Esito di valoriAttivi(): valori pronti per caricaConfig e voci scartate (solo nome e motivo). */
+export interface ValoriAttivi {
+  valori: Record<string, string>;
+  scartate: { chiave: string; motivo: MotivoScarto }[];
+}
+
 export interface OpzioniConfigStore {
   pool: pg.Pool;
   catalogo: VoceCatalogo[];
@@ -394,6 +401,55 @@ export class ConfigStore {
     if (!riga) return undefined;
     const chiaro = cif.decifra(riga.valore_cifrato, `segreti:${chiave}`);
     return chiaro === MARCATORE_REVOCA ? undefined : chiaro;
+  }
+
+  /**
+   * Valori del portale da applicare all'avvio (#91), letti SEMPRE dal DB (nessuna cache): chiave -> testo, nella forma delle variabili d'ambiente.
+   * Una voce non segreta con JSON null, un segreto revocato o col marcatore di revoca valgono "non impostata" (vale l'ambiente) e non compaiono.
+   * Un valore che non passa validaValore, un segreto che non si decifra o senza chiave di cifratura si SCARTA: compare in `scartate` con il solo nome
+   * della chiave e il motivo, mai il valore. Il chiamante decide che farne (log, avviso).
+   */
+  async valoriAttivi(): Promise<ValoriAttivi> {
+    const voci = [...this.voci.values()];
+    const [a, b] = await Promise.all([
+      this.pool.query<{ chiave: string; valore: unknown }>('SELECT chiave, valore FROM impostazioni WHERE chiave = ANY($1::text[])', [voci.filter((v) => !v.segreto).map((v) => v.chiave)]),
+      this.pool.query<{ chiave: string; valore_cifrato: string; revocata: boolean }>(
+        'SELECT chiave, valore_cifrato, left(impostata_da, 2) = $2 AS revocata FROM segreti WHERE chiave = ANY($1::text[])',
+        [voci.filter((v) => v.segreto).map((v) => v.chiave), PREFISSO_REVOCA],
+      ),
+    ]);
+    const valori: Record<string, string> = {};
+    const scartate: ValoriAttivi['scartate'] = [];
+    const accetta = (voce: VoceCatalogo, grezzo: unknown) => {
+      try {
+        valori[voce.chiave] = String(validaValore(voce, grezzo));
+      } catch {
+        scartate.push({ chiave: voce.chiave, motivo: 'non_valido' });
+      }
+    };
+    for (const r of a.rows) {
+      if (r.valore === null) continue;
+      accetta(this.voci.get(r.chiave)!, r.valore);
+    }
+    for (const r of b.rows) {
+      if (r.revocata) continue;
+      const voce = this.voci.get(r.chiave)!;
+      if (!this.cifratura) {
+        scartate.push({ chiave: r.chiave, motivo: 'cifratura_assente' });
+        continue;
+      }
+      let chiaro: string;
+      try {
+        chiaro = this.cifratura.decifra(r.valore_cifrato, `segreti:${r.chiave}`);
+      } catch {
+        scartate.push({ chiave: r.chiave, motivo: 'non_decifrabile' });
+        continue;
+      }
+      if (chiaro === MARCATORE_REVOCA) continue;
+      accetta(voce, chiaro);
+    }
+    scartate.sort((x, y) => x.chiave.localeCompare(y.chiave));
+    return { valori, scartate };
   }
 }
 

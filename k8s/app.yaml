@@ -18,6 +18,9 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
+      # Arresto ordinato (SIGTERM e riavvio automatico dopo il salvataggio delle Variabili, #91): il servizio chiude il server, aspetta i lavori in corso
+      # (al massimo 15 s) e si ferma entro 25 s; k8s lo ferma con la forza solo dopo 30 s.
+      terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -46,6 +49,12 @@ spec:
           resources:
             requests: {cpu: 50m, memory: 128Mi}
             limits: {cpu: 500m, memory: 256Mi}
+          # All'avvio il servizio legge le Variabili dal DB e confronta i numeri con ClickUp prima di mettersi in ascolto: la liveness parte solo
+          # a servizio avviato (fino a 3 minuti), così un avvio lento o un riavvio per le Variabili non viene scambiato per un blocco.
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+            failureThreshold: 36
           livenessProbe:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 20

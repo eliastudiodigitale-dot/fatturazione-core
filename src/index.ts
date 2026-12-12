@@ -1,5 +1,10 @@
 import { caricaConfig, riassuntoConfig } from './config.js';
 import { creaPool } from './db.js';
+import { caricaConfigAttiva } from './variabili-attive.js';
+import { LavoriInVolo, creaArresto, creaPianificatore } from './ciclo-vita.js';
+import { auditRiavvio, creaRiavvio } from './riavvio.js';
+import { creaVerificaIntegrazioni } from './integrazioni.js';
+import { transitoProcesso } from './transito.js';
 import { Blocco, controlloContatori } from './blocco.js';
 import { creaApp } from './app.js';
 import { creaEventi, type Elaboratore } from './eventi.js';
@@ -12,13 +17,16 @@ import { FONTI_ESTERNE, FONTI_INTERNE, giroWorker, type DepsWorker } from './wor
 import { riconcilia } from './riconciliazione.js';
 import { SlaStore } from './sla.js';
 
-const cfg = caricaConfig();
-const pool = creaPool(cfg.pg);
-const blocco = new Blocco(cfg.forzaBlocco);
+// Configurazione: l'ambiente serve al pool e come ripiego; sopra si applicano i valori salvati dal portale (Impostazioni > Variabili, #91), che prevalgono.
+// Se il DB non si legge, un valore non vale o la configurazione risultante non si carica, il servizio parte con l'ambiente e avvisa (src/variabili-attive.ts).
+const cfgEnv = caricaConfig();
+const pool = creaPool(cfgEnv.pg);
 
 // Logger provvisorio per costruire le dipendenze; l'app ha il suo (stessa configurazione).
 const { default: Fastify } = await import('fastify');
 const boot = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'info' } }).log;
+const { cfg, store: configStore, stato: statoVariabili } = await caricaConfigAttiva({ env: process.env, pool, log: boot, creaNotifica: (c) => creaNotificatore(boot, { telegram: c.telegram }) });
+const blocco = new Blocco(cfg.forzaBlocco);
 const notif = creaNotificatore(boot, { telegram: cfg.telegram });
 
 const stripe = cfg.stripe ? creaStripe(cfg.stripe.apiKey, cfg.stripe.webhookSecret) : undefined;
@@ -37,7 +45,18 @@ const sla = new SlaStore(pool);
 // `clickup` così com'è (corsia background, senza cache). Senza ClickUp configurato il portale funziona come prima.
 const portaleClickUp = clickup && cfg.clickup ? creaStratoPortale(clickup, cfg.clickup.cache, boot).portale : undefined;
 
-const app = await creaApp({ cfg, pool, blocco, eventi, stripe, notif, sla, clickup: portaleClickUp });
+// Riavvio automatico dopo il salvataggio delle Variabili (#91) e verifica delle integrazioni (#100). Il riavvio usa chiudi() e aspetta i lavori in corso.
+const lavori = new LavoriInVolo();
+const pianificatore = creaPianificatore(boot, lavori);
+const riavvio = creaRiavvio({
+  log: boot,
+  esci: (motivo) => chiudi(motivo),
+  inVolo: () => lavori.conta + transitoProcesso.dimensione,
+  audit: auditRiavvio(pool),
+});
+const verificaIntegrazioni = creaVerificaIntegrazioni({ cfg, stato: statoVariabili, clickup });
+
+const app = await creaApp({ cfg, pool, blocco, eventi, stripe, notif, sla, clickup: portaleClickUp, variabili: { configStore, statoVariabili, riavvio, verificaIntegrazioni } });
 app.log.info({ config: riassuntoConfig(cfg) }, 'avvio');
 if ((cfg.stripe || cfg.gocardless) && !cfg.pagamentiTipo) app.log.warn('PAGAMENTI_TIPO_DOCUMENTO non impostata: webhook di pagamento disattivati');
 if (!clickup) app.log.warn('ClickUp non configurato: worker e confronto ClickUp disattivati');
@@ -61,19 +80,7 @@ async function controllo() {
   }
 }
 
-const timer: NodeJS.Timeout[] = [];
-function ogni(sec: number, nome: string, fn: () => Promise<unknown>) {
-  let inCorso = false;
-  timer.push(
-    setInterval(() => {
-      if (inCorso) return;
-      inCorso = true;
-      fn()
-        .catch((e: Error) => app.log.error({ err: e.message }, `${nome} fallito`))
-        .finally(() => (inCorso = false));
-    }, sec * 1000),
-  );
-}
+const { ogni } = pianificatore;
 
 await controllo();
 ogni(60, 'controllo', async () => {
@@ -100,13 +107,15 @@ ogni(60, 'riconciliazione', async () => {
   });
 });
 
-async function chiudi(segnale: string) {
-  app.log.info({ segnale }, 'arresto');
-  for (const t of timer) clearInterval(t);
-  await app.close().catch(() => undefined);
-  await pool.end().catch(() => undefined);
-  process.exit(0);
-}
+// Arresto ordinato (SIGTERM, SIGINT e riavvio per le variabili): timer fermati, richieste e lavori in corso aspettati con un tetto, poi pool e uscita.
+const chiudi = creaArresto({
+  log: app.log,
+  ferma: () => pianificatore.ferma(),
+  chiudiApp: () => app.close(),
+  chiudiPool: () => pool.end(),
+  lavori,
+  uscita: (codice) => process.exit(codice),
+});
 process.on('SIGTERM', () => void chiudi('SIGTERM'));
 process.on('SIGINT', () => void chiudi('SIGINT'));
 

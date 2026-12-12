@@ -1,6 +1,6 @@
 // Impostazioni > Variabili (U-I1): prove sullo script del portale senza browser e senza jsdom. Le funzioni vere si estraggono dal sorgente e girano
 // su un DOM finto minimo; fetch è finto, quindi si vedono le richieste reali (metodo, percorso, corpo) e il loro ordine rispetto alle conferme.
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { _perTest } from '../src/dashboard-ui.js';
 import { IMP_VARIABILI } from '../src/ui/imp-variabili.js';
 
@@ -168,17 +168,17 @@ interface Richiesta {
 }
 type Risposta = { status: number; corpo: unknown };
 
-const monta = (voci: Voce[] = VOCI, cifratura = true, getFallisce = false) => {
+const monta = (voci: Voce[] = VOCI, cifratura = true, getFallisce = false, extraLista: Record<string, unknown> = {}) => {
   const richieste: Richiesta[] = [];
   const toast: string[] = [];
   const conferme: { titolo: string; testo: string; ok: string; fn: () => void }[] = [];
   const riautenticazioni: unknown[] = [];
-  const stato = { rispondi: (_r: Richiesta): Risposta | undefined => undefined, getFallisce };
+  const stato = { rispondi: (_r: Richiesta): Risposta | undefined => undefined, getFallisce, rispondiGet: (_r: Richiesta): Risposta | undefined => undefined, extraLista };
   const fetch = (url: string, init: { method: string; body?: string }) => {
     const r: Richiesta = { metodo: init.method, url, corpo: init.body ? (JSON.parse(init.body) as Richiesta['corpo']) : undefined };
     richieste.push(r);
     let x: Risposta;
-    if (init.method === 'GET') x = stato.getFallisce ? { status: 500, corpo: { errore: 'errore del server' } } : { status: 200, corpo: { cifratura, voci } };
+    if (init.method === 'GET') x = stato.rispondiGet(r) ?? (stato.getFallisce ? { status: 500, corpo: { errore: 'errore del server' } } : { status: 200, corpo: { cifratura, voci, ...stato.extraLista } });
     else x = stato.rispondi(r) ?? { status: 200, corpo: voci.find((v) => url.endsWith(`/${v.chiave}`)) };
     // copia come farebbe la rete: il codice può modificare la risposta senza toccare i dati del test
     const corpoRete: unknown = x.corpo === undefined ? undefined : JSON.parse(JSON.stringify(x.corpo));
@@ -199,7 +199,7 @@ const monta = (voci: Voce[] = VOCI, cifratura = true, getFallisce = false) => {
   const f = new Function(...Object.keys(amb), `'use strict';${nomi.map(blocco).join('\n')}\nreturn {${NOMI_IMP.map((n) => `${n}:${n}`).join(',')}};`)(...Object.values(amb)) as Record<string, (...a: unknown[]) => unknown>;
   const corpo = new Nodo('div');
   const pronto = f.imp_variabili!(corpo) as Promise<void>;
-  return { f, corpo, pronto, richieste, toast, conferme, riautenticazioni, stato };
+  return { f, corpo, pronto, richieste, toast, conferme, riautenticazioni, stato, posizione: amb.location };
 };
 const scrivi = (n: Nodo, v: string) => {
   n.value = v;
@@ -221,7 +221,7 @@ describe('Impostazioni > Variabili: caricamento', () => {
   it('nota fissa in cima; voci raggruppate nell’ordine del servizio, con la chiave e lo stato di ognuna', async () => {
     const t = monta();
     await t.pronto;
-    expect(t.corpo.textContent).toContain('I valori salvati qui saranno usati dal servizio quando leggerà la configurazione dal portale; oggi vale ancora l’ambiente.');
+    expect(t.corpo.textContent).toContain('I valori salvati qui prevalgono su quelli dell’ambiente e il servizio li legge quando si avvia: dopo ogni salvataggio si riavvia da solo');
     expect(gruppiVisibili(t.corpo)).toEqual(['Stripe', 'Pagamenti', 'Code', 'Avvisi']);
     expect(righeVisibili(t.corpo)).toEqual(['STRIPE_API_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_LIVEMODE', 'GC_TRIGGER_ACTION', 'CLICKUP_RPM', 'CLICKUP_API_URL', 'TELEGRAM_BOT_TOKEN']);
     const testo = (k: string) => riga(t.corpo, k).textContent;
@@ -809,8 +809,10 @@ describe('Impostazioni > Variabili: regole del portale per questo file', () => {
     }
     expect([...IMP_VARIABILI.matchAll(/^function ([a-z_]+)\(/gm)].every((m) => m[1]!.startsWith('imp_'))).toBe(true);
     // ogni chiama() è dentro un percorso che finisce in imp_var_esegui (then con errore) oppure ha il suo catch
-    expect(IMP_VARIABILI.match(/api\(/g)!.length).toBe(1);
+    expect(IMP_VARIABILI.match(/api\(/g)!.length).toBe(2); // elenco delle variabili e verifica delle integrazioni
     expect(blocco('imp_var_carica')).toContain('.catch(');
+    expect(blocco('imp_var_verifica')).toMatch(/\.then\(function\(d\)[\s\S]*function\(e\)/);
+    expect(blocco('imp_var_giro')).toMatch(/\.then\(function\(d\)[\s\S]*function\(e\)/);
     expect(blocco('imp_var_esegui')).toMatch(/\.then\(function\(nuova\)[\s\S]*function\(e\)/);
   });
 
@@ -819,5 +821,203 @@ describe('Impostazioni > Variabili: regole del portale per questo file', () => {
     expect(r).toContain("type:'password'");
     expect(r).not.toMatch(/value:/);
     expect(blocco('imp_var_riga')).toContain("c.ctrl.type!=='checkbox'");
+  });
+});
+
+// ------------------------------------------------------------------ variabili attive (#91, #100): origine, riavvio, verifica delle integrazioni
+describe('Impostazioni > Variabili: variabili attive', () => {
+  afterEach(() => void vi.useRealTimers());
+  const URL_SERVIZIO = '/dashboard/api/impostazioni/variabili/servizio';
+  const URL_STATO = '/dashboard/api/impostazioni/variabili/stato';
+  const ESITI = {
+    controllato_il: '2026-12-12T08:30:00Z',
+    integrazioni: [
+      { id: 'clickup', nome: 'ClickUp', esito: 'ok', origine: 'env' },
+      { id: 'stripe', nome: 'Stripe', esito: 'errore', motivo: 'credenziali rifiutate', origine: 'db' },
+      { id: 'telegram', nome: 'Telegram', esito: 'non_configurata', origine: 'nessuna' },
+      { id: 'brevo', nome: 'Email (Brevo)', esito: 'non_verificabile', motivo: 'configurata, ma non si può provare senza inviare un messaggio', origine: 'mista' },
+    ],
+  };
+  const salvaRpm = (t: ReturnType<typeof monta>) => {
+    t.stato.rispondi = (r) => ({ status: 200, corpo: { ...VOCI.find((v) => r.url.endsWith(`/${v.chiave}`))!, impostata: true, valore: r.corpo!.valore, riavvio: true } });
+    const r = riga(t.corpo, 'CLICKUP_RPM');
+    scrivi(ctrlDi(r, 'CLICKUP_RPM'), '60');
+    bottone(r, 'Salva').dispatch('click');
+  };
+  /** Risposte di /servizio in sequenza (ultima ripetuta); `null` = servizio spento (errore 502). */
+  const servizio = (t: ReturnType<typeof monta>, sequenza: (string | null)[]) => {
+    let n = 0;
+    t.stato.rispondiGet = (r) => {
+      if (r.url === URL_SERVIZIO) {
+        const x = sequenza[Math.min(n++, sequenza.length - 1)];
+        return x === null ? { status: 502, corpo: { errore: 'bad gateway' } } : { status: 200, corpo: { avvio_id: x, avviato_il: '2026-12-12T08:00:00Z', riavvio_in_attesa: true } };
+      }
+      if (r.url === URL_STATO) return { status: 200, corpo: ESITI };
+      return undefined;
+    };
+  };
+  const chiamate = (t: ReturnType<typeof monta>, url: string) => t.richieste.filter((x) => x.url === url).length;
+
+  it('per ogni variabile dice da dove viene il valore in uso (portale, ambiente, scartata, salvata ma non ancora in uso) senza mai mostrare valori', async () => {
+    const voci: Voce[] = [
+      { ...VOCI[0]!, origine: 'db' } as Voce,
+      { ...VOCI[4]!, origine: 'env' } as Voce,
+      { ...VOCI[3]!, origine: 'env', scartata: 'non_valido' } as Voce,
+      { ...VOCI[2]!, origine: 'env' } as Voce,
+      { ...VOCI[5]!, origine: 'nessuna' } as Voce,
+      { ...VOCI[1]!, origine: 'db' } as Voce,
+      { ...VOCI[6]! },
+    ];
+    const t = monta(voci);
+    await t.pronto;
+    const uso = (k: string) => tutti(riga(t.corpo, k), (n) => n.getAttribute('id') === `imp-u-${k}`)[0]?.textContent ?? '';
+    expect(uso('STRIPE_API_KEY')).toBe('In uso' + 'In uso: valore del portale');
+    expect(uso('CLICKUP_RPM')).toBe('In attesa' + 'Salvata, non ancora in uso: lo sarà dopo il riavvio');
+    expect(uso('GC_TRIGGER_ACTION')).toMatch(/^Scartata.*non valido.*vale l’ambiente/);
+    expect(uso('STRIPE_LIVEMODE')).toBe('In uso' + 'In uso: valore dell’ambiente');
+    expect(uso('CLICKUP_API_URL')).toContain('predefinito del servizio');
+    expect(uso('STRIPE_WEBHOOK_SECRET')).toBe('In attesa' + 'Ancora in uso fino al riavvio: il valore del portale è stato tolto');
+    expect(uso('TELEGRAM_BOT_TOKEN')).toBe(''); // il servizio non ha mandato l'origine: nessuna riga
+    // il campo descrive anche la riga di origine, e nessun valore compare nella pagina
+    expect(ctrlDi(t.corpo, 'STRIPE_API_KEY').getAttribute('aria-describedby')).toContain('imp-u-STRIPE_API_KEY');
+  });
+
+  it('il testo in cima parla del riavvio automatico e dell’ambiente come ripiego', async () => {
+    const t = monta();
+    await t.pronto;
+    expect(t.corpo.textContent).toContain('dopo ogni salvataggio si riavvia da solo');
+    expect(t.corpo.textContent).toContain('Se un valore del portale non è valido, il servizio usa quello dell’ambiente e ti avvisa.');
+    expect(t.corpo.textContent).not.toContain('oggi vale ancora l’ambiente');
+  });
+
+  it('se la configurazione con i valori del portale non si caricava, lo dice in cima', async () => {
+    const t = monta(VOCI, true, false, { ripiego: true });
+    await t.pronto;
+    expect(t.corpo.textContent).toContain('Valori del portale non in uso');
+    expect(t.corpo.textContent).toContain('il servizio usa solo l’ambiente');
+  });
+
+  it('dopo il salvataggio: «Riavvio in corso», attesa del processo nuovo (cambia avvio_id), poi ricarica la pagina e mostra l’esito delle integrazioni', async () => {
+    vi.useFakeTimers();
+    const t = monta(VOCI, true, false, { servizio: { avvio_id: 'processo-1' } });
+    servizio(t, ['processo-1', null, 'processo-2']);
+    await t.pronto;
+    salvaRpm(t);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.toast).toEqual(['CLICKUP_RPM salvata']);
+    expect(t.corpo.textContent).toContain('Riavvio in corso');
+    expect(t.corpo.textContent).toContain('la pagina si aggiorna da sola');
+    const annuncio = tutti(t.corpo, (n) => n.getAttribute('role') === 'status' && n.getAttribute('aria-live') === 'polite' && n.textContent === 'Riavvio del servizio in corso');
+    expect(annuncio).toHaveLength(1);
+    // prima prova a 3 s: ancora il processo vecchio; poi il servizio non risponde; poi risponde un processo nuovo
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(chiamate(t, URL_SERVIZIO)).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(chiamate(t, URL_SERVIZIO)).toBe(1);
+    expect(t.corpo.textContent).toContain('Riavvio in corso');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(chiamate(t, URL_SERVIZIO)).toBe(2);
+    expect(t.corpo.textContent).toContain('Riavvio in corso');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(chiamate(t, URL_SERVIZIO)).toBe(3);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    // ricaricata la lista e fatta la verifica, in quest'ordine
+    const ordine = t.richieste.map((x) => `${x.metodo} ${x.url}`).filter((x) => !x.startsWith('PUT'));
+    expect(ordine.slice(-3)).toEqual([`GET ${URL_SERVIZIO}`, 'GET /dashboard/api/impostazioni/variabili', `GET ${URL_STATO}`]);
+    expect(chiamate(t, '/dashboard/api/impostazioni/variabili')).toBe(2);
+    expect(t.corpo.textContent).toContain('Servizio riavviato');
+    expect(t.corpo.textContent).not.toContain('Riavvio in corso');
+    // tabella: testo oltre al colore, motivo, origine dei valori
+    const tab = tutti(t.corpo, (n) => n.tagName === 'table')[0]!;
+    const righeTab = tutti(tab, (n) => n.tagName === 'tr' && n.figli.some((f) => f instanceof Nodo && f.tagName === 'td')).map((tr) => (tr.figli as Nodo[]).map((c) => c.textContent));
+    expect(righeTab).toEqual([
+      ['ClickUp', 'Funziona', '', 'Valori dell’ambiente'],
+      ['Stripe', 'Non funziona', 'credenziali rifiutate', 'Valori del portale'],
+      ['Telegram', 'Non configurata', '', 'Nessun valore'],
+      ['Email (Brevo)', 'Non verificabile', 'configurata, ma non si può provare senza inviare un messaggio', 'Valori del portale e dell’ambiente'],
+    ]);
+    expect(tutti(tab, (n) => n.tagName === 'caption')[0]!.textContent).toBe('Esito della verifica delle integrazioni');
+    expect(tutti(tab, (n) => n.tagName === 'th' && n.getAttribute('scope') === 'col')).toHaveLength(4);
+    // il verde e il rosso stanno nei tag, sempre con il testo accanto
+    expect(tutti(tab, (n) => n.className === 'tag verde').map((n) => n.textContent)).toEqual(['Funziona']);
+    expect(tutti(tab, (n) => n.className === 'tag rosso').map((n) => n.textContent)).toEqual(['Non funziona']);
+    expect(tutti(t.corpo, (n) => n.getAttribute('aria-live') === 'polite').some((n) => n.textContent === 'Verifica finita: 1 integrazione non funziona')).toBe(true);
+  });
+
+  it('più salvataggi di fila non avviano più attese: una sola sequenza di prove', async () => {
+    vi.useFakeTimers();
+    const t = monta(VOCI, true, false, { servizio: { avvio_id: 'processo-1' } });
+    servizio(t, ['processo-1']);
+    await t.pronto;
+    salvaRpm(t);
+    await vi.advanceTimersByTimeAsync(0);
+    salvaRpm(t);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(chiamate(t, URL_SERVIZIO)).toBe(1);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(chiamate(t, URL_SERVIZIO)).toBe(2);
+  });
+
+  it('se il servizio non torna entro cinque minuti: «Riavvio lento» e «Controlla ora»', async () => {
+    vi.useFakeTimers();
+    const t = monta(VOCI, true, false, { servizio: { avvio_id: 'processo-1' } });
+    servizio(t, [null]);
+    await t.pronto;
+    salvaRpm(t);
+    await vi.advanceTimersByTimeAsync(3000 + 150 * 2000 + 1000);
+    expect(chiamate(t, URL_SERVIZIO)).toBe(150);
+    expect(t.corpo.textContent).toContain('Riavvio lento');
+    expect(t.corpo.textContent).not.toContain('Riavvio in corso');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(chiamate(t, URL_SERVIZIO)).toBe(150); // ha smesso
+    bottone(t.corpo, 'Controlla ora').dispatch('click');
+    expect(t.corpo.textContent).toContain('Riavvio in corso');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(chiamate(t, URL_SERVIZIO)).toBe(151);
+  });
+
+  it('sessione scaduta durante l’attesa: «Accedi di nuovo» con il pulsante per accedere, senza reindirizzare da solo', async () => {
+    vi.useFakeTimers();
+    const t = monta(VOCI, true, false, { servizio: { avvio_id: 'processo-1' } });
+    await t.pronto;
+    t.stato.rispondiGet = (r) => (r.url === URL_SERVIZIO ? { status: 401, corpo: {} } : undefined);
+    salvaRpm(t);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(t.corpo.textContent).toContain('Accedi di nuovo');
+    expect(t.corpo.textContent).toContain('La sessione è scaduta durante il riavvio.');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(chiamate(t, URL_SERVIZIO)).toBe(1);
+    bottone(t.corpo, 'Accedi').dispatch('click');
+    expect(t.posizione.href).toBe('/dashboard/login');
+  });
+
+  it('il pulsante «Verifica» chiede lo stato, ignora il doppio clic e dice l’esito a parole; un errore si mostra senza il testo del servizio', async () => {
+    const t = monta();
+    t.stato.rispondiGet = (r) => (r.url === URL_STATO ? { status: 200, corpo: ESITI } : undefined);
+    await t.pronto;
+    expect(t.corpo.textContent).toContain('Premi «Verifica»');
+    const b = bottone(t.corpo, 'Verifica');
+    b.dispatch('click');
+    b.dispatch('click');
+    expect(bottone(t.corpo, 'Verifica in corso…').disabled).toBe(true);
+    await flush();
+    expect(chiamate(t, URL_STATO)).toBe(1);
+    expect(t.corpo.textContent).toContain('Non funziona');
+    expect(t.corpo.textContent).toContain('Prove in sola lettura, senza inviare nulla');
+    // di nuovo, ma il servizio non risponde
+    t.stato.rispondiGet = (r) => (r.url === URL_STATO ? { status: 500, corpo: { errore: 'errore interno' } } : undefined);
+    bottone(t.corpo, 'Verifica').dispatch('click');
+    await flush();
+    const al = tutti(t.corpo, (n) => n.getAttribute('role') === 'alert' && n.textContent.includes('Non riesco a eseguire la verifica.'));
+    expect(al).toHaveLength(1);
+    expect(al[0]!.textContent).toContain('errore interno');
+  });
+
+  it('nello script: nessuna prova si manda da qui (solo GET alle rotte del servizio), nessun valore nei testi dello stato', () => {
+    for (const nome of ['imp_var_verifica', 'imp_var_giro']) expect(blocco(nome)).not.toMatch(/'(PUT|POST|DELETE)'/);
+    expect(IMP_VARIABILI).not.toMatch(/sendMessage|getMe|api\.stripe|api\.telegram/);
+    expect(blocco('imp_var_uso')).not.toMatch(/\.valore/);
   });
 });

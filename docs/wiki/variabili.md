@@ -25,6 +25,19 @@ Clienti, SLA e dashboard (#42, #45, #67, #72, dettagli in docs/crm-ticket.md):
 - dashboard (tutte o nessuna): KEYCLOAK_ISSUER, KEYCLOAK_CLIENT_ID, KEYCLOAK_CLIENT_SECRET, DASHBOARD_SESSION_SECRET (min 32 caratteri), DASHBOARD_URL_BASE, KEYCLOAK_CLAIM_BUSINESS (default `business`), KEYCLOAK_ACR_RICHIESTO (default `mfa`), KEYCLOAK_AMR_AMMESSI (default `otp,hwk,swk,webauthn`)
 - cifratura (#54, #58): CIFRATURA_CHIAVI (`kid:base64`, 32 byte per chiave), CIFRATURA_KID_ATTIVO; insieme o nessuna
 
+## Variabili del portale e variabili di avvio (#91, #99, #100)
+
+Dal pezzo "Variabili attive" i valori salvati in Impostazioni > Variabili (solo owner) sono **usati dal servizio**:
+- all'avvio il servizio legge dal DB le impostazioni e i segreti (cifrati, #54.1) e li applica **sopra** l'ambiente (`src/variabili-attive.ts`): il valore del portale prevale. Un valore non segreto "rimosso" (JSON null) e un segreto revocato valgono "non impostata": vale l'ambiente.
+- ogni valore del portale passa dalla stessa validazione del salvataggio; uno non valido, un segreto che non si decifra o senza `CIFRATURA_*` si **scarta** (vale l'ambiente) con un avviso nel log (solo il nome della chiave) e una notifica su Telegram senza valori.
+- se la configurazione risultante non si carica (per esempio ClickUp a metà), il servizio torna **per intero** all'ambiente, con un errore nel log e la notifica `variabili_ripiego`.
+- se il DB non si legge (006 non applicata, permesso negato, errore) il servizio parte con l'ambiente e lo scrive nel log (`variabili_db_non_lette`).
+- il servizio non scrive mai nell'ambiente del processo e non ha permessi sul cluster. All'avvio scrive nel log i soli nomi delle chiavi in uso dal DB (`variabili_da_db`).
+- **dopo ogni salvataggio, ripristino o revoca riuscito il servizio si riavvia da solo** (`src/riavvio.ts`): attesa di 3 secondi dall'ultima richiesta (una raffica = un solo riavvio), mai prima di 60 secondi dall'avvio, attesa dei lavori e delle emissioni in corso (al massimo 60 secondi), poi arresto ordinato (`src/ciclo-vita.ts`: richieste e lavori finiti, pool chiuso, uscita 0) e Kubernetes lo rialza. Audit `servizio.riavvio_richiesto` (oggetto = nome della chiave, nessun valore) e log `riavvio_per_variabili`. Nessun avviso Telegram per il riavvio.
+- la pagina mostra, per ogni variabile, se in uso c'è il valore del portale o quello dell'ambiente, e per ogni integrazione (ClickUp, Stripe, GoCardless, Telegram, Email Brevo) una prova in sola lettura (`GET /dashboard/api/impostazioni/variabili/stato`, solo owner, `src/integrazioni.ts`): esito verde, rosso, non configurata o non verificabile, con un motivo generico. Prove: ClickUp una richiesta (campi della lista dei documenti, corsia interattiva), Stripe `GET /v1/invoices?limit=1` (un endpoint che il servizio usa davvero), nessun reindirizzamento seguito, GoCardless `GET /creditors?limit=1`, Telegram `getMe` (mai `sendMessage`), Brevo nessuna prova (non esiste un controllo senza invio).
+
+**Restano solo nell'ambiente** (il servizio ne ha bisogno prima di leggere il DB o per proteggere il portale): PG_*, APP_PG_*, PORT, BODY_LIMIT, RATE_LIMIT_PER_MIN, FORZA_BLOCCO, AVVIO_SENZA_CLICKUP, KEYCLOAK_*, DASHBOARD_*, CIFRATURA_*, N8N_TOKEN, OWNER_TOKEN, LOG_LEVEL. Le altre (elenco in `catalogoVariabili()` di `src/config-store.ts`) si possono impostare dal portale.
+
 Secret in k8s: `fatturazione-secrets` (ns `platform`) con PG_USER, PG_PASS, PG_DB (owner, solo migrazioni/backup/pulizia) e APP_PG_USER, APP_PG_PASS (servizio). Secret API da creare con `scripts/vps/crea-secret.sh`.
 
 Incoerenza da sistemare [DA VERIFICARE]: `.env.example` non include 20 nomi letti da `src/config.ts` (tra cui STRIPE_BUSINESS_PER_ACCOUNT, WORKER_ATTESA_CLICKUP_MIN, AVVIO_SENZA_CLICKUP) e contiene CLICKUP_CAMPO_BUSINESS_ID e CLICKUP_CAMPO_NUMERO_ID, che nessun file legge.
