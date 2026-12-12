@@ -27,6 +27,10 @@ const client = (fetchFn: typeof fetch, extra: { rpm?: number; log?: LogClickUp }
   creaClickUp({ token: 'tk-segreto', apiUrl: 'https://cu.test/api/v2', rpm: extra.rpm ?? 6000, campi: cfgTest().clickup!.campi, fetchFn, log: extra.log });
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status });
 const query = (url: string) => new URL(url).searchParams;
+/** Con i timer finti: fa avanzare l'orologio a piccoli passi finché `fatto()` è vero (tetto di sicurezza: 10 minuti simulati). */
+async function avantiFinche(fatto: () => boolean, passoMs: number): Promise<void> {
+  for (let i = 0; i < 600_000 / passoMs && !fatto(); i++) await vi.advanceTimersByTimeAsync(passoMs);
+}
 
 describe('coda ClickUp: corsie e tetto', () => {
   it('una richiesta interattiva in attesa passa davanti a quelle in background', async () => {
@@ -75,11 +79,18 @@ describe('coda ClickUp: corsie e tetto', () => {
 describe('coda ClickUp: equità, tetto di profondità e backoff', () => {
   const idDi = (c: Chiamata) => c.url.split('/task/')[1]!.split('?')[0]!;
 
+  // Timer finti: l'ordine di servizio non dipende dal carico della macchina (il test con timer reali era instabile sotto carico).
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('starvation: una richiesta in background dietro un paginatore interattivo parte entro 3 richieste', async () => {
+    vi.useFakeTimers();
     const { chiamate, fetchFn } = fetchFinto();
     const cu = client(fetchFn, { rpm: 1200 });
     const ia = cu.interattivo();
     const p = [cu.leggiTask('bg1'), cu.leggiTask('bg2'), ...Array.from({ length: 8 }, (_, i) => ia.leggiTask(`i${i + 1}`))];
+    await avantiFinche(() => chiamate.length >= 10, 50);
     await Promise.all(p);
     // bg1 era già partita; poi 3 interattive, quindi la quota minima serve bg2; le altre interattive proseguono.
     expect(chiamate.map(idDi)).toEqual(['bg1', 'i1', 'i2', 'i3', 'bg2', 'i4', 'i5', 'i6', 'i7', 'i8']);
@@ -336,7 +347,9 @@ describe('secchiello di gettoni (token bucket)', () => {
     const ia = cu.interattivo();
     for (let i = 0; i < 20; i++) void ia.leggiTask(`ui${i}`).catch(() => undefined);
     void cu.leggiTask('bg');
-    await avanza(30_000);
+    // Si avanza finché sono partite tutte e 21 le richieste (non per un tempo fisso: se una risposta tarda a risolversi,
+    // l'orologio finto non deve correre più della coda). A un gettone al secondo bastano ~21 s simulati.
+    await avantiFinche(() => chiamate.length >= 21, 500);
     const id = (c: Chiamata) => c.url.split('/task/')[1]!.split('?')[0]!;
     const ordine = chiamate.map(id);
     expect(ordine.indexOf('bg')).toBe(3); // dopo ui0, ui1, ui2
