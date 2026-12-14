@@ -1,5 +1,5 @@
-// Flusso proforme P1 (#103), interfaccia: voce di menu con il numero in attesa, pagina #/proforme con la tabella, pulsanti Anteprima/Approva/Rifiuta presenti ma
-// disattivati. Prove sullo script del portale senza browser e senza jsdom: le funzioni vere si estraggono dal sorgente e girano su un DOM finto minimo; fetch è finto.
+// Flusso proforme P1 e P2 (#103, #105), interfaccia: voce di menu con il numero in attesa, pagina #/proforme con la tabella, Anteprima attiva (finestra con un
+// iframe sandbox), Approva e Rifiuta presenti ma disattivati. Prove sullo script del portale senza browser e senza jsdom: le funzioni vere si estraggono dal sorgente e girano su un DOM finto minimo; fetch è finto.
 import { describe, expect, it } from 'vitest';
 import { _perTest } from '../src/dashboard-ui.js';
 import { PROFORME } from '../src/ui/proforme.js';
@@ -29,6 +29,8 @@ class Nodo {
   figli: (Nodo | Testo)[] = [];
   attrs = new Map<string, string>();
   ascolti: Record<string, (() => void)[]> = {};
+  classi: string[] = [];
+  classList = { add: (c: string) => void this.classi.push(c) };
   constructor(public tagName: string) {}
   get textContent(): string {
     return this.figli.map((f) => f.textContent).join(' ').replace(/\s+/g, ' ').trim();
@@ -92,6 +94,8 @@ const BASE = { attivo: true, configurato: true, vecchio: false, liste: [{ attivi
 function monta(o: { permessi?: Record<string, boolean>; risposta?: unknown; status?: number; conteggio?: unknown } = {}) {
   const richieste: string[] = [];
   const annunci: string[] = [];
+  const finestre: { titolo: string; corpo: Nodo; azioni: { testo: string; fn?: () => void }[] }[] = [];
+  const dialogo = new Nodo('div');
   const stato = { risposta: o.risposta, conteggio: o.conteggio, status: o.status ?? 200, menu: 0, carica: 0 };
   const fetch = (url: string) => {
     richieste.push(url);
@@ -119,10 +123,12 @@ function monta(o: { permessi?: Record<string, boolean>; risposta?: unknown; stat
     menu: () => void stato.menu++,
     carica: () => void stato.carica++,
     segnaScaduta: () => undefined,
+    modale: (titolo: string, corpo: Nodo, azioni: { testo: string; fn?: () => void }[]) => void finestre.push({ titolo, corpo, azioni }),
+    $: (sel: string) => (sel === '#modale .sc2' ? dialogo : null),
   };
   const base = ['T', 'add', 'E', 'enc', 'qs', 'chiama', 'api', 'btn', 'tag', 'vuoto'];
   const f = new Function(...Object.keys(amb), `'use strict';${base.map(blocco).join('\n')}\n${VAR}\n${NOMI.map(blocco).join('\n')}\nreturn {${NOMI.map((n) => `${n}:${n}`).join(',')}};`)(...Object.values(amb)) as Record<string, (...a: unknown[]) => unknown>;
-  return { f, S, richieste, annunci, stato, radice: () => radice };
+  return { f, S, richieste, annunci, stato, finestre, dialogo, radice: () => radice };
 }
 
 describe('sorgente', () => {
@@ -208,22 +214,60 @@ describe('pagina Proforme da approvare', () => {
     expect(r.textContent).toContain('Totale 970,00 €');
   });
 
-  it('Anteprima, Approva e Rifiuta ci sono ma sono disattivati, spiegano il perché e non fanno nessuna richiesta', async () => {
+  it('Anteprima è attiva e accessibile; Approva e Rifiuta restano disattivati, spiegano il perché e non fanno nessuna richiesta', async () => {
     const t = monta({ risposta: { ...BASE, totale: 1, proforme: [riga('B1')] } });
     await t.f.proformePagina!();
     const bt = perTag(t.radice(), 'button').filter((b) => ['Anteprima', 'Approva', 'Rifiuta'].includes(b.textContent));
     expect(bt.map((b) => b.textContent)).toEqual(['Anteprima', 'Approva', 'Rifiuta']);
     for (const b of bt) {
-      expect(b.has('disabled')).toBe(true);
       expect(b.getAttribute('type')).toBe('button');
-      expect(b.getAttribute('aria-describedby')).toBe('pf-nota');
       expect(b.getAttribute('aria-label')).toBe(`${b.textContent} proforma B1`);
+    }
+    const [ant, ...fermi] = bt;
+    expect(ant!.has('disabled')).toBe(false);
+    expect(ant!.getAttribute('aria-haspopup')).toBe('dialog');
+    expect(ant!.ascolti.click).toHaveLength(1);
+    for (const b of fermi) {
+      expect(b.has('disabled')).toBe(true);
+      expect(b.getAttribute('aria-describedby')).toBe('pf-nota');
       expect(b.ascolti.click).toBeUndefined();
     }
     const nota = tutti(t.radice(), (n) => n.getAttribute('id') === 'pf-nota')[0]!;
-    expect(nota.textContent).toContain('arrivano nel prossimo passo');
+    expect(nota.textContent).toContain('Approvazione e rifiuto arrivano nel prossimo passo');
     expect(nota.textContent).toContain('non numeri di documento');
     expect(t.richieste).toHaveLength(1);
+  });
+
+  it('Anteprima apre una finestra con un iframe sandbox vuoto (nessuno script), con titolo, che carica da solo la pagina del servizio; nessuna richiesta fetch, nessun campo note', async () => {
+    const t = monta({ risposta: { ...BASE, totale: 2, proforme: [riga('B1'), riga('B2', { task_id: 'a b/c' })] } });
+    await t.f.proformePagina!();
+    const anteprima = (n: string) => perTag(t.radice(), 'button').filter((b) => b.getAttribute('aria-label') === `Anteprima proforma ${n}`)[0]!;
+    anteprima('B1').ascolti.click![0]!();
+    expect(t.finestre).toHaveLength(1);
+    const w = t.finestre[0]!;
+    expect(w.titolo).toBe('Anteprima proforma B1');
+    expect(w.azioni.map((a) => a.testo)).toEqual(['Chiudi']); // Chiudi = chiudiModale (nessuna azione propria): Esc e il pulsante chiudono, il fuoco torna al pulsante Anteprima
+    expect(w.azioni[0]!.fn).toBeUndefined();
+    const fr = perTag(w.corpo, 'iframe');
+    expect(fr).toHaveLength(1);
+    expect(fr[0]!.getAttribute('src')).toBe('/dashboard/api/proforme/t-B1/anteprima');
+    expect(fr[0]!.has('sandbox')).toBe(true);
+    expect(fr[0]!.getAttribute('sandbox')).toBe(''); // vuoto: nessun permesso
+    expect(fr[0]!.getAttribute('title')).toBe('Anteprima della proforma B1');
+    expect(fr[0]!.getAttribute('tabindex')).toBe('0');
+    expect(t.dialogo.classi).toContain('pf-ant');
+    // niente campi di scrittura (le note arrivano dopo l'approvazione), nessuna richiesta oltre alla lista
+    expect(perTag(w.corpo, 'input')).toHaveLength(0);
+    expect(perTag(w.corpo, 'textarea')).toHaveLength(0);
+    expect(t.richieste).toHaveLength(1);
+    // stato per i lettori di schermo: prima "caricamento", poi "terminato"
+    const stato = tutti(w.corpo, (n) => n.getAttribute('role') === 'status')[0]!;
+    expect(stato.textContent).toContain('Caricamento');
+    fr[0]!.ascolti.load![0]!();
+    expect(stato.textContent).toContain('Caricamento terminato');
+    // l'identificativo della task nell'indirizzo è codificato
+    anteprima('B2').ascolti.click![0]!();
+    expect(perTag(t.finestre[1]!.corpo, 'iframe')[0]!.getAttribute('src')).toBe('/dashboard/api/proforme/a%20b%2Fc/anteprima');
   });
 
   it('su schermi stretti la tabella scorre in una regione con nome e raggiungibile da tastiera', async () => {

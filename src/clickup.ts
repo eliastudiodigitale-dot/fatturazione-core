@@ -47,6 +47,8 @@ export interface TaskCrm {
   relazioni: Record<string, RelazioneCampo[]>;
   /** Presente (e vero) solo se ClickUp segnala la task come archiviata: una subtask archiviata non è più un referente. */
   archiviata?: boolean;
+  /** Descrizione, solo per le sottotask di una task letta per intero (`TaskDettaglio.sottotask`): serve alle righe della proforma (#103). */
+  descrizione?: string;
 }
 
 /** Task collegata da un campo relazione: `nome` assente se ClickUp non l'ha mandato nel valore. */
@@ -233,6 +235,9 @@ type RawTaskCrm = {
   custom_fields?: RawCampoCompleto[];
   parent?: string | null;
   archived?: boolean;
+  description?: string | null;
+  markdown_description?: string | null;
+  text_content?: string | null;
 };
 
 const dataMs = (v: unknown): Date | null => {
@@ -308,8 +313,6 @@ export function taskCrm(t: RawTaskCrm): TaskCrm {
 }
 
 type RawTaskDettaglio = RawTaskCrm & {
-  description?: string | null;
-  markdown_description?: string | null;
   list?: { id?: string } | null;
   archived?: boolean;
   subtasks?: RawTaskCrm[];
@@ -319,10 +322,10 @@ type RawCommento = { id?: string | number; comment_text?: string; user?: { usern
 export function taskDettaglio(t: RawTaskDettaglio): TaskDettaglio {
   return {
     ...taskCrm(t),
-    descrizione: t.markdown_description ?? t.description ?? '',
+    descrizione: t.markdown_description || t.description || t.text_content || '',
     lista: t.list?.id ? String(t.list.id) : null,
     archiviata: t.archived === true,
-    sottotask: (t.subtasks ?? []).map(taskCrm),
+    sottotask: (t.subtasks ?? []).map((x) => ({ ...taskCrm(x), descrizione: x.markdown_description || x.description || x.text_content || '' })),
   };
 }
 

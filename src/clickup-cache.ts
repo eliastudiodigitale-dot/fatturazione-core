@@ -239,6 +239,11 @@ export function creaPortaleClickUp(api: ClickUpApi, cache: CacheClickUp) {
   return {
     task: (id: string): Promise<Letto<TaskDettaglio>> => cache.leggi(kTask(id), () => ia.leggiTask(id)),
     /** Task riletta da ClickUp senza passare dal dato in cache (che si butta): serve prima di scrivere, per decidere su valori attuali (ambito, attività). */
+    /**
+     * Task letta da ClickUp senza passare dalla cache e senza metterla in cache: per l'anteprima della proforma (#105), che deve mostrare i dati di adesso e non
+     * lasciarne copie in memoria oltre la richiesta. Solo l'errore 502 chiaro.
+     */
+    taskDiretta: (id: string): Promise<TaskDettaglio> => chiaro(() => ia.leggiTask(id)),
     taskFresca: (id: string): Promise<Letto<TaskDettaglio>> => {
       cache.invalida(kTask(id));
       return cache.leggi(kTask(id), () => ia.leggiTask(id));

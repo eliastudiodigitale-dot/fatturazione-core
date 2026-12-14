@@ -769,6 +769,9 @@ svg.ch.gx .hit[data-clic]{cursor:pointer}
 .pf-t{min-width:760px}
 .pf-t td{vertical-align:top}
 .pf-t .btn[disabled]{opacity:.6;cursor:not-allowed}
+.imp-logo{display:block;width:72px;height:72px;border-radius:999px;object-fit:cover;border:1px solid var(--line2);background:#fff}
+#modale .sc2.pf-ant{width:min(920px,100%)}
+.pf-fr{display:block;width:100%;height:68vh;min-height:320px;border:1px solid var(--line2);border-radius:var(--r);background:#fff}
 .av-cmd{display:block;margin:6px 0;padding:8px 10px;background:var(--sup);border:1px solid var(--line2);border-radius:var(--r);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;white-space:pre-wrap;word-break:break-all;user-select:all}
 
 /* ---------- contrasto forzato (Windows): i bordi e l'anello del fuoco passano ai colori di sistema */

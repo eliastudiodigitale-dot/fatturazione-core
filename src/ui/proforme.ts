@@ -1,14 +1,17 @@
-// Proforme da approvare (flusso proforme P1, #103, solo owner): voce di menu con il numero in attesa, pagina #/proforme con la tabella dei progetti che hanno
-// la casella "proforma" vera in ClickUp (B#, progetto, cliente, totale, attività, problemi). Anteprima, Approva e Rifiuta ci sono ma sono disattivati:
-// arrivano nel prossimo pezzo. I dati si leggono da ClickUp a ogni apertura e non si salvano in nessun posto del browser (#65).
+// Proforme da approvare (flusso proforme P1 e P2, #103, #105, solo owner): voce di menu con il numero in attesa, pagina #/proforme con la tabella dei progetti
+// che hanno la casella "proforma" vera in ClickUp (B#, progetto, cliente, totale, attività, problemi). Anteprima (P2): apre una finestra con il documento
+// generato dal servizio in un iframe con sandbox vuoto (nessuno script, nessun accesso alla pagina del portale); Approva e Rifiuta ci sono ma sono disattivati
+// (P3). I dati si leggono da ClickUp a ogni apertura e non si salvano in nessun posto del browser (#65).
 // Convenzioni: prefisso pf_, nessun backtick né "${" (è String.raw), DOM solo con E/T, niente stili in linea (docs/portale-convenzioni.md).
 // Accessibilità (docs/accessibilita.md): tabella con caption e th scope, i problemi sono scritti a parole (mai solo un colore), i pulsanti disattivati
-// spiegano il perché con aria-describedby, la tabella scorre in orizzontale su schermi stretti in una regione raggiungibile da tastiera.
+// spiegano il perché con aria-describedby, la tabella scorre in orizzontale su schermi stretti in una regione raggiungibile da tastiera. La finestra
+// dell'anteprima è quella del portale (modale: titolo, fuoco sul pulsante Chiudi, Tab che non esce, Esc chiude, il fuoco torna al pulsante Anteprima); l'iframe ha
+// un titolo e tabindex 0 per scorrerlo con le frecce (Tab lo lascia).
 export const PROFORME = String.raw`
 // ---------------------------------------------------------------- Proforme da approvare
 var PF_CAMPI={pubTrackId:'pubTrackId',proforma:'proforma',pfCreata:'pf-creata',cliente:'cliente',firmatoPer:'Firmato per'};
 var PF_PROBLEMI={email_mancante:'Email mancante',totale_zero:'Totale zero',business_non_riconosciuto:'Business non riconosciuto'};
-var PF_NOTA='Anteprima, approvazione e rifiuto arrivano nel prossimo passo.';
+var PF_NOTA='Approvazione e rifiuto arrivano nel prossimo passo.';
 function pf_campi(l){return (l||[]).map(function(k){return PF_CAMPI[k]||k;}).join(', ');}
 /** Testo accessibile del numero in attesa. */
 function pf_etichetta(n){return n===1?'1 proforma da approvare':n+' proforme da approvare';}
@@ -44,11 +47,23 @@ function pf_avvisi_liste(d){
   });
   return out;
 }
+/** Anteprima: il documento è una pagina del servizio (GET, solo owner) mostrata in un iframe senza permessi: i dati del cliente restano nel documento, mai nella pagina del portale. */
+function pf_anteprima(p){
+  var url='/dashboard/api/proforme/'+enc(p.task_id)+'/anteprima';
+  var stato=E('p',{class:'mut',role:'status',text:'Caricamento dell’anteprima…'});
+  var fr=E('iframe',{class:'pf-fr',src:url,sandbox:true,title:'Anteprima della proforma '+p.numero,tabindex:'0',referrerpolicy:'no-referrer'});
+  fr.addEventListener('load',function(){stato.textContent='Caricamento terminato: nel riquadro c’è l’anteprima, oppure il motivo per cui non è disponibile.';});
+  modale('Anteprima proforma '+p.numero,E('div',{class:'col'},[E('p',{class:'mut',text:'Questo è il documento come sarà il PDF. Il numero è solo un segnaposto: il numero vero si assegna all’approvazione.'}),stato,fr]),[{testo:'Chiudi'}]);
+  var dlg=$('#modale .sc2');
+  if(dlg)dlg.classList.add('pf-ant');
+}
 function pf_riga(p){
   var etichette=(p.problemi||[]).map(function(k){return PF_PROBLEMI[k]||k;});
-  var az=E('div',{class:'row w'},['Anteprima','Approva','Rifiuta'].map(function(t){
+  var az=E('div',{class:'row w'},[
+    E('button',{type:'button',class:'btn sm','aria-label':'Anteprima proforma '+p.numero,'aria-haspopup':'dialog',on:{click:function(){pf_anteprima(p);}},text:'Anteprima'})
+  ].concat(['Approva','Rifiuta'].map(function(t){
     return E('button',{type:'button',class:'btn sm',disabled:true,'aria-label':t+' proforma '+p.numero,'aria-describedby':'pf-nota',title:PF_NOTA,text:t});
-  }));
+  })));
   return E('tr',{'data-id':p.task_id},[
     E('td',{class:'nb'},E('b',{text:p.numero})),
     E('td',{text:p.progetto}),

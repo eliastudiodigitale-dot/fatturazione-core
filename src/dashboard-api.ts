@@ -9,6 +9,7 @@ import { ErroreRichiesta, mezzanotteRoma } from './api-crm.js';
 import { businessSchema, consenti, ctx, idNum, obj, testo } from './api-comune.js';
 import { registraImpostazioni } from './api-impostazioni.js';
 import { registraBusiness } from './api-business.js';
+import { registraStudio } from './api-studio.js';
 import { registraAvvisi } from './api-avvisi.js';
 import { registraProforme } from './api-proforme.js';
 import { businessAttivi } from './business.js';
@@ -278,6 +279,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
   const guardie = { lettura, scrittura };
   registraImpostazioni(app, d, guardie);
   registraBusiness(app, d, guardie);
+  registraStudio(app, d, guardie);
   registraAvvisi(app, d, guardie);
   registraProforme(app, d, guardie);
   registraFatture(app, d, guardie);

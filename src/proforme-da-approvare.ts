@@ -13,7 +13,7 @@ import type { ListaProgetti } from './config.js';
 
 // ---------------------------------------------------------------- campi per nome (alias del flusso n8n)
 
-export type ChiaveCampoProgetto = 'pubTrackId' | 'proforma' | 'pfCreata' | 'cliente' | 'firmatoPer' | 'sconto' | 'extra' | 'spese' | 'inviapf' | 'emailLavoro';
+export type ChiaveCampoProgetto = 'pubTrackId' | 'proforma' | 'pfCreata' | 'cliente' | 'firmatoPer' | 'sconto' | 'extra' | 'spese' | 'inviapf' | 'emailLavoro' | 'valorepf' | 'preventivo';
 
 /** Alias come nel nodo n8n (FIELD_ALIASES), nell'ordine di preferenza. */
 const ALIAS: Record<ChiaveCampoProgetto, string[]> = {
@@ -27,12 +27,15 @@ const ALIAS: Record<ChiaveCampoProgetto, string[]> = {
   spese: ['spese'],
   inviapf: ['inviapf', 'invia proforma', 'inviaproforma'],
   emailLavoro: ['email lavoro'],
+  // P2 (anteprima): valorepf è l'importo delle sottotask di 2° livello, preventivo la riga "Preventivo" dei totali (nodo n8n "Code in JavaScript")
+  valorepf: ['valorepf', 'valore pf', 'valore proforma'],
+  preventivo: ['preventivo'],
 };
 
 /** Nome del campo come lo vede Elia in ClickUp (per gli avvisi e il portale: mai id, mai valori). */
 export const ETICHETTA_CAMPO: Record<ChiaveCampoProgetto, string> = {
   pubTrackId: 'pubTrackId', proforma: 'proforma', pfCreata: 'pf-creata', cliente: 'cliente', firmatoPer: 'Firmato per',
-  sconto: 'Sconto appl.', extra: 'Extra', spese: 'spese', inviapf: 'inviapf', emailLavoro: 'email lavoro',
+  sconto: 'Sconto appl.', extra: 'Extra', spese: 'spese', inviapf: 'inviapf', emailLavoro: 'email lavoro', valorepf: 'valorepf', preventivo: 'Preventivo',
 };
 
 /** Senza questi la lista non si legge: non si saprebbe cosa è già stato fatto, o chi è il cliente, o quanto vale il progetto (fail closed). */

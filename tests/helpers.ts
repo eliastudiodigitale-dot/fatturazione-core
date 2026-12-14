@@ -284,7 +284,7 @@ export class ClickUpFinto implements ClickUpApi {
       const tutte = this.tutteCrm(lista);
       const t = tutte.find((x) => x.id === taskId);
       if (t) {
-        return { ...t, descrizione: '', parent: t.parent ?? this.parentDi.get(taskId) ?? null, lista, archiviata: this.archiviate.has(taskId), sottotask: tutte.filter((x) => x.parent === taskId || this.parentDi.get(x.id) === taskId) };
+        return { ...t, descrizione: t.descrizione ?? '', parent: t.parent ?? this.parentDi.get(taskId) ?? null, lista, archiviata: this.archiviate.has(taskId), sottotask: tutte.filter((x) => x.parent === taskId || this.parentDi.get(x.id) === taskId) };
       }
     }
     throw new ErroreClickUp(404, 'task non trovata');

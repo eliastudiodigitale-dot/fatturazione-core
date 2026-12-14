@@ -137,6 +137,7 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
   gc_incasso_su_documento_annullato: { gravita: 'errore', titolo: 'Incasso GoCardless su un documento annullato: da guardare a mano' },
   proforme_campi_non_affidabili: { gravita: 'errore', titolo: 'Proforme: la lista dei progetti non ha i campi attesi (o sono ambigui): la lista non si legge' },
   proforme_lista_rifiutata: { gravita: 'errore', titolo: 'Proforme: ClickUp ha rifiutato la lista dei progetti (id da controllare in Impostazioni > Variabili)' },
+  proforma_anteprima_bloccata: { gravita: 'errore', titolo: 'Proforma: anteprima non generata per dati mancanti nel progetto (Firmato per, valorepf) o nella scheda cliente' },
   clickup_task_doppie: { gravita: 'errore', titolo: 'ClickUp: più task con la stessa chiave documento' },
   clickup_documento_rifiutato: { gravita: 'errore', titolo: 'ClickUp ha rifiutato la task del documento: lista o campi da controllare' },
   clickup_campo_business_mancante: { gravita: 'errore', titolo: 'ClickUp: la lista non ha il campo Business' },
