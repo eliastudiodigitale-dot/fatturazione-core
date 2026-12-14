@@ -764,6 +764,11 @@ svg.ch.gx .hit[data-clic]{cursor:pointer}
 .av-corpo p{margin:0 0 8px}
 .av-corpo ol{margin:4px 0 10px;padding-left:22px}
 .av-corpo li{margin:3px 0}
+.pf-nota{margin:0;padding:10px 16px;font-size:14px;border-bottom:1px solid var(--line)}
+.pf-scorri{max-width:100%}
+.pf-t{min-width:760px}
+.pf-t td{vertical-align:top}
+.pf-t .btn[disabled]{opacity:.6;cursor:not-allowed}
 .av-cmd{display:block;margin:6px 0;padding:8px 10px;background:var(--sup);border:1px solid var(--line2);border-radius:var(--r);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;white-space:pre-wrap;word-break:break-all;user-select:all}
 
 /* ---------- contrasto forzato (Windows): i bordi e l'anello del fuoco passano ai colori di sistema */

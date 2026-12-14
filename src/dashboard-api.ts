@@ -10,6 +10,7 @@ import { businessSchema, consenti, ctx, idNum, obj, testo } from './api-comune.j
 import { registraImpostazioni } from './api-impostazioni.js';
 import { registraBusiness } from './api-business.js';
 import { registraAvvisi } from './api-avvisi.js';
+import { registraProforme } from './api-proforme.js';
 import { businessAttivi } from './business.js';
 import { registraFatture } from './api-fatture.js';
 import { registraCrmOps } from './api-crm-ops.js';
@@ -278,6 +279,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
   registraImpostazioni(app, d, guardie);
   registraBusiness(app, d, guardie);
   registraAvvisi(app, d, guardie);
+  registraProforme(app, d, guardie);
   registraFatture(app, d, guardie);
   registraCrmOps(app, d, guardie);
   registraTicketOps(app, d, guardie);

@@ -17,6 +17,7 @@ import { creaStratoPortale } from './clickup-cache.js';
 import { FONTI_ESTERNE, FONTI_INTERNE, giroWorker, type DepsWorker } from './worker.js';
 import { riconcilia } from './riconciliazione.js';
 import { SlaStore } from './sla.js';
+import { INTERVALLO_PROFORME_SEC, creaFlussoProforme } from './proforme-flusso.js';
 
 // Configurazione: l'ambiente serve al pool e come ripiego; sopra si applicano i valori salvati dal portale (Impostazioni > Variabili, #91), che prevalgono.
 // Se il DB non si legge, un valore non vale o la configurazione risultante non si carica, il servizio parte con l'ambiente e avvisa (src/variabili-attive.ts).
@@ -96,6 +97,13 @@ if (depsWorker) {
   ogni(cfg.worker.interniSec, 'worker interni', async () => !blocco.bloccato && giroWorker(depsWorker, FONTI_INTERNE, cfg.worker.attesaClickupMin));
   ogni(cfg.worker.esterniSec, 'worker esterni', async () => !blocco.bloccato && giroWorker(depsWorker, FONTI_ESTERNE));
 }
+// Flusso proforme, pezzo P1 (#103): solo con l'interruttore acceso (PROFORME_FLUSSO_ATTIVO) e ClickUp configurato; legge, non scrive. Tracciato come gli
+// altri lavori (arresto e riavvio per le Variabili aspettano il giro in corso). Con il servizio bloccato (#4) non parte: non serve un numero, ma un
+// servizio bloccato non deve nemmeno avvisare di documenti da emettere.
+if (clickup && cfg.proforme.attivo && cfg.proforme.liste.length > 0) {
+  const flussoProforme = creaFlussoProforme({ pool, api: clickup, cfg: cfg.proforme, log: app.log, notif });
+  ogni(INTERVALLO_PROFORME_SEC, 'proforme da approvare', async () => !blocco.bloccato && flussoProforme.giro());
+} else if (cfg.proforme.attivo) app.log.warn('PROFORME_FLUSSO_ATTIVO acceso ma ClickUp o PROFORME_LISTE mancano: il flusso proforme non parte');
 let ultimoGiorno = '';
 ogni(60, 'riconciliazione', async () => {
   const ora = new Intl.DateTimeFormat('it-IT', { timeZone: 'Europe/Rome', hour: 'numeric', hourCycle: 'h23' }).format(new Date());

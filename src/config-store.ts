@@ -53,6 +53,21 @@ const coppie = (re: RegExp, formato: string) => (v: string) => {
   return undefined;
 };
 
+// PROFORME_LISTE: stesse regole di listeProgetti in config.ts (max 20 voci, spazio non ripetuto); messaggi senza valori
+const listeProformeCtl = (v: string) => {
+  const voci = v.split(',').map((x) => x.trim()).filter(Boolean);
+  if (voci.length === 0) return 'formato non valido (id spazio=id lista, separati da virgola)';
+  if (voci.length > 20) return 'al massimo 20 voci';
+  const viste = new Set<string>();
+  for (let i = 0; i < voci.length; i++) {
+    const m = /^(\d{1,20})=([A-Za-z0-9_-]{1,64})$/.exec(voci[i]!);
+    if (!m) return `voce ${i + 1}: formato non valido (id spazio=id lista, separati da virgola)`;
+    if (viste.has(m[1]!)) return `voce ${i + 1}: spazio ripetuto`;
+    viste.add(m[1]!);
+  }
+  return undefined;
+};
+
 const testo = (chiave: string, gruppo: string, descrizione: string, extra: Partial<VoceCatalogo> = {}): VoceCatalogo => ({ chiave, gruppo, descrizione, segreto: false, tipo: 'testo', ...extra });
 const intero = (chiave: string, gruppo: string, descrizione: string, min: number, max: number): VoceCatalogo => ({ chiave, gruppo, descrizione, segreto: false, tipo: 'intero', min, max });
 const segreto = (chiave: string, gruppo: string, descrizione: string, extra: Partial<VoceCatalogo> = {}): VoceCatalogo => ({ chiave, gruppo, descrizione, segreto: true, tipo: 'testo', ...extra });
@@ -113,6 +128,9 @@ export function catalogoVariabili(): VoceCatalogo[] {
     intero('WORKER_ATTESA_CLICKUP_MIN', 'Worker', 'Minuti di attesa della task creata da n8n prima di crearla', 0, 1440),
     intero('RICONCILIAZIONE_ORA', 'Riconciliazione', 'Ora (Europe/Rome) della riconciliazione giornaliera', 0, 23),
     intero('RISERVATO_MAX_ORE', 'Riconciliazione', 'Ore massime di un numero riservato senza documento', 1, 720),
+    // Flusso proforme (#103): interruttore e liste dei progetti per attività; i campi si trovano per nome (#86)
+    { chiave: 'PROFORME_FLUSSO_ATTIVO', gruppo: 'Proforme', descrizione: 'Acceso: ogni 5 minuti si cercano i progetti con la casella proforma e si avvisa su Telegram (spento di default)', segreto: false, tipo: 'booleano' },
+    testo('PROFORME_LISTE', 'Proforme', 'Liste dei progetti con la casella proforma: id dello spazio=id della lista, separati da virgola', { controllo: listeProformeCtl, maxLen: 1500 }),
     // SMTP Brevo (email del CRM, #55): chiavi pronte, il modulo email non è ancora costruito
     testo('BREVO_SMTP_HOST', 'Email (Brevo)', 'Server SMTP', { maxLen: 253, controllo: (x) => (/^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(x) ? undefined : 'nome del server non valido') }),
     intero('BREVO_SMTP_PORT', 'Email (Brevo)', 'Porta SMTP', 1, 65535),

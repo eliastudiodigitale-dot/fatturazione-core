@@ -104,6 +104,8 @@ export interface Permessi {
   audit: boolean;
   /** Centro avvisi (campanella e pagina Avvisi, #101, #102): solo owner. */
   avvisi: boolean;
+  /** Proforme da approvare (flusso proforme, #103): solo owner, come l'approvazione su Telegram (#77). */
+  proforme: boolean;
   /** Emettere e modificare documenti di fatturazione. */
   fattureScrive: boolean;
   /** Segnare e correggere i pagamenti delle fatture. */
@@ -115,7 +117,7 @@ export function permessiDiSessione(s: Sessione): Permessi {
   const as = s.ruoli.includes('assistenza');
   return {
     ticketScrive: o || as, crmScrive: o || am || as, crmAnagrafica: o || am, fatture: o || am, impostazioni: o,
-    impostazioniBusiness: o, impostazioniVariabili: o, impostazioniFatturazione: o, impostazioniCrm: o, utenti: o, audit: o, avvisi: o,
+    impostazioniBusiness: o, impostazioniVariabili: o, impostazioniFatturazione: o, impostazioniCrm: o, utenti: o, audit: o, avvisi: o, proforme: o,
     fattureScrive: o || am, fatturePagamenti: o || am,
   };
 }

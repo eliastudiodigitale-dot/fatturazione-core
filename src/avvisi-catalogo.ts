@@ -25,7 +25,20 @@ export interface VoceCatalogo {
   gravita: Gravita;
   titolo: string;
   soluzione?: Soluzione;
+  /**
+   * Eccezione voluta (#103): un avviso non critico che va anche su Telegram, con un messaggio suo (breve, senza soluzione). `testo` riceve i dettagli
+   * già ripuliti e non deve mai citare nomi, importi o id di clienti. Gli avvisi critici restano gli unici che portano la soluzione completa.
+   */
+  telegram?: { testo: (dettagli: Record<string, string | number | boolean | null>) => string };
 }
+
+/** Messaggio Telegram delle proforme da approvare (#77, #103): solo il numero e il percorso del portale. */
+export const messaggioProforme = (d: Record<string, string | number | boolean | null>): string => {
+  const n = Number(d.numero) || 0;
+  const nuove = Number(d.nuove) || 0;
+  const quante = n === 1 ? '1 proforma in attesa' : `${n} proforme in attesa`;
+  return `Proforme da approvare: ${quante}${nuove > 0 ? ` (${nuove} ${nuove === 1 ? 'nuova' : 'nuove'})` : ''}.\nApri il portale: voce Proforme da approvare (#/proforme).`;
+};
 
 /** contatore: il testo dice "contatore 2026|fattura = 5 < massimo trovato 9" (src/blocco.ts): anno, tipo e massimo vanno al riallineamento. */
 const RIALLINEA = /contatore (20\d{2})\|(fattura|proforma) = \d{1,7} < massimo trovato (\d{1,6})(?!\d)/;
@@ -122,6 +135,8 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
   gc_business_non_attivo: { gravita: 'errore', titolo: 'GoCardless: attività sconosciuta o archiviata, l’evento resta in coda' },
   gc_totale_non_calcolabile: { gravita: 'errore', titolo: 'GoCardless: importo non valido, nessun documento emesso' },
   gc_incasso_su_documento_annullato: { gravita: 'errore', titolo: 'Incasso GoCardless su un documento annullato: da guardare a mano' },
+  proforme_campi_non_affidabili: { gravita: 'errore', titolo: 'Proforme: la lista dei progetti non ha i campi attesi (o sono ambigui): la lista non si legge' },
+  proforme_lista_rifiutata: { gravita: 'errore', titolo: 'Proforme: ClickUp ha rifiutato la lista dei progetti (id da controllare in Impostazioni > Variabili)' },
   clickup_task_doppie: { gravita: 'errore', titolo: 'ClickUp: più task con la stessa chiave documento' },
   clickup_documento_rifiutato: { gravita: 'errore', titolo: 'ClickUp ha rifiutato la task del documento: lista o campi da controllare' },
   clickup_campo_business_mancante: { gravita: 'errore', titolo: 'ClickUp: la lista non ha il campo Business' },
@@ -138,6 +153,7 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
   stripe_evento_account_collegato: { gravita: 'normale', titolo: 'Evento Stripe di un account collegato: ignorato' },
   clickup_task_dal_servizio: { gravita: 'normale', titolo: 'Task creata dal servizio senza conferma del flusso n8n: controllare l’invio della proforma' },
   accesso_login_owner: { gravita: 'normale', titolo: 'Accesso come owner' },
+  proforme_da_approvare: { gravita: 'normale', titolo: 'Proforme da approvare', telegram: { testo: messaggioProforme } },
 };
 
 const RE_CODICE = /^[a-z0-9_]{1,80}$/;
@@ -176,6 +192,7 @@ export const MAX_TELEGRAM = 3500;
  */
 export function messaggioTelegram(codice: string, dettagli: Record<string, unknown>): string {
   const v = voceDi(codice);
+  if (v.telegram) return v.telegram.testo(dettagliAnonimi(dettagli)).slice(0, MAX_TELEGRAM);
   const testo = testoAvviso(codice, dettagli);
   const sol = soluzioneDi(codice, testo);
   const righeDett = Object.entries(dettagliAnonimi(dettagli))

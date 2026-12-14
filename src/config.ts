@@ -31,6 +31,8 @@ export interface Config {
   worker: { interniSec: number; esterniSec: number; attesaClickupMin: number };
   /** Clienti su ClickUp (#42, #67): attivo solo con ClickUp configurato e la lista Clienti. */
   crm?: CrmConfig;
+  /** Flusso proforme (#62, #64, #68, #103), pezzo P1: ricerca ogni 5 minuti dei progetti con la casella "proforma" vera. Spento di default. */
+  proforme: ProformeConfig;
   /** Dashboard con login Keycloak: attiva solo con tutte le variabili impostate. */
   dashboard?: DashboardConfig;
   /** Chiave di cifratura principale (#54, #58 D7): assente = Impostazioni > Variabili risponde 503 (fail closed), il servizio parte lo stesso. */
@@ -54,6 +56,17 @@ export interface SlaBusiness {
   pianoPredefinito?: string;
   /** Piani a pagamento attivi (es. 48h, 3g): termini fissi, la priorità non li cambia. */
   piani: Record<string, { primaRispostaOre: number; risoluzioneOre: number }>;
+}
+/** Una lista di progetti con la casella "proforma" (#68): `attivita` è l'id dello spazio ClickUp (#73), `lista` l'id della lista. */
+export interface ListaProgetti {
+  attivita: string;
+  lista: string;
+}
+export interface ProformeConfig {
+  /** Interruttore (PROFORME_FLUSSO_ATTIVO): spento = nessuna lettura di ClickUp, né dal lavoro periodico né dal portale. */
+  attivo: boolean;
+  /** PROFORME_LISTE: coppie `<id spazio>=<id lista>`; i campi (proforma, pf-creata, cliente, importi) si trovano per nome (#86). */
+  liste: ListaProgetti[];
 }
 export interface CampiClienti {
   email?: string;
@@ -137,6 +150,22 @@ function oneOf<T extends string>(env: Env, k: string, ammessi: readonly T[]): T 
   return v as T;
 }
 
+/** PROFORME_LISTE="<id spazio>=<id lista>,<id spazio>=<id lista>": un'attività (spazio) per lista, ogni spazio una volta sola. Messaggi senza valori. */
+function listeProgetti(env: Env): ListaProgetti[] {
+  const raw = opt(env, 'PROFORME_LISTE');
+  if (raw === undefined) return [];
+  const voci = raw.split(',').map((x) => x.trim()).filter(Boolean);
+  if (voci.length > 20) throw new Error('valore non valido: PROFORME_LISTE (al massimo 20 voci)');
+  const viste = new Set<string>();
+  return voci.map((v, i) => {
+    const m = /^(\d{1,20})=([A-Za-z0-9_-]{1,64})$/.exec(v);
+    if (!m) throw new Error(`valore non valido: PROFORME_LISTE, voce ${i + 1} (formato id spazio=id lista)`);
+    if (viste.has(m[1]!)) throw new Error(`valore non valido: PROFORME_LISTE, voce ${i + 1} (spazio ripetuto)`);
+    viste.add(m[1]!);
+    return { attivita: m[1]!, lista: m[2]! };
+  });
+}
+
 export function caricaConfig(env: Env = process.env): Config {
   // PG_SSL è obbligatoria: lo stato SSL di services-postgres è un punto aperto e non si sceglie in silenzio.
   const ssl = oneOf(env, 'PG_SSL', ['disable', 'require', 'verify-full'] as const);
@@ -169,6 +198,7 @@ export function caricaConfig(env: Env = process.env): Config {
       oraRoma: int(env, 'RICONCILIAZIONE_ORA', 6, 0, 23),
       riservatoMaxOre: int(env, 'RISERVATO_MAX_ORE', 24, 1, 720),
     },
+    proforme: { attivo: oneOf(env, 'PROFORME_FLUSSO_ATTIVO', ['true', 'false'] as const) === 'true', liste: listeProgetti(env) },
   };
 
   const sws = opt(env, 'STRIPE_WEBHOOK_SECRET');
@@ -350,5 +380,6 @@ export function riassuntoConfig(c: Config): Record<string, unknown> {
     clickup: Boolean(c.clickup),
     telegram: Boolean(c.telegram),
     pagamentiTipo: c.pagamentiTipo ?? null,
+    proforme: { attivo: c.proforme.attivo, liste: c.proforme.liste.length },
   };
 }

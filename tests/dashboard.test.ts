@@ -186,7 +186,7 @@ describe('accesso', () => {
       nome: 'Elia Prova', email: 'elia@example.org', ruoli: ['owner'], business: null, soldi: true,
       permessi: {
         ticketScrive: true, crmScrive: true, crmAnagrafica: true, fatture: true, impostazioni: true,
-        impostazioniBusiness: true, impostazioniVariabili: true, impostazioniFatturazione: true, impostazioniCrm: true, utenti: true, audit: true, avvisi: true, fattureScrive: true, fatturePagamenti: true,
+        impostazioniBusiness: true, impostazioniVariabili: true, impostazioniFatturazione: true, impostazioniCrm: true, utenti: true, audit: true, avvisi: true, proforme: true, fattureScrive: true, fatturePagamenti: true,
       },
     });
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/ticket', headers: h })).json().totale).toBe(0); // i ticket non sono più nel DB (#74)
@@ -486,7 +486,7 @@ describe('MFA e avvisi sugli accessi (#54.5)', () => {
 
 describe('permessi per ruolo (#58 D15)', () => {
   const sessione = (ruoli: Ruolo[]): Sessione => ({ sub: 'u', nome: 'Prova', email: null, ruoli, business: ruoli.includes('owner') ? null : ['1201170000006998'], exp: 9_999_999_999 });
-  const SOLO_OWNER = ['impostazioni', 'impostazioniBusiness', 'impostazioniVariabili', 'impostazioniFatturazione', 'impostazioniCrm', 'utenti', 'audit', 'avvisi'] as const;
+  const SOLO_OWNER = ['impostazioni', 'impostazioniBusiness', 'impostazioniVariabili', 'impostazioniFatturazione', 'impostazioniCrm', 'utenti', 'audit', 'avvisi', 'proforme'] as const;
   const OWNER_E_AMMINISTRAZIONE = ['fatture', 'fattureScrive', 'fatturePagamenti', 'crmAnagrafica'] as const;
 
   it('owner: tutto', () => {

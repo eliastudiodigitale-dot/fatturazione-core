@@ -252,6 +252,12 @@ export function creaPortaleClickUp(api: ClickUpApi, cache: CacheClickUp) {
       cache.elenco<TaskCrm>(`${kLista(lista)}${JSON.stringify([filtri.stati ?? [], filtri.assegnatari ?? [], filtri.tag ?? [], filtri.campi ?? [], filtri.soloPadri === true])}`, (dopo) =>
         ia.elencaTaskCrm(lista, { ...filtri, archiviate: false, modificateDopo: dopo }),
       ),
+    /**
+     * Elenco filtrato riletto per intero a ogni scadenza (3 minuti), non incrementale: serve quando una task può uscire dal filtro senza essere
+     * archiviata (una casella tolta), cosa che il refresh incrementale non vede. Solo task non archiviate. Le scritture della lista lo invalidano.
+     */
+    elencoCompleto: (lista: string, filtri: Pick<FiltriTask, 'campi' | 'soloPadri'> = {}): Promise<Letto<TaskCrm[]>> =>
+      cache.leggi(`${kLista(lista)}completo:${JSON.stringify([filtri.campi ?? [], filtri.soloPadri === true])}`, () => ia.elencaTaskCrm(lista, { ...filtri, archiviate: false })),
     /** Ricerca per valore di un campo: mai in cache (il valore è un dato personale), ma con l'errore 502 chiaro. */
     cerca: (lista: string, campoId: string, valore: string): Promise<TaskCrm[]> => chiaro(() => ia.cercaPerCampo(lista, campoId, valore)),
     /** Campi di una lista (struttura, nessun dato personale): usata per scoprire i campi per nome (src/clickup-campi.ts). */

@@ -6,8 +6,9 @@ import { businessDi, improntaAvviso, migrazione008Mancante, type ArchivioAvvisi 
 
 /**
  * Canale degli avvisi del servizio (decisioni #21, #101, #102): sempre nei log con tag ANOMALIA e, se c'è l'archivio, salvati nel DB (tabella `avvisi`,
- * migrazione 008) per il centro avvisi del portale, con deduplica persistente. Su Telegram vanno SOLO gli avvisi critici del catalogo
- * (src/avvisi-catalogo.ts), con la soluzione e il comando da lanciare; tutti gli altri si leggono nel portale.
+ * migrazione 008) per il centro avvisi del portale, con deduplica persistente. Su Telegram vanno gli avvisi critici del catalogo
+ * (src/avvisi-catalogo.ts), con la soluzione e il comando da lanciare, e l'unica eccezione voluta (#103) delle voci con `telegram` (proforme da
+ * approvare: solo il numero e il percorso del portale); tutti gli altri si leggono nel portale.
  * Mai PII nei dettagli (#59): `anomalia` lascia passare solo le chiavi tecniche di CHIAVI_DETTAGLIO_AMMESSE (e numeri/booleani,
  * cioè conteggi); le altre chiavi diventano "[omesso]", sia nel log sia nel DB sia su Telegram. I valori ammessi sono ripuliti dagli indirizzi email.
  * La stessa anomalia non si ripete prima di `finestraMs` (6 ore): con l'archivio la deduplica regge anche a un riavvio (impronta, ripetizioni, ultimo_il).
@@ -88,10 +89,10 @@ export function creaNotificatore(
     mappa.set(k, t);
     return false;
   };
-  /** Log e (solo per i critici) Telegram di un avviso nuovo. */
-  const emetti = (codice: string, dettagli: Record<string, string | number | boolean | null>, critico: boolean) => {
+  /** Log e (solo per i critici e per le voci con `telegram`, #103) Telegram di un avviso nuovo. */
+  const emetti = (codice: string, dettagli: Record<string, string | number | boolean | null>, suTelegram: boolean) => {
     log.warn({ anomalia: codice, ...dettagli }, `ANOMALIA ${codice}`);
-    if (critico) invia(messaggioTelegram(codice, dettagli));
+    if (suTelegram) invia(messaggioTelegram(codice, dettagli));
   };
   const accoda = (lavoro: () => Promise<void>) => {
     coda = coda.then(lavoro).catch(() => undefined);
@@ -109,10 +110,11 @@ export function creaNotificatore(
         const codice = codiceValido(String(codiceGrezzo));
         const dettagli = dettagliAnonimi(dettagliGrezzi);
         const v = voceDi(codice);
-        const critico = v.gravita === 'critico';
+        // Su Telegram vanno i critici e, per eccezione voluta (#103), le voci del catalogo con `telegram` (proforme da approvare, solo il numero).
+        const suTelegram = v.gravita === 'critico' || v.telegram !== undefined;
         const k = `${codice}|${JSON.stringify(dettagli)}`;
         if (!o.archivio) {
-          if (!giaVista(ultime, k, finestra)) emetti(codice, dettagli, critico);
+          if (!giaVista(ultime, k, finestra)) emetti(codice, dettagli, suTelegram);
           return;
         }
         const archivio = o.archivio;
@@ -122,12 +124,12 @@ export function creaNotificatore(
             ({ nuovo } = await archivio.registra({ gravita: v.gravita, codice, testo: testoAvviso(codice, dettagli), business: businessDi(dettagli), impronta: improntaAvviso(codice, dettagli) }, finestra));
           } catch (e) {
             archivioKo(e);
-            if (!giaVista(ultime, k, finestra)) emetti(codice, dettagli, critico);
+            if (!giaVista(ultime, k, finestra)) emetti(codice, dettagli, suTelegram);
             return;
           }
           // Avviso già visto (qui o prima di un riavvio): niente log né Telegram nuovi. Il controllo in memoria evita un secondo Telegram se la riga è stata tolta a mano.
           const vistaInMemoria = giaVista(ultime, k, finestra);
-          if (nuovo && !vistaInMemoria) emetti(codice, dettagli, critico);
+          if (nuovo && !vistaInMemoria) emetti(codice, dettagli, suTelegram);
         });
       } catch {
         // Mai un'eccezione al chiamante: un avviso che non si riesce a costruire non deve fermare il lavoro che lo ha generato.
