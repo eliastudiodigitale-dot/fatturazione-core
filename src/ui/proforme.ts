@@ -1,7 +1,9 @@
 // Proforme da approvare (flusso proforme P1 e P2, #103, #105, solo owner): voce di menu con il numero in attesa, pagina #/proforme con la tabella dei progetti
 // che hanno la casella "proforma" vera in ClickUp (B#, progetto, cliente, totale, attività, problemi). Anteprima (P2): apre una finestra con il documento
 // generato dal servizio in un iframe con sandbox vuoto (nessuno script, nessun accesso alla pagina del portale). P3 (#110): Approva (conferma, poi il numero
-// assegnato e il riquadro delle note facoltative con "Invia email" ancora disattivato: arriva con P4) e Rifiuta (conferma, nessun numero consumato).
+// assegnato e il riquadro delle note facoltative con "Invia email") e Rifiuta (conferma, nessun numero consumato). P4 (#106, #109): sotto la tabella la sezione
+// "Approvate da inviare" (proforme con numero reale la cui task non è ancora "pf inviata") e "Invia email": scrive le note, invia con Brevo e porta la task a
+// "pf inviata"; un secondo clic non rimanda l'email.
 // I dati si leggono da ClickUp a ogni apertura e non si salvano in nessun posto del browser (#65): le note restano solo nel riquadro finché non si salvano
 // nel servizio (RAM cifrata) e si perdono se si chiude la finestra senza salvarle.
 // Convenzioni: prefisso pf_, nessun backtick né "${" (è String.raw), DOM solo con E/T, niente stili in linea (docs/portale-convenzioni.md).
@@ -92,32 +94,64 @@ function pf_conferma(titolo,testo,okTesto,vai,dopo){
   modale(titolo,E('div',{class:'col'},[E('p',{text:testo}),st,er,E('div',{class:'row w'},[no,ok])]),[]);
   no.focus(); // modale() senza azioni non sa dove mettere il fuoco: parte dal pulsante meno rischioso
 }
-/** Dopo Approva: il numero assegnato, le note facoltative (solo nel corpo dell'email, mai nel PDF) e "Invia email" ancora spento fino a P4. */
-function pf_approvata(p,r){
-  var st=E('p',{class:'pf-st mut',id:'pf-nst',role:'status','aria-live':'polite'});
+/**
+ * Finestra delle note e dell'invio, dopo Approva o dalla sezione "Approvate da inviare": le note sono facoltative, vanno solo nel corpo dell'email (mai nel PDF) e
+ * restano nella memoria del servizio finché l'email non parte. "Invia email" manda la proforma (PDF in allegato) all'email di lavoro della scheda cliente e porta
+ * la task a "pf inviata". Un solo invio alla volta: durante l'attesa i pulsanti sono spenti; se l'email è partita e lo stato non si aggiorna il pulsante riprova
+ * solo lo stato (il servizio non rimanda l'email).
+ */
+function pf_invio(taskId,numero,intro,o){
+  var st=E('p',{class:'pf-st mut',id:'pf-nst',role:'status','aria-live':'polite',tabindex:'-1'});
   var er=E('p',{class:'pf-er',id:'pf-ner',role:'alert'});
   var area=E('textarea',{id:'pf-note',rows:'6',maxlength:String(PF_NOTE_MAX),'aria-describedby':'pf-note-h pf-nst pf-ner'});
   var corso=false;
   var salva=E('button',{type:'button',class:'btn',text:'Salva note'});
+  var invia=E('button',{type:'button',class:'btn pri',text:'Invia email'});
+  var chiudi=E('button',{type:'button',class:'btn',on:{click:function(){if(!corso)chiudiModale();}},text:'Chiudi'});
+  function blocca(si){corso=si;salva.disabled=si;invia.disabled=si;chiudi.disabled=si;}
+  if(!o.emailOk){invia.disabled=true;invia.setAttribute('aria-describedby','pf-email-h');}
   salva.addEventListener('click',function(){
     if(corso)return;
-    corso=true;salva.disabled=true;er.textContent='';st.textContent='Salvataggio…';
-    chiama('POST','/proforme/'+enc(p.task_id)+'/note',{testo:area.value}).then(function(){corso=false;salva.disabled=false;st.textContent=area.value.trim()?'Note salvate.':'Nessuna nota.';},function(e){
-      corso=false;salva.disabled=false;st.textContent='';
+    blocca(true);er.textContent='';st.textContent='Salvataggio…';
+    chiama('POST','/proforme/'+enc(taskId)+'/note',{testo:area.value}).then(function(){blocca(false);if(!o.emailOk)invia.disabled=true;st.textContent=area.value.trim()?'Note salvate.':'Nessuna nota.';},function(e){
+      blocca(false);if(!o.emailOk)invia.disabled=true;st.textContent='';
       if(e&&e.dati&&e.dati.rifai_login){fallita(e);return;}
       er.textContent=pf_msg(e);
     });
   });
-  var email=E('button',{type:'button',class:'btn pri',disabled:true,'aria-describedby':'pf-email-h',text:'Invia email'});
+  invia.addEventListener('click',function(){
+    if(corso)return;
+    blocca(true);er.textContent='';st.textContent='Invio dell’email in corso… può richiedere qualche secondo.';st.focus();
+    chiama('POST','/proforme/'+enc(taskId)+'/invia',area.value.trim()?{note:area.value}:{}).then(function(r){
+      blocca(false);st.textContent='';
+      chiudiModale();
+      avviso(r.gia_inviata?'La proforma '+r.numero+' risultava già inviata: nessuna email nuova.':(r.solo_stato?'Stato della proforma '+r.numero+' aggiornato a "pf inviata" (l’email era già partita).':'Email inviata: la proforma '+r.numero+' è ora "pf inviata".'));
+      carica();
+    },function(e){
+      blocca(false);st.textContent='';
+      if(e&&e.dati&&e.dati.rifai_login){chiudiModale();fallita(e);return;}
+      var chiusa=$('#modale');
+      if(chiusa&&chiusa.hidden){avviso(pf_msg(e),true);carica();return;} // finestra chiusa con Esc durante l'invio: l'errore si dice con un avviso, mai in silenzio, e l'elenco si aggiorna
+      er.textContent=pf_msg(e);
+      if(e&&e.dati&&e.dati.email_inviata)invia.textContent='Aggiorna lo stato';
+      if(e&&e.status===409)carica();
+      invia.focus();
+    });
+  });
   var corpo=E('div',{class:'col'},[
-    E('p',{text:(r.gia_completa?'Questa proforma era già stata approvata. ':'Proforma approvata. ')+'Numero assegnato: '+r.numero+'. Il PDF è pronto e la task è nella lista "proforme e fatture".'}),
+    E('p',{text:intro}),
     campo('Note per il cliente (facoltative)',area,'l'),
-    E('p',{class:'mut',id:'pf-note-h',text:'Le note vanno solo nel corpo dell’email, non nel PDF. Restano nella memoria del servizio finché l’email non parte: se chiudi questa finestra senza salvarle si perdono.'}),
+    E('p',{class:'mut',id:'pf-note-h',text:'Le note vanno solo nel corpo dell’email, non nel PDF.'+(o.noteSalvate?' Ci sono già note salvate: se lasci il campo vuoto restano quelle.':'')+' Restano nella memoria del servizio finché l’email non parte: se chiudi questa finestra senza salvarle si perdono.'}),
     st,er,
-    E('div',{class:'row w'},[salva,email,E('span',{class:'sp'}),E('button',{type:'button',class:'btn',on:{click:function(){chiudiModale();}},text:'Chiudi'})]),
-    E('p',{class:'mut',id:'pf-email-h',text:'L’invio dell’email arriva con il prossimo passo: per ora la proforma è approvata e il PDF è pronto.'})
+    E('div',{class:'row w'},[salva,invia,E('span',{class:'sp'}),chiudi]),
+    E('p',{class:'mut',id:'pf-email-h',text:o.emailOk?'L’email parte verso l’email di lavoro della scheda cliente, con il PDF in allegato e l’amministrazione in copia nascosta. Se la task è già "pf inviata" non viene rimandata.':'Le email non sono configurate: servono BREVO_API_KEY ed EMAIL_MITTENTE in Impostazioni > Variabili.'})
   ]);
-  modale('Proforma '+r.numero+' approvata',corpo,[]);
+  modale(o.titolo||'Invia la proforma '+numero,corpo,[]);
+  area.focus();
+}
+/** Dopo Approva: il numero assegnato e subito le note e l'invio. */
+function pf_approvata(p,r){
+  pf_invio(p.task_id,r.numero,(r.gia_completa?'Questa proforma era già stata approvata. ':'Proforma approvata. ')+'Numero assegnato: '+r.numero+'. Il PDF è pronto e la task è nella lista "proforme e fatture". Puoi inviarla subito oppure farlo più tardi dalla sezione "Approvate da inviare".',{emailOk:S.pfEmailOk!==false,noteSalvate:false,titolo:'Proforma '+r.numero+' approvata'});
 }
 function pf_approva(p){
   pf_conferma('Approva la proforma '+p.numero,'Il servizio assegna il numero vero, genera il PDF e crea la task in "proforme e fatture". Dopo questo passo il numero non si può più togliere dal portale. Totale: '+euro2(p.totale)+'.','Approva',
@@ -146,8 +180,43 @@ function pf_riga(p){
     E('td',null,az)
   ]);
 }
-function pf_disegna(d){
-  var pg=pagina('Proforme da approvare',[btn('Aggiorna',function(){carica();},'','riapri','Aggiorna')],'progetti con la casella proforma attiva in ClickUp; nessun numero di documento è ancora stato assegnato');
+/** Sezione "Approvate da inviare": proforme con il numero già assegnato la cui email non è ancora partita (task non "pf inviata"). */
+function pf_riga_inviare(x,emailOk){
+  var az=E('button',{type:'button',class:'btn sm pri','aria-label':'Invia email della proforma '+x.numero,'aria-haspopup':'dialog',on:{click:function(){
+    pf_invio(x.task_id,x.numero,'Proforma '+x.numero+' già approvata, da inviare al cliente. Totale: '+euro2(x.totale)+'.',{emailOk:emailOk,noteSalvate:x.note_salvate});
+  }},text:'Invia email'});
+  return E('tr',{'data-id':x.task_id},[
+    E('td',{class:'nb'},E('b',{text:x.numero})),
+    E('td',{text:x.documento}),
+    E('td',null,x.cliente?T(x.cliente):E('span',{class:'mut',text:'vedi ClickUp'})),
+    E('td',{class:'n num',text:euro2(x.totale)}),
+    E('td',null,[puntoBiz(x.attivita_nome),x.attivita_nome||x.attivita||'']),
+    E('td',{text:giorno(x.data)}),
+    E('td',null,az)
+  ]);
+}
+function pf_disegna_inviare(pg,d){
+  S.pfEmailOk=d.email_configurata;
+  if(!d.attivo||!d.configurato)return;
+  var titolo=E('h2',{class:'pf-h2',text:'Approvate da inviare'});
+  if(!d.documenti.length){
+    pg.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h'},[titolo]),E('p',{class:'mut pf-nota',text:'Nessuna proforma approvata aspetta l’email.'})]));
+    return;
+  }
+  var tab=E('table',{class:'tbl pf-t'},[
+    E('caption',{class:'sr',text:'Proforme approvate da inviare'}),
+    E('thead',null,E('tr',null,['N.','Documento','Cliente'].map(function(h){return E('th',{scope:'col',text:h});}).concat([E('th',{scope:'col',class:'n',text:'Totale'})]).concat(['Attività','Data','Azioni'].map(function(h){return E('th',{scope:'col',text:h});})))),
+    E('tbody',null,d.documenti.map(function(x){return pf_riga_inviare(x,d.email_configurata);}))
+  ]);
+  var avv=d.email_configurata?[]:[E('div',{class:'err',role:'alert'},[I('allarme'),E('span',null,[E('b',{text:'Email non configurate. '}),'Servono BREVO_API_KEY ed EMAIL_MITTENTE in Impostazioni > Variabili: finché mancano, l’invio non è possibile.'])])];
+  pg.appendChild(E('div',{class:'card sp0'},[
+    E('div',{class:'h'},[titolo,E('span',{class:'sp'}),E('span',{class:'mut',text:d.documenti.length===1?'1 da inviare':d.documenti.length+' da inviare'})])
+  ].concat(avv).concat([
+    E('p',{class:'mut pf-nota',text:'Il numero è già assegnato e il PDF è pronto: "Invia email" manda la proforma al cliente e porta la task in "pf inviata". Un secondo clic non rimanda l’email.'}),
+    E('div',{class:'scroll pf-scorri',role:'region','aria-label':'Tabella delle proforme approvate da inviare',tabindex:'0'},tab)
+  ])));
+}
+function pf_disegna_approvare(pg,d){
   if(!d.attivo){pg.appendChild(vuoto('Il flusso proforme è spento','Si accende da Impostazioni > Variabili (PROFORME_FLUSSO_ATTIVO).','fatture'));return;}
   if(!d.configurato){pg.appendChild(vuoto('Flusso proforme non configurato','Servono ClickUp e le liste dei progetti (PROFORME_LISTE) in Impostazioni > Variabili.','fatture'));return;}
   pf_avvisi_liste(d).forEach(function(n){pg.appendChild(n);});
@@ -167,12 +236,21 @@ function pf_disegna(d){
   ]));
   annuncia(pf_etichetta(d.proforme.length),false);
 }
+function pf_disegna(d,di){
+  var pg=pagina('Proforme da approvare',[btn('Aggiorna',function(){carica();},'','riapri','Aggiorna')],'progetti con la casella proforma attiva in ClickUp, e proforme approvate che aspettano l’email');
+  pf_disegna_approvare(pg,d);
+  if(di)pf_disegna_inviare(pg,di);
+  else{var c=E('div');pg.appendChild(c);pf_errore(c,{message:'Le proforme approvate da inviare non si leggono.'},function(){carica();});}
+}
 function proformePagina(){
   if(!puo('proforme')){var p0=pagina('Proforme da approvare');p0.appendChild(vuoto('Non disponibile per il tuo ruolo','','lucchetto'));return Promise.resolve();}
   return api('/proforme/da-approvare').then(function(d){
     S.badge.proforme=d.attivo&&d.configurato?d.totale:0;
-    pf_disegna(d);
-    menu();
+    // Le approvate da inviare: un guasto qui non toglie la tabella delle proforme da approvare (si dice sotto, con "Riprova").
+    return api('/proforme/da-inviare').catch(function(e){if(e&&e.status===401)throw e;return null;}).then(function(di){
+      pf_disegna(d,di);
+      menu();
+    });
   }).catch(function(e){
     var pg=pagina('Proforme da approvare');
     var c=E('div');pg.appendChild(c);

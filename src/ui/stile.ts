@@ -766,6 +766,7 @@ svg.ch.gx .hit[data-clic]{cursor:pointer}
 .av-corpo li{margin:3px 0}
 .pf-nota{margin:0;padding:10px 16px;font-size:14px;border-bottom:1px solid var(--line)}
 .pf-scorri{max-width:100%}
+.pf-h2{margin:0;font-size:inherit;font-weight:600}
 .pf-t{min-width:760px}
 .pf-t td{vertical-align:top}
 .pf-t .btn[disabled]{opacity:.6;cursor:not-allowed}

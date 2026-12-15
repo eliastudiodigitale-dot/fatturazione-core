@@ -141,6 +141,8 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
   proforma_approvazione_bloccata: { gravita: 'errore', titolo: 'Proforma: approvazione bloccata, mancano campi collegati (progetto-rif, cliente-rif, rel-ft-pf) o dati nel progetto o nella scheda cliente; nessun numero consumato' },
   proforma_migrazione_007_mancante: { gravita: 'errore', titolo: 'Migrazione 007 mancante: le proforme non si possono approvare (nessun numero consumato)' },
   proforma_pdf_non_generato: { gravita: 'errore', titolo: 'Proforma: il PDF non si genera (Gotenberg non risponde o rifiuta), il numero resta riservato: si riprende con lo stesso numero' },
+  proforma_email_non_inviata: { gravita: 'errore', titolo: 'Proforma: l’email al cliente non è stata inviata (email del cliente mancante, Brevo che rifiuta) o l’esito è incerto (Brevo non ha risposto: controllare il registro dei transazionali su Brevo prima di riprovare); nessuno stato cambiato' },
+  proforma_email_stato_non_aggiornato: { gravita: 'errore', titolo: 'Proforma: l’email è stata inviata ma la task in ClickUp non è passata a "pf inviata": non rimandarla, aggiornare lo stato (Invia email lo fa senza rimandare) o a mano in ClickUp' },
   clickup_task_doppie: { gravita: 'errore', titolo: 'ClickUp: più task con la stessa chiave documento' },
   clickup_documento_rifiutato: { gravita: 'errore', titolo: 'ClickUp ha rifiutato la task del documento: lista o campi da controllare' },
   clickup_campo_business_mancante: { gravita: 'errore', titolo: 'ClickUp: la lista non ha il campo Business' },

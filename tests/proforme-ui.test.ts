@@ -33,6 +33,7 @@ class Nodo {
   hidden = false;
   classList = { add: (c: string) => void this.classi.push(c) };
   disabled = false;
+  value = '';
   focalizzato = false;
   focus(): void {
     this.focalizzato = true;
@@ -97,13 +98,14 @@ interface Riga {
 const riga = (numero: string, o: Partial<Riga> = {}): Riga => ({ numero, task_id: `t-${numero}`, progetto: `Progetto ${numero}`, cliente: `Cliente ${numero}`, totale: 970, attivita: '90158195857', attivita_nome: 'visual', richiesta_il: '2026-12-10T09:00:00.000Z', problemi: [], ...o });
 const BASE = { attivo: true, configurato: true, vecchio: false, liste: [{ attivita: '90158195857', lista: '901517931489', stato: 'ok', campi_mancanti: [], campi_ambigui: [], campi_incerti: [], business: 'ok', trovate: 2 }] };
 
-function monta(o: { permessi?: Record<string, boolean>; risposta?: unknown; status?: number; conteggio?: unknown } = {}) {
+const INVIARE_VUOTO = { attivo: true, configurato: true, email_configurata: true, totale: 0, documenti: [], vecchio: false };
+function monta(o: { permessi?: Record<string, boolean>; risposta?: unknown; status?: number; conteggio?: unknown; inviare?: unknown; statoInviare?: number } = {}) {
   const richieste: string[] = [];
   const annunci: string[] = [];
   const finestre: { titolo: string; corpo: Nodo; azioni: { testo: string; fn?: () => void }[] }[] = [];
   const dialogo = new Nodo('div');
   const modaleEl = new Nodo('div');
-  const stato = { risposta: o.risposta, conteggio: o.conteggio, status: o.status ?? 200, menu: 0, carica: 0, scrittura: { status: 200, corpo: {} as unknown } };
+  const stato = { risposta: o.risposta, conteggio: o.conteggio, inviare: o.inviare ?? INVIARE_VUOTO, statoInviare: o.statoInviare ?? 200, status: o.status ?? 200, menu: 0, carica: 0, scrittura: { status: 200, corpo: {} as unknown } };
   const chiusure = { modale: 0, avvisi: [] as { msg: string; err: boolean }[], fallite: [] as unknown[] };
   const chiamate: { url: string; metodo: string; corpo?: unknown; intestazioni: Record<string, string> }[] = [];
   const fetch = (url: string, init: { method?: string; body?: string; headers?: Record<string, string> } = {}) => {
@@ -113,6 +115,7 @@ function monta(o: { permessi?: Record<string, boolean>; risposta?: unknown; stat
       chiamate.push({ url, metodo, corpo: init.body === undefined ? undefined : JSON.parse(init.body), intestazioni: init.headers ?? {} });
       return Promise.resolve({ ok: stato.scrittura.status < 300, status: stato.scrittura.status, json: () => Promise.resolve(JSON.parse(JSON.stringify(stato.scrittura.corpo ?? {}))) });
     }
+    if (url.includes('/da-inviare')) return Promise.resolve({ ok: stato.statoInviare < 300, status: stato.statoInviare, json: () => Promise.resolve(JSON.parse(JSON.stringify(stato.inviare))) });
     const corpo = url.includes('/conteggio') ? stato.conteggio : stato.risposta;
     return Promise.resolve({ ok: stato.status < 300, status: stato.status, json: () => Promise.resolve(JSON.parse(JSON.stringify(corpo ?? {}))) });
   };
@@ -127,6 +130,7 @@ function monta(o: { permessi?: Record<string, boolean>; risposta?: unknown; stat
     puo: (n: string) => Boolean((S.me.permessi as Record<string, boolean>)[n]),
     I: (n: string) => new Nodo('svg-' + n),
     euro2: (v: number) => ef.format(v),
+    giorno: (iso: string) => iso,
     puntoBiz: (n: string | null) => (n ? new Nodo('i') : null),
     pagina: (titolo: string) => {
       radice = new Nodo('div');
@@ -215,7 +219,7 @@ describe('pagina Proforme da approvare', () => {
     const t = monta({ risposta: { ...BASE, totale: 2, proforme: [riga('B1'), riga('B2', { cliente: null, totale: 0, problemi: ['email_mancante', 'totale_zero', 'business_non_riconosciuto'] })] } });
     await t.f.proformePagina!();
     const r = t.radice();
-    expect(t.richieste).toEqual(['/dashboard/api/proforme/da-approvare']);
+    expect(t.richieste).toEqual(['/dashboard/api/proforme/da-approvare', '/dashboard/api/proforme/da-inviare']);
     expect(perTag(r, 'h1')[0]!.textContent).toBe('Proforme da approvare');
     const tab = perTag(r, 'table')[0]!;
     expect(perTag(tab, 'caption')[0]!.textContent).toBe('Proforme da approvare');
@@ -252,7 +256,7 @@ describe('pagina Proforme da approvare', () => {
     const nota = tutti(t.radice(), (n) => n.getAttribute('id') === 'pf-nota')[0]!;
     expect(nota.textContent).toContain('Approva assegna il numero vero');
     expect(nota.textContent).toContain('non numeri di documento');
-    expect(t.richieste).toHaveLength(1);
+    expect(t.richieste).toHaveLength(2); // elenco da approvare + elenco da inviare
     expect(t.chiamate).toEqual([]);
   });
 
@@ -277,7 +281,7 @@ describe('pagina Proforme da approvare', () => {
     // niente campi di scrittura (le note arrivano dopo l'approvazione), nessuna richiesta oltre alla lista
     expect(perTag(w.corpo, 'input')).toHaveLength(0);
     expect(perTag(w.corpo, 'textarea')).toHaveLength(0);
-    expect(t.richieste).toHaveLength(1);
+    expect(t.richieste).toHaveLength(2);
     // stato per i lettori di schermo: prima "caricamento", poi "terminato"
     const stato = tutti(w.corpo, (n) => n.getAttribute('role') === 'status')[0]!;
     expect(stato.textContent).toContain('Caricamento');
@@ -402,7 +406,7 @@ describe('Approva e Rifiuta (P3)', () => {
     expect(tutti(aperta.finestre[0]!.corpo, (n) => n.getAttribute('role') === 'alert')[0]!.textContent).toContain('ClickUp non risponde');
   });
 
-  it('Approva: POST una sola volta (anche con due clic), pulsanti spenti durante l’attesa; poi il numero, le note (con etichetta, 2000 caratteri) e Invia email spento con spiegazione', async () => {
+  it('Approva: POST una sola volta (anche con due clic), pulsanti spenti durante l’attesa; poi il numero, le note (con etichetta, 2000 caratteri) e Invia email attivo', async () => {
     const t = await apri('Approva');
     t.stato.scrittura = { status: 200, corpo: { numero: '16/2026', anno: 2026, task_id: 'doc1', stato: 'creato', ripresa: false, gia_completa: false, pdf_pronto: true } };
     const w = t.finestre[0]!;
@@ -430,9 +434,8 @@ describe('Approva e Rifiuta (P3)', () => {
     expect(area.parentNode!.textContent).toContain('Note per il cliente (facoltative)');
     expect(n.corpo.textContent).toContain('solo nel corpo dell’email, non nel PDF');
     const email = pulsante(n.corpo, 'Invia email');
-    expect(email.has('disabled')).toBe(true);
-    const spiega = tutti(n.corpo, (x) => x.getAttribute('id') === email.getAttribute('aria-describedby'))[0]!;
-    expect(spiega.textContent).toContain('arriva con il prossimo passo');
+    expect(email.disabled).toBe(false); // P4: l'invio è attivo (Brevo configurato)
+    expect(tutti(n.corpo, (x) => x.getAttribute('id') === 'pf-email-h')[0]!.textContent).toContain('con il PDF in allegato');
     // Salva note: POST con il testo; Chiudi chiude
     (area as unknown as { value: string }).value = 'Grazie per la pazienza';
     pulsante(n.corpo, 'Salva note').ascolti.click![0]!();
@@ -521,5 +524,149 @@ describe('Approva e Rifiuta (P3)', () => {
     expect(tutti(w.corpo, (n) => n.getAttribute('role') === 'alert')[0]!.textContent).toBe('ClickUp non risponde: riprova tra poco.');
     expect(ok.disabled).toBe(false);
     expect(t.chiusure.modale).toBe(0);
+  });
+});
+
+describe('Approvate da inviare e Invia email (P4)', () => {
+  const pulsante = (n: Nodo, testo: string) => perTag(n, 'button').filter((b) => b.textContent === testo)[0]!;
+  const doc = (numero: string, o: Record<string, unknown> = {}) => ({ task_id: `p-${numero.slice(0, 2)}`, numero, anno: 2026, data: '2026-12-15', totale: 970, documento: `F-Progetto-2026`, cliente: null, attivita: '90158195857', attivita_nome: 'visual', pdf_pronto: true, note_salvate: false, ...o });
+  const DA_INVIARE = (documenti: unknown[], o: Record<string, unknown> = {}) => ({ attivo: true, configurato: true, email_configurata: true, totale: documenti.length, documenti, vecchio: false, ...o });
+  const apri = async (inviare: unknown) => {
+    const t = monta({ risposta: { ...BASE, totale: 0, proforme: [] }, inviare });
+    await t.f.proformePagina!();
+    return t;
+  };
+
+  it('la sezione elenca le proforme approvate in una tabella accessibile (caption, intestazioni) con un pulsante "Invia email" per riga', async () => {
+    const t = await apri(DA_INVIARE([doc('16/2026'), doc('17/2026', { cliente: 'Cliente 17' })]));
+    const tab = perTag(t.radice(), 'table')[0]!;
+    expect(perTag(tab, 'caption')[0]!.textContent).toBe('Proforme approvate da inviare');
+    expect(perTag(tab, 'th').map((x) => x.textContent)).toEqual(['N.', 'Documento', 'Cliente', 'Totale', 'Attività', 'Data', 'Azioni']);
+    expect(perTag(tab, 'tbody')[0]!.figli).toHaveLength(2);
+    expect(perTag(t.radice(), 'h2')[0]!.textContent).toBe('Approvate da inviare');
+    const b = perTag(tab, 'button');
+    expect(b.map((x) => x.getAttribute('aria-label'))).toEqual(['Invia email della proforma 16/2026', 'Invia email della proforma 17/2026']);
+    expect(b[0]!.getAttribute('aria-haspopup')).toBe('dialog');
+    expect(t.richieste).toEqual(['/dashboard/api/proforme/da-approvare', '/dashboard/api/proforme/da-inviare']);
+    expect(t.chiamate).toEqual([]);
+  });
+
+  it('nessuna proforma da inviare: lo dice a parole; un guasto dell’elenco non toglie la tabella delle proforme da approvare', async () => {
+    const vuota = await apri(DA_INVIARE([]));
+    expect(vuota.radice().textContent).toContain('Nessuna proforma approvata aspetta l’email.');
+    const guasto = monta({ risposta: { ...BASE, totale: 1, proforme: [riga('B1')] }, inviare: {}, statoInviare: 502 });
+    await guasto.f.proformePagina!();
+    expect(perTag(guasto.radice(), 'table')).toHaveLength(1);
+    expect(tutti(guasto.radice(), (n) => n.getAttribute('role') === 'alert')[0]!.textContent).toContain('Le proforme approvate da inviare non si leggono.');
+  });
+
+  it('Brevo non configurato: avviso a parole e "Invia email" spento con spiegazione nella finestra', async () => {
+    const t = await apri(DA_INVIARE([doc('16/2026')], { email_configurata: false }));
+    expect(tutti(t.radice(), (n) => n.getAttribute('role') === 'alert')[0]!.textContent).toContain('Email non configurate');
+    perTag(t.radice(), 'button').filter((b) => b.getAttribute('aria-label') === 'Invia email della proforma 16/2026')[0]!.ascolti.click![0]!();
+    const w = t.finestre[0]!;
+    const invia = pulsante(w.corpo, 'Invia email');
+    expect(invia.disabled).toBe(true);
+    expect(tutti(w.corpo, (x) => x.getAttribute('id') === invia.getAttribute('aria-describedby'))[0]!.textContent).toContain('BREVO_API_KEY');
+  });
+
+  it('dalla riga: finestra con le note facoltative; Invia email = un solo POST (anche con due clic) con le note, pulsanti spenti durante l’attesa, poi chiude, avvisa e aggiorna l’elenco', async () => {
+    const t = await apri(DA_INVIARE([doc('16/2026', { note_salvate: true })]));
+    perTag(t.radice(), 'button').filter((b) => b.getAttribute('aria-label') === 'Invia email della proforma 16/2026')[0]!.ascolti.click![0]!();
+    const w = t.finestre[0]!;
+    expect(w.titolo).toBe('Invia la proforma 16/2026');
+    expect(w.corpo.textContent).toContain('Ci sono già note salvate');
+    expect(w.corpo.textContent).toContain('solo nel corpo dell’email, non nel PDF');
+    const area = perTag(w.corpo, 'textarea')[0]!;
+    expect(area.getAttribute('maxlength')).toBe('2000');
+    expect(area.parentNode!.textContent).toContain('Note per il cliente (facoltative)');
+    t.stato.scrittura = { status: 200, corpo: { numero: '16/2026', gia_inviata: false, solo_stato: false, stato: 'pf inviata' } };
+    (area as unknown as { value: string }).value = 'Una nota';
+    const invia = pulsante(w.corpo, 'Invia email');
+    invia.ascolti.click![0]!();
+    invia.ascolti.click![0]!(); // secondo clic: ignorato
+    expect(invia.disabled).toBe(true);
+    expect(pulsante(w.corpo, 'Salva note').disabled).toBe(true);
+    expect(pulsante(w.corpo, 'Chiudi').disabled).toBe(true);
+    expect(w.corpo.textContent).toContain('Invio dell’email in corso');
+    await flush();
+    await flush();
+    expect(t.chiamate).toHaveLength(1);
+    expect(t.chiamate[0]).toMatchObject({ url: '/dashboard/api/proforme/p-16/invia', metodo: 'POST', corpo: { note: 'Una nota' } });
+    expect(t.chiamate[0]!.intestazioni['X-Richiesta']).toBe('portale');
+    expect(t.chiusure.modale).toBe(1);
+    expect(t.chiusure.avvisi).toEqual([{ msg: 'Email inviata: la proforma 16/2026 è ora "pf inviata".', err: false }]);
+    expect(t.stato.carica).toBe(1);
+  });
+
+  it('senza note scritte il POST non porta il campo note (restano quelle salvate); "già inviata" e "solo stato" si dicono con parole diverse', async () => {
+    const t = await apri(DA_INVIARE([doc('16/2026')]));
+    perTag(t.radice(), 'button').filter((b) => b.getAttribute('aria-label') === 'Invia email della proforma 16/2026')[0]!.ascolti.click![0]!();
+    t.stato.scrittura = { status: 200, corpo: { numero: '16/2026', gia_inviata: true, solo_stato: false, stato: 'pf inviata' } };
+    pulsante(t.finestre[0]!.corpo, 'Invia email').ascolti.click![0]!();
+    await flush();
+    await flush();
+    expect(t.chiamate[0]!.corpo).toEqual({});
+    expect(t.chiusure.avvisi[0]!.msg).toBe('La proforma 16/2026 risultava già inviata: nessuna email nuova.');
+  });
+
+  it('errore dell’invio: messaggio nella finestra (role alert), la finestra resta aperta e si può riprovare; se l’email è già partita il pulsante diventa "Aggiorna lo stato"', async () => {
+    const t = await apri(DA_INVIARE([doc('16/2026')]));
+    perTag(t.radice(), 'button').filter((b) => b.getAttribute('aria-label') === 'Invia email della proforma 16/2026')[0]!.ascolti.click![0]!();
+    const w = t.finestre[0]!;
+    const invia = pulsante(w.corpo, 'Invia email');
+    t.stato.scrittura = { status: 422, corpo: { errore: 'Nella scheda del cliente manca l’email di lavoro. L’email non è partita.', codice: 'email_cliente_mancante' } };
+    invia.ascolti.click![0]!();
+    await flush();
+    await flush();
+    expect(tutti(w.corpo, (n) => n.getAttribute('role') === 'alert')[0]!.textContent).toContain('manca l’email di lavoro');
+    expect(invia.disabled).toBe(false);
+    expect(invia.textContent).toBe('Invia email');
+    expect(t.chiusure.modale).toBe(0);
+    t.stato.scrittura = { status: 502, corpo: { errore: 'L’email è stata inviata, ma lo stato non si è aggiornato. Non rimandarla.', codice: 'stato_non_aggiornato', email_inviata: true } };
+    invia.ascolti.click![0]!();
+    await flush();
+    await flush();
+    expect(invia.textContent).toBe('Aggiorna lo stato');
+    expect(tutti(w.corpo, (n) => n.getAttribute('role') === 'alert')[0]!.textContent).toContain('Non rimandarla');
+  });
+
+  it('finestra chiusa con Esc mentre l’email è in invio: l’errore si dice con un avviso (mai in silenzio) e l’elenco si aggiorna', async () => {
+    const t = await apri(DA_INVIARE([doc('16/2026')]));
+    perTag(t.radice(), 'button').filter((b) => b.getAttribute('aria-label') === 'Invia email della proforma 16/2026')[0]!.ascolti.click![0]!();
+    t.stato.scrittura = { status: 502, corpo: { errore: 'Brevo non ha risposto: l’email potrebbe essere partita.', codice: 'email_esito_incerto' } };
+    pulsante(t.finestre[0]!.corpo, 'Invia email').ascolti.click![0]!();
+    t.modaleEl.hidden = true; // Esc mentre si aspetta
+    await flush();
+    await flush();
+    expect(t.chiusure.avvisi).toEqual([{ msg: 'Brevo non ha risposto: l’email potrebbe essere partita.', err: true }]);
+    expect(t.stato.carica).toBe(1);
+  });
+
+  it('login troppo vecchio (rifai_login): chiude la finestra e passa a fallita', async () => {
+    const t = await apri(DA_INVIARE([doc('16/2026')]));
+    perTag(t.radice(), 'button').filter((b) => b.getAttribute('aria-label') === 'Invia email della proforma 16/2026')[0]!.ascolti.click![0]!();
+    t.stato.scrittura = { status: 401, corpo: { errore: 'Conferma di nuovo l’accesso', rifai_login: true } };
+    pulsante(t.finestre[0]!.corpo, 'Invia email').ascolti.click![0]!();
+    await flush();
+    await flush();
+    expect(t.chiusure.fallite).toHaveLength(1);
+    expect(t.chiusure.modale).toBe(1);
+  });
+
+  it('dopo Approva il pulsante Invia email della finestra delle note funziona sullo stesso progetto', async () => {
+    const t = monta({ risposta: { ...BASE, totale: 1, proforme: [riga('B1')] } });
+    await t.f.proformePagina!();
+    perTag(t.radice(), 'button').filter((b) => b.getAttribute('aria-label') === 'Approva proforma B1')[0]!.ascolti.click![0]!();
+    t.stato.scrittura = { status: 200, corpo: { numero: '16/2026', anno: 2026, task_id: 'doc1', stato: 'creato', ripresa: false, gia_completa: false, pdf_pronto: true } };
+    pulsante(t.finestre[0]!.corpo, 'Approva').ascolti.click![0]!();
+    await flush();
+    await flush();
+    const n = t.finestre[1]!;
+    t.stato.scrittura = { status: 200, corpo: { numero: '16/2026', gia_inviata: false, solo_stato: false, stato: 'pf inviata' } };
+    pulsante(n.corpo, 'Invia email').ascolti.click![0]!();
+    await flush();
+    await flush();
+    expect(t.chiamate[1]).toMatchObject({ url: '/dashboard/api/proforme/t-B1/invia', metodo: 'POST', corpo: {} });
   });
 });

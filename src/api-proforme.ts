@@ -18,6 +18,8 @@ import { leggiProformeDaApprovare, type EsitoLista, type FonteProforme, type Pro
 import { anteprimaProforma } from './proforma-anteprima.js';
 import { escapeHtml } from './proforma-html.js';
 import { obj, testoOVuoto } from './api-comune.js';
+import { creaClienteEmail } from './email-brevo.js';
+import { elencaDaInviare, inviaProforma, type DocumentoDaInviare } from './proforma-invio.js';
 import { randomBytes } from 'node:crypto';
 
 const P = '/dashboard/api/proforme';
@@ -80,6 +82,16 @@ export interface RispostaDaApprovare {
   totale: number;
   proforme: ProformaDaApprovare[];
   liste: EsitoLista[];
+  vecchio: boolean;
+}
+
+export interface RispostaDaInviare {
+  attivo: boolean;
+  configurato: boolean;
+  /** Brevo è configurato (chiave e mittente): se no, "Invia email" non può funzionare e il portale lo dice. */
+  email_configurata: boolean;
+  totale: number;
+  documenti: DocumentoDaInviare[];
   vecchio: boolean;
 }
 
@@ -209,6 +221,36 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
       const no = preparaScrittura(req, reply, 'aggiungere note alle proforme', false);
       if (no) return no;
       const r = await salvaNote(depsApprovazione(req), req.params.taskId, req.body.testo);
+      reply.header('Cache-Control', 'no-store');
+      return r;
+    },
+  );
+
+  // ------------------------------------------------------------ P4: approvate da inviare, invio dell'email (#103, #106, #109)
+  // Chi invia le email: quello delle prove, oppure Brevo con la chiave della configurazione. Senza chiave nessuno (409 email_non_configurata).
+  const clienteEmail = (req: Parameters<typeof ctx>[0]) => deps.email ?? (deps.cfg.email ? creaClienteEmail({ apiKey: deps.cfg.email.apiKey, log: req.log }) : undefined);
+  const emailConfigurata = Boolean(deps.email ?? (deps.cfg.email?.apiKey && deps.cfg.email.mittente));
+
+  app.get(`${P}/da-inviare`, { preHandler: lettura }, async (req, reply) => {
+    accesso(req);
+    reply.header('Cache-Control', 'no-store');
+    const base = { email_configurata: emailConfigurata, totale: 0, documenti: [] as DocumentoDaInviare[], vecchio: false };
+    if (!cfg.attivo) return { attivo: false, configurato: false, ...base } satisfies RispostaDaInviare;
+    if (!deps.clickup || cfg.liste.length === 0) return { attivo: true, configurato: false, ...base } satisfies RispostaDaInviare;
+    const r = await elencaDaInviare({ ...depsApprovazione(req), email: clienteEmail(req) });
+    return { attivo: true, configurato: true, email_configurata: emailConfigurata, totale: r.documenti.length, documenti: r.documenti, vecchio: r.vecchio } satisfies RispostaDaInviare;
+  });
+
+  // Invia l'email della proforma approvata (note facoltative nel corpo: se ci sono sostituiscono quelle salvate). Un solo invio anche con due clic.
+  app.post<{ Params: { taskId: string }; Body: { note?: string } | undefined }>(
+    `${P}/:taskId/invia`,
+    { preHandler: guardie.scrittura, schema: { params: obj({ taskId: taskIdSchema }, ['taskId']), body: obj({ note: testoOVuoto(NOTE_MAX) }) } },
+    async (req, reply) => {
+      const no = preparaScrittura(req, reply, 'inviare le proforme', true);
+      if (no) return no;
+      const r = await inviaProforma({ ...depsApprovazione(req), email: clienteEmail(req) }, req.params.taskId, richiedente(req), req.body?.note);
+      // Nel log solo numero ed esito (mai nomi, indirizzi, importi o note).
+      req.log.info({ evento: 'proforma_inviata', numero: r.numero, gia_inviata: r.gia_inviata, solo_stato: r.solo_stato }, 'proforma inviata dal portale');
       reply.header('Cache-Control', 'no-store');
       return r;
     },

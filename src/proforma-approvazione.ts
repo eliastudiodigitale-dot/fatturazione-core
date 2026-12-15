@@ -57,6 +57,8 @@ export interface VocePf {
   pdf?: string;
   nomeFile?: string;
   note?: string;
+  /** Vero se l'email è partita ma lo stato della task non si è aggiornato (P4): al clic successivo si aggiorna lo stato senza rimandare l'email. */
+  inviata?: boolean;
 }
 
 export interface DepsApprovazione {
@@ -94,7 +96,7 @@ export interface EsitoApprovazione {
   pdf_pronto: boolean;
 }
 
-const ko = (stato: 400 | 404 | 409 | 422 | 502 | 503, codice: string, messaggio: string, extra: Record<string, unknown> = {}) => new ErroreCrm(stato, messaggio, { codice, ...extra });
+export const ko = (stato: 400 | 404 | 409 | 422 | 502 | 503, codice: string, messaggio: string, extra: Record<string, unknown> = {}) => new ErroreCrm(stato, messaggio, { codice, ...extra });
 
 // ---------------------------------------------------------------- campi per nome
 
@@ -126,7 +128,7 @@ interface CampiDocumento {
   /** Facoltativo: se c'è e contiene testo si scrive il pubTrackId del progetto. */
   pubTrackIdRif?: { id: string; testo: boolean };
 }
-interface Relazioni {
+export interface Relazioni {
   documento: CampiDocumento;
   /** Campo relazione progetto -> documento (rel-ft-pf) sulla lista dei progetti. */
   relFtPf?: string;
@@ -134,7 +136,7 @@ interface Relazioni {
   mancanti: string[];
 }
 
-function scopriRelazioni(campiDoc: CampoLista[], campiProgetti: CampoLista[], c: NonNullable<Config['clickup']>['campi']): Relazioni {
+export function scopriRelazioni(campiDoc: CampoLista[], campiProgetti: CampoLista[], c: NonNullable<Config['clickup']>['campi']): Relazioni {
   const mancanti: string[] = [];
   const progetto = c.progetto ?? comeRelazione(perNome(campiDoc, ['progetto-rif', 'progetto rif']));
   const cliente = c.cliente ?? comeRelazione(perNome(campiDoc, ['cliente-rif', 'cliente rif']));
@@ -195,21 +197,21 @@ export function nomeFilePdf(cliente: string, d: Pick<Documento, 'numero' | 'anno
 
 // ---------------------------------------------------------------- letture (senza cache)
 
-interface ProgettoLetto {
+export interface ProgettoLetto {
   progetto: TaskDettaglio;
   lista: ListaProgetti;
   campiLista: CampoLista[];
   campi: CampiProgetto;
 }
 
-function flussoAttivo(deps: DepsApprovazione): NonNullable<Config['clickup']> {
+export function flussoAttivo(deps: DepsApprovazione): NonNullable<Config['clickup']> {
   const { cfg } = deps;
   if (!cfg.proforme.attivo || cfg.proforme.liste.length === 0 || !cfg.clickup) throw ko(409, 'flusso_non_attivo', MESSAGGI.flusso_non_attivo.testo);
   return cfg.clickup;
 }
 
 /** Il progetto adesso (mai dalla cache), la sua lista tra quelle configurate e i suoi campi trovati per nome. */
-async function leggiProgetto(deps: DepsApprovazione, taskId: string): Promise<ProgettoLetto> {
+export async function leggiProgetto(deps: DepsApprovazione, taskId: string): Promise<ProgettoLetto> {
   let progetto: TaskDettaglio;
   try {
     progetto = await deps.portale.taskDiretta(taskId);
@@ -225,7 +227,7 @@ async function leggiProgetto(deps: DepsApprovazione, taskId: string): Promise<Pr
   return { progetto, lista, campiLista, campi };
 }
 
-interface DatiProforma {
+export interface DatiProforma {
   righe: RigaProforma[];
   totali: TotaliProforma;
   cliente: ClienteProforma;
@@ -234,7 +236,7 @@ interface DatiProforma {
 }
 
 /** Righe e totali dal progetto, scheda cliente dalla sua lista. I problemi dei dati sono un 422 con il codice (e un avviso nel centro avvisi), mai numeri consumati. */
-async function leggiDati(deps: DepsApprovazione, p: ProgettoLetto, taskId: string, o: { conEmail: boolean }): Promise<DatiProforma> {
+export async function leggiDati(deps: DepsApprovazione, p: ProgettoLetto, taskId: string, o: { conEmail: boolean }): Promise<DatiProforma> {
   const clienteId = p.progetto.relazioni[p.campi.ids.cliente!]?.[0]?.id;
   if (!clienteId) throw ko(422, 'cliente_non_leggibile', MESSAGGI.cliente_non_leggibile.testo);
   try {
@@ -251,7 +253,7 @@ async function leggiDati(deps: DepsApprovazione, p: ProgettoLetto, taskId: strin
   }
 }
 
-async function datiStudio(deps: DepsApprovazione): Promise<StudioLetto> {
+export async function datiStudio(deps: DepsApprovazione): Promise<StudioLetto> {
   const studio = await leggiStudio(deps.pool);
   if (!studio.completo) throw ko(409, 'studio_incompleto', MESSAGGI.studio_incompleto.testo, { mancanti: studio.mancanti.map((k) => ETICHETTE_STUDIO[k]) });
   return studio;
@@ -478,6 +480,14 @@ export const noteValide = (t: string): boolean => t.length <= NOTE_MAX && !/[\u0
 export async function salvaNote(deps: DepsApprovazione, taskId: string, testo: string): Promise<{ salvate: true; caratteri: number }> {
   flussoAttivo(deps);
   if (!noteValide(testo)) throw ko(400, 'note_non_valide', 'Le note sono troppo lunghe o contengono caratteri non ammessi.');
+  // Sotto il lock del documento: non può sovrascrivere la voce in RAM mentre l'invio dell'email la aggiorna (flag `inviata`, P4).
+  return conLockDocumento(deps.pool, refProforma(taskId), () => salvaNoteSenzaLock(deps, taskId, testo));
+}
+
+/** Come `salvaNote` ma SENZA lock: per chi il lock del documento lo ha già (l'invio dell'email, P4); un lock annidato sullo stesso ref resterebbe in attesa di sé stesso. */
+export async function salvaNoteSenzaLock(deps: DepsApprovazione, taskId: string, testo: string): Promise<{ salvate: true; caratteri: number }> {
+  flussoAttivo(deps);
+  if (!noteValide(testo)) throw ko(400, 'note_non_valide', 'Le note sono troppo lunghe o contengono caratteri non ammessi.');
   const documento = await perRef(deps.pool, refProforma(taskId));
   if (!documento || documento.stato !== 'creato') throw ko(409, 'non_approvata', 'La proforma non è ancora stata approvata: le note si aggiungono dopo l’approvazione.');
   const t = deps.contesto.transito;
@@ -486,6 +496,36 @@ export async function salvaNote(deps: DepsApprovazione, taskId: string, testo: s
   const { note: _vecchie, ...resto } = voce;
   t.metti<VocePf>(refVocePf(documento.ref), nota ? { ...resto, note: nota } : resto);
   return { salvate: true, caratteri: nota.length };
+}
+
+/** Dati già letti da chi chiama (P4), per non rileggerli da ClickUp se il PDF va rigenerato. */
+export interface LettureProforma {
+  studio: StudioLetto;
+  p: ProgettoLetto;
+  dati: DatiProforma;
+}
+
+/**
+ * PDF e note di una proforma approvata (`d` già letto), SENZA prendere il lock del documento: lo prende chi chiama. Se la voce in RAM c'è si usa; altrimenti
+ * il PDF si rigenera con lo stesso numero e la stessa data, senza toccare il DB né ClickUp in scrittura.
+ */
+export async function preparaPdf(deps: DepsApprovazione, taskId: string, d: Documento, pre?: LettureProforma): Promise<{ pdf: Buffer; nomeFile: string; note: string }> {
+  const ref = refProforma(taskId);
+  const voce = deps.contesto.transito.leggi<VocePf>(refVocePf(ref));
+  if (voce?.pdf && voce.nomeFile) return { pdf: Buffer.from(voce.pdf, 'base64'), nomeFile: voce.nomeFile, note: voce.note ?? '' };
+  const studio = pre?.studio ?? (await datiStudio(deps));
+  const p = pre?.p ?? (await leggiProgetto(deps, taskId));
+  const dati = pre?.dati ?? (await leggiDati(deps, p, taskId, { conEmail: false }));
+  if (Number(d.totale).toFixed(2) !== dati.totali.totale.toFixed(2)) throw ko(409, 'totale_cambiato', `Il totale del progetto è cambiato dopo l'assegnazione del numero ${numeroDocumento(d)}.`);
+  const nomeFile = nomeFilePdf(dati.cliente.ragioneSociale, d);
+  let pdf: Buffer;
+  try {
+    pdf = await deps.pdf(htmlDefinitivo(studio, d, dati));
+  } catch (e) {
+    throw dopoRiserva(deps, e, numeroDocumento(d), taskId);
+  }
+  conservaPdf(deps, ref, pdf, nomeFile);
+  return { pdf, nomeFile, note: voce?.note ?? '' };
 }
 
 /**
@@ -498,20 +538,6 @@ export async function pdfPerInvio(deps: DepsApprovazione, taskId: string): Promi
   return conLockDocumento(deps.pool, ref, async () => {
     const d = await perRef(deps.pool, ref);
     if (!d || d.stato !== 'creato') throw ko(409, 'non_approvata', 'La proforma non è ancora stata approvata.');
-    const voce = deps.contesto.transito.leggi<VocePf>(refVocePf(ref));
-    if (voce?.pdf && voce.nomeFile) return { pdf: Buffer.from(voce.pdf, 'base64'), nomeFile: voce.nomeFile, note: voce.note ?? '' };
-    const studio = await datiStudio(deps);
-    const p = await leggiProgetto(deps, taskId);
-    const dati = await leggiDati(deps, p, taskId, { conEmail: false });
-    if (Number(d.totale).toFixed(2) !== dati.totali.totale.toFixed(2)) throw ko(409, 'totale_cambiato', `Il totale del progetto è cambiato dopo l'assegnazione del numero ${numeroDocumento(d)}.`);
-    const nomeFile = nomeFilePdf(dati.cliente.ragioneSociale, d);
-    let pdf: Buffer;
-    try {
-      pdf = await deps.pdf(htmlDefinitivo(studio, d, dati));
-    } catch (e) {
-      throw dopoRiserva(deps, e, numeroDocumento(d), taskId);
-    }
-    conservaPdf(deps, ref, pdf, nomeFile);
-    return { pdf, nomeFile, note: voce?.note ?? '' };
+    return preparaPdf(deps, taskId, d);
   });
 }
