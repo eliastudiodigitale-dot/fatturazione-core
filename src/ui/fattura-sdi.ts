@@ -1,0 +1,150 @@
+// Flusso fattura (#111.1, #113): "Segna pagata" e "Segna inviata SDI" sulle proforme approvate, che non hanno ancora la fattura. Due posti: il dettaglio di una proforma
+// in Fatturazione (blocco "Dopo l'invio della proforma") e, nella pagina Proforme, la tabella "Approvate, da incassare e fatturare". Le rotte sono in
+// src/api-fattura-sdi.ts: POST /documenti/:ref/segna-pagata e /segna-sdi (permessi fatturePagamenti e fattureScrive: owner e amministrazione).
+// Convenzioni: prefisso sdi_, nessun backtick né "${" (è String.raw), DOM solo con E/T, niente stili in linea (docs/portale-convenzioni.md).
+// Accessibilità (docs/accessibilita.md): finestre del portale (titolo, fuoco, Esc), campo data con etichetta e limite massimo, errori in una regione alert, avanzamento in una
+// regione status, pulsanti spenti durante la richiesta, pulsanti della tabella con il numero nel nome accessibile. Nessun dato del cliente nella pagina oltre al nome già letto
+// da ClickUp per l'elenco dei documenti (S3-D).
+export const FATTURA_SDI = String.raw`
+// ---------------------------------------------------------------- Fatturazione: dopo l'invio della proforma
+/** Errori del servizio (campo codice) che meritano una frase più chiara di quella del server; gli altri mostrano il messaggio del servizio, già in italiano. */
+var SDI_LIMITE=100;
+var SDI_ERRORI={
+  data_futura:'La data non può essere futura.',
+  data_non_valida:'La data non è valida: scegli un giorno del calendario.',
+  documento_in_lavorazione:'Un altro lavoro sta già lavorando su questo documento: riprova tra qualche secondo.'
+};
+function sdi_errore(e){
+  var c=e&&e.dati&&e.dati.codice;
+  if(c&&SDI_ERRORI[c])return SDI_ERRORI[c];
+  if(e&&e.status===502)return 'ClickUp non risponde: riprova tra poco.'+(e.dati&&e.dati.numero_riservato?' Il numero è già riservato: si riprende dallo stesso numero.':'');
+  return e&&e.message?e.message:'Operazione non riuscita.';
+}
+/**
+ * Finestra di un passo del flusso fattura: campo data (oggi, mai futura), spiegazione, avanzamento e errori dentro la finestra (anche 422 e 502, che dicono se il numero è già
+ * riservato). Il pulsante parte una volta sola; su 401 con rifai_login si chiude e si riautentica. Dopo il successo si ricarica la pagina (riapre il dettaglio se era aperto).
+ */
+function sdi_finestra(titolo,spiega,etichettaData,okTesto,url,d,fatto){
+  var oggi=fat_oggi(),corso=false;
+  var dt=inp('sdi-data',oggi,'date',{max:oggi,required:'required','aria-describedby':'sdi-h'});
+  var st=E('p',{class:'pf-st mut',id:'sdi-st',role:'status','aria-live':'polite',tabindex:'-1'});
+  var er=E('p',{class:'pf-er',id:'sdi-er',role:'alert'});
+  var no=E('button',{type:'button',class:'btn',text:'Annulla',on:{click:function(){if(!corso)chiudiModale();}}});
+  var ok=E('button',{type:'button',class:'btn pri',text:okTesto});
+  ok.addEventListener('click',function(){
+    if(corso)return;
+    var v=val('sdi-data');
+    er.textContent='';dt.removeAttribute('aria-invalid');
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(v)){er.textContent='Scegli la data.';dt.setAttribute('aria-invalid','true');dt.focus();return;}
+    if(v>fat_oggi()){er.textContent=SDI_ERRORI.data_futura;dt.setAttribute('aria-invalid','true');dt.focus();return;}
+    corso=true;ok.disabled=true;no.disabled=true;st.textContent='Operazione in corso… può richiedere qualche secondo.';st.focus();
+    chiama('POST',url,{data:v}).then(function(r){
+      corso=false;chiudiModale();avviso(fatto(r));fat_ricarica(d.ref);
+    },function(e){
+      corso=false;ok.disabled=false;no.disabled=false;st.textContent='';
+      if(e&&e.dati&&e.dati.rifai_login){chiudiModale();fallita(e);return;}
+      var viva=$('#modale');
+      if(viva&&viva.hidden){avviso(sdi_errore(e),true);return;} // finestra chiusa con Esc durante l'attesa: l'errore non si perde
+      er.textContent=sdi_errore(e);
+      if(e&&e.dati&&e.dati.numero_riservato)ok.textContent='Riprova';
+      ok.focus();
+    });
+  });
+  modale(titolo,E('div',{class:'col'},[
+    E('p',{text:spiega}),
+    campo(etichettaData,dt),
+    E('p',{class:'mut',id:'sdi-h',text:'Di solito è oggi. Non può essere futura.'}),
+    st,er,
+    E('div',{class:'row w'},[no,ok])
+  ]),[]);
+  dt.focus();
+}
+/** Segna pagata: la task passa da "pf inviata" a "pagata" con la data di incasso. Nel DB l'incasso entra quando nasce la fattura. */
+function sdi_pagata(d){
+  sdi_finestra('Segna pagata: '+fat_nomeDoc(d),
+    'La task in "proforme e fatture" passa da "pf inviata" a "pagata" con la data di incasso. Non si assegna nessun numero: il numero di fattura arriva con "Segna inviata SDI".',
+    'Data di incasso','Segna pagata','/documenti/'+enc(d.ref)+'/segna-pagata',d,
+    function(r){return r.gia_completa?'Era già segnata pagata.':'Proforma '+r.numero+' segnata pagata.';});
+}
+/** Segna inviata SDI: assegna il numero di fattura e porta la task a "completato". L'importo è quello della proforma. */
+function sdi_inviata(d){
+  sdi_finestra('Segna inviata SDI: '+fat_nomeDoc(d),
+    'Il servizio assegna il prossimo numero di fattura, con lo stesso importo della proforma ('+euro2(Number(d.totale))+'), e porta la task a "completato". Il numero non si toglie più. La data deve restare in ordine con le fatture vicine.',
+    'Data della fattura','Segna inviata SDI','/documenti/'+enc(d.ref)+'/segna-sdi',d,
+    function(r){return r.gia_completa?'Fattura '+r.numero+' già a posto.':'Fattura '+r.numero+' segnata inviata allo SDI.';});
+}
+/**
+ * Una proforma approvata che aspetta ancora un passo: senza fattura, oppure con la fattura già riservata o creata ma non ancora inviata allo SDI (un guasto di ClickUp a metà:
+ * il numero è riservato e si riprende da lì, #4). Con la fattura già inviata allo SDI non c'è più niente da fare da qui.
+ */
+function sdi_daFatturare(d){
+  if(d.tipo!=='proforma'||d.stato!=='creato'||!d.clickup_task_id)return false;
+  return !d.fattura_collegata||sdi_inCorso(d);
+}
+/** La fattura di questa proforma ha già il numero ma il passo non è finito (stato riservato o creato). */
+function sdi_inCorso(d){
+  var f=d.fattura_collegata;
+  return Boolean(f)&&(f.stato==='riservato'||f.stato==='creato');
+}
+/** Pulsanti dei passi, secondo i permessi: "Segna pagata" (fatturePagamenti) e "Segna inviata SDI" (fattureScrive). Con il numero già riservato resta solo "Riprendi". */
+function sdi_pulsanti(d){
+  var az=[];
+  if(sdi_inCorso(d)){
+    if(puo('fattureScrive'))az.push(E('button',{type:'button',class:'btn pri sm','aria-label':'Riprendi la fattura '+d.fattura_collegata.numero+'/'+d.fattura_collegata.anno+' della proforma '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_inviata(d);}},text:'Riprendi'}));
+    return az;
+  }
+  if(puo('fatturePagamenti'))az.push(E('button',{type:'button',class:'btn sm','aria-label':'Segna pagata la proforma '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_pagata(d);}},text:'Segna pagata'}));
+  if(puo('fattureScrive'))az.push(E('button',{type:'button',class:'btn pri sm','aria-label':'Segna inviata SDI la proforma '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_inviata(d);}},text:'Segna inviata SDI'}));
+  return az;
+}
+/** Blocco del dettaglio di una proforma approvata: cosa fare dopo l'invio. Niente blocco per le fatture, le proforme annullate o già inviate allo SDI, né senza permesso. */
+function sdi_blocco(d){
+  if(!sdi_daFatturare(d))return null;
+  var az=sdi_pulsanti(d);
+  if(!az.length)return null;
+  var testo=sdi_inCorso(d)
+    ?'La fattura '+d.fattura_collegata.numero+'/'+d.fattura_collegata.anno+' ha già il suo numero ma il passo non è finito (di solito ClickUp non rispondeva). Riprendi: si continua con lo stesso numero, senza consumarne altri.'
+    :'Quando il cliente ha pagato, segna la proforma pagata. Quando la fattura è stata inviata allo SDI, segna inviata SDI: il servizio assegna il numero di fattura, con lo stesso importo della proforma.';
+  return E('div',{class:'col'},[
+    E('div',{class:'cap',text:'Dopo l’invio della proforma'}),
+    E('p',{class:'mut',text:testo}),
+    E('div',{class:'row w'},az)
+  ]);
+}
+
+// ---------------------------------------------------------------- Pagina Proforme: approvate, da incassare e fatturare
+/** Tabella sotto l'elenco da approvare: le proforme approvate e non ancora fatturate, dalla più vecchia (dati del DB più il nome del cliente letto da ClickUp, mai salvato). */
+function sdi_approvate(){
+  var pg=$('#vista .pg');
+  if(!pg||!puo('fattureScrive'))return Promise.resolve();
+  var corpo=E('div',{class:'card sp0'});
+  var sez=E('section',{'aria-labelledby':'sdi-t'},[E('h2',{id:'sdi-t',class:'cap',text:'Approvate, da incassare e fatturare'}),corpo]);
+  pg.appendChild(sez);
+  corpo.appendChild(E('p',{class:'mut',role:'status',text:'Caricamento…'}));
+  return api('/documenti',{tipo:'proforma',stato:'creato',ordine:'vecchi',limite:SDI_LIMITE}).then(function(r){
+    var righe=(r.documenti||[]).filter(sdi_daFatturare);
+    corpo.textContent='';
+    if(!righe.length){corpo.appendChild(vuoto('Nessuna proforma da fatturare','Le proforme approvate compaiono qui finché non hanno la fattura.','fatture'));return;}
+    var tab=E('table',{class:'tbl'},[
+      E('caption',{class:'sr',text:'Proforme approvate, da incassare e fatturare'}),
+      E('thead',null,E('tr',null,['N.','Data','Cliente','Attività'].map(function(h){return E('th',{scope:'col',text:h});}).concat([E('th',{scope:'col',class:'n',text:'Totale'}),E('th',{scope:'col',text:'Azioni'})]))),
+      E('tbody',null,righe.map(function(x){
+        return E('tr',{'data-ref':x.ref},[
+          E('td',{class:'nb'},E('b',{text:x.numero+'/'+x.anno})),
+          E('td',{class:'mut',text:giorno(x.data_riserva)}),
+          E('td',null,x.cliente?T(x.cliente):E('span',{class:'mut',text:'non letto da ClickUp'})),
+          E('td',{text:x.business||''}),
+          E('td',{class:'n num',text:euro2(Number(x.totale))}),
+          E('td',null,E('div',{class:'row w'},sdi_pulsanti(x).concat([E('button',{type:'button',class:'btn sm','aria-label':'Apri la proforma '+x.numero+'/'+x.anno,on:{click:function(){dettaglioDocumento(x.ref);}},text:'Apri'})])))
+        ]);
+      }))
+    ]);
+    corpo.appendChild(E('div',{class:'scroll',role:'region','aria-label':'Tabella delle proforme approvate',tabindex:'0'},tab));
+    // Il filtro lavora sulle prime 100 proforme approvate (le più vecchie): se sono tutte, ce ne possono essere altre.
+    if((r.documenti||[]).length>=SDI_LIMITE)corpo.appendChild(E('p',{class:'mut',role:'status',text:'Vengono mostrate le prime '+SDI_LIMITE+' proforme approvate, dalla più vecchia. Quando avrai chiuso queste, ricarica la pagina per vedere le successive.'}));
+  }).catch(function(e){
+    corpo.textContent='';
+    corpo.appendChild(E('div',{class:'err',role:'alert'},[I('allarme'),E('span',null,[E('b',{text:'Non riesco a caricare le proforme approvate. '}),e&&e.message?e.message:String(e)])]));
+  });
+}
+`;

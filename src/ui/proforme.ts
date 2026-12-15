@@ -173,6 +173,7 @@ function proformePagina(){
     S.badge.proforme=d.attivo&&d.configurato?d.totale:0;
     pf_disegna(d);
     menu();
+    sdi_approvate(); // fattura (#111.1): sotto l'elenco, le proforme approvate da incassare e fatturare (modulo sdi_, src/ui/fattura-sdi.ts)
   }).catch(function(e){
     var pg=pagina('Proforme da approvare');
     var c=E('div');pg.appendChild(c);

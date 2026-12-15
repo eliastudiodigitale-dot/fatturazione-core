@@ -37,12 +37,12 @@ const ORDINI = {
 } as const;
 
 /**
- * Per le proforme: la fattura nata dalla conversione (#31) come { ref, numero, anno }, altrimenti null (anche per le fatture).
+ * Per le proforme: la fattura nata dalla conversione (#31) come { ref, numero, anno, stato }, altrimenti null (anche per le fatture).
  * Il legame non è nel DB come riferimento al cliente o alla proforma (#74, #83): è il ref della conversione dal portale o la stessa task ClickUp (fatturaDiProforma).
  * Sulla stessa attività della proforma, quindi non rivela mai documenti di altre attività; le fatture annullate non contano.
  * Senza indice sulla task è una scansione per ogni proforma restituita: va bene per una pagina di elenco o un dettaglio, non per l'esportazione (dove non si calcola).
  */
-const FATTURA_COLLEGATA = `(SELECT jsonb_build_object('ref', f.ref, 'numero', f.numero, 'anno', f.anno) FROM documenti f
+const FATTURA_COLLEGATA = `(SELECT jsonb_build_object('ref', f.ref, 'numero', f.numero, 'anno', f.anno, 'stato', f.stato) FROM documenti f
    WHERE d.tipo = 'proforma' AND ${fatturaDiProforma('d', 'f')} AND f.business IS NOT DISTINCT FROM d.business ORDER BY f.id LIMIT 1)`;
 
 function richiedi(ambito: Ambito) {

@@ -268,6 +268,11 @@ export function creaPortaleClickUp(api: ClickUpApi, cache: CacheClickUp) {
      * dopo un timeout o un crash a metà (approvazione delle proforme, #110). Solo l'errore 502 chiaro.
      */
     cercaPerChiave: (lista: string, chiave: string): Promise<string[]> => chiaro(() => ia.cercaPerChiave(lista, chiave)),
+    /**
+     * Tutte le task di una lista di documenti (anche chiuse e archiviate) con i campi, sempre da ClickUp e mai in cache: serve al controllo del contatore e delle date
+     * prima di assegnare un numero di fattura (#117, #113). Il servizio ne usa solo numeri, anni e date, mai nomi o importi. Solo l'errore 502 chiaro.
+     */
+    taskDocumenti: (lista: string): Promise<TaskCrm[]> => chiaro(() => ia.elencaTaskCrm(lista)),
     /** Ricerca per valore di un campo: mai in cache (il valore è un dato personale), ma con l'errore 502 chiaro. */
     cerca: (lista: string, campoId: string, valore: string): Promise<TaskCrm[]> => chiaro(() => ia.cercaPerCampo(lista, campoId, valore)),
     /** Campi di una lista (struttura, nessun dato personale): usata per scoprire i campi per nome (src/clickup-campi.ts). */

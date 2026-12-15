@@ -146,6 +146,7 @@ function monta(o: { permessi?: Record<string, boolean>; risposta?: unknown; stat
       return l;
     },
     segnaScaduta: () => undefined,
+    sdi_approvate: () => undefined, // modulo del flusso fattura (src/ui/fattura-sdi.ts): qui non si prova
     modale: (titolo: string, corpo: Nodo, azioni: { testo: string; fn?: () => void }[]) => void finestre.push({ titolo, corpo, azioni }),
     $: (sel: string) => (sel === '#modale .sc2' ? dialogo : sel === '#modale' ? modaleEl : null),
   };
