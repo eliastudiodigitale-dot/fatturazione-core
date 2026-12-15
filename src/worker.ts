@@ -2,6 +2,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { Config, Tipo } from './config.js';
 import { LOCK_CLICKUP } from './db.js';
+import { provaLockDocumento } from './lock-documento.js';
 import { businessDiAttivita, opzionePerNome } from './business-clickup.js';
 import { chiaveDocumento, contieneChiave, ErroreClickUp, type CampoLista, type ClickUpApi, type NuovaTask, type ValoreCampo } from './clickup.js';
 import { aggiornaTask, cambiaStato, type Documento } from './documenti.js';
@@ -236,7 +237,21 @@ export async function giroWorker(deps: DepsWorker, fonti: string[], attesaClicku
     );
     let creati = 0;
     for (const d of r.rows) {
+      // Un solo lavoro alla volta su un documento (#110): se l'approvazione dal portale sta creando la task di questo ref, lo si lascia a lei; se non finisce
+      // (ClickUp giù, crash) il lock cade e lo riprende il giro dopo, con lo stesso numero. Nessun doppione: oltre al lock, assicuraTask cerca prima per chiave.
+      let lock: Awaited<ReturnType<typeof provaLockDocumento>>;
       try {
+        lock = await provaLockDocumento(deps.pool, d.ref);
+      } catch (e) {
+        // Un guasto nel prendere il lock di QUESTO documento (connessione, DB) salta solo lui: il giro dopo ci riprova.
+        deps.log.error({ ref: d.ref, err: (e as Error).message }, 'worker ClickUp: lock del documento non preso');
+        continue;
+      }
+      if (!lock) continue;
+      try {
+        // Riletto sotto il lock: tra la fotografia del giro e il lock l'approvazione dal portale può averlo già completato.
+        const ancora = await deps.pool.query(`SELECT 1 FROM documenti WHERE id = $1 AND stato = 'riservato'`, [d.id]);
+        if (!ancora.rows[0]) continue;
         const id = await assicuraTask(deps, d);
         if (!id) continue;
         if (d.fonte === 'clickup' && attesaClickupMin > 0) deps.notif.anomalia('clickup_task_dal_servizio', { ref: d.ref, azione: 'il workflow n8n non ha confermato: controllare che la proforma sia stata inviata' });
@@ -252,6 +267,8 @@ export async function giroWorker(deps: DepsWorker, fonti: string[], attesaClicku
         }
         deps.log.error({ ref: d.ref, err: (e as Error).message }, 'worker ClickUp: giro interrotto');
         break;
+      } finally {
+        await lock.rilascia();
       }
     }
     return { creati };

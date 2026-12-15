@@ -95,3 +95,8 @@ export const LOCK_CLICKUP = 7_302_026_001;
 export const LOCK_EVENTI = 7_302_026; // usato con la forma a due argomenti (classe, id evento)
 /** Una sola sincronizzazione CRM/ticket alla volta. */
 export const LOCK_CRM = 7_302_026_002;
+/**
+ * Un solo lavoro alla volta su un documento (forma a due argomenti: classe, hashtext del ref): lo prende l'approvazione di una proforma dal portale
+ * per tutta la creazione in ClickUp e il lavoro automatico (src/worker.ts) lo salta se è occupato, così non nascono task doppie (#110).
+ */
+export const LOCK_DOCUMENTO = 7_302_027;

@@ -1,11 +1,15 @@
 // API del portale: proforme da approvare (flusso proforme P1 e P2, #103, #105). Solo owner (permesso `proforme`). Registrata da registraOperativo (src/dashboard-api.ts).
 // Legge al momento da ClickUp con lo strato del portale (corsia interattiva, cache in RAM di 3 minuti, #65, #87): i progetti con la casella "proforma"
 // vera. Nessun dato nel DB, nei log o su disco (#59, #74, #97). P2: anteprima del documento (HTML identico al PDF, generato in RAM, mostrato in un iframe
-// sandbox della pagina); approvazione e rifiuto arrivano in P3.
+// sandbox della pagina); P3: approvazione, rifiuto e note al cliente (src/proforma-approvazione.ts, #110).
 // Guasti di ClickUp: 502 `clickup_non_disponibile` (error handler di src/app.ts); un problema di una lista (campi, id) è un esito della lista, non un errore.
 import type { FastifyInstance } from 'fastify';
 import type { DepsOperativo } from './dashboard-api.js';
 import { consenti, ctx, type Guardie } from './api-comune.js';
+import { richiediAccessoRecente } from './dashboard-auth.js';
+import { contestoEmissione } from './emissione.js';
+import { creaGotenberg } from './gotenberg.js';
+import { approvaProforma, rifiutaProforma, salvaNote, NOTE_MAX, type DepsApprovazione, type Richiedente } from './proforma-approvazione.js';
 import { ErroreClickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
 import { ErroreCodaClickUpPiena } from './clickup.js';
 import { guasto, testoDi } from './clienti-documenti.js';
@@ -13,10 +17,12 @@ import type { ProformeConfig } from './config.js';
 import { leggiProformeDaApprovare, type EsitoLista, type FonteProforme, type ProformaDaApprovare } from './proforme-da-approvare.js';
 import { anteprimaProforma } from './proforma-anteprima.js';
 import { escapeHtml } from './proforma-html.js';
-import { obj } from './api-comune.js';
+import { obj, testoOVuoto } from './api-comune.js';
 import { randomBytes } from 'node:crypto';
 
 const P = '/dashboard/api/proforme';
+const MINUTI_ACCESSO_RECENTE = 15;
+const taskIdSchema = { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$' };
 
 /**
  * Intestazioni del documento dell'anteprima (e della sua pagina d'errore): è una pagina a sé, mostrata in un iframe sandbox (sandbox vuoto = nessuno script,
@@ -138,4 +144,73 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
     const r = await leggi(false);
     return { attivo: r.attivo, configurato: r.configurato, da_approvare: r.totale, vecchio: r.vecchio };
   });
+
+  // ------------------------------------------------------------ P3: approva, rifiuta, note (#110)
+  const ctxEmissione = contestoEmissione(deps.cfg, deps.transito);
+  const pdf = creaGotenberg({ url: cfg.gotenbergUrl, fetchFn: deps.gotenbergFetch });
+  const depsApprovazione = (req: Parameters<typeof ctx>[0]): DepsApprovazione => ({
+    portale: deps.clickup!,
+    pool: deps.pool,
+    cfg: deps.cfg,
+    notif: deps.notif,
+    contesto: ctxEmissione,
+    pdf,
+    log: req.log,
+  });
+  const richiedente = (req: Parameters<typeof ctx>[0]): Richiedente => {
+    const { ambito, s } = ctx(req);
+    return { ambito, sub: s.sub, ruoli: s.ruoli.join(','), rete: req.ip };
+  };
+  /** Controlli comuni delle scritture: permesso (solo owner), accesso recente (15 minuti, 401 rifai_login), ClickUp configurato. */
+  const preparaScrittura = (req: Parameters<typeof ctx>[0], reply: { code(n: number): { send(b: unknown): unknown } }, azione: string, recente: boolean) => {
+    consenti(ctx(req).p.proforme, azione);
+    if (recente) {
+      const r = richiediAccessoRecente(req.sessione!, MINUTI_ACCESSO_RECENTE);
+      if (r) return reply.code(r.stato).send(r.corpo);
+    }
+    if (!deps.clickup) return reply.code(409).send({ errore: 'ClickUp non è configurato: il flusso proforme non può funzionare.', codice: 'flusso_non_attivo' });
+    return undefined;
+  };
+
+  app.post<{ Params: { taskId: string } }>(
+    `${P}/:taskId/approva`,
+    { preHandler: guardie.scrittura, schema: { params: obj({ taskId: taskIdSchema }, ['taskId']) } },
+    async (req, reply) => {
+      const no = preparaScrittura(req, reply, 'approvare le proforme', true);
+      if (no) return no;
+      // Fail closed (#4): bloccato o stato del blocco ignoto = nessun numero.
+      if (!deps.blocco || deps.blocco.bloccato) return reply.code(503).send({ errore: 'servizio in modalità bloccata: nessuna emissione consentita', codice: 'servizio_bloccato' });
+      const r = await approvaProforma(depsApprovazione(req), req.params.taskId, richiedente(req));
+      // Nel log solo numero e anno (mai nomi, importi, email o id del cliente).
+      req.log.info({ evento: 'proforma_approvata', numero: r.numero, ripresa: r.ripresa }, 'proforma approvata dal portale');
+      reply.header('Cache-Control', 'no-store');
+      return r;
+    },
+  );
+
+  app.post<{ Params: { taskId: string } }>(
+    `${P}/:taskId/rifiuta`,
+    { preHandler: guardie.scrittura, schema: { params: obj({ taskId: taskIdSchema }, ['taskId']) } },
+    async (req, reply) => {
+      const no = preparaScrittura(req, reply, 'rifiutare le proforme', true);
+      if (no) return no;
+      const r = await rifiutaProforma(depsApprovazione(req), req.params.taskId, richiedente(req));
+      req.log.info({ evento: 'proforma_rifiutata' }, 'proforma rifiutata dal portale');
+      reply.header('Cache-Control', 'no-store');
+      return r;
+    },
+  );
+
+  // Note al cliente (facoltative, dopo l'approvazione): solo in RAM cifrata, mai nel PDF (#109). Nel log nemmeno la lunghezza.
+  app.post<{ Params: { taskId: string }; Body: { testo: string } }>(
+    `${P}/:taskId/note`,
+    { preHandler: guardie.scrittura, schema: { params: obj({ taskId: taskIdSchema }, ['taskId']), body: obj({ testo: testoOVuoto(NOTE_MAX) }, ['testo']) } },
+    async (req, reply) => {
+      const no = preparaScrittura(req, reply, 'aggiungere note alle proforme', false);
+      if (no) return no;
+      const r = await salvaNote(depsApprovazione(req), req.params.taskId, req.body.testo);
+      reply.header('Cache-Control', 'no-store');
+      return r;
+    },
+  );
 }

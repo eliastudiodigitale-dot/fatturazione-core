@@ -58,6 +58,8 @@ export interface DepsOperativo {
   statoVariabili?: StatoVariabili;
   riavvio?: Riavvio;
   verificaIntegrazioni?: VerificaIntegrazioni;
+  /** Prove: fetch del servizio Gotenberg (PDF delle proforme, #110). Senza, quello di Node. */
+  gotenbergFetch?: typeof fetch;
 }
 
 type Q = Record<string, string | undefined>;

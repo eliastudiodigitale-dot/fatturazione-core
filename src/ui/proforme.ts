@@ -1,7 +1,9 @@
 // Proforme da approvare (flusso proforme P1 e P2, #103, #105, solo owner): voce di menu con il numero in attesa, pagina #/proforme con la tabella dei progetti
 // che hanno la casella "proforma" vera in ClickUp (B#, progetto, cliente, totale, attività, problemi). Anteprima (P2): apre una finestra con il documento
-// generato dal servizio in un iframe con sandbox vuoto (nessuno script, nessun accesso alla pagina del portale); Approva e Rifiuta ci sono ma sono disattivati
-// (P3). I dati si leggono da ClickUp a ogni apertura e non si salvano in nessun posto del browser (#65).
+// generato dal servizio in un iframe con sandbox vuoto (nessuno script, nessun accesso alla pagina del portale). P3 (#110): Approva (conferma, poi il numero
+// assegnato e il riquadro delle note facoltative con "Invia email" ancora disattivato: arriva con P4) e Rifiuta (conferma, nessun numero consumato).
+// I dati si leggono da ClickUp a ogni apertura e non si salvano in nessun posto del browser (#65): le note restano solo nel riquadro finché non si salvano
+// nel servizio (RAM cifrata) e si perdono se si chiude la finestra senza salvarle.
 // Convenzioni: prefisso pf_, nessun backtick né "${" (è String.raw), DOM solo con E/T, niente stili in linea (docs/portale-convenzioni.md).
 // Accessibilità (docs/accessibilita.md): tabella con caption e th scope, i problemi sono scritti a parole (mai solo un colore), i pulsanti disattivati
 // spiegano il perché con aria-describedby, la tabella scorre in orizzontale su schermi stretti in una regione raggiungibile da tastiera. La finestra
@@ -11,7 +13,8 @@ export const PROFORME = String.raw`
 // ---------------------------------------------------------------- Proforme da approvare
 var PF_CAMPI={pubTrackId:'pubTrackId',proforma:'proforma',pfCreata:'pf-creata',cliente:'cliente',firmatoPer:'Firmato per'};
 var PF_PROBLEMI={email_mancante:'Email mancante',totale_zero:'Totale zero',business_non_riconosciuto:'Business non riconosciuto'};
-var PF_NOTA='Approvazione e rifiuto arrivano nel prossimo passo.';
+var PF_NOTA='Approva assegna il numero vero, crea il PDF e la task in "proforme e fatture". Rifiuta toglie la casella senza consumare nessun numero.';
+var PF_NOTE_MAX=2000;
 function pf_campi(l){return (l||[]).map(function(k){return PF_CAMPI[k]||k;}).join(', ');}
 /** Testo accessibile del numero in attesa. */
 function pf_etichetta(n){return n===1?'1 proforma da approvare':n+' proforme da approvare';}
@@ -57,12 +60,81 @@ function pf_anteprima(p){
   var dlg=$('#modale .sc2');
   if(dlg)dlg.classList.add('pf-ant');
 }
+/** Messaggio per chi legge: i codici di guasto dello strato ClickUp diventano frasi; le altre risposte del servizio sono già frasi complete (mai dati del cliente). */
+function pf_msg(e){
+  var m=e&&e.message?e.message:'';
+  if(m==='clickup_non_disponibile')return 'ClickUp non risponde: riprova tra poco.';
+  if(m==='clickup_coda_piena')return 'ClickUp è occupato: riprova tra qualche secondo.';
+  return m||'Operazione non riuscita.';
+}
+/** Finestra di conferma con avanzamento: il pulsante principale parte una volta sola, durante l'attesa i pulsanti sono spenti e il fuoco resta sul riquadro di stato. */
+function pf_conferma(titolo,testo,okTesto,vai,dopo){
+  var corso=false;
+  var st=E('p',{class:'pf-st mut',id:'pf-st',role:'status','aria-live':'polite',tabindex:'-1'});
+  var er=E('p',{class:'pf-er',id:'pf-er',role:'alert'});
+  var no=E('button',{type:'button',class:'btn',on:{click:function(){if(!corso)chiudiModale();}},text:'Annulla'});
+  var ok=E('button',{type:'button',class:'btn pri',text:okTesto});
+  ok.addEventListener('click',function(){
+    if(corso)return;
+    corso=true;ok.disabled=true;no.disabled=true;er.textContent='';
+    st.textContent='Operazione in corso… può richiedere qualche secondo.';st.focus();
+    vai().then(function(r){corso=false;st.textContent='';dopo(r);},function(e){
+      corso=false;ok.disabled=false;no.disabled=false;st.textContent='';
+      if(e&&e.dati&&e.dati.rifai_login){chiudiModale();fallita(e);return;}
+      var chiusa=$('#modale');
+      if(chiusa&&chiusa.hidden){avviso(pf_msg(e),true);if(e&&e.status===409)carica();return;} // finestra chiusa con Esc durante l'attesa: l'errore si dice con un avviso, mai in silenzio
+      er.textContent=pf_msg(e);
+      if(e&&e.dati&&e.dati.numero_riservato)ok.textContent='Riprova';
+      if(e&&e.status===409)carica(); // il progetto non è più com'era: l'elenco si aggiorna dietro la finestra
+      ok.focus();
+    });
+  });
+  modale(titolo,E('div',{class:'col'},[E('p',{text:testo}),st,er,E('div',{class:'row w'},[no,ok])]),[]);
+  no.focus(); // modale() senza azioni non sa dove mettere il fuoco: parte dal pulsante meno rischioso
+}
+/** Dopo Approva: il numero assegnato, le note facoltative (solo nel corpo dell'email, mai nel PDF) e "Invia email" ancora spento fino a P4. */
+function pf_approvata(p,r){
+  var st=E('p',{class:'pf-st mut',id:'pf-nst',role:'status','aria-live':'polite'});
+  var er=E('p',{class:'pf-er',id:'pf-ner',role:'alert'});
+  var area=E('textarea',{id:'pf-note',rows:'6',maxlength:String(PF_NOTE_MAX),'aria-describedby':'pf-note-h pf-nst pf-ner'});
+  var corso=false;
+  var salva=E('button',{type:'button',class:'btn',text:'Salva note'});
+  salva.addEventListener('click',function(){
+    if(corso)return;
+    corso=true;salva.disabled=true;er.textContent='';st.textContent='Salvataggio…';
+    chiama('POST','/proforme/'+enc(p.task_id)+'/note',{testo:area.value}).then(function(){corso=false;salva.disabled=false;st.textContent=area.value.trim()?'Note salvate.':'Nessuna nota.';},function(e){
+      corso=false;salva.disabled=false;st.textContent='';
+      if(e&&e.dati&&e.dati.rifai_login){fallita(e);return;}
+      er.textContent=pf_msg(e);
+    });
+  });
+  var email=E('button',{type:'button',class:'btn pri',disabled:true,'aria-describedby':'pf-email-h',text:'Invia email'});
+  var corpo=E('div',{class:'col'},[
+    E('p',{text:(r.gia_completa?'Questa proforma era già stata approvata. ':'Proforma approvata. ')+'Numero assegnato: '+r.numero+'. Il PDF è pronto e la task è nella lista "proforme e fatture".'}),
+    campo('Note per il cliente (facoltative)',area,'l'),
+    E('p',{class:'mut',id:'pf-note-h',text:'Le note vanno solo nel corpo dell’email, non nel PDF. Restano nella memoria del servizio finché l’email non parte: se chiudi questa finestra senza salvarle si perdono.'}),
+    st,er,
+    E('div',{class:'row w'},[salva,email,E('span',{class:'sp'}),E('button',{type:'button',class:'btn',on:{click:function(){chiudiModale();}},text:'Chiudi'})]),
+    E('p',{class:'mut',id:'pf-email-h',text:'L’invio dell’email arriva con il prossimo passo: per ora la proforma è approvata e il PDF è pronto.'})
+  ]);
+  modale('Proforma '+r.numero+' approvata',corpo,[]);
+}
+function pf_approva(p){
+  pf_conferma('Approva la proforma '+p.numero,'Il servizio assegna il numero vero, genera il PDF e crea la task in "proforme e fatture". Dopo questo passo il numero non si può più togliere dal portale. Totale: '+euro2(p.totale)+'.','Approva',
+    function(){return chiama('POST','/proforme/'+enc(p.task_id)+'/approva',{});},
+    function(r){pf_approvata(p,r);carica();});
+}
+function pf_rifiuta(p){
+  pf_conferma('Rifiuta la proforma '+p.numero,'La casella proforma del progetto viene tolta in ClickUp. Non si consuma nessun numero e non si crea nessun documento.','Rifiuta',
+    function(){return chiama('POST','/proforme/'+enc(p.task_id)+'/rifiuta',{});},
+    function(){chiudiModale();avviso('Proforma rifiutata: nessun numero consumato.');carica();});
+}
 function pf_riga(p){
   var etichette=(p.problemi||[]).map(function(k){return PF_PROBLEMI[k]||k;});
   var az=E('div',{class:'row w'},[
     E('button',{type:'button',class:'btn sm','aria-label':'Anteprima proforma '+p.numero,'aria-haspopup':'dialog',on:{click:function(){pf_anteprima(p);}},text:'Anteprima'})
-  ].concat(['Approva','Rifiuta'].map(function(t){
-    return E('button',{type:'button',class:'btn sm',disabled:true,'aria-label':t+' proforma '+p.numero,'aria-describedby':'pf-nota',title:PF_NOTA,text:t});
+  ].concat([['Approva',pf_approva],['Rifiuta',pf_rifiuta]].map(function(a){
+    return E('button',{type:'button',class:'btn sm','aria-label':a[0]+' proforma '+p.numero,'aria-haspopup':'dialog','aria-describedby':'pf-nota',on:{click:function(){a[1](p);}},text:a[0]});
   })));
   return E('tr',{'data-id':p.task_id},[
     E('td',{class:'nb'},E('b',{text:p.numero})),

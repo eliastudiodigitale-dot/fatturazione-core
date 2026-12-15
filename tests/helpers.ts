@@ -89,7 +89,7 @@ export async function costruisci(o: {
   stripe?: StripeApi;
   sbloccato?: boolean;
   logger?: unknown;
-  dashboard?: { fetchFn?: typeof fetch; ora?: () => number };
+  dashboard?: { fetchFn?: typeof fetch; gotenbergFetch?: typeof fetch; ora?: () => number };
   /** ClickUp finto: si cabla come in produzione (strato del portale con cache, `cfg.clickup.cache`). Senza, il portale funziona come prima. */
   clickup?: ClickUpApi;
   /** Variabili attive (#91): store, stato, riavvio e verifica delle integrazioni. Senza, il portale funziona come prima. */
@@ -167,8 +167,8 @@ export class ClickUpFinto implements ClickUpApi {
     return [...this.task].filter(([, v]) => v.lista === listId && v.chiave === chiave).map(([k]) => k);
   }
   /** Guasto simulato su una scrittura (crea, aggiorna, campo, archivia): se restituisce un errore, la scrittura lo lancia dopo `check()`. */
-  faiFallire: ((op: 'crea' | 'aggiorna' | 'campo' | 'archivia', arg: { taskId?: string; campoId?: string }) => Error | undefined) | undefined;
-  private fallisci(op: 'crea' | 'aggiorna' | 'campo' | 'archivia', arg: { taskId?: string; campoId?: string } = {}) {
+  faiFallire: ((op: 'crea' | 'aggiorna' | 'campo' | 'archivia' | 'collega', arg: { taskId?: string; campoId?: string }) => Error | undefined) | undefined;
+  private fallisci(op: 'crea' | 'aggiorna' | 'campo' | 'archivia' | 'collega', arg: { taskId?: string; campoId?: string } = {}) {
     const e = this.faiFallire?.(op, arg);
     if (e) throw e;
   }
@@ -194,9 +194,21 @@ export class ClickUpFinto implements ClickUpApi {
     }
     return id;
   }
-  async collegaProgetto(taskId: string, _campo: string, progetto: string) {
+  /** Collegamenti scritti con `collegaProgetto`, per campo relazione (P3: progetto-rif, cliente-rif, rel-ft-pf). */
+  collegamenti: { taskId: string; campoId: string; target: string }[] = [];
+  /** Relazioni delle task create dal servizio, per id del campo: tornano nelle letture come in ClickUp. */
+  private relazioniCreate = new Map<string, Record<string, { id: string }[]>>();
+  async collegaProgetto(taskId: string, campo: string, progetto: string) {
     this.check();
+    this.fallisci('collega', { taskId, campoId: campo });
     this.task.get(taskId)?.collegati.push(progetto);
+    this.collegamenti.push({ taskId, campoId: campo, target: progetto });
+    const aggiungi = (r: Record<string, { id: string }[]>) => ({ ...r, [campo]: [...(r[campo] ?? []).filter((x) => x.id !== progetto), { id: progetto }] });
+    if (this.task.has(taskId)) this.relazioniCreate.set(taskId, aggiungi(this.relazioniCreate.get(taskId) ?? {}));
+    // Task CRM scritte dal test (i progetti): la relazione si rilegge e la task risulta modificata ora.
+    for (const [lista, task] of this.crm) {
+      if (task.some((x) => x.id === taskId)) this.crm.set(lista, task.map((x) => (x.id === taskId ? { ...x, relazioni: aggiungi(x.relazioni), modificata: new Date() } : x)));
+    }
   }
   /** Task storica creata a mano (senza chiave), con i numeri nei campi Anno / nr-*. */
   aggiungiAMano(listId: string, numeri: { tipo: 'fattura' | 'proforma'; anno: number; numero: number }[]) {
@@ -256,7 +268,7 @@ export class ClickUpFinto implements ClickUpApi {
         tag: [],
         campi: Object.fromEntries(v.t!.campi.map((c) => [c.id, this.letto(listId, c.id, c.value)])),
         parent: this.parentDi.get(id) ?? null,
-        relazioni: {},
+        relazioni: this.relazioniCreate.get(id) ?? {},
         ...this.modifiche.get(id),
       }));
     return [...(this.crm.get(listId) ?? []), ...create]

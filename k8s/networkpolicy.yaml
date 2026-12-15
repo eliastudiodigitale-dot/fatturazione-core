@@ -34,6 +34,12 @@ spec:
             matchLabels: {app: services-postgres}         
       ports:
         - {protocol: TCP, port: 5432}
+    # Gotenberg (PDF delle proforme, #110): pod interno, porta 3000. Etichetta da verificare sul VPS (Elia).
+    - to:
+        - podSelector:
+            matchLabels: {app: gotenberg}
+      ports:
+        - {protocol: TCP, port: 3000}
     # NetworkPolicy standard non filtra per nome host: api.clickup.com, api.stripe.com, api.gocardless.com
     # sono consentiti come "qualunque IP pubblico su 443". Limite noto; per filtrare per FQDN servirebbe un CNI apposito.
     - to:

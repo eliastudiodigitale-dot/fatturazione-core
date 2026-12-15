@@ -51,7 +51,7 @@ function ambiente(o: { attivo?: boolean; liste?: { attivita: string; lista: stri
   const flusso = creaFlussoProforme({
     pool,
     api: o.finto,
-    cfg: { attivo: o.attivo ?? true, liste: o.liste ?? [{ attivita: VISUAL, lista: LISTA }] },
+    cfg: { attivo: o.attivo ?? true, liste: o.liste ?? [{ attivita: VISUAL, lista: LISTA }], gotenbergUrl: 'http://gotenberg:3000' },
     log: { info: reg, warn: reg, error: reg },
     notif,
     ora: () => adesso,
@@ -74,9 +74,9 @@ describe('interruttore', () => {
     expect(await avvisi()).toEqual([]);
   });
   it('di default è spento: PROFORME_FLUSSO_ATTIVO e PROFORME_LISTE si leggono dalla configurazione, con messaggi senza valori', () => {
-    expect(cfgTest().proforme).toEqual({ attivo: false, liste: [] });
+    expect(cfgTest().proforme).toEqual({ attivo: false, liste: [], gotenbergUrl: 'http://gotenberg:3000' });
     const c = caricaConfig({ ...ENV_TEST, PROFORME_FLUSSO_ATTIVO: 'true', PROFORME_LISTE: `${VISUAL}=${LISTA}, 901510121735=lista-reti` });
-    expect(c.proforme).toEqual({ attivo: true, liste: [{ attivita: VISUAL, lista: LISTA }, { attivita: '901510121735', lista: 'lista-reti' }] });
+    expect(c.proforme).toEqual({ attivo: true, liste: [{ attivita: VISUAL, lista: LISTA }, { attivita: '901510121735', lista: 'lista-reti' }], gotenbergUrl: 'http://gotenberg:3000' });
     expect(() => caricaConfig({ ...ENV_TEST, PROFORME_LISTE: 'reti.gazzolaelia.it=abc' })).toThrow(/PROFORME_LISTE, voce 1/);
     expect(() => caricaConfig({ ...ENV_TEST, PROFORME_LISTE: `${VISUAL}=a,${VISUAL}=b` })).toThrow(/spazio ripetuto/);
     expect(() => caricaConfig({ ...ENV_TEST, PROFORME_FLUSSO_ATTIVO: 'forse' })).toThrow(/PROFORME_FLUSSO_ATTIVO/);

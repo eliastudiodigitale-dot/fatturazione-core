@@ -3,7 +3,7 @@
 // Un segreto non si rilegge mai: l'API mostra solo "impostata il … da …"; leggiPerUso() serve al codice del servizio e non è esposto via API.
 // Nessun valore (nemmeno cifrato) finisce nei messaggi d'errore, nei log o nell'audit.
 import type pg from 'pg';
-import type { Config } from './config.js';
+import { controlloUrlInterno, type Config } from './config.js';
 import { scriviAudit } from './audit.js';
 import { creaCifratura, type Cifratura } from './cifratura.js';
 import { inTransazione } from './db.js';
@@ -131,6 +131,7 @@ export function catalogoVariabili(): VoceCatalogo[] {
     // Flusso proforme (#103): interruttore e liste dei progetti per attività; i campi si trovano per nome (#86)
     { chiave: 'PROFORME_FLUSSO_ATTIVO', gruppo: 'Proforme', descrizione: 'Acceso: ogni 5 minuti si cercano i progetti con la casella proforma e si avvisa su Telegram (spento di default)', segreto: false, tipo: 'booleano' },
     testo('PROFORME_LISTE', 'Proforme', 'Liste dei progetti con la casella proforma: id dello spazio=id della lista, separati da virgola', { controllo: listeProformeCtl, maxLen: 1500 }),
+    testo('GOTENBERG_URL', 'Proforme', 'Indirizzo interno di Gotenberg, il servizio che crea il PDF delle proforme (solo indirizzi interni del cluster; default http://gotenberg:3000)', { controllo: controlloUrlInterno, maxLen: 200 }),
     // SMTP Brevo (email del CRM, #55): chiavi pronte, il modulo email non è ancora costruito
     testo('BREVO_SMTP_HOST', 'Email (Brevo)', 'Server SMTP', { maxLen: 253, controllo: (x) => (/^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(x) ? undefined : 'nome del server non valido') }),
     intero('BREVO_SMTP_PORT', 'Email (Brevo)', 'Porta SMTP', 1, 65535),

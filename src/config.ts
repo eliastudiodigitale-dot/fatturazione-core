@@ -67,6 +67,8 @@ export interface ProformeConfig {
   attivo: boolean;
   /** PROFORME_LISTE: coppie `<id spazio>=<id lista>`; i campi (proforma, pf-creata, cliente, importi) si trovano per nome (#86). */
   liste: ListaProgetti[];
+  /** GOTENBERG_URL (#110): indirizzo interno del servizio che trasforma l'HTML in PDF, senza barra finale. Default http://gotenberg:3000. */
+  gotenbergUrl: string;
 }
 export interface CampiClienti {
   email?: string;
@@ -150,6 +152,38 @@ function oneOf<T extends string>(env: Env, k: string, ammessi: readonly T[]): T 
   return v as T;
 }
 
+/** Indirizzo predefinito di Gotenberg nel cluster (servizio `gotenberg` del namespace platform). */
+export const GOTENBERG_URL_DEFAULT = 'http://gotenberg:3000';
+
+/**
+ * GOTENBERG_URL (#110): solo http o https verso un indirizzo INTERNO (nome di servizio senza punti, `*.svc`, `*.cluster.local`, localhost o 127.0.0.1), senza
+ * credenziali, percorso o parametri: il documento di una proforma contiene dati dei clienti e non deve poter uscire verso un indirizzo esterno scritto per errore.
+ * Restituisce il messaggio d'errore (senza citare il valore) oppure undefined se va bene.
+ */
+export function controlloUrlInterno(x: string): string | undefined {
+  let u: URL;
+  try {
+    u = new URL(x);
+  } catch {
+    return 'indirizzo non valido';
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return 'serve un indirizzo http o https';
+  if (u.username || u.password) return 'niente credenziali nell’indirizzo';
+  if (u.pathname !== '/' || u.search || u.hash) return 'solo indirizzo e porta, senza percorso né parametri';
+  const h = u.hostname.toLowerCase();
+  const interno = h === 'localhost' || h === '127.0.0.1' || /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(h) || h.endsWith('.svc') || h.endsWith('.svc.cluster.local') || h.endsWith('.cluster.local');
+  // Un nome tutto cifre sarebbe un indirizzo IP scritto in forma corta: non è un nome di servizio.
+  if (!interno || /^\d+$/.test(h)) return 'serve un indirizzo interno del cluster (nome del servizio, *.svc, *.cluster.local)';
+  return undefined;
+}
+function gotenbergUrl(env: Env): string {
+  const raw = opt(env, 'GOTENBERG_URL');
+  if (raw === undefined) return GOTENBERG_URL_DEFAULT;
+  const errore = controlloUrlInterno(raw.trim());
+  if (errore) throw new Error(`valore non valido: GOTENBERG_URL (${errore})`);
+  return raw.trim().replace(/\/+$/, '');
+}
+
 /** PROFORME_LISTE="<id spazio>=<id lista>,<id spazio>=<id lista>": un'attività (spazio) per lista, ogni spazio una volta sola. Messaggi senza valori. */
 function listeProgetti(env: Env): ListaProgetti[] {
   const raw = opt(env, 'PROFORME_LISTE');
@@ -198,7 +232,7 @@ export function caricaConfig(env: Env = process.env): Config {
       oraRoma: int(env, 'RICONCILIAZIONE_ORA', 6, 0, 23),
       riservatoMaxOre: int(env, 'RISERVATO_MAX_ORE', 24, 1, 720),
     },
-    proforme: { attivo: oneOf(env, 'PROFORME_FLUSSO_ATTIVO', ['true', 'false'] as const) === 'true', liste: listeProgetti(env) },
+    proforme: { attivo: oneOf(env, 'PROFORME_FLUSSO_ATTIVO', ['true', 'false'] as const) === 'true', liste: listeProgetti(env), gotenbergUrl: gotenbergUrl(env) },
   };
 
   const sws = opt(env, 'STRIPE_WEBHOOK_SECRET');

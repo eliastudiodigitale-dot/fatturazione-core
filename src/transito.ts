@@ -55,8 +55,11 @@ export class ArchivioTransito {
     }
   }
 
-  /** Mette (o sostituisce) i dati di un documento. `ref` è anche il dato autenticato: una voce non si può spostare su un altro ref. */
-  metti(ref: string, dati: DatiDocumento, ttlMs = this.ttlMs): void {
+  /**
+   * Mette (o sostituisce) i dati di un documento. `ref` è anche il dato autenticato: una voce non si può spostare su un altro ref.
+   * Di norma sono i `DatiDocumento` di un ref; il flusso proforme (#110) tiene sotto `<ref>|pf` anche il PDF e le note, con una forma sua (`T`).
+   */
+  metti<T extends object = DatiDocumento>(ref: string, dati: T, ttlMs = this.ttlMs): void {
     this.pulisci();
     this.togli(ref);
     while (this.voci.size >= this.max) {
@@ -74,7 +77,7 @@ export class ArchivioTransito {
   }
 
   /** Legge senza consumare. undefined se manca, è scaduto o non si decifra (mai un errore con dati dentro). */
-  leggi(ref: string): DatiDocumento | undefined {
+  leggi<T extends object = DatiDocumento>(ref: string): T | undefined {
     const v = this.voci.get(ref);
     if (!v) return undefined;
     if (v.scade <= this.ora()) {
@@ -87,7 +90,7 @@ export class ArchivioTransito {
       d.setAuthTag(v.tag);
       const chiaro = Buffer.concat([d.update(v.cifrato), d.final()]);
       try {
-        return JSON.parse(chiaro.toString('utf8')) as DatiDocumento;
+        return JSON.parse(chiaro.toString('utf8')) as T;
       } finally {
         chiaro.fill(0);
       }

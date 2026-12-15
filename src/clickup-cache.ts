@@ -263,6 +263,11 @@ export function creaPortaleClickUp(api: ClickUpApi, cache: CacheClickUp) {
      */
     elencoCompleto: (lista: string, filtri: Pick<FiltriTask, 'campi' | 'soloPadri'> = {}): Promise<Letto<TaskCrm[]>> =>
       cache.leggi(`${kLista(lista)}completo:${JSON.stringify([filtri.campi ?? [], filtri.soloPadri === true])}`, () => ia.elencaTaskCrm(lista, { ...filtri, archiviate: false })),
+    /**
+     * Task della lista che portano la chiave documento (`<tipo>|<anno>|<numero>`, #16): sempre da ClickUp, mai in cache, perché serve a non creare doppioni
+     * dopo un timeout o un crash a metà (approvazione delle proforme, #110). Solo l'errore 502 chiaro.
+     */
+    cercaPerChiave: (lista: string, chiave: string): Promise<string[]> => chiaro(() => ia.cercaPerChiave(lista, chiave)),
     /** Ricerca per valore di un campo: mai in cache (il valore è un dato personale), ma con l'errore 502 chiaro. */
     cerca: (lista: string, campoId: string, valore: string): Promise<TaskCrm[]> => chiaro(() => ia.cercaPerCampo(lista, campoId, valore)),
     /** Campi di una lista (struttura, nessun dato personale): usata per scoprire i campi per nome (src/clickup-campi.ts). */
@@ -274,6 +279,12 @@ export function creaPortaleClickUp(api: ClickUpApi, cache: CacheClickUp) {
     impostaCampo: (id: string, lista: string, campoId: string, valore: ValoreCampo | ValoreCampo[] | null, padre?: string | null) =>
       cache.scrivi(tocca(id, lista, [], padre), () => ia.impostaCampo(id, campoId, valore)),
     crea: (lista: string, t: NuovaTask) => cache.scrivi({ esatte: t.parent ? [kTask(t.parent)] : [], prefissi: [kLista(lista)] }, () => ia.creaTask(lista, t)),
+    /**
+     * Collega una task a un'altra con un campo relazione (aggiunge, non toglie: ripetere è innocuo). Invalida la task e gli elenchi della sua lista, come ogni
+     * scrittura del portale, così un progetto appena lavorato sparisce subito dagli elenchi filtrati.
+     */
+    collegaRelazione: (id: string, lista: string, campoId: string, targetId: string, padre?: string | null) =>
+      cache.scrivi(tocca(id, lista, [], padre), () => ia.collegaProgetto(id, campoId, targetId)),
     archivia: (id: string, lista: string, padre?: string | null) => cache.scrivi(tocca(id, lista, [kCommenti(id)], padre), () => ia.archiviaTask(id)),
   };
 }

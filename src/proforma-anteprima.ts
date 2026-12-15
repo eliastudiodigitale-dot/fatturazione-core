@@ -11,8 +11,8 @@ import { campiAffidabili as campiClienteAffidabili, scopriCampiCliente, type Chi
 import { ErroreClickUp, type TaskDettaglio } from './clickup.js';
 import type { PortaleClickUp } from './clickup-cache.js';
 import { htmlProforma, type ClienteProforma } from './proforma-html.js';
-import { figliDiretti, ProblemaProforma, righeETotali, sottotaskChiuse, MAX_SOTTOTASK_LIVELLO2, type CodiceProblemaProforma, type Livello2 } from './proforma-righe.js';
-import { leggiProformeDaApprovare, scopriCampiProgetto, selezionaProgetti, type FonteProforme } from './proforme-da-approvare.js';
+import { figliDiretti, ProblemaProforma, righeETotali, sottotaskChiuse, MAX_SOTTOTASK_LIVELLO2, type CodiceProblemaProforma, type Livello2, type RisultatoRighe } from './proforma-righe.js';
+import { leggiProformeDaApprovare, scopriCampiProgetto, selezionaProgetti, type CampiProgetto, type FonteProforme } from './proforme-da-approvare.js';
 import { ETICHETTE_STUDIO, leggiStudio } from './studio.js';
 
 export type CodiceAnteprima =
@@ -26,7 +26,7 @@ export type CodiceAnteprima =
 
 export type EsitoAnteprima = { ok: true; html: string } | { ok: false; stato: 404 | 409 | 422; codice: CodiceAnteprima; messaggio: string; mancanti?: string[] };
 
-const MESSAGGI: Record<CodiceAnteprima, { stato: 404 | 409 | 422; testo: string }> = {
+export const MESSAGGI: Record<CodiceAnteprima, { stato: 404 | 409 | 422; testo: string }> = {
   flusso_non_attivo: { stato: 409, testo: 'Il flusso proforme è spento o non configurato (Impostazioni > Variabili).' },
   non_in_elenco: { stato: 404, testo: 'Questa proforma non è tra quelle da approvare: aggiorna l’elenco.' },
   non_piu_da_approvare: { stato: 409, testo: 'Il progetto non risulta più da approvare in ClickUp (casella tolta o proforma già creata): aggiorna l’elenco.' },
@@ -41,7 +41,7 @@ const MESSAGGI: Record<CodiceAnteprima, { stato: 404 | 409 | 422; testo: string 
 };
 
 /** Problemi dei dati (non della richiesta): vanno anche nel centro avvisi, con il solo id della task. */
-const DA_AVVISARE = new Set<CodiceAnteprima>(['firmato_per_mancante', 'valorepf_campo_mancante', 'valorepf_mancante', 'campi_sottotask_non_letti', 'troppe_sottotask', 'cliente_non_leggibile', 'cliente_campi_non_affidabili']);
+export const DA_AVVISARE = new Set<CodiceAnteprima>(['firmato_per_mancante', 'valorepf_campo_mancante', 'valorepf_mancante', 'campi_sottotask_non_letti', 'troppe_sottotask', 'cliente_non_leggibile', 'cliente_campi_non_affidabili']);
 
 export interface DepsAnteprima {
   portale: PortaleClickUp;
@@ -55,10 +55,10 @@ export interface DepsAnteprima {
 }
 
 const rifiuta = (codice: CodiceAnteprima, mancanti?: string[]): EsitoAnteprima => ({ ok: false, stato: MESSAGGI[codice].stato, codice, messaggio: MESSAGGI[codice].testo, ...(mancanti ? { mancanti } : {}) });
-const testoCampo = (v: string | string[] | null | undefined): string => (typeof v === 'string' ? v.trim() : '');
+export const testoCampo = (v: string | string[] | null | undefined): string => (typeof v === 'string' ? v.trim() : '');
 
 /** Dati del cliente dalla scheda in CLIENTI (letta al momento). Lancia ProblemaCliente se la scheda o i campi non sono affidabili. */
-class ProblemaCliente extends Error {
+export class ProblemaCliente extends Error {
   constructor(readonly codice: 'cliente_non_leggibile' | 'cliente_campi_non_affidabili') {
     super(codice);
   }
@@ -67,10 +67,23 @@ const CAMPI_CLIENTE: ChiaveCampoCliente[] = ['azienda', 'partitaIva', 'codiceFis
 /** Senza questi la scheda non si legge: il documento mostrerebbe un cliente senza ragione sociale, sede o P.IVA solo perché un campo è stato rinominato. */
 const CAMPI_CLIENTE_NECESSARI: ChiaveCampoCliente[] = ['azienda', 'partitaIva', 'indirizzo'];
 
-async function leggiCliente(portale: PortaleClickUp, crm: Config['crm'], clienteId: string): Promise<ClienteProforma> {
+/** Scheda cliente letta al momento: i dati del documento e l'email di lavoro (solo se richiesta: serve all'approvazione, non all'anteprima). */
+export interface SchedaCliente {
+  cliente: ClienteProforma;
+  /** Email di lavoro della scheda ('' se vuota); solo con `conEmail`. Mai salvata (#110). */
+  email: string;
+}
+
+/**
+ * Scheda cliente da CLIENTI, letta senza cache. Con `conEmail` anche il campo "email lavoro" è necessario: se non è affidabile (mancante, ambiguo, di tipo
+ * inatteso) la scheda non è affidabile (fail closed). Lancia ProblemaCliente.
+ */
+export async function leggiCliente(portale: PortaleClickUp, crm: Config['crm'], clienteId: string, opz: { conEmail?: boolean } = {}): Promise<SchedaCliente> {
   if (!crm?.clientiListId) throw new ProblemaCliente('cliente_non_leggibile');
-  const { ids, scartati } = campiClienteAffidabili(await scopriCampiCliente(portale, crm), CAMPI_CLIENTE);
-  if (scartati.some((s) => CAMPI_CLIENTE_NECESSARI.includes(s.campo))) throw new ProblemaCliente('cliente_campi_non_affidabili');
+  const voluti: ChiaveCampoCliente[] = opz.conEmail ? [...CAMPI_CLIENTE, 'email'] : CAMPI_CLIENTE;
+  const necessari: ChiaveCampoCliente[] = opz.conEmail ? [...CAMPI_CLIENTE_NECESSARI, 'email'] : CAMPI_CLIENTE_NECESSARI;
+  const { ids, scartati } = campiClienteAffidabili(await scopriCampiCliente(portale, crm), voluti);
+  if (scartati.some((s) => necessari.includes(s.campo))) throw new ProblemaCliente('cliente_campi_non_affidabili');
   let scheda: TaskDettaglio;
   try {
     scheda = await portale.taskDiretta(clienteId);
@@ -81,15 +94,33 @@ async function leggiCliente(portale: PortaleClickUp, crm: Config['crm'], cliente
   if (scheda.lista !== crm.clientiListId || scheda.archiviata) throw new ProblemaCliente('cliente_non_leggibile');
   const v = (k: ChiaveCampoCliente) => (ids[k] ? testoCampo(scheda.campi[ids[k]!]) : '');
   return {
-    // La ragione sociale è il campo Azienda; se è vuoto (cliente persona) si usa il titolo della scheda.
-    ragioneSociale: v('azienda') || scheda.nome.trim(),
-    indirizzo: v('indirizzo'),
-    piva: v('partitaIva'),
-    cf: v('codiceFiscale'),
-    sdi: v('sdi'),
-    pec: v('pec'),
-    telefono: v('telefono'),
+    cliente: {
+      // La ragione sociale è il campo Azienda; se è vuoto (cliente persona) si usa il titolo della scheda.
+      ragioneSociale: v('azienda') || scheda.nome.trim(),
+      indirizzo: v('indirizzo'),
+      piva: v('partitaIva'),
+      cf: v('codiceFiscale'),
+      sdi: v('sdi'),
+      pec: v('pec'),
+      telefono: v('telefono'),
+    },
+    email: opz.conEmail ? v('email') : '',
   };
+}
+
+/**
+ * Righe e totali del progetto: le sottotask chiuse di 2° livello si rileggono una per una da ClickUp (campi, descrizione e figli propri), senza cache.
+ * Lancia ProblemaProforma (fail closed su "Firmato per" e valorepf, #105.4); i guasti di ClickUp risalgono come eccezioni.
+ */
+export async function leggiRighe(portale: PortaleClickUp, progetto: TaskDettaglio, ids: CampiProgetto['ids']): Promise<RisultatoRighe> {
+  const chiuse = sottotaskChiuse(progetto);
+  if (chiuse.length > MAX_SOTTOTASK_LIVELLO2) throw new ProblemaProforma('troppe_sottotask');
+  const livello2: Livello2[] = [];
+  for (const c of chiuse) {
+    const task = await portale.taskDiretta(c.id);
+    livello2.push({ task, figli: figliDiretti(progetto, task) });
+  }
+  return righeETotali(progetto, livello2, ids);
 }
 
 /**
@@ -123,17 +154,10 @@ export async function anteprimaProforma(deps: DepsAnteprima, taskId: string, o: 
   if (!ammesso) return rifiuta('non_piu_da_approvare');
 
   try {
-    // 3. Sottotask chiuse di 2° livello, ciascuna riletta per intero (campi, descrizione e figli propri).
-    const chiuse = sottotaskChiuse(progetto);
-    if (chiuse.length > MAX_SOTTOTASK_LIVELLO2) throw new ProblemaProforma('troppe_sottotask');
-    const livello2: Livello2[] = [];
-    for (const c of chiuse) {
-      const task = await portale.taskDiretta(c.id);
-      livello2.push({ task, figli: figliDiretti(progetto, task) });
-    }
-    const { righe, totali } = righeETotali(progetto, livello2, ids);
+    // 3. Sottotask chiuse di 2° livello, ciascuna riletta per intero; righe e totali come in n8n.
+    const { righe, totali } = await leggiRighe(portale, progetto, ids);
     // 4. Il cliente dalla sua scheda.
-    const cliente = await leggiCliente(portale, cfg.crm, ammesso.clienteId);
+    const { cliente } = await leggiCliente(portale, cfg.crm, ammesso.clienteId);
     return { ok: true, html: htmlProforma({ studio: studio.dati, logo: studio.logo, cliente, righe, totali, numero: voce.numero, anteprima: true, data: ora() }, { nonce: o.nonce }) };
   } catch (e) {
     if (e instanceof ProblemaProforma || e instanceof ProblemaCliente) return segnala(e.codice);

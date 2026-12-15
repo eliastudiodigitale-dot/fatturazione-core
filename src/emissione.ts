@@ -66,6 +66,8 @@ export interface NuovoDocumento {
   righe: { descrizione: string; importo: number }[];
   rata?: string;
   note?: string;
+  /** Id tecnici del progetto ClickUp (e, in RAM, nome e cliente) per la creazione della task: solo per la proforma approvata nel portale (#110). */
+  dati_fonte?: Busta['dati_fonte'];
 }
 
 /** Ref di un documento emesso dal portale (#18): lo stesso id di richiesta dà sempre lo stesso ref, quindi lo stesso numero. */
@@ -89,6 +91,7 @@ export async function emettiDaPortale(
     righe: n.righe,
     ...(n.rata ? { rata: n.rata } : {}),
     ...(n.note ? { note: n.note } : {}),
+    ...(n.dati_fonte ? { dati_fonte: n.dati_fonte } : {}),
   };
   const errore = controllaBusta(b, 'dashboard');
   if (errore) throw new ErroreCrm(400, errore, { codice: 'busta_non_valida' });
@@ -216,5 +219,6 @@ export async function annullaProforma(
     },
   });
   transito.togli(ref); // un documento annullato non va più in ClickUp: i suoi dati non servono più
+  transito.togli(`${ref}|pf`); // e nemmeno il PDF e le note della proforma approvata (#110)
   return vistaLeggera(d);
 }
