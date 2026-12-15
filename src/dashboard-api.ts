@@ -30,6 +30,7 @@ import { STATI_PAGAMENTO, giornoValido, type StatoPagamento } from './pagamenti.
 import { pianiAmmessi } from './ticket.js';
 import { aggiornaRisposta, cerca, conteggiViste, creaRisposta, eliminaRisposta, elencoRisposte } from './portale.js';
 import type { ArchivioTransito } from './transito.js';
+import type { ClienteEmail } from './email-brevo.js';
 import type { PortaleClickUp } from './clickup-cache.js';
 import { ErroreSla, impostazioniSla, salvaImpostazioniSla, type ImpostazioniSla, type SlaStore } from './sla.js';
 
@@ -60,6 +61,8 @@ export interface DepsOperativo {
   verificaIntegrazioni?: VerificaIntegrazioni;
   /** Prove: fetch del servizio Gotenberg (PDF delle proforme, #110). Senza, quello di Node. */
   gotenbergFetch?: typeof fetch;
+  /** Prove: chi invia le email (P4). Senza, si usa Brevo con la chiave di `cfg.email`; senza chiave l'invio risponde 409. */
+  email?: ClienteEmail;
 }
 
 type Q = Record<string, string | undefined>;

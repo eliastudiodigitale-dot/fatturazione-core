@@ -33,7 +33,7 @@ export interface DepsApp {
   logger?: FastifyServerOptions['logger'];
   notif?: Notificatore;
   /** Prove: sostituisce fetch e orologio del login Keycloak. */
-  dashboard?: Pick<DepsDashboard, 'fetchFn' | 'gotenbergFetch' | 'ora'>;
+  dashboard?: Pick<DepsDashboard, 'fetchFn' | 'gotenbergFetch' | 'email' | 'ora'>;
   /** Regole SLA; se manca se ne crea uno sul pool. */
   sla?: SlaStore;
   /** Archivio in RAM dei dati in transito (#75, #81); se manca si usa quello del processo. */
