@@ -185,7 +185,8 @@ async function usaTaskProforma(deps: DepsWorker, d: Documento, proformaId: strin
   await imposta(c.numero.fattura, d.numero);
   await imposta(c.flag.fattura, true);
   await imposta(c.totale.fattura, Number(d.totale));
-  await imposta(c.dataFattura, quando);
+  // La data della fattura già scritta nella task (scelta da chi segna la fattura inviata allo SDI, #113) non si sovrascrive con quella della riserva.
+  if (c.dataFattura && !t.campi[c.dataFattura]) await imposta(c.dataFattura, quando);
   await deps.api.impostaCampo(taskId, c.chiave, `${attuale} ${chiave}`.trim());
   return taskId;
 }

@@ -120,6 +120,7 @@ function dettaglioDocumento(ref){
         fat_collegata(d.fattura_collegata),d.note_annullo?['Annullo',d.note_annullo]:null]),
       fat_cliente(d),
       fat_blocco(d),
+      sdi_blocco(d),
       E('div',null,[E('div',{class:'cap',text:'Storico stati'}),d.storico.length?d.storico.map(function(s){return E('div',{class:'mut',text:data(s.quando)+' · '+(s.da_stato||'—')+' → '+s.a_stato});}):'Nessun passaggio.'])
     ]);
     drawer(fat_nomeDoc(d),corpo);

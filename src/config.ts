@@ -35,6 +35,8 @@ export interface Config {
   crm?: CrmConfig;
   /** Flusso proforme (#62, #64, #68, #103), pezzo P1: ricerca ogni 5 minuti dei progetti con la casella "proforma" vera. Spento di default. */
   proforme: ProformeConfig;
+  /** Flusso fattura (#111.1): scanner delle task con la casella fattura vera, spento di default. */
+  fatture: FattureConfig;
   /** Dashboard con login Keycloak: attiva solo con tutte le variabili impostate. */
   dashboard?: DashboardConfig;
   /** Chiave di cifratura principale (#54, #58 D7): assente = Impostazioni > Variabili risponde 503 (fail closed), il servizio parte lo stesso. */
@@ -71,6 +73,10 @@ export interface ProformeConfig {
   liste: ListaProgetti[];
   /** GOTENBERG_URL (#110): indirizzo interno del servizio che trasforma l'HTML in PDF, senza barra finale. Default http://gotenberg:3000. */
   gotenbergUrl: string;
+}
+export interface FattureConfig {
+  /** Interruttore (FATTURE_SCANNER_ATTIVO, #111.1): acceso, ogni 5 minuti il servizio assegna il numero alle task di "proforme e fatture" con la casella fattura vera e senza nr-fattura. Spento = nessuna lettura. */
+  scannerAttivo: boolean;
 }
 export interface CampiClienti {
   email?: string;
@@ -235,6 +241,7 @@ export function caricaConfig(env: Env = process.env): Config {
       riservatoMaxOre: int(env, 'RISERVATO_MAX_ORE', 24, 1, 720),
     },
     proforme: { attivo: oneOf(env, 'PROFORME_FLUSSO_ATTIVO', ['true', 'false'] as const) === 'true', liste: listeProgetti(env), gotenbergUrl: gotenbergUrl(env) },
+    fatture: { scannerAttivo: oneOf(env, 'FATTURE_SCANNER_ATTIVO', ['true', 'false'] as const) === 'true' },
   };
 
   const sws = opt(env, 'STRIPE_WEBHOOK_SECRET');
@@ -428,5 +435,6 @@ export function riassuntoConfig(c: Config): Record<string, unknown> {
     email: Boolean(c.email),
     pagamentiTipo: c.pagamentiTipo ?? null,
     proforme: { attivo: c.proforme.attivo, liste: c.proforme.liste.length },
+    fatture: { scanner: c.fatture.scannerAttivo },
   };
 }

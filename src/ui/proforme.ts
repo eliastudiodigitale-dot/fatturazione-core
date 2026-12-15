@@ -250,6 +250,7 @@ function proformePagina(){
     return api('/proforme/da-inviare').catch(function(e){if(e&&e.status===401)throw e;return null;}).then(function(di){
       pf_disegna(d,di);
       menu();
+      sdi_approvate(); // fattura (#111.1): sotto l'elenco, le proforme approvate da incassare e fatturare (modulo sdi_, src/ui/fattura-sdi.ts)
     });
   }).catch(function(e){
     var pg=pagina('Proforme da approvare');

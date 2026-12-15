@@ -59,7 +59,7 @@ describe('fattura_collegata', () => {
     const p1 = await proforma(app);
     const p2 = await proforma(app);
     const f = (await converti(app, p1.ref)).json() as { ref: string; numero: number; anno: number };
-    const atteso = { ref: f.ref, numero: f.numero, anno: f.anno };
+    const atteso = { ref: f.ref, numero: f.numero, anno: f.anno, stato: expect.any(String) };
     expect((await dettaglio(app, p1.ref)).json().fattura_collegata).toEqual(atteso);
     const righe = await elenco(app);
     expect(righe.find((x) => x.ref === p1.ref)?.fattura_collegata).toEqual(atteso);

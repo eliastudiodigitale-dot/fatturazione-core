@@ -44,3 +44,5 @@ Dal pezzo "Variabili attive" i valori salvati in Impostazioni > Variabili (solo 
 Secret in k8s: `fatturazione-secrets` (ns `platform`) con PG_USER, PG_PASS, PG_DB (owner, solo migrazioni/backup/pulizia) e APP_PG_USER, APP_PG_PASS (servizio). Secret API da creare con `scripts/vps/crea-secret.sh`.
 
 Incoerenza da sistemare [DA VERIFICARE]: `.env.example` non include 20 nomi letti da `src/config.ts` (tra cui STRIPE_BUSINESS_PER_ACCOUNT, WORKER_ATTESA_CLICKUP_MIN, AVVIO_SENZA_CLICKUP) e contiene CLICKUP_CAMPO_BUSINESS_ID e CLICKUP_CAMPO_NUMERO_ID, che nessun file legge.
+
+Fatture (#111.1, #117): FATTURE_SCANNER_ATTIVO (`true` o `false`, default spento: acceso, ogni 5 minuti il servizio cerca in "proforme e fatture" le task con la casella fattura vera e senza nr-fattura e assegna il numero come "Segna inviata SDI" dal portale; spento non legge nulla da ClickUp). Va acceso solo quando Elia spegne l'automazione o il flusso n8n che assegnano il numero oggi. I campi (fattura, nr-fattura, t-fattura, t-proforma, d-fattura, pagata, d-incasso) si trovano per nome, o con le variabili CLICKUP_CAMPO_*; nel dubbio non si assegna nulla.
