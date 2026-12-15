@@ -142,6 +142,7 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
   clickup_documento_rifiutato: { gravita: 'errore', titolo: 'ClickUp ha rifiutato la task del documento: lista o campi da controllare' },
   clickup_campo_business_mancante: { gravita: 'errore', titolo: 'ClickUp: la lista non ha il campo Business' },
   clickup_business_voce_mancante: { gravita: 'errore', titolo: 'ClickUp: manca la voce del campo Business per l’attività' },
+  pagamento_cliente_non_collegato: { gravita: 'errore', titolo: 'Pagamento Stripe o GoCardless senza scheda cliente collegata (non trovata in modo sicuro o non creabile): da collegare a mano in ClickUp' },
   documento_cliente_non_collegato: { gravita: 'errore', titolo: 'Documento senza collegamento alla scheda cliente: da collegare a mano in ClickUp' },
   documento_task_minima: { gravita: 'errore', titolo: 'Documento creato in ClickUp senza cliente né righe: da completare a mano' },
   accesso_mfa_mancante: { gravita: 'errore', titolo: 'Accesso rifiutato: verifica in due passaggi (MFA) mancante' },

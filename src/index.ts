@@ -65,7 +65,7 @@ app.log.info({ config: riassuntoConfig(cfg) }, 'avvio');
 if ((cfg.stripe || cfg.gocardless) && !cfg.pagamentiTipo) app.log.warn('PAGAMENTI_TIPO_DOCUMENTO non impostata: webhook di pagamento disattivati');
 if (!clickup) app.log.warn('ClickUp non configurato: worker e confronto ClickUp disattivati');
 
-const depsWorker: DepsWorker | undefined = clickup && cfg.clickup ? { pool, api: clickup, cfg: cfg.clickup, log: app.log, notif, stripe, gc } : undefined;
+const depsWorker: DepsWorker | undefined = clickup && cfg.clickup ? { pool, api: clickup, cfg: cfg.clickup, log: app.log, notif, stripe, gc, crm: cfg.crm } : undefined;
 
 async function controllo() {
   try {

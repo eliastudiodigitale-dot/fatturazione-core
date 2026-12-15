@@ -1,8 +1,10 @@
 import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
-import type { Config, Tipo } from './config.js';
+import type { Config, CrmConfig, Tipo } from './config.js';
 import { LOCK_CLICKUP } from './db.js';
-import { businessDiAttivita, opzionePerNome } from './business-clickup.js';
+import { businessDiAttivita, erroreDefinitivo, opzionePerNome } from './business-clickup.js';
+import { scopriCampoClienteDocumenti } from './clickup-campi.js';
+import { cercaOCreaCliente } from './clienti-pagamenti.js';
 import { chiaveDocumento, contieneChiave, ErroreClickUp, type CampoLista, type ClickUpApi, type NuovaTask, type ValoreCampo } from './clickup.js';
 import { aggiornaTask, cambiaStato, type Documento } from './documenti.js';
 import type { Notificatore } from './notifiche.js';
@@ -24,6 +26,8 @@ export interface DepsWorker {
   /** Per rileggere cliente e righe dei documenti Stripe e GoCardless quando l'archivio non li ha più (riavvio, scadenza). */
   stripe?: StripeApi;
   gc?: GcApi;
+  /** Lista CLIENTI e campi (#42, #67): senza, i pagamenti Stripe e GoCardless non cercano né creano la scheda cliente (#111.5). */
+  crm?: CrmConfig;
 }
 
 /** Esegue `fn` solo se nessun altro worker/riconciliazione sta lavorando su ClickUp. Il lock cade con la connessione. */
@@ -185,6 +189,33 @@ async function usaTaskProforma(deps: DepsWorker, d: Documento, proformaId: strin
   return taskId;
 }
 
+/** Fatture nate da Stripe e GoCardless: la scheda cliente si cerca o si crea in CLIENTI (#111.5), se il CRM è configurato. */
+const pagamentoDaCollegare = (deps: DepsWorker, d: Documento) => FONTI_ESTERNE.includes(d.fonte) && Boolean(deps.crm?.clientiListId);
+
+/**
+ * Cerca o crea la scheda cliente di un pagamento e la collega alla task del documento (campo cliente-rif, trovato per nome o dalla variabile: #86).
+ * Non trovato in modo sicuro (campo assente o ambiguo, dati ambigui o mancanti): la task resta senza cliente e parte un avviso, il documento va avanti.
+ * ClickUp non disponibile: l'errore sale e il giro dopo riprova (la ricerca si ripete, mai due schede). L'id della scheda sta solo nell'archivio in RAM (#81).
+ */
+async function collegaClientePagamento(deps: DepsWorker, d: Documento, lista: string, taskId: string, dati: DatiDocumento): Promise<void> {
+  const campo = await scopriCampoClienteDocumenti(deps.api, lista, { sovrascrittura: deps.cfg.campi.cliente });
+  if (!campo.id) {
+    if (unaVolta(deps.notif, `campo_cliente|${lista}`))
+      deps.notif.anomalia('pagamento_cliente_non_collegato', { ref: d.ref, fonte: d.fonte, causa: campo.ambiguo ? 'campo_cliente_ambiguo' : 'campo_cliente_mancante', azione: 'la lista dei documenti non ha un solo campo relazione verso i clienti (Cliente, Clienti o cliente-rif)' });
+    return;
+  }
+  const r = await cercaOCreaCliente(dati, d.business, { api: deps.api, crm: deps.crm!, pool: deps.pool, notif: deps.notif, log: deps.log, ref: d.ref, fonte: d.fonte });
+  if (r.esito === 'saltato') return;
+  (deps.transito ?? transitoProcesso).metti(d.ref, { ...dati, clienteTaskId: r.clienteTaskId });
+  try {
+    await deps.api.collegaProgetto(taskId, campo.id, r.clienteTaskId);
+  } catch (e) {
+    // Rifiuto definitivo (4xx, 429 escluso): il documento va avanti senza cliente-rif. 5xx, 429 e rete salgono: il giro dopo ritenta (la scheda si ritrova, mai due).
+    if (!erroreDefinitivo(e)) throw e;
+    deps.notif.anomalia('pagamento_cliente_non_collegato', { ref: d.ref, fonte: d.fonte, causa: 'clickup_rifiutato', status: (e as ErroreClickUp).status, azione: 'ClickUp ha rifiutato il collegamento della scheda cliente alla task del documento: collegarla a mano' });
+  }
+}
+
 /**
  * Trova o crea la task del documento (mai doppioni: prima si cerca per chiave) e la collega al progetto.
  * Restituisce l'id della task, oppure undefined se ci sono doppioni (si segnala e non si tocca nulla) o se la task della proforma non c'è ancora.
@@ -207,6 +238,12 @@ export async function assicuraTask(deps: DepsWorker, d: Documento): Promise<stri
     dati = (deps.transito ?? transitoProcesso).leggi(d.ref);
     if (!dati && deps.cfg.campi.cliente && d.fonte === 'clickup')
       deps.notif.anomalia('documento_cliente_non_collegato', { ref: d.ref, azione: 'dati in RAM non più disponibili (riavvio o scadenza): collegare a mano la scheda cliente in ClickUp' });
+    // Pagamenti: dopo un riavvio i dati del cliente si rileggono dalla fonte, così la scheda si ritrova (o si collega) senza crearne un'altra.
+    if (!dati && pagamentoDaCollegare(deps, d)) {
+      const letto = await datiDelDocumento(deps, d);
+      dati = letto.dati;
+      if (!dati) deps.notif.anomalia('documento_cliente_non_collegato', { ref: d.ref, azione: 'dati del cliente non più disponibili: collegare a mano la scheda cliente in ClickUp' });
+    }
   } else {
     const letto = await datiDelDocumento(deps, d);
     dati = letto.dati;
@@ -219,6 +256,7 @@ export async function assicuraTask(deps: DepsWorker, d: Documento): Promise<stri
   const rel = ck?.campo_relationship_id ?? deps.cfg.campi.progetto;
   if (ck?.task_progetto_id && rel) await deps.api.collegaProgetto(id, rel, ck.task_progetto_id);
   if (dati?.clienteTaskId && deps.cfg.campi.cliente) await deps.api.collegaProgetto(id, deps.cfg.campi.cliente, dati.clienteTaskId);
+  else if (dati && pagamentoDaCollegare(deps, d)) await collegaClientePagamento(deps, d, lista, id, dati);
   return id;
 }
 
