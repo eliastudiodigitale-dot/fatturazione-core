@@ -17,6 +17,8 @@ export interface Config {
   stripe?: { webhookSecret: string; apiKey: string; livemode: boolean; businessPredefinito?: string; businessPerAccount: Record<string, string>; chiaveOrganizzazione: boolean };
   gocardless?: { webhookSecret: string; apiToken: string; trigger: GcTrigger; apiUrl: string; businessPredefinito?: string };
   telegram?: { token: string; chatId: string };
+  /** Email transazionali via API HTTP di Brevo (#106): chiave API, mittente e copia nascosta all'amministrazione. Senza BREVO_API_KEY il servizio non invia email. */
+  email?: { apiKey: string; mittente?: string; bccAmministrazione?: string };
   clickup?: {
     token: string;
     apiUrl: string;
@@ -260,6 +262,16 @@ export function caricaConfig(env: Env = process.env): Config {
   const tc = opt(env, 'TELEGRAM_CHAT_ID');
   if (tt && tc) cfg.telegram = { token: tt, chatId: tc };
 
+  const bk = opt(env, 'BREVO_API_KEY');
+  if (bk) {
+    const indirizzo = (k: string): string | undefined => {
+      const v = opt(env, k)?.trim();
+      if (v !== undefined && !/^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/.test(v)) throw new Error(`valore non valido: ${k} (indirizzo email)`);
+      return v;
+    };
+    cfg.email = { apiKey: bk, mittente: indirizzo('EMAIL_MITTENTE'), bccAmministrazione: indirizzo('EMAIL_BCC_AMMINISTRAZIONE') };
+  }
+
   const gws = opt(env, 'GC_WEBHOOK_SECRET');
   const gtok = opt(env, 'GC_API_TOKEN');
   const gtr = oneOf(env, 'GC_TRIGGER_ACTION', ['confirmed', 'paid_out'] as const);
@@ -413,6 +425,7 @@ export function riassuntoConfig(c: Config): Record<string, unknown> {
     cifratura: Boolean(c.cifratura),
     clickup: Boolean(c.clickup),
     telegram: Boolean(c.telegram),
+    email: Boolean(c.email),
     pagamentiTipo: c.pagamentiTipo ?? null,
     proforme: { attivo: c.proforme.attivo, liste: c.proforme.liste.length },
   };

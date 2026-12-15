@@ -1,9 +1,10 @@
 // Verifica delle integrazioni (#100): per ognuna una prova in SOLA LETTURA e senza effetti, con tempo massimo breve, e un esito verde/rosso.
-// Nessun reindirizzamento seguito (3xx = non riuscita). Stripe: un endpoint che il servizio usa davvero (fatture), così una chiave ristretta senza altri permessi non dà un falso rosso. Mai valori né corpi di risposta: solo l'esito e un motivo generico scelto qui dentro. Telegram: solo getMe, mai sendMessage. Brevo: nessuna prova
-// senza invio, quindi solo "configurato / non verificabile". ClickUp: una sola richiesta, nella corsia interattiva, con i metodi che esistono già.
+// Nessun reindirizzamento seguito (3xx = non riuscita). Stripe: un endpoint che il servizio usa davvero (fatture), così una chiave ristretta senza altri permessi non dà un falso rosso. Mai valori né corpi di risposta: solo l'esito e un motivo generico scelto qui dentro. Telegram: solo getMe, mai sendMessage. Brevo: GET /v3/account (nessun messaggio spedito).
+// ClickUp: una sola richiesta, nella corsia interattiva, con i metodi che esistono già.
 import type { ClickUpApi } from './clickup.js';
 import { ErroreClickUp, ErroreCodaClickUpPiena } from './clickup.js';
 import type { Config } from './config.js';
+import { URL_BREVO_ACCOUNT } from './email-brevo.js';
 import { origineDi, type OrigineVariabile, type StatoVariabili } from './variabili-attive.js';
 
 export type IdIntegrazione = 'clickup' | 'stripe' | 'gocardless' | 'telegram' | 'brevo';
@@ -43,7 +44,7 @@ const CHIAVI: Record<IdIntegrazione, string[]> = {
   stripe: ['STRIPE_API_KEY', 'STRIPE_WEBHOOK_SECRET'],
   gocardless: ['GC_API_TOKEN', 'GC_WEBHOOK_SECRET', 'GC_TRIGGER_ACTION'],
   telegram: ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID'],
-  brevo: ['BREVO_SMTP_HOST', 'BREVO_SMTP_PORT', 'BREVO_SMTP_UTENTE', 'BREVO_SMTP_PASSWORD'],
+  brevo: ['BREVO_API_KEY', 'EMAIL_MITTENTE', 'EMAIL_BCC_AMMINISTRAZIONE'],
 };
 const NOMI: Record<IdIntegrazione, string> = { clickup: 'ClickUp', stripe: 'Stripe', gocardless: 'GoCardless', telegram: 'Telegram', brevo: 'Email (Brevo)' };
 
@@ -136,9 +137,9 @@ export function creaVerificaIntegrazioni(d: DepsVerifica): VerificaIntegrazioni 
       return voce('telegram', await prova(f, `https://api.telegram.org/bot${cfg.telegram.token}/getMe`, {}, timeoutMs));
     };
     const brevo = async () => {
-      const configurata = CHIAVI.brevo.every((k) => origineDi(stato, k) !== 'nessuna');
-      if (!configurata) return nonConf('brevo');
-      return voce('brevo', { esito: 'non_verificabile', motivo: 'configurata, ma non si può provare senza inviare un messaggio' });
+      if (!cfg.email) return nonConf('brevo');
+      // GET /v3/account: legge solo i dati dell'account, non spedisce nulla. La chiave sta nell'intestazione, mai nell'indirizzo.
+      return voce('brevo', await prova(f, URL_BREVO_ACCOUNT, { 'api-key': cfg.email.apiKey }, timeoutMs));
     };
     const integrazioni = await Promise.all([clickup(), stripe(), gocardless(), telegram(), brevo()]);
     return { controllato_il: new Date().toISOString(), integrazioni };

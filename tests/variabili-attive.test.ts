@@ -30,6 +30,7 @@ const ATTORE: Attore = { chi: 'sub-owner-1', ruolo: 'owner', rete: '203.0.113.5'
 const SEG = 'sk_prova_VALORE-SEGRETO-DI-PROVA-1234567890';
 const SEG_TG = '123456789:TOKEN-TELEGRAM-DI-PROVA-abcdefghijklmnop';
 const NON_VALIDO = 'VALORE-NON-VALIDO-XYZ-777';
+const CHIAVE_BREVO = 'xkeysib-CHIAVE-DI-PROVA-brevo-0123456789';
 
 /** Logger che registra tutto ciò che riceve (oggetto e messaggio), per controllare che non ci siano valori. */
 function logFinto() {
@@ -646,17 +647,38 @@ describe('rotte: stato delle integrazioni e servizio', () => {
     expect(w.integrazioni.find((x) => x.id === 'stripe')).toMatchObject({ esito: 'non_verificabile' });
   });
 
-  it('Brevo: configurato = solo "non verificabile" (nessuna prova che non invii), mai una richiesta; origine dalle chiavi in uso', async () => {
-    const chiaviBrevo = ['BREVO_SMTP_HOST', 'BREVO_SMTP_PORT', 'BREVO_SMTP_UTENTE', 'BREVO_SMTP_PASSWORD'];
-    const t = await app({ stato: statoVuoto(chiaviBrevo, []) });
+  it('Brevo: la prova è GET /v3/account con la chiave nell\'intestazione (mai nell\'indirizzo); non configurato = nessuna richiesta; origine dalle chiavi in uso', async () => {
+    const t = await app({ stato: statoVuoto(['BREVO_API_KEY'], ['EMAIL_MITTENTE']), extra: { BREVO_API_KEY: CHIAVE_BREVO } });
     const r = await t.app.inject({ method: 'GET', url: `${P}/stato`, headers: OWNER });
     const b = (r.json() as { integrazioni: { id: string; esito: string; motivo?: string; origine: string }[] }).integrazioni.find((x) => x.id === 'brevo')!;
-    expect(b).toMatchObject({ esito: 'non_verificabile', origine: 'db' });
-    expect(t.fx.richieste.some((x) => /brevo|smtp/i.test(x.url))).toBe(false);
+    expect(b).toMatchObject({ esito: 'ok', origine: 'mista' });
+    const brevo = t.fx.richieste.filter((x) => x.url.includes('brevo.com'));
+    expect(brevo.map((x) => `${x.metodo} ${x.url}`)).toEqual(['GET https://api.brevo.com/v3/account']);
+    expect(brevo[0]!.redirect).toBe('manual');
+    expect(r.body).not.toContain(CHIAVE_BREVO);
     await t.app.close();
+    const senza = await app();
+    const rs = (await senza.app.inject({ method: 'GET', url: `${P}/stato`, headers: OWNER })).json() as { integrazioni: { id: string; esito: string; origine: string }[] };
+    expect(rs.integrazioni.find((x) => x.id === 'brevo')).toMatchObject({ esito: 'non_configurata', origine: 'nessuna' });
+    expect(senza.fx.richieste.some((x) => /brevo/i.test(x.url))).toBe(false);
+    await senza.app.close();
     expect(origineIntegrazione(statoVuoto(['STRIPE_API_KEY'], ['STRIPE_WEBHOOK_SECRET']), 'stripe')).toBe('mista');
     expect(origineIntegrazione(statoVuoto(), 'stripe')).toBe('nessuna');
     expect(origineIntegrazione(statoVuoto([], ['STRIPE_API_KEY']), 'stripe')).toBe('env');
+  });
+
+  it('Brevo rosso: chiave rifiutata (401), limite (429), servizio giù (503), reindirizzamento non seguito (302); motivi generici, mai la chiave', async () => {
+    for (const [stato, motivo] of [[401, 'credenziali rifiutate'], [429, 'troppe richieste: riprova tra poco'], [503, 'servizio esterno non disponibile'], [302, 'risposta inattesa']] as const) {
+      const t = await app({ risposte: { 'api.brevo.com': stato }, extra: { BREVO_API_KEY: CHIAVE_BREVO } });
+      const r = await t.app.inject({ method: 'GET', url: `${P}/stato`, headers: OWNER });
+      expect((r.json() as { integrazioni: { id: string; esito: string; motivo?: string }[] }).integrazioni.find((x) => x.id === 'brevo'), String(stato)).toMatchObject({ esito: 'errore', motivo });
+      expect(r.body).not.toContain(CHIAVE_BREVO);
+      await t.app.close();
+    }
+    const lento = await app({ risposte: { 'api.brevo.com': 'attesa' }, extra: { BREVO_API_KEY: CHIAVE_BREVO }, timeoutMs: 40 });
+    const rl = await lento.app.inject({ method: 'GET', url: `${P}/stato`, headers: OWNER });
+    expect((rl.json() as { integrazioni: { id: string; motivo?: string }[] }).integrazioni.find((x) => x.id === 'brevo')?.motivo).toBe('tempo scaduto');
+    await lento.app.close();
   });
 
   it('richieste contemporanee condividono la stessa verifica (una sola prova per integrazione)', async () => {
