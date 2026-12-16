@@ -112,6 +112,85 @@ function sdi_blocco(d){
   ]);
 }
 
+// ---------------------------------------------------------------- Annullo di una proforma (#111.4, #122)
+/** Motivi dell'annullo: stessi codici del servizio (src/proforma-annullo.ts, MOTIVI_ANNULLO: un test li confronta). */
+var ANN_MOTIVI=[['errore_importi','Errore negli importi'],['cliente_sbagliato','Cliente sbagliato'],['lavoro_annullato','Lavoro annullato'],['doppione','Doppione'],['altro','Altro']];
+var ANN_NOTA_MAX=200;
+/** "codice" o "codice: nota" (come lo salva il servizio) in una frase leggibile: l'etichetta del motivo, poi l'eventuale nota. */
+function sdi_annulloTesto(s){
+  var t=String(s||''),i=t.indexOf(': '),cod=i<0?t:t.slice(0,i),nota=i<0?'':t.slice(i+2);
+  var m=ANN_MOTIVI.filter(function(x){return x[0]===cod;})[0];
+  if(!m)return t; // annulli fatti prima (testo libero)
+  return m[1]+(nota?' · '+nota:'');
+}
+/**
+ * Annulla proforma (solo owner, OTP recente): motivo da elenco, nota facoltativa di 200 caratteri (niente nomi né dati dei clienti), nessun numero torna libero.
+ * Con ripeti (proforma già annullata) la stessa richiesta rifà solo il passo ClickUp: nessun motivo da scegliere.
+ * Il servizio può annullare nel DB e non riuscire con ClickUp: lo dice la risposta (clickup non_aggiornato + messaggio) e la finestra resta aperta con l'avviso.
+ */
+function sdi_annulla(d,ripeti){
+  var corso=false;
+  var mt=E('select',{id:'ann-motivo','aria-describedby':'ann-h ann-er'});
+  ANN_MOTIVI.forEach(function(m){mt.appendChild(E('option',{value:m[0],text:m[1]}));});
+  var nota=inp('ann-nota','','text',{maxlength:String(ANN_NOTA_MAX),'aria-describedby':'ann-nota-h ann-er'});
+  var st=E('p',{class:'pf-st mut',id:'ann-st',role:'status','aria-live':'polite',tabindex:'-1'});
+  var er=E('p',{class:'pf-er',id:'ann-er',role:'alert'});
+  var no=E('button',{type:'button',class:'btn',text:'Chiudi',on:{click:function(){if(!corso)chiudiModale();}}});
+  var ok=E('button',{type:'button',class:'btn pri',text:ripeti?'Riprova ClickUp':'Annulla proforma'});
+  ok.addEventListener('click',function(){
+    if(corso)return;
+    er.textContent='';
+    corso=true;ok.disabled=true;no.disabled=true;st.textContent=ripeti?'Aggiornamento di ClickUp in corso…':'Annullo in corso… può richiedere qualche secondo.';st.focus();
+    var corpo={motivo:ripeti?'altro':mt.value};
+    if(!ripeti&&nota.value.trim())corpo.nota=nota.value.trim();
+    chiama('POST','/documenti/'+enc(d.ref)+'/annulla',corpo).then(function(r){
+      corso=false;st.textContent='';no.disabled=false;
+      fat_ricarica(d.ref);
+      if(r.clickup==='non_aggiornato'){
+        // L'annullo c'è, ClickUp no: il messaggio resta nella finestra finché non lo si chiude.
+        ok.hidden=true;er.textContent=r.messaggio||'La proforma è annullata, ma ClickUp non è stato aggiornato.';no.focus();
+        return;
+      }
+      chiudiModale();
+      avviso(r.gia_annullata?'ClickUp aggiornato per '+fat_nomeDoc(d)+'.':fat_nomeDoc(d)+' annullata. Per rifarla rimetti Inviapf in ClickUp: prenderà un numero nuovo.');
+    },function(e){
+      corso=false;ok.disabled=false;no.disabled=false;st.textContent='';
+      if(e&&e.dati&&e.dati.rifai_login){chiudiModale();fallita(e);return;} // OTP scaduto (#112)
+      var viva=$('#modale');
+      if(viva&&viva.hidden){avviso(sdi_errore(e),true);return;}
+      er.textContent=sdi_errore(e);
+      ok.focus();
+    });
+  });
+  var corpoDlg=ripeti
+    ?[E('p',{id:'ann-h',text:fat_nomeDoc(d)+' è già annullata. Questo passo ripete solo l’aggiornamento di ClickUp (stato "annullata" e commento); il numero resta annullato.'})]
+    :[E('p',{id:'ann-h',text:fat_nomeDoc(d)+' viene annullata e il suo numero non torna libero. Se serve rifarla, rimetti Inviapf sul progetto in ClickUp: la nuova proforma prenderà un numero nuovo. L’annullo non si disfa.'}),
+      campo('Motivo',mt),
+      campo('Nota (facoltativa, al massimo '+ANN_NOTA_MAX+' caratteri)',nota),
+      E('p',{class:'mut',id:'ann-nota-h',text:'Niente nomi né dati dei clienti: la nota resta solo nel dettaglio del documento.'})];
+  modale((ripeti?'Riprova ClickUp: ':'Annulla ')+fat_nomeDoc(d),E('div',{class:'col'},corpoDlg.concat([st,er,E('div',{class:'row w'},[no,ok])])),[]);
+  (ripeti?ok:mt).focus();
+}
+/** Blocco "Annulla proforma" del dettaglio (solo owner): proforma approvata e senza fattura; se è già annullata e ha la task, "Riprova ClickUp". */
+function sdi_annullo(d){
+  if(!puo('proforme')||d.tipo!=='proforma')return null;
+  if(d.stato==='creato'&&!d.fattura_collegata){
+    return E('div',{class:'col'},[
+      E('div',{class:'cap',text:'Annullo'}),
+      E('p',{class:'mut',text:'Se la proforma è sbagliata si annulla: il numero non torna libero e, rimettendo Inviapf in ClickUp, la nuova proforma prende un numero nuovo.'}),
+      E('div',{class:'row w'},E('button',{type:'button',class:'btn sm','aria-label':'Annulla proforma '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_annulla(d,false);}},text:'Annulla proforma'}))
+    ]);
+  }
+  if(d.stato==='annullato'&&d.clickup_task_id){
+    return E('div',{class:'col'},[
+      E('div',{class:'cap',text:'Annullo'}),
+      E('p',{class:'mut',text:'Se la task in ClickUp non risulta "annullata" (stato mancante o ClickUp che non rispondeva), puoi ripetere solo quel passo.'}),
+      E('div',{class:'row w'},E('button',{type:'button',class:'btn sm','aria-label':'Riprova ClickUp per la proforma annullata '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_annulla(d,true);}},text:'Riprova ClickUp'}))
+    ]);
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------- Pagina Proforme: approvate, da incassare e fatturare
 /**
  * Tabella sotto l'elenco da approvare: le proforme approvate e non ancora fatturate, dalla più vecchia (dati del DB più il nome del cliente letto da ClickUp, mai salvato).

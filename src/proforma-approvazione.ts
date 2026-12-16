@@ -10,6 +10,7 @@
 //   3 PDF in RAM cifrata (`<ref>|pf`); 4 task del documento: cercata per chiave `proforma|anno|numero` o creata;
 //   5 relazioni progetto-rif e cliente-rif sul documento, rel-ft-pf sul progetto; 6 pf-creata vero; 7 casella proforma falsa (per ultima); 8 stato 'creato'.
 // Se ClickUp o Gotenberg non rispondono dopo la riserva il documento resta 'riservato' con il suo numero e il clic successivo riprende da lì.
+// Dopo un annullo (src/proforma-annullo.ts, #122) lo stesso progetto si rifà con un ref nuovo (`|v2`, `|v3`...: refCorrente) e quindi con un numero nuovo; la task annullata resta.
 //
 // Un solo lavoro alla volta sul documento (src/lock-documento.ts): richieste insieme dello stesso processo in fila, e il worker (ripiego) salta il documento
 // finché l'approvazione lo tiene. Coordinamento col worker: lock per ref + ricerca per chiave nei due.
@@ -25,7 +26,7 @@ import { businessDiAttivita, norm } from './business-clickup.js';
 import { TIPI_RELAZIONE } from './clickup-campi.js';
 import type { Config, ListaProgetti } from './config.js';
 import { ErroreCrm } from './crm-ops.js';
-import { inTransazione } from './db.js';
+import { inTransazione, type Interrogabile } from './db.js';
 import { cambiaStato, perRef, type Documento } from './documenti.js';
 import { emettiDaPortale, refPortale, type ContestoEmissione } from './emissione.js';
 import { ErroreGotenberg, type ConvertiInPdf } from './gotenberg.js';
@@ -48,6 +49,24 @@ export const STATO_PF_INVIATA = 'pf inviata';
 
 /** Ref del documento di un progetto: lo stesso progetto dà sempre lo stesso ref, quindi lo stesso numero (#18). */
 export const refProforma = (taskId: string): string => refPortale(`pf-${taskId}`, 'proforma');
+/** Ref della versione `v` della proforma di un progetto (#122): la 1 è il ref base, le altre prendono `|v2`, `|v3`... (stessa convenzione di POST /v1/documenti). */
+export const refProformaVersione = (taskId: string, v: number): string => (v > 1 ? `${refProforma(taskId)}|v${v}` : refProforma(taskId));
+/** Quanti rifacimenti al massimo per progetto (come per POST /v1/documenti con auto_versione). */
+const VERSIONI_MAX = 99;
+
+/**
+ * La proforma "corrente" di un progetto (#122): la prima versione non annullata tra base, `|v2`, `|v3`... Se la ultima è annullata, la corrente è la successiva (che
+ * ancora non esiste): Approva la crea con un numero nuovo; il numero annullato non si riusa mai (#43, #9). Un ritentativo dello stesso Approva ritrova la stessa versione,
+ * quindi lo stesso numero. Solo lettura.
+ */
+export async function refCorrente(db: Interrogabile, taskId: string): Promise<{ ref: string; versione: number }> {
+  const candidate = Array.from({ length: VERSIONI_MAX }, (_, i) => refProformaVersione(taskId, i + 1));
+  const r = await db.query<{ ref: string; stato: string }>('SELECT ref, stato FROM documenti WHERE ref = ANY($1::text[])', [candidate]);
+  const annullati = new Set(r.rows.filter((x) => x.stato === 'annullato').map((x) => x.ref));
+  const i = candidate.findIndex((c) => !annullati.has(c));
+  if (i < 0) throw ko(409, 'versioni_esaurite', 'Troppi rifacimenti per questo progetto: non si può rifare altre volte la proforma.');
+  return { ref: candidate[i]!, versione: i + 1 };
+}
 /** Voce dell'archivio in RAM con PDF e note: separata da `<ref>` perché il worker cancella `<ref>` quando ha finito (#110). */
 export const refVocePf = (ref: string): string => `${ref}|pf`;
 export const numeroDocumento = (d: Pick<Documento, 'numero' | 'anno'>): string => `${d.numero}/${d.anno}`;
@@ -310,14 +329,16 @@ const eMigrazione007Mancante = (e: unknown): boolean => {
  */
 export async function approvaProforma(deps: DepsApprovazione, taskId: string, chi: Richiedente): Promise<EsitoApprovazione> {
   const cu = flussoAttivo(deps);
-  const ref = refProforma(taskId);
+  // Versione corrente (#122): dopo un annullo la proforma del progetto si rifà con un ref nuovo e quindi un numero nuovo.
+  const { ref, versione } = await refCorrente(deps.pool, taskId);
   return conLockDocumento(deps.pool, ref, async () => {
     const studio = await datiStudio(deps);
     const p = await leggiProgetto(deps, taskId);
     const { portale } = deps;
 
     let d = await perRef(deps.pool, ref);
-    if (d?.stato === 'annullato') throw ko(409, 'proforma_annullata', 'Questa proforma risulta annullata: non si può riapprovare dal portale.');
+    // Annullata mentre si aspettava il lock (#122): la versione corrente è cambiata, un nuovo clic prende il numero nuovo. Nessun numero consumato.
+    if (d?.stato === 'annullato') throw ko(409, 'proforma_annullata', 'Questa proforma è stata annullata un attimo fa: riprova, la nuova versione prende un numero nuovo.');
 
     // Già tutto fatto (clic ripetuto): il documento è 'creato' e il progetto non è più da approvare. Nessuna scrittura.
     const fatto = vero(p.progetto.campi[p.campi.ids.pfCreata!]) && !vero(p.progetto.campi[p.campi.ids.proforma!]);
@@ -348,7 +369,7 @@ export async function approvaProforma(deps: DepsApprovazione, taskId: string, ch
     if (!b.ok) deps.notif.anomalia(b.motivo === 'campo_mancante' ? 'clickup_campo_business_mancante' : 'clickup_business_voce_mancante', { attivita: p.lista.attivita, azione: 'aggiungere il campo o la voce Business alla lista dei documenti' });
 
     const nuovo = !d;
-    if (!d) d = await riserva(deps, chi, p, taskId, ref, dati, totale, rel);
+    if (!d) d = await riserva(deps, chi, p, taskId, ref, versione, dati, totale, rel);
     const numero = numeroDocumento(d);
 
     try {
@@ -391,7 +412,7 @@ function esito(d: Documento, ripresa: boolean, giaCompleta: boolean, deps: DepsA
 }
 
 /** Il numero si riserva con il totale del progetto in una riga sola (le righe vere servono solo all'HTML): audit nella stessa transazione, senza audit niente numero. */
-async function riserva(deps: DepsApprovazione, chi: Richiedente, p: ProgettoLetto, taskId: string, ref: string, dati: DatiProforma, totale: number, rel: Relazioni): Promise<Documento> {
+async function riserva(deps: DepsApprovazione, chi: Richiedente, p: ProgettoLetto, taskId: string, ref: string, versione: number, dati: DatiProforma, totale: number, rel: Relazioni): Promise<Documento> {
   const attivita = p.lista.attivita;
   let riservato: Awaited<ReturnType<typeof emettiDaPortale>>;
   try {
@@ -405,6 +426,7 @@ async function riserva(deps: DepsApprovazione, chi: Richiedente, p: ProgettoLett
           business: attivita,
           cliente: { ragione_sociale: dati.cliente.ragioneSociale },
           righe: [{ descrizione: 'Proforma', importo: totale }],
+          ...(versione > 1 ? { versione } : {}),
           dati_fonte: { clickup: { task_progetto_id: taskId, list_id_documenti: deps.cfg.clickup!.listId.proforma, campo_relationship_id: rel.documento.progettoRif!, nome_progetto: p.progetto.nome.trim().slice(0, 200) || 'Progetto', cliente_task_id: dati.clienteId } },
         },
         deps.contesto,
@@ -450,7 +472,7 @@ async function scriviPubTrackId(deps: DepsApprovazione, p: ProgettoLetto, docId:
  */
 export async function rifiutaProforma(deps: DepsApprovazione, taskId: string, chi: Richiedente): Promise<{ rifiutata: true }> {
   flussoAttivo(deps);
-  const ref = refProforma(taskId);
+  const { ref } = await refCorrente(deps.pool, taskId);
   return conLockDocumento(deps.pool, ref, async () => {
     const p = await leggiProgetto(deps, taskId);
     const d = await perRef(deps.pool, ref);
@@ -481,14 +503,15 @@ export async function salvaNote(deps: DepsApprovazione, taskId: string, testo: s
   flussoAttivo(deps);
   if (!noteValide(testo)) throw ko(400, 'note_non_valide', 'Le note sono troppo lunghe o contengono caratteri non ammessi.');
   // Sotto il lock del documento: non può sovrascrivere la voce in RAM mentre l'invio dell'email la aggiorna (flag `inviata`, P4).
-  return conLockDocumento(deps.pool, refProforma(taskId), () => salvaNoteSenzaLock(deps, taskId, testo));
+  const { ref } = await refCorrente(deps.pool, taskId);
+  return conLockDocumento(deps.pool, ref, () => salvaNoteSenzaLock(deps, taskId, testo));
 }
 
 /** Come `salvaNote` ma SENZA lock: per chi il lock del documento lo ha già (l'invio dell'email, P4); un lock annidato sullo stesso ref resterebbe in attesa di sé stesso. */
 export async function salvaNoteSenzaLock(deps: DepsApprovazione, taskId: string, testo: string): Promise<{ salvate: true; caratteri: number }> {
   flussoAttivo(deps);
   if (!noteValide(testo)) throw ko(400, 'note_non_valide', 'Le note sono troppo lunghe o contengono caratteri non ammessi.');
-  const documento = await perRef(deps.pool, refProforma(taskId));
+  const documento = await perRef(deps.pool, (await refCorrente(deps.pool, taskId)).ref);
   if (!documento || documento.stato !== 'creato') throw ko(409, 'non_approvata', 'La proforma non è ancora stata approvata: le note si aggiungono dopo l’approvazione.');
   const t = deps.contesto.transito;
   const voce = t.leggi<VocePf>(refVocePf(documento.ref)) ?? {};
@@ -510,7 +533,7 @@ export interface LettureProforma {
  * il PDF si rigenera con lo stesso numero e la stessa data, senza toccare il DB né ClickUp in scrittura.
  */
 export async function preparaPdf(deps: DepsApprovazione, taskId: string, d: Documento, pre?: LettureProforma): Promise<{ pdf: Buffer; nomeFile: string; note: string }> {
-  const ref = refProforma(taskId);
+  const ref = d.ref;
   const voce = deps.contesto.transito.leggi<VocePf>(refVocePf(ref));
   if (voce?.pdf && voce.nomeFile) return { pdf: Buffer.from(voce.pdf, 'base64'), nomeFile: voce.nomeFile, note: voce.note ?? '' };
   const studio = pre?.studio ?? (await datiStudio(deps));
@@ -534,7 +557,7 @@ export async function preparaPdf(deps: DepsApprovazione, taskId: string, d: Docu
  */
 export async function pdfPerInvio(deps: DepsApprovazione, taskId: string): Promise<{ pdf: Buffer; nomeFile: string; note: string }> {
   flussoAttivo(deps);
-  const ref = refProforma(taskId);
+  const { ref } = await refCorrente(deps.pool, taskId);
   return conLockDocumento(deps.pool, ref, async () => {
     const d = await perRef(deps.pool, ref);
     if (!d || d.stato !== 'creato') throw ko(409, 'non_approvata', 'La proforma non è ancora stata approvata.');

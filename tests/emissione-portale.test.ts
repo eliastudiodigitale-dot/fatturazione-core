@@ -29,11 +29,13 @@ const ENV_DASH = {
 };
 
 type Ruolo = 'owner' | 'amministrazione' | 'assistenza';
-const cookie = (ruoli: Ruolo[], business: string[] | null = null, sub = 'u1') => ({
-  cookie: `dash_sess=${firma({ sub, nome: `Utente ${sub}`, email: `${sub}@example.org`, ruoli, business, exp: Math.floor(Date.now() / 1000) + 3600 }, SEGRETO)}`,
+// L'annullo chiede l'OTP negli ultimi 5 minuti (#112, #122): le sessioni di prova hanno l'accesso di mezzo minuto fa, salvo dove si prova il contrario.
+const cookie = (ruoli: Ruolo[], business: string[] | null = null, sub = 'u1', authTime: number = Math.floor(Date.now() / 1000) - 30) => ({
+  cookie: `dash_sess=${firma({ sub, nome: `Utente ${sub}`, email: `${sub}@example.org`, ruoli, business, exp: Math.floor(Date.now() / 1000) + 3600, auth_time: authTime }, SEGRETO)}`,
 });
 const scrive = { 'x-richiesta': 'portale', origin: URL_BASE };
 const OWNER = { ...cookie(['owner'], null, 'owner'), ...scrive };
+const OWNER_OTP_SCADUTO = { ...cookie(['owner'], null, 'owner', Math.floor(Date.now() / 1000) - 10 * 60), ...scrive };
 const AMM_HEY = { ...cookie(['amministrazione'], ['1201170000006998'], 'amm'), ...scrive };
 const ASS_HEY = { ...cookie(['assistenza'], ['1201170000006998'], 'ass'), ...scrive };
 
@@ -57,8 +59,8 @@ const url = (ref: string, azione: 'converti' | 'annulla') => `/dashboard/api/doc
 // Per convertire il portale manda cliente e righe: nel DB non ci sono più (#74). Lo stesso totale della proforma di prova (150,50).
 const DATI_CONV = { cliente: { nome: 'Mario Rossi', email: 'mario.rossi@example.com', partita_iva: '12345678901' }, righe: [{ descrizione: 'Canone', importo: 100 }, { descrizione: 'Pacchetto ore', importo: 50.5 }] };
 const converti = (app: App, ref: string, headers = OWNER, dati: unknown = DATI_CONV) => app.inject({ method: 'POST', url: url(ref, 'converti'), headers, payload: dati as never });
-const annulla = (app: App, ref: string, motivo: string | null = 'errore di battitura', headers = OWNER) =>
-  app.inject({ method: 'POST', url: url(ref, 'annulla'), headers, payload: motivo === null ? {} : { motivo } });
+const annulla = (app: App, ref: string, motivo: unknown = 'errore_importi', headers = OWNER, nota?: string) =>
+  app.inject({ method: 'POST', url: url(ref, 'annulla'), headers, payload: (motivo === null ? {} : { motivo, ...(nota !== undefined ? { nota } : {}) }) as never });
 const conteggio = async () => (await admin.query('SELECT count(*)::int AS n FROM documenti')).rows[0].n as number;
 
 describe('emissione dal portale: nuovo documento', () => {
@@ -198,7 +200,7 @@ describe('emissione dal portale: attività, permessi, CSRF', () => {
     const ref = (await emetti(app, corpo({ tipo: 'proforma' }))).json().ref as string;
     expect((await emetti(app, corpo(), ASS_HEY)).statusCode).toBe(403);
     expect((await converti(app, ref, ASS_HEY)).statusCode).toBe(403);
-    expect((await annulla(app, ref, 'motivo valido', ASS_HEY)).statusCode).toBe(403);
+    expect((await annulla(app, ref, 'altro', ASS_HEY)).statusCode).toBe(403);
     expect(await conteggio()).toBe(1);
     expect((await admin.query('SELECT stato FROM documenti')).rows[0].stato).toBe('riservato');
     await app.close();
@@ -213,7 +215,7 @@ describe('emissione dal portale: attività, permessi, CSRF', () => {
     expect(await conteggio()).toBe(0);
     const ref = (await emetti(app, corpo({ tipo: 'proforma' }))).json().ref as string;
     expect((await app.inject({ method: 'POST', url: url(ref, 'converti'), headers: sess, payload: DATI_CONV })).statusCode).toBe(403);
-    expect((await app.inject({ method: 'POST', url: url(ref, 'annulla'), headers: sess, payload: { motivo: 'prova annullo' } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: url(ref, 'annulla'), headers: sess, payload: { motivo: 'altro' } })).statusCode).toBe(403);
     expect((await admin.query('SELECT stato FROM documenti')).rows[0].stato).toBe('riservato');
     expect(await conteggio()).toBe(1);
     await app.close();
@@ -389,24 +391,45 @@ describe('annullo (#9, #43)', () => {
   it('annulla una proforma con motivo, storico e nota; il numero non torna libero', async () => {
     const { app } = await portale();
     const ref = (await emetti(app, corpo({ tipo: 'proforma' }))).json().ref as string;
-    const r = await annulla(app, ref, 'cliente sbagliato');
+    const r = await annulla(app, ref, 'cliente_sbagliato');
     expect(r.statusCode).toBe(200);
-    expect(r.json()).toMatchObject({ ref, stato: 'annullato', numero: 1 });
+    expect(r.json()).toMatchObject({ ref, stato: 'annullato', numero: 1, gia_annullata: false, clickup: 'non_applicabile' });
     const d = (await admin.query('SELECT stato, note_annullo FROM documenti')).rows[0];
-    expect(d).toEqual({ stato: 'annullato', note_annullo: 'cliente sbagliato' });
+    expect(d).toEqual({ stato: 'annullato', note_annullo: 'cliente_sbagliato' });
     const s = (await admin.query('SELECT a_stato, dettaglio FROM storico ORDER BY id')).rows;
     expect(s.map((x) => x.a_stato)).toEqual(['riservato', 'annullato']);
     expect(s[1].dettaglio).toEqual({ da: 'dashboard', utente: 'owner' });
     expect((await emetti(app, corpo({ tipo: 'proforma' }))).json().numero).toBe(2);
-    expect((await annulla(app, ref, 'ancora una volta')).statusCode).toBe(409);
+    // Ripetere l'annullo è innocuo (#122): 200, il DB non si tocca e il motivo resta il primo.
+    const bis = await annulla(app, ref, 'doppione');
+    expect(bis.statusCode).toBe(200);
+    expect(bis.json()).toMatchObject({ stato: 'annullato', gia_annullata: true });
+    expect((await admin.query('SELECT note_annullo FROM documenti')).rows[0].note_annullo).toBe('cliente_sbagliato');
+    expect((await admin.query('SELECT count(*)::int AS n FROM storico WHERE a_stato = \'annullato\'')).rows[0].n).toBe(1);
     await app.close();
   });
 
-  it('il motivo è obbligatorio (almeno 5 caratteri) e non si consuma nulla', async () => {
+  it('il motivo è obbligatorio e solo da elenco; la nota al massimo 200 caratteri su una riga; nulla cambia', async () => {
     const { app } = await portale();
     const ref = (await emetti(app, corpo({ tipo: 'proforma' }))).json().ref as string;
     expect((await annulla(app, ref, null)).statusCode).toBe(400);
-    expect((await annulla(app, ref, 'no')).statusCode).toBe(400);
+    expect((await annulla(app, ref, 'errore di battitura')).statusCode).toBe(400); // testo libero: non è un codice
+    expect((await annulla(app, ref, 'altro', OWNER, 'x'.repeat(201))).statusCode).toBe(400);
+    const acapo = await annulla(app, ref, 'altro', OWNER, 'due\nrighe');
+    expect(acapo.statusCode).toBe(400);
+    expect(acapo.json().codice).toBe('nota_non_valida');
+    expect(await annulla(app, ref, 'altro', OWNER, 'x'.repeat(200)).then((x) => x.statusCode)).toBe(200); // 200 esatti: passa
+    expect((await admin.query('SELECT note_annullo FROM documenti')).rows[0].note_annullo).toBe(`altro: ${'x'.repeat(200)}`);
+    await app.close();
+  });
+
+  it('solo owner con OTP recente: amministrazione 403, OTP scaduto 401 otp_richiesto, nulla cambia', async () => {
+    const { app } = await portale();
+    const ref = (await emetti(app, corpo({ tipo: 'proforma' }))).json().ref as string;
+    expect((await annulla(app, ref, 'errore_importi', AMM_HEY)).statusCode).toBe(403);
+    const scaduto = await annulla(app, ref, 'errore_importi', OWNER_OTP_SCADUTO);
+    expect(scaduto.statusCode).toBe(401);
+    expect(scaduto.json()).toMatchObject({ codice: 'otp_richiesto', otp_richiesto: true, rifai_login: true });
     expect((await admin.query('SELECT stato FROM documenti')).rows[0].stato).toBe('riservato');
     await app.close();
   });
@@ -421,12 +444,13 @@ describe('annullo (#9, #43)', () => {
     await app.close();
   });
 
-  it('amministrazione annulla nella propria attività, 404 in un\'altra; documento inesistente 404', async () => {
+  it('annullo solo owner (amministrazione 403 in ogni attività); documento inesistente 404', async () => {
     const { app } = await portale();
     const mia = (await emetti(app, corpo({ tipo: 'proforma' }))).json().ref as string;
     const altra = (await emetti(app, corpo({ tipo: 'proforma', business: '901510121735' }))).json().ref as string;
-    expect((await annulla(app, mia, 'errore cliente', AMM_HEY)).statusCode).toBe(200);
-    expect((await annulla(app, altra, 'errore cliente', AMM_HEY)).statusCode).toBe(404);
+    expect((await annulla(app, mia, 'errore_importi', AMM_HEY)).statusCode).toBe(403);
+    expect((await annulla(app, altra, 'errore_importi', AMM_HEY)).statusCode).toBe(403);
+    expect((await annulla(app, mia)).statusCode).toBe(200);
     expect((await annulla(app, 'dashboard|non-esiste|proforma')).statusCode).toBe(404);
     await app.close();
   });
@@ -437,14 +461,18 @@ describe('registro delle attività', () => {
     const { app } = await portale();
     const p = (await emetti(app, corpo({ tipo: 'proforma' }), AMM_HEY)).json();
     const f = (await converti(app, p.ref, AMM_HEY)).json();
-    // una proforma già convertita non si annulla (409): per l'annullo se ne emette un'altra
+    // una proforma già convertita non si annulla (409): per l'annullo se ne emette un'altra; annulla solo l'owner (#122)
     const q = (await emetti(app, corpo({ tipo: 'proforma' }), AMM_HEY)).json();
-    expect((await annulla(app, q.ref, 'chiusa senza seguito', AMM_HEY)).statusCode).toBe(200);
+    expect((await annulla(app, q.ref, 'lavoro_annullato', OWNER, 'chiusa senza seguito')).statusCode).toBe(200);
     const righe = (await admin.query('SELECT chi, ruolo, azione, oggetto, business, dettagli, host(rete) AS rete, masklen(rete) AS maschera FROM audit_log ORDER BY id')).rows;
     expect(righe.map((r) => r.azione)).toEqual(['documento.emesso', 'documento.convertito', 'documento.emesso', 'documento.annullato']);
     expect(righe.map((r) => r.oggetto)).toEqual([p.ref, f.ref, q.ref, q.ref]);
-    for (const r of righe) expect(r).toMatchObject({ chi: 'amm', ruolo: 'amministrazione', business: '1201170000006998', maschera: 24 });
+    for (const r of righe.slice(0, 3)) expect(r).toMatchObject({ chi: 'amm', ruolo: 'amministrazione', business: '1201170000006998', maschera: 24 });
+    expect(righe[3]).toMatchObject({ chi: 'owner', ruolo: 'owner', business: '1201170000006998', maschera: 24 });
     expect(righe[1].dettagli).toMatchObject({ numero: 1, tipo: 'fattura', proforma: p.ref });
+    // Nel registro il codice del motivo, mai la nota (testo libero).
+    expect(righe[3].dettagli).toMatchObject({ motivo: 'lavoro_annullato' });
+    expect(JSON.stringify(righe)).not.toContain('chiusa senza seguito');
     expect(JSON.stringify(righe)).not.toMatch(/mario|rossi|12345678901/i);
     await app.close();
   });

@@ -1,15 +1,16 @@
 // API del portale: sezione fatture, scritture (#46). Registrato da registraOperativo (src/dashboard-api.ts).
 // Le letture (elenco, dettaglio, riepilogo, CSV) stanno ancora in dashboard-api.ts. Qui si emette: nuova fattura o proforma,
-// conversione da proforma a fattura (#31), annullo della proforma (#9, #43), pagamenti e scadenze delle fatture (#54.6). Ogni scrittura: sessione + CSRF (guardie.scrittura),
+// conversione da proforma a fattura (#31), annullo della proforma (#9, #43, #122: solo owner, OTP, motivo da elenco), pagamenti e scadenze delle fatture (#54.6). Ogni scrittura: sessione + CSRF (guardie.scrittura),
 // permesso fattureScrive, attività consentita, e blocco del servizio rispettato come per POST /v1/documenti (#4).
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { DepsOperativo } from './dashboard-api.js';
-import { businessSchema, consenti, ctx, obj, testo, type Guardie } from './api-comune.js';
+import { businessSchema, consenti, ctx, obj, testo, testoOVuoto, type Guardie } from './api-comune.js';
 import { schemaBusta, schemaCliente } from './busta.js';
 import { scriviAudit, type VoceAudit } from './audit.js';
 import { inTransazione } from './db.js';
-import { annullaProforma, contestoEmissione, convertiProforma, emettiDaPortale, type DatiConversione, type NuovoDocumento } from './emissione.js';
-import { richiediAccessoRecente } from './dashboard-auth.js';
+import { contestoEmissione, convertiProforma, emettiDaPortale, type DatiConversione, type NuovoDocumento } from './emissione.js';
+import { richiediAccessoRecente, richiediOtpRecente } from './dashboard-auth.js';
+import { CODICI_MOTIVO_ANNULLO, NOTA_ANNULLO_MAX, annullaProformaDalPortale, notaAnnulloValida, type MotivoAnnullo } from './proforma-annullo.js';
 import { METODI_PORTALE, annullaPagata, impostaScadenza, registraPagamentoDaPortale, statoDocumento, type Metodo } from './pagamenti.js';
 
 /**
@@ -89,15 +90,33 @@ export function registraFatture(app: FastifyInstance, deps: DepsOperativo, guard
     },
   );
 
-  app.post<{ Params: { ref: string }; Body: { motivo: string } }>(
+  // Annullo di una proforma (#111.4, #122): solo owner, OTP negli ultimi 5 minuti (#112), motivo da elenco chiuso e nota breve facoltativa (mai nel registro né nei log).
+  // Ripetere la richiesta su una proforma già annullata non tocca il DB e ritenta solo il passo ClickUp. Le fatture non si annullano mai (#9).
+  app.post<{ Params: { ref: string }; Body: { motivo: MotivoAnnullo; nota?: string } }>(
     `${P}/:ref/annulla`,
-    { schema: { body: obj({ motivo: { type: 'string', minLength: 5, maxLength: 1000 } }, ['motivo']) }, preHandler: guardie.scrittura },
-    async (req) => {
+    {
+      schema: { body: obj({ motivo: { type: 'string', enum: CODICI_MOTIVO_ANNULLO }, nota: testoOVuoto(NOTA_ANNULLO_MAX) }, ['motivo']) },
+      preHandler: guardie.scrittura,
+    },
+    async (req, reply) => {
       const { ambito, p, s } = ctx(req);
-      consenti(p.fattureScrive, 'annullare documenti');
-      const d = await annullaProforma(pool, ambito, req.params.ref, req.body.motivo, s.sub, (c, doc, business) => scriviAudit(c, voce(req, 'documento.annullato', doc, business)), ctxEmissione.transito);
-      req.log.info({ ref: d.ref, stato: d.stato }, 'annullo dal portale');
-      return d;
+      consenti(p.proforme, 'annullare le proforme');
+      const otp = richiediOtpRecente(req.sessione!);
+      if (otp) return reply.code(otp.stato).send(otp.corpo);
+      const nota = (req.body.nota ?? '').trim();
+      if (!notaAnnulloValida(nota)) return reply.code(400).send({ errore: 'La nota è troppo lunga o contiene caratteri non ammessi (una riga, al massimo 200 caratteri).', codice: 'nota_non_valida' });
+      const e = await annullaProformaDalPortale(
+        { pool, cfg: deps.cfg, notif: deps.notif, portale: deps.clickup, transito: ctxEmissione.transito, log: req.log },
+        { ambito, sub: s.sub },
+        req.params.ref,
+        { codice: req.body.motivo, nota },
+        // Nel registro il codice del motivo, mai la nota (testo libero).
+        (doc, business) => voce(req, 'documento.annullato', doc, business, { motivo: req.body.motivo }),
+      );
+      // Nel log solo ref e stato (mai la nota né dati del cliente).
+      req.log.info({ ref: e.documento.ref, stato: e.documento.stato, motivo: req.body.motivo, gia_annullata: e.gia_annullata, clickup: e.clickup }, 'annullo dal portale');
+      reply.header('Cache-Control', 'no-store');
+      return { ...e.documento, gia_annullata: e.gia_annullata, clickup: e.clickup, ...(e.problemi.length ? { clickup_problemi: e.problemi, messaggio: e.messaggio } : {}) };
     },
   );
 

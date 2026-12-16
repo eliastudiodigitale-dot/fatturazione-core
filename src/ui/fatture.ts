@@ -117,10 +117,11 @@ function dettaglioDocumento(ref){
     var corpo=E('div',{class:'col'},[
       E('div',{class:'row w'},[E('span',{class:'dot '+(d.stato==='annullato'?'rosso':'verde'),text:DOCST[d.stato]||d.stato}),fat_tagPagamento(d.stato_pagamento),tag(d.business||'-','blu'),tag(d.fonte)]),
       kv([['Riferimento',d.ref],['Data',data(d.data_riserva)],['Totale (prima del bollo)',euro2(Number(d.totale))],
-        fat_collegata(d.fattura_collegata),d.note_annullo?['Annullo',d.note_annullo]:null]),
+        fat_collegata(d.fattura_collegata),d.note_annullo?['Annullo',sdi_annulloTesto(d.note_annullo)]:null]),
       fat_cliente(d),
       fat_blocco(d),
       sdi_blocco(d),
+      sdi_annullo(d),
       E('div',null,[E('div',{class:'cap',text:'Storico stati'}),d.storico.length?d.storico.map(function(s){return E('div',{class:'mut',text:data(s.quando)+' · '+(s.da_stato||'—')+' → '+s.a_stato});}):'Nessun passaggio.'])
     ]);
     drawer(fat_nomeDoc(d),corpo);
