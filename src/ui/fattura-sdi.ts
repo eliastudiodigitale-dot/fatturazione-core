@@ -191,6 +191,75 @@ function sdi_annullo(d){
   return null;
 }
 
+// ---------------------------------------------------------------- Copia di cortesia della fattura (#111.3, #121, #130)
+/** Dimensione massima del PDF (come il servizio: 5 MB). Il file resta solo nella pagina e nella richiesta: il servizio lo usa per l'email e lo butta. */
+var COP_MAX=5*1024*1024;
+/**
+ * Finestra "Invia copia di cortesia": scelta del PDF (accept application/pdf), invio una volta sola, errori in una regione alert, avanzamento in una regione status.
+ * Se la copia risulta già inviata (409 copia_gia_inviata) il pulsante diventa "Invia di nuovo" e rimandarla richiede un secondo clic esplicito. Su 401 con rifai_login
+ * si chiude e si riautentica (OTP, #112). Il nome del destinatario non compare: l'email va all'indirizzo della scheda cliente in ClickUp.
+ */
+function sdi_copia(d){
+  var corso=false,forza=false;
+  var num=d.numero+'/'+d.anno;
+  var f=E('input',{type:'file',id:'cop-file',accept:'application/pdf,.pdf','aria-describedby':'cop-h cop-er'});
+  var st=E('p',{class:'pf-st mut',id:'cop-st',role:'status','aria-live':'polite',tabindex:'-1'});
+  var er=E('p',{class:'pf-er',id:'cop-er',role:'alert'});
+  var no=E('button',{type:'button',class:'btn',text:'Chiudi',on:{click:function(){if(!corso)chiudiModale();}}});
+  var ok=E('button',{type:'button',class:'btn pri',text:'Invia copia'});
+  function libera(){corso=false;ok.disabled=false;no.disabled=false;f.disabled=false;st.textContent='';}
+  function errore(testo){er.textContent=testo;f.setAttribute('aria-invalid','true');}
+  ok.addEventListener('click',function(){
+    if(corso)return;
+    er.textContent='';f.removeAttribute('aria-invalid');
+    var file=f.files&&f.files[0];
+    if(!file){errore('Scegli il PDF della fattura.');f.focus();return;}
+    if(file.type!=='application/pdf'&&!/\.pdf$/i.test(file.name)){errore('Il file deve essere un PDF.');f.focus();return;}
+    if(file.size>COP_MAX){errore('Il PDF è troppo grande: al massimo 5 MB.');f.focus();return;}
+    corso=true;ok.disabled=true;no.disabled=true;f.disabled=true;st.textContent='Invio in corso… può richiedere qualche secondo.';st.focus();
+    var r=new FileReader();
+    r.onerror=function(){libera();errore('Non riesco a leggere il file.');f.focus();};
+    r.onload=function(){
+      var b64=String(r.result).split(',')[1]||'';
+      chiama('POST','/documenti/'+enc(d.ref)+'/copia-cortesia',{pdf:b64,forza:forza}).then(function(x){
+        b64='';f.value='';corso=false;chiudiModale();
+        avviso(x.solo_stato?'Copia della fattura '+x.numero+': invio-copia segnato in ClickUp (l’email era già partita).':x.forzata?'Copia di cortesia della fattura '+x.numero+' rimandata.':'Copia di cortesia della fattura '+x.numero+' inviata.');
+      },function(e){
+        b64='';libera();
+        if(e&&e.dati&&e.dati.rifai_login){chiudiModale();fallita(e);return;} // OTP scaduto (#112)
+        var testo=e&&e.status===413?'Il PDF è troppo grande: al massimo 5 MB.':(e&&e.message?e.message:'Operazione non riuscita.');
+        var viva=$('#modale');
+        if(viva&&viva.hidden){avviso(testo,true);return;} // finestra chiusa con Esc durante l'attesa: l'errore non si perde
+        if(e&&e.dati&&e.dati.codice==='copia_gia_inviata'){
+          forza=true;ok.textContent='Invia di nuovo';
+          er.textContent='La copia risulta già inviata (invio-copia è già segnato in ClickUp). Per rimandarla premi «Invia di nuovo».';
+        }else if(e&&e.dati&&e.dati.email_inviata){
+          ok.textContent='Riprova il segno';
+          er.textContent=testo;
+        }else er.textContent=testo;
+        ok.focus();
+      });
+    };
+    r.readAsDataURL(file);
+  });
+  modale('Copia di cortesia: '+fat_nomeDoc(d),E('div',{class:'col'},[
+    E('p',{id:'cop-h',text:'Scegli il PDF della fattura '+num+'. Il servizio lo invia al cliente con l’email “Copia di cortesia fattura '+num+'” (copia nascosta all’amministrazione) e segna invio-copia in ClickUp. Il file resta solo in memoria e si elimina subito dopo l’invio: non viene salvato né in ClickUp né sul server.'}),
+    campo('PDF della fattura (al massimo 5 MB)',f),
+    st,er,
+    E('div',{class:'row w'},[no,ok])
+  ]),[]);
+  f.focus();
+}
+/** Blocco "Copia di cortesia" del dettaglio: solo fatture già inviate allo SDI (o consegnate) con la task in ClickUp, e solo con il permesso fattureScrive. */
+function sdi_copiaBlocco(d){
+  if(d.tipo!=='fattura'||(d.stato!=='inviato_sdi'&&d.stato!=='consegnato')||!d.clickup_task_id||!puo('fattureScrive'))return null;
+  return E('div',{class:'col'},[
+    E('div',{class:'cap',text:'Copia di cortesia'}),
+    E('p',{class:'mut',text:'Carica il PDF della fattura e invialo al cliente per email. Il file non viene salvato.'}),
+    E('div',{class:'row w'},E('button',{type:'button',class:'btn sm','aria-label':'Invia la copia di cortesia della fattura '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_copia(d);}},text:'Invia copia di cortesia'}))
+  ]);
+}
+
 // ---------------------------------------------------------------- Pagina Proforme: approvate, da incassare e fatturare
 /**
  * Tabella sotto l'elenco da approvare: le proforme approvate e non ancora fatturate, dalla più vecchia (dati del DB più il nome del cliente letto da ClickUp, mai salvato).

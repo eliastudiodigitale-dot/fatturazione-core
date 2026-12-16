@@ -91,15 +91,15 @@ const cent = (n: number): number => Math.round(n * 100);
 
 // ---------------------------------------------------------------- campi per nome
 
-type Tipi = readonly string[];
-interface Trovato {
+export type Tipi = readonly string[];
+export interface Trovato {
   id?: string;
   /** mancante: nessun campo con quel nome; ambiguo: più campi con lo stesso nome; tipo: trovato ma di un tipo non adatto. */
   problema?: 'mancante' | 'ambiguo' | 'tipo';
 }
 
 /** Il campo di una lista: l'id già configurato (variabile CLICKUP_CAMPO_*) vale di più, altrimenti il nome (senza maiuscole né punteggiatura, #86). Nel dubbio non se ne sceglie uno. */
-function trova(campi: CampoLista[], nomi: string[], tipi: Tipi, configurato?: string): Trovato {
+export function trova(campi: CampoLista[], nomi: string[], tipi: Tipi, configurato?: string): Trovato {
   if (configurato) return { id: configurato };
   const cercati = nomi.map(norm);
   const t = campi.filter((c) => cercati.includes(norm(c.name)));
@@ -109,7 +109,7 @@ function trova(campi: CampoLista[], nomi: string[], tipi: Tipi, configurato?: st
   return tipi.includes(c.type) ? { id: c.id } : { problema: 'tipo' };
 }
 
-const T_FLAG: Tipi = ['checkbox'];
+export const T_FLAG: Tipi = ['checkbox'];
 const T_DATA: Tipi = ['date'];
 const T_NUMERO: Tipi = ['number', 'currency', 'short_text', 'text'];
 const T_IMPORTO: Tipi = ['currency', 'number'];
@@ -144,7 +144,7 @@ function inutilizzabili(c: CampiFattura, chi: (keyof CampiFattura)[]): string[] 
 
 // ---------------------------------------------------------------- valori della task
 
-const testoCampo = (t: TaskDettaglio, id?: string): string => {
+export const testoCampo = (t: TaskDettaglio, id?: string): string => {
   const v = id ? t.campi[id] : null;
   return (Array.isArray(v) ? v.join(' ') : (v ?? '')).trim();
 };

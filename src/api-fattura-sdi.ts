@@ -1,4 +1,5 @@
-// API del portale: flusso fattura (#111.1, #113, #117). "Segna pagata" e "Segna inviata SDI" su una proforma approvata (src/fattura-sdi.ts).
+// API del portale: flusso fattura (#111.1, #113, #117). "Segna pagata" e "Segna inviata SDI" su una proforma approvata (src/fattura-sdi.ts), e la copia di cortesia
+// di una fattura emessa (#111.3, #121, #130: PDF caricato nella richiesta, solo in RAM, src/fattura-copia.ts).
 // Permessi: owner e amministrazione (fatturePagamenti per pagata, fattureScrive per SDI), con OTP negli ultimi 5 minuti (#112).
 // Registrata da registraOperativo (src/dashboard-api.ts). Nessun dato di clienti qui: le risposte portano solo numeri, date e codici.
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -6,6 +7,8 @@ import type { DepsOperativo } from './dashboard-api.js';
 import { consenti, ctx, obj, type Guardie } from './api-comune.js';
 import { richiediOtpRecente } from './dashboard-auth.js';
 import { contestoEmissione } from './emissione.js';
+import { creaClienteEmail } from './email-brevo.js';
+import { COPIA_CORPO_MAX_BYTE, decodificaPdf, inviaCopiaCortesia } from './fattura-copia.js';
 import { opDaPortale, segnaInviataSdi, segnaPagata, type ChiFattura, type DepsFattura } from './fattura-sdi.js';
 
 const P = '/dashboard/api/documenti';
@@ -61,6 +64,38 @@ export function registraFatturaSdi(app: FastifyInstance, deps: DepsOperativo, gu
       req.log.info({ evento: 'fattura_sdi', numero: esito.numero, ripresa: esito.ripresa }, 'fattura segnata inviata allo SDI dal portale');
       reply.header('Cache-Control', 'no-store');
       return esito;
+    },
+  );
+
+  // Copia di cortesia della fattura (#111.3, #121, #130): il PDF arriva nel corpo (base64), sta solo in RAM, serve solo all'email e poi si azzera. Mai su disco, mai
+  // nel DB, mai in ClickUp. Già inviata: 409 copia_gia_inviata, si rimanda solo con `forza` (conferma esplicita). Un solo invio anche con due clic insieme.
+  app.post<{ Params: { ref: string }; Body: { pdf: string; forza?: boolean } }>(
+    `${P}/:ref/copia-cortesia`,
+    {
+      preHandler: guardie.scrittura,
+      bodyLimit: COPIA_CORPO_MAX_BYTE,
+      schema: { params: obj({ ref: refSchema }, ['ref']), body: obj({ pdf: { type: 'string', minLength: 8, maxLength: COPIA_CORPO_MAX_BYTE }, forza: { type: 'boolean' } }, ['pdf']) },
+    },
+    async (req, reply) => {
+      consenti(ctx(req).p.fattureScrive, 'inviare la copia di cortesia delle fatture');
+      const r = richiediOtpRecente(req.sessione!);
+      if (r) return reply.code(r.stato).send(r.corpo);
+      if (!deps.clickup || !deps.cfg.clickup) return reply.code(409).send({ errore: 'ClickUp non è configurato: la copia di cortesia non può funzionare.', codice: 'flusso_non_attivo' });
+      const pdf = decodificaPdf(req.body.pdf);
+      req.body.pdf = ''; // la copia in base64 non serve più: si lascia andare
+      try {
+        const email = deps.email ?? (deps.cfg.email ? creaClienteEmail({ apiKey: deps.cfg.email.apiKey, log: req.log }) : undefined);
+        const esito = await inviaCopiaCortesia({ portale: deps.clickup, pool, cfg: deps.cfg, notif: deps.notif, transito: deps.transito ?? contesto.transito, email, log: req.log }, req.params.ref, chi(req), {
+          pdf,
+          forza: req.body.forza === true,
+        });
+        // Nel log solo numero ed esito (mai nomi, indirizzi o il PDF).
+        req.log.info({ evento: 'fattura_copia_inviata', numero: esito.numero, forzata: esito.forzata, solo_stato: esito.solo_stato }, 'copia di cortesia inviata dal portale');
+        reply.header('Cache-Control', 'no-store');
+        return esito;
+      } finally {
+        pdf.fill(0);
+      }
     },
   );
 }

@@ -121,6 +121,7 @@ function dettaglioDocumento(ref){
       fat_cliente(d),
       fat_blocco(d),
       sdi_blocco(d),
+      sdi_copiaBlocco(d),
       sdi_annullo(d),
       E('div',null,[E('div',{class:'cap',text:'Storico stati'}),d.storico.length?d.storico.map(function(s){return E('div',{class:'mut',text:data(s.quando)+' · '+(s.da_stato||'—')+' → '+s.a_stato});}):'Nessun passaggio.'])
     ]);
