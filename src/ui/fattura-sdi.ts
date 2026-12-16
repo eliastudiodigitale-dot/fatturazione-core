@@ -8,7 +8,7 @@
 export const FATTURA_SDI = String.raw`
 // ---------------------------------------------------------------- Fatturazione: dopo l'invio della proforma
 /** Errori del servizio (campo codice) che meritano una frase più chiara di quella del server; gli altri mostrano il messaggio del servizio, già in italiano. */
-var SDI_LIMITE=100;
+var SDI_PAGINA=100; // righe per richiesta della tabella "Approvate": nessun tetto, le altre si caricano con "Carica altre"
 var SDI_ERRORI={
   data_futura:'La data non può essere futura.',
   data_non_valida:'La data non è valida: scegli un giorno del calendario.',
@@ -113,7 +113,10 @@ function sdi_blocco(d){
 }
 
 // ---------------------------------------------------------------- Pagina Proforme: approvate, da incassare e fatturare
-/** Tabella sotto l'elenco da approvare: le proforme approvate e non ancora fatturate, dalla più vecchia (dati del DB più il nome del cliente letto da ClickUp, mai salvato). */
+/**
+ * Tabella sotto l'elenco da approvare: le proforme approvate e non ancora fatturate, dalla più vecchia (dati del DB più il nome del cliente letto da ClickUp, mai salvato).
+ * Il filtro lavora sul server (da_fatturare=1, stessa regola di sdi_daFatturare) e la tabella cresce a pagine con "Carica altre": nessun tetto fisso.
+ */
 function sdi_approvate(){
   var pg=$('#vista .pg');
   if(!pg||!puo('fattureScrive'))return Promise.resolve();
@@ -121,27 +124,57 @@ function sdi_approvate(){
   var sez=E('section',{'aria-labelledby':'sdi-t'},[E('h2',{id:'sdi-t',class:'cap',text:'Approvate, da incassare e fatturare'}),corpo]);
   pg.appendChild(sez);
   corpo.appendChild(E('p',{class:'mut',role:'status',text:'Caricamento…'}));
-  return api('/documenti',{tipo:'proforma',stato:'creato',ordine:'vecchi',limite:SDI_LIMITE}).then(function(r){
-    var righe=(r.documenti||[]).filter(sdi_daFatturare);
+  var st={righe:0,totale:0,occupato:false,tbody:null,piu:null,piuBt:null,esito:null};
+  function riga(x){
+    return E('tr',{'data-ref':x.ref},[
+      E('td',{class:'nb'},E('b',{text:x.numero+'/'+x.anno})),
+      E('td',{class:'mut',text:giorno(x.data_riserva)}),
+      E('td',null,x.cliente?T(x.cliente):E('span',{class:'mut',text:'non letto da ClickUp'})),
+      E('td',{text:x.business||''}),
+      E('td',{class:'n num',text:euro2(Number(x.totale))}),
+      E('td',null,E('div',{class:'row w'},sdi_pulsanti(x).concat([E('button',{type:'button',class:'btn sm','aria-label':'Apri la proforma '+x.numero+'/'+x.anno,on:{click:function(){dettaglioDocumento(x.ref);}},text:'Apri'})])))
+    ]);
+  }
+  function pagina(){return api('/documenti',{tipo:'proforma',stato:'creato',da_fatturare:'1',ordine:'vecchi',limite:SDI_PAGINA,offset:st.righe});}
+  function aggiornaPiu(){
+    var resta=st.totale-st.righe;
+    st.piu.hidden=!(resta>0);
+    if(resta>0)st.piuBt.textContent='Carica altre ('+num(resta)+')';
+    st.esito.textContent='Mostrate '+num(st.righe)+' proforme su '+num(st.totale)+', dalla più vecchia.';
+  }
+  function altre(){
+    if(st.occupato)return;
+    st.occupato=true;st.piuBt.setAttribute('aria-disabled','true');
+    pagina().then(function(r){
+      st.occupato=false;st.piuBt.removeAttribute('aria-disabled');
+      var v=r.documenti||[],primo=null,aveva=document.activeElement===st.piuBt;
+      v.forEach(function(x){var tr=riga(x);if(!primo)primo=tr;st.tbody.appendChild(tr);});
+      st.righe+=v.length;st.totale=v.length?r.totale:st.righe; // pagina vuota: la lista si è accorciata, niente altre da chiedere
+      aggiornaPiu();
+      if(aveva&&st.piu.hidden&&primo){var b=primo.querySelector('button');if(b)b.focus();}
+    }).catch(function(e){
+      st.occupato=false;st.piuBt.removeAttribute('aria-disabled');
+      if(e&&e.dati&&e.dati.rifai_login){riautentica(e.dati);return;} // OTP scaduto (#112)
+      fallita(e);
+    });
+  }
+  return pagina().then(function(r){
+    var righe=r.documenti||[];
     corpo.textContent='';
     if(!righe.length){corpo.appendChild(vuoto('Nessuna proforma da fatturare','Le proforme approvate compaiono qui finché non hanno la fattura.','fatture'));return;}
+    st.tbody=E('tbody',null,righe.map(riga));
+    st.righe=righe.length;st.totale=r.totale;
     var tab=E('table',{class:'tbl'},[
       E('caption',{class:'sr',text:'Proforme approvate, da incassare e fatturare'}),
       E('thead',null,E('tr',null,['N.','Data','Cliente','Attività'].map(function(h){return E('th',{scope:'col',text:h});}).concat([E('th',{scope:'col',class:'n',text:'Totale'}),E('th',{scope:'col',text:'Azioni'})]))),
-      E('tbody',null,righe.map(function(x){
-        return E('tr',{'data-ref':x.ref},[
-          E('td',{class:'nb'},E('b',{text:x.numero+'/'+x.anno})),
-          E('td',{class:'mut',text:giorno(x.data_riserva)}),
-          E('td',null,x.cliente?T(x.cliente):E('span',{class:'mut',text:'non letto da ClickUp'})),
-          E('td',{text:x.business||''}),
-          E('td',{class:'n num',text:euro2(Number(x.totale))}),
-          E('td',null,E('div',{class:'row w'},sdi_pulsanti(x).concat([E('button',{type:'button',class:'btn sm','aria-label':'Apri la proforma '+x.numero+'/'+x.anno,on:{click:function(){dettaglioDocumento(x.ref);}},text:'Apri'})])))
-        ]);
-      }))
+      st.tbody
     ]);
     corpo.appendChild(E('div',{class:'scroll',role:'region','aria-label':'Tabella delle proforme approvate',tabindex:'0'},tab));
-    // Il filtro lavora sulle prime 100 proforme approvate (le più vecchie): se sono tutte, ce ne possono essere altre.
-    if((r.documenti||[]).length>=SDI_LIMITE)corpo.appendChild(E('p',{class:'mut',role:'status',text:'Vengono mostrate le prime '+SDI_LIMITE+' proforme approvate, dalla più vecchia. Quando avrai chiuso queste, ricarica la pagina per vedere le successive.'}));
+    st.esito=E('p',{class:'mut',role:'status','aria-live':'polite'});
+    st.piuBt=E('button',{type:'button',class:'btn sm',text:'Carica altre',on:{click:altre}});
+    st.piu=E('div',{hidden:true},E('div',{class:'more'},st.piuBt)); // hidden sul wrapper: .more ha display:flex e batterebbe l'attributo
+    corpo.appendChild(st.esito);corpo.appendChild(st.piu);
+    aggiornaPiu();
   }).catch(function(e){
     if(e&&e.dati&&e.dati.rifai_login){riautentica(e.dati);return;} // OTP scaduto (#112): si apre la riautenticazione, non l'errore generico
     corpo.textContent='';
