@@ -10,7 +10,7 @@
 --                         non dati di persone o aziende. Nessuna cancellazione: una risposta tolta resta con attivo = false.
 --   3. sla_business, sla_piani   regole SLA (#46, #48) modificabili da Impostazioni > SLA: sono impostazioni, non dati di terzi.
 --                         Seed: solo la riga '*' (valori di partenza per le attività senza regole proprie). Nessuna regola per una
---                         singola attività: chiavi e piani (es. heyciar.it 48h, 3g, 5g, 7g) si impostano dal portale quando le attività
+--                         singola attività: chiavi e piani (es. heyciar.it 48h, 3d, 5d, 7d) si impostano dal portale quando le attività
 --                         sono identificate dall'id dello spazio ClickUp (#73).
 --   4. grant minimi per `fatturazione_app`: mai DELETE, mai DDL; UPDATE solo sulle colonne modificabili.
 --

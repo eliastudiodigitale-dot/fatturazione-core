@@ -148,7 +148,7 @@ var COME_BUCO='Nella sequenza del servizio manca un numero: nessun documento lo 
 var COME_EVENTO='Il servizio ha ricevuto questo evento ma non l’ha ancora elaborato. Di solito si risolve da solo al giro successivo; se resta qui, controlla gli avvisi sulle anomalie e i log del servizio, poi chiedi al fornitore di inviare di nuovo l’evento.';
 /** Riga della coda per un ticket (le stesse colonne arrivano da /oggi e da /ticket). grav: 0 scaduto, 1 a rischio, 2 da prendere. */
 function rigaTicket(t,grav){
-  var s=statoSla(t),nx=t.prima_risposta_il?t.scade_risoluzione:t.scade_prima_risposta;
+  var s=statoSla(t),nx=presoInCarico(t)?t.scade_risoluzione:t.scade_prima_risposta;
   return {k:'T'+t.ref,tipo:'ticket',ref:t.ref,assegnato:t.assegnato_a||'',cliente_task_id:t.cliente_task_id||'',grav:grav,quando:nx?new Date(nx).getTime():null,icona:'ticket',titolo:t.oggetto,cliente:t.cliente_nome||t.cliente_email||'',scad:s?s.corto:'da assegnare',scadTono:s?s.tono:'',business:t.business,vai:function(){S.t.vista='tutti';vai('ticket/'+enc(t.ref));}};
 }
 /** Voci di "Da risolvere" in cui rientra un ticket, ricavate dai suoi indicatori (stessa logica delle tre liste del servizio). */

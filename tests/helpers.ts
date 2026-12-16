@@ -8,7 +8,7 @@ import { creaApp, opzioniLogger, type DepsApp } from '../src/app.js';
 import { creaEventi, type Elaboratore } from '../src/eventi.js';
 import type { Notificatore } from '../src/notifiche.js';
 import type { ClienteEmail } from '../src/email-brevo.js';
-import { ErroreClickUp, leggiChiave, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type NuovaTask, type Priorita, type TaskCrm, type TaskDettaglio, type TaskInfo } from '../src/clickup.js';
+import { ErroreClickUp, leggiChiave, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type MembroClickUp, type ModificaTask, type NuovaTask, type Priorita, type TaskCrm, type TaskDettaglio, type TaskInfo } from '../src/clickup.js';
 import type { StripeApi } from '../src/stripe.js';
 import { creaStratoPortale } from '../src/clickup-cache.js';
 import { transitoProcesso } from '../src/transito.js';
@@ -18,11 +18,11 @@ export const cfgTest = (extra: Record<string, string | undefined> = {}): Config 
 
 export const admin = new pg.Pool({ host: '127.0.0.1', port: PORTA, user: 'postgres', password: 'test', database: 'fatturazione', max: 2 });
 
-/** Regole SLA di partenza dei test: 24/72 ore ovunque, heyciar (1201170000006998) 48/72 più i piani 48h, 3g, 5g, 7g (nessun piano predefinito). */
+/** Regole SLA di partenza dei test: 24/72 ore ovunque, heyciar (1201170000006998) 48/72 più i piani 48h, 3d, 5d, 7d (nessun piano predefinito). */
 export async function impostaSlaTest() {
   await admin.query('TRUNCATE sla_piani, sla_business');
   await admin.query(`INSERT INTO sla_business (business, prima_risposta_ore, risoluzione_ore, piano_predefinito) VALUES ('*', 24, 72, NULL), ('1201170000006998', 48, 72, NULL)`);
-  await admin.query(`INSERT INTO sla_piani (business, piano, prima_risposta_ore, risoluzione_ore) VALUES ('1201170000006998','48h',24,48), ('1201170000006998','3g',36,72), ('1201170000006998','5g',60,120), ('1201170000006998','7g',84,168)`);
+  await admin.query(`INSERT INTO sla_piani (business, piano, prima_risposta_ore, risoluzione_ore) VALUES ('1201170000006998','48h',24,48), ('1201170000006998','3d',36,72), ('1201170000006998','5d',60,120), ('1201170000006998','7d',84,168)`);
 }
 
 export async function svuota() {
@@ -128,7 +128,7 @@ export function bustaClickup(progetto: string, o: { tipo?: 'fattura' | 'proforma
 
 /** ClickUp finto in memoria, con guasti simulabili. */
 export class ClickUpFinto implements ClickUpApi {
-  task = new Map<string, { lista: string; chiave: string | null; t?: NuovaTask; collegati: string[]; numeri?: { tipo: 'fattura' | 'proforma'; anno: number; numero: number }[] }>();
+  task = new Map<string, { lista: string; chiave: string | null; t?: NuovaTask; creata?: Date; collegati: string[]; numeri?: { tipo: 'fattura' | 'proforma'; anno: number; numero: number }[] }>();
   giu = false;
   /** Lancia dopo aver creato la task (simula pod ucciso / conferma persa). */
   crashDopoCreazione = false;
@@ -187,7 +187,7 @@ export class ClickUpFinto implements ClickUpApi {
     if (this.rifiutaLista.has(listId)) throw new ErroreClickUp(400, 'lista non valida');
     const id = `t${++this.seq}`;
     const chiave = String(t.campi.find((c) => c.id === 'campo-chiave')?.value ?? '');
-    this.task.set(id, { lista: listId, chiave, t, collegati: [] });
+    this.task.set(id, { lista: listId, chiave, t, collegati: [], creata: new Date() });
     if (t.parent) this.parentDi.set(id, t.parent);
     if (this.crashDopoCreazione) {
       this.crashDopoCreazione = false;
@@ -261,11 +261,12 @@ export class ClickUpFinto implements ClickUpApi {
         id,
         nome: v.t!.nome,
         stato: { nome: v.t!.stato ?? 'to do', tipo: 'open' },
-        priorita: null,
-        creata: new Date(),
+        priorita: v.t!.priorita ?? null,
+        creata: v.creata ?? new Date(),
         modificata: new Date(),
         chiusa: null,
-        assegnati: [],
+        assegnati: (v.t!.assegnatari ?? []).map((id) => this.membriFinti.find((m) => m.id === id)?.nome ?? id),
+        ...(v.t!.assegnatari?.length ? { assegnatiId: v.t!.assegnatari } : {}),
         tag: [],
         campi: Object.fromEntries(v.t!.campi.map((c) => [c.id, this.letto(listId, c.id, c.value)])),
         parent: this.parentDi.get(id) ?? null,
@@ -325,23 +326,53 @@ export class ClickUpFinto implements ClickUpApi {
     this.archiviate.add(taskId);
   }
   /** Scritture fatte dal portale sulle schede cliente. */
-  aggiornamenti: { taskId: string; mod: { nome?: string; stato?: string } }[] = [];
+  aggiornamenti: { taskId: string; mod: ModificaTask }[] = [];
   campiImpostati: { taskId: string; campoId: string; valore: unknown }[] = [];
-  async aggiornaTask(taskId: string, mod: { nome?: string; stato?: string }): Promise<void> {
+  /** Membri del workspace ClickUp (assegnatari): id, nome utente ed email. */
+  membriFinti: MembroClickUp[] = [{ id: '501', nome: 'elia', email: 'owner@example.org' }, { id: '502', nome: 'assistente', email: 'ass-reti@example.org' }];
+  async membri(): Promise<MembroClickUp[]> {
+    this.check();
+    return this.membriFinti;
+  }
+  /** Come ClickUp riscrive le relazioni di una task. */
+  async modificaRelazione(taskId: string, campoId: string, mod: { aggiungi: string[]; togli: string[] }): Promise<void> {
+    this.check();
+    this.fallisci('collega', { taskId, campoId });
+    this.collegamenti.push(...mod.aggiungi.map((target) => ({ taskId, campoId, target })));
+    this.relazioniTolte.push(...mod.togli.map((target) => ({ taskId, campoId, target })));
+    const cambia = (r: Record<string, { id: string }[]>) => ({ ...r, [campoId]: [...(r[campoId] ?? []).filter((x) => !mod.togli.includes(x.id) && !mod.aggiungi.includes(x.id)), ...mod.aggiungi.map((id) => ({ id }))] });
+    if (this.task.has(taskId)) this.relazioniCreate.set(taskId, cambia(this.relazioniCreate.get(taskId) ?? {}));
+    for (const [lista, task] of this.crm) {
+      if (task.some((x) => x.id === taskId)) this.crm.set(lista, task.map((x) => (x.id === taskId ? { ...x, relazioni: cambia(x.relazioni), modificata: new Date() } : x)));
+    }
+  }
+  relazioniTolte: { taskId: string; campoId: string; target: string }[] = [];
+  async aggiornaTask(taskId: string, mod: ModificaTask): Promise<void> {
     this.check();
     this.fallisci('aggiorna', { taskId });
     this.aggiornamenti.push({ taskId, mod });
-    // Il nuovo nome o stato si rilegge, come farebbe ClickUp.
-    const nuovo: Partial<TaskCrm> = { ...(mod.nome !== undefined ? { nome: mod.nome } : {}), ...(mod.stato !== undefined ? { stato: { nome: mod.stato, tipo: 'open' } } : {}), modificata: new Date() };
+    // Il nuovo nome, stato, priorità o assegnatari si rileggono, come farebbe ClickUp.
+    const nuovo: Partial<TaskCrm> = { ...(mod.nome !== undefined ? { nome: mod.nome } : {}), ...(mod.stato !== undefined ? { stato: { nome: mod.stato, tipo: ['risolto', 'chiuso'].includes(mod.stato) ? 'closed' : 'open' } } : {}), ...(mod.priorita !== undefined ? { priorita: mod.priorita } : {}), modificata: new Date() };
+    const conAssegnati = (x: TaskCrm): Partial<TaskCrm> => {
+      if (!mod.assegnatari) return {};
+      const ids = [...(x.assegnatiId ?? []).filter((i) => !mod.assegnatari!.togli.includes(i)), ...mod.assegnatari.aggiungi];
+      return { assegnatiId: ids, assegnati: ids.map((i) => this.membriFinti.find((m) => m.id === i)?.nome ?? i) };
+    };
     for (const [lista, task] of this.crm) {
-      if (task.some((x) => x.id === taskId)) this.crm.set(lista, task.map((x) => (x.id === taskId ? { ...x, ...nuovo } : x)));
+      if (task.some((x) => x.id === taskId)) this.crm.set(lista, task.map((x) => (x.id === taskId ? { ...x, ...nuovo, ...conAssegnati(x) } : x)));
     }
-    if (this.task.get(taskId)?.t) this.modifiche.set(taskId, { ...this.modifiche.get(taskId), ...nuovo });
+    if (this.task.get(taskId)?.t) {
+      const t = this.tutteCrm(this.task.get(taskId)!.lista).find((x) => x.id === taskId)!;
+      this.modifiche.set(taskId, { ...this.modifiche.get(taskId), ...nuovo, ...conAssegnati(t) });
+    }
   }
-  async impostaCampo(taskId: string, campoId: string, valore: unknown): Promise<void> {
+  /** Opzioni (`value_options`) con cui sono stati scritti i campi, per campo. */
+  opzioniCampi: { taskId: string; campoId: string; opzioni: { time: boolean } }[] = [];
+  async impostaCampo(taskId: string, campoId: string, valore: unknown, opzioni?: { time: boolean }): Promise<void> {
     this.check();
     this.fallisci('campo', { taskId, campoId });
     this.campiImpostati.push({ taskId, campoId, valore });
+    if (opzioni) this.opzioniCampi.push({ taskId, campoId, opzioni });
     // Come ClickUp: il valore scritto si rilegge (la chiave serve a riconoscere una task già trasformata).
     const t = this.task.get(taskId);
     if (t?.t) {

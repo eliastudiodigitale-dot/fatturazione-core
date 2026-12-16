@@ -1229,7 +1229,7 @@ describe('accessibilità (P9, WCAG 2.2 AA)', () => {
     expect(blocco('puntoBiz')).toContain("'aria-hidden':'true'");
     expect(S).toContain("'aria-label':'Nuova attività'");
     expect(S).toContain("'aria-label':'Scadenza della nuova attività'");
-    expect(S).toContain("'aria-label':'Messaggio'");
+    expect(S).toContain("'aria-label':'Commento interno'");
     expect(blocco('kv')).toContain("c.setAttribute('aria-labelledby',id)");
     expect(S).toContain("E('h1',{class:'sr',text:'Ticket'})");
     // la sidebar: voce corrente e fuoco conservato quando il menu si ridisegna

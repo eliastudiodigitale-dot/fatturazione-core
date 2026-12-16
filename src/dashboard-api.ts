@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerAsyncHook
 import type pg from 'pg';
 import type { Config } from './config.js';
 import type { Notificatore } from './notifiche.js';
-import { ErroreRichiesta, mezzanotteRoma } from './api-crm.js';
+import { ErroreRichiesta, filtroTicket, mezzanotteRoma } from './api-crm.js';
 import { businessSchema, consenti, ctx, idNum, obj, testo } from './api-comune.js';
 import { registraImpostazioni } from './api-impostazioni.js';
 import { registraBusiness } from './api-business.js';
@@ -18,7 +18,7 @@ import { registraFatturaSdi } from './api-fattura-sdi.js';
 import { registraCrmOps } from './api-crm-ops.js';
 import { registraTicketOps } from './api-ticket-ops.js';
 import { inCsv, nonDisponibile, utentiAssegnabili } from './crm-ops.js';
-import { cruscotto } from './cruscotto.js';
+import { cruscotto, ticketPerHome } from './cruscotto.js';
 import { creaClientiDocumenti, type ClientiDocumenti } from './clienti-documenti.js';
 import type { ClientiCrm } from './clienti-crm.js';
 import type { ClientiScrittura } from './clienti-scrittura.js';
@@ -33,6 +33,7 @@ import { aggiornaRisposta, cerca, conteggiViste, creaRisposta, eliminaRisposta, 
 import type { ArchivioTransito } from './transito.js';
 import type { ClienteEmail } from './email-brevo.js';
 import type { PortaleClickUp } from './clickup-cache.js';
+import type { ServizioTicket } from './ticket-clickup.js';
 import { ErroreSla, impostazioniSla, salvaImpostazioniSla, type ImpostazioniSla, type SlaStore } from './sla.js';
 
 // Helper condivisi con i file api-*.ts delle sezioni (definiti in api-comune.ts, stesso comportamento di sempre).
@@ -55,6 +56,8 @@ export interface DepsOperativo {
   clientiCrm?: ClientiCrm;
   /** Scrittura di clienti e referenti su ClickUp (S3-C). Senza, le rotte di scrittura rispondono 501 come prima. */
   clientiScrittura?: ClientiScrittura;
+  /** Ticketing in ClickUp (S3-E, #126). Senza, le rotte dei ticket restano vuote o 501 come prima. */
+  ticket?: ServizioTicket;
   /** Variabili attive (#91): lo store condiviso col resto del servizio, come sono state caricate all'avvio, il riavvio automatico e la verifica delle integrazioni. Senza (prove) il portale funziona come prima. */
   configStore?: ConfigStore;
   statoVariabili?: StatoVariabili;
@@ -195,7 +198,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
   // ------------------------------------------------------------ viste dei ticket con i numeri, ricerca globale, risposte rapide
   app.get<{ Querystring: Q }>(`${P}/ticket-viste`, { preHandler: lettura }, async (req) => {
     const { s, ambito } = ctx(req);
-    return conteggiViste(pool, ambito, s.email ?? s.nome, lista(req.query.business));
+    return d.ticket?.attivo ? d.ticket.conteggiViste(ambito, s.email ?? s.nome, lista(req.query.business)) : conteggiViste(pool, ambito, s.email ?? s.nome, lista(req.query.business));
   });
 
   /** Home (#51): da risolvere e statistiche in una sola chiamata; le parti economiche escono solo se la sessione vede gli importi. */
@@ -207,7 +210,11 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
     },
     async (req) => {
       const { ambito, chi } = ctx(req);
-      return cruscotto(pool, ambito, { chi, business: lista(req.query.business), riservatoMaxOre: cfg.riconciliazione.riservatoMaxOre, giorni: req.query.giorni ? (Number(req.query.giorni) as 7 | 30 | 90) : undefined, anni_confronto: req.query.anni ? Number(req.query.anni) : undefined });
+      const business = lista(req.query.business);
+      const giorni = req.query.giorni ? (Number(req.query.giorni) as 7 | 30 | 90) : 30;
+      // Ticket da ClickUp (una lettura in cache): se ClickUp non risponde la home resta com'era, con i ticket vuoti, e non si rompe.
+      const ticket = d.ticket?.attivo ? await ticketPerHome(d.ticket, ambito, business, giorni, app.log) : undefined;
+      return cruscotto(pool, ambito, { ticket, chi, business: lista(req.query.business), riservatoMaxOre: cfg.riconciliazione.riservatoMaxOre, giorni: req.query.giorni ? (Number(req.query.giorni) as 7 | 30 | 90) : undefined, anni_confronto: req.query.anni ? Number(req.query.anni) : undefined });
     },
   );
 
@@ -277,8 +284,22 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
         { chiave: 'stato', titolo: 'Stato' }, { chiave: 'business', titolo: 'Attività' }, { chiave: 'totale', titolo: 'Importo' },
         { chiave: 'data_pagamento', titolo: 'Pagata il' }, { chiave: 'scadenza', titolo: 'Scadenza' }, { chiave: 'metodo_pagamento', titolo: 'Metodo' },
       ]);
+    } else if (req.params.cosa === 'ticket' && d.ticket?.attivo) {
+      // Stessi filtri dell'elenco, tutti i ticket che li soddisfano (massimo 5000), senza dati del cliente oltre al nome.
+      const filtro = filtroTicket(req.query, ctx(req).s.email ?? ctx(req).s.nome);
+      const righe: Awaited<ReturnType<ServizioTicket['elenco']>>['ticket'] = [];
+      for (let offset = 0; offset < 5000; offset += 200) {
+        const r = await d.ticket.elenco(ambito, { ...filtro, limite: 200, offset });
+        righe.push(...r.ticket);
+        if (righe.length >= r.totale) break;
+      }
+      csv = inCsv(righe as unknown as Record<string, unknown>[], [
+        { chiave: 'ref', titolo: 'Rif' }, { chiave: 'oggetto', titolo: 'Oggetto' }, { chiave: 'cliente_nome', titolo: 'Cliente' }, { chiave: 'stato', titolo: 'Stato' },
+        { chiave: 'priorita', titolo: 'Priorità' }, { chiave: 'assegnato_a', titolo: 'Assegnato a' }, { chiave: 'business', titolo: 'Attività' }, { chiave: 'piano_sla', titolo: 'Piano SLA' },
+        { chiave: 'aperto_il', titolo: 'Aperto il' }, { chiave: 'scade_prima_risposta', titolo: 'Scade prima risposta' }, { chiave: 'scade_risoluzione', titolo: 'Scade risoluzione' }, { chiave: 'minuti_telefono', titolo: 'Minuti telefono' },
+      ]);
     } else if (req.params.cosa === 'ticket' || req.params.cosa === 'clienti') {
-      // Ticket e clienti non sono nel DB (#74): l'esportazione tornerà con ClickUp (S3, #72).
+      // I clienti si esportano più avanti; i ticket solo con ClickUp acceso.
       throw nonDisponibile();
     } else return reply.code(404).send({ errore: 'esportazione sconosciuta' });
     return reply

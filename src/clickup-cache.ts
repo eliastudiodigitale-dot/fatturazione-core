@@ -1,6 +1,6 @@
 // Cache in memoria dei dati letti da ClickUp (#59): pochi minuti, mai su disco, mai nei log.
 // ClickUp è l'unica fonte dei dati personali: qui si tiene solo una copia breve per non superare il limite di richieste.
-import { ErroreClickUp, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type NuovaTask, type TaskCrm, type TaskDettaglio, type ValoreCampo } from './clickup.js';
+import { ErroreClickUp, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type MembroClickUp, type ModificaTask, type NuovaTask, type TaskCrm, type TaskDettaglio, type ValoreCampo } from './clickup.js';
 
 /**
  * ClickUp non risponde (rete, timeout, 429, 5xx, coda piena) e non c'è un dato in cache ancora utilizzabile.
@@ -280,9 +280,14 @@ export function creaPortaleClickUp(api: ClickUpApi, cache: CacheClickUp) {
     /** Nome dello spazio ClickUp di un'attività (src/business-clickup.ts). */
     nomeSpazio: (spazioId: string): Promise<string> => chiaro(() => ia.nomeSpazio(spazioId)),
     commenta: (id: string, testo: string, padre?: string | null) => cache.scrivi(tocca(id, null, [kCommenti(id)], padre), () => ia.aggiungiCommento(id, testo)),
-    aggiorna: (id: string, lista: string, mod: { nome?: string; stato?: string }, padre?: string | null) => cache.scrivi(tocca(id, lista, [], padre), () => ia.aggiornaTask(id, mod)),
-    impostaCampo: (id: string, lista: string, campoId: string, valore: ValoreCampo | ValoreCampo[] | null, padre?: string | null) =>
-      cache.scrivi(tocca(id, lista, [], padre), () => ia.impostaCampo(id, campoId, valore)),
+    /** Membri del workspace ClickUp (assegnatari dei ticket): non passa dalla cache dei dati, ha già il suo TTL di 3 minuti nello strato. Solo l'errore 502 chiaro. */
+    membri: (): Promise<MembroClickUp[]> => chiaro(() => ia.membri()),
+    /** Aggiunge e toglie task collegate da un campo relazione (sostituire il pacchetto di un ticket). */
+    modificaRelazione: (id: string, lista: string, campoId: string, mod: { aggiungi: string[]; togli: string[] }, padre?: string | null) =>
+      cache.scrivi(tocca(id, lista, [], padre), () => ia.modificaRelazione(id, campoId, mod)),
+    aggiorna: (id: string, lista: string, mod: ModificaTask, padre?: string | null) => cache.scrivi(tocca(id, lista, [], padre), () => ia.aggiornaTask(id, mod)),
+    impostaCampo: (id: string, lista: string, campoId: string, valore: ValoreCampo | ValoreCampo[] | null, padre?: string | null, opzioni?: { time: boolean }) =>
+      cache.scrivi(tocca(id, lista, [], padre), () => ia.impostaCampo(id, campoId, valore, opzioni)),
     crea: (lista: string, t: NuovaTask) => cache.scrivi({ esatte: t.parent ? [kTask(t.parent)] : [], prefissi: [kLista(lista)] }, () => ia.creaTask(lista, t)),
     /**
      * Collega una task a un'altra con un campo relazione (aggiunge, non toglie: ripetere è innocuo). Invalida la task e gli elenchi della sua lista, come ogni

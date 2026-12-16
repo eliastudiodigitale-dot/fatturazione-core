@@ -23,6 +23,26 @@ export interface NuovaTask {
   parent?: string;
   /** Nome dello stato iniziale (`status`); senza, ClickUp usa lo stato predefinito della lista. */
   stato?: string;
+  /** Priorità nativa di ClickUp: 1 urgente, 2 alta, 3 normale, 4 bassa. */
+  priorita?: number;
+  /** Id ClickUp degli assegnatari. */
+  assegnatari?: string[];
+}
+
+/** Modifica di una task già esistente: solo ciò che è presente cambia. `priorita: null` toglie la priorità. */
+export interface ModificaTask {
+  nome?: string;
+  stato?: string;
+  priorita?: number | null;
+  /** Id ClickUp da aggiungere e da togliere agli assegnatari. */
+  assegnatari?: { aggiungi: string[]; togli: string[] };
+}
+
+/** Membro del workspace ClickUp (assegnabile a una task). Dati personali: solo in RAM, mai nei log. */
+export interface MembroClickUp {
+  id: string;
+  nome: string;
+  email: string;
 }
 
 /** Task di una lista CRM (clienti o ticket) già normalizzata: i campi custom sono testo, per ID campo. */
@@ -36,6 +56,10 @@ export interface TaskCrm {
   modificata: Date | null;
   chiusa: Date | null;
   assegnati: string[];
+  /** Id ClickUp degli assegnatari, nello stesso ordine di `assegnati` (assente se nessuno). */
+  assegnatiId?: string[];
+  /** Data di scadenza nativa di ClickUp (due date), se c'è. */
+  scadenza?: Date | null;
   tag: string[];
   campi: Record<string, string | string[] | null>;
   /** Task madre: `null` per una task di primo livello (un cliente), l'id della madre per una subtask (un referente, #67). */
@@ -122,9 +146,13 @@ export interface ClickUpApi {
   /** Task di una lista CRM, anche chiuse e archiviate. Con `modificateDopo` solo quelle cambiate da quella data. */
   elencaTaskCrm(listId: string, o?: FiltriTask): Promise<TaskCrm[]>;
   /** Cambia nome e/o stato (per nome) di una task: la scheda cliente modificata dal portale. */
-  aggiornaTask(taskId: string, mod: { nome?: string; stato?: string }): Promise<void>;
+  aggiornaTask(taskId: string, mod: ModificaTask): Promise<void>;
+  /** Aggiunge e toglie task collegate da un campo relazione. */
+  modificaRelazione(taskId: string, campoId: string, mod: { aggiungi: string[]; togli: string[] }): Promise<void>;
+  /** Membri del workspace (per assegnare i ticket). Cache di 3 minuti. */
+  membri(): Promise<MembroClickUp[]>;
   /** Imposta un campo custom della task; `null` lo svuota. */
-  impostaCampo(taskId: string, campoId: string, valore: ValoreCampo | ValoreCampo[] | null): Promise<void>;
+  impostaCampo(taskId: string, campoId: string, valore: ValoreCampo | ValoreCampo[] | null, opzioni?: { time: boolean }): Promise<void>;
 
   // --- Primitive per il portale (#59): ClickUp è l'unica fonte dei dati personali. ---
   /** Task per intero, con custom field e subtask. */
@@ -230,7 +258,8 @@ type RawTaskCrm = {
   date_created?: string | null;
   date_updated?: string | null;
   date_closed?: string | null;
-  assignees?: { username?: string; email?: string }[];
+  assignees?: { id?: number | string; username?: string; email?: string }[];
+  due_date?: string | null;
   tags?: { name?: string }[];
   custom_fields?: RawCampoCompleto[];
   parent?: string | null;
@@ -295,6 +324,9 @@ export function taskCrm(t: RawTaskCrm): TaskCrm {
     if (rel) relazioni[c.id] = rel;
   }
   const p = Number(t.priority?.id);
+  const assegnatari = (t.assignees ?? []).filter((a) => a.username || a.email);
+  const ids = assegnatari.map((a) => String(a.id ?? ''));
+  const scadenza = dataMs(t.due_date);
   return {
     id: t.id,
     nome: t.name ?? '',
@@ -303,7 +335,9 @@ export function taskCrm(t: RawTaskCrm): TaskCrm {
     creata: dataMs(t.date_created),
     modificata: dataMs(t.date_updated),
     chiusa: dataMs(t.date_closed),
-    assegnati: (t.assignees ?? []).map((a) => a.username || a.email || '').filter(Boolean),
+    assegnati: assegnatari.map((a) => a.username || a.email || ''),
+    ...(ids.some(Boolean) ? { assegnatiId: ids } : {}),
+    ...(scadenza ? { scadenza } : {}),
     tag: (t.tags ?? []).map((x) => x.name ?? '').filter(Boolean),
     campi,
     parent: t.parent ? String(t.parent) : null,
@@ -603,6 +637,7 @@ export function creaClickUp(o: {
   const oraCache = o.oraCache ?? Date.now;
   const cacheCampi = new Map<string, { v: CampoLista[]; fino: number }>();
   const cacheSpazi = new Map<string, { v: string; fino: number }>();
+  let cacheMembri: { v: MembroClickUp[]; fino: number } | undefined;
   const corsie = {} as Record<Priorita, ClickUpApi>;
 
   function costruisci(pri: Priorita): ClickUpApi {
@@ -639,6 +674,8 @@ export function creaClickUp(o: {
           custom_fields: t.campi,
           ...(t.parent ? { parent: t.parent } : {}),
           ...(t.stato ? { status: t.stato } : {}),
+          ...(t.priorita !== undefined ? { priority: t.priorita } : {}),
+          ...(t.assegnatari?.length ? { assignees: t.assegnatari.map(Number) } : {}),
         })) as { id: string };
         return r.id;
       },
@@ -646,13 +683,37 @@ export function creaClickUp(o: {
         return ((await pagine(listId, parametriFiltri(opz), opz.archiviate !== false, opz.campi, opz.soloPadri === true)) as RawTaskCrm[]).map(taskCrm);
       },
       async aggiornaTask(taskId, mod) {
-        await rich('PUT', `/task/${encodeURIComponent(taskId)}`, { ...(mod.nome !== undefined ? { name: mod.nome } : {}), ...(mod.stato !== undefined ? { status: mod.stato } : {}) });
+        await rich('PUT', `/task/${encodeURIComponent(taskId)}`, {
+          ...(mod.nome !== undefined ? { name: mod.nome } : {}),
+          ...(mod.stato !== undefined ? { status: mod.stato } : {}),
+          ...(mod.priorita !== undefined ? { priority: mod.priorita } : {}),
+          ...(mod.assegnatari ? { assignees: { add: mod.assegnatari.aggiungi.map(Number), rem: mod.assegnatari.togli.map(Number) } } : {}),
+        });
       },
-      async impostaCampo(taskId, campoId, valore) {
+      async modificaRelazione(taskId, campo, mod) {
+        await rich('POST', `/task/${encodeURIComponent(taskId)}/field/${encodeURIComponent(campo)}`, { value: { add: mod.aggiungi, rem: mod.togli } });
+      },
+      async membri() {
+        const c = cacheMembri;
+        if (c && c.fino > oraCache()) return c.v;
+        const r = (await rich('GET', '/team')) as { teams?: { members?: { user?: { id?: number | string; username?: string; email?: string } }[] }[] };
+        const visti = new Set<string>();
+        const v: MembroClickUp[] = [];
+        for (const team of r.teams ?? []) for (const m of team.members ?? []) {
+          const u = m.user;
+          const id = String(u?.id ?? '');
+          if (!id || visti.has(id)) continue;
+          visti.add(id);
+          v.push({ id, nome: String(u?.username ?? ''), email: String(u?.email ?? '') });
+        }
+        cacheMembri = { v, fino: oraCache() + TTL_CAMPI_MS };
+        return v;
+      },
+      async impostaCampo(taskId, campoId, valore, opzioni) {
         const percorso = `/task/${encodeURIComponent(taskId)}/field/${encodeURIComponent(campoId)}`;
         if (valore === null) await rich('DELETE', percorso);
         // Le etichette (labels) si impostano con l'elenco degli ID; il menu a tendina con l'ID dell'opzione: il valore arriva già nella forma giusta.
-        else await rich('POST', percorso, { value: valore });
+        else await rich('POST', percorso, { value: valore, ...(opzioni ? { value_options: opzioni } : {}) });
       },
       async collegaProgetto(taskId, campo, progetto) {
         await rich('POST', `/task/${encodeURIComponent(taskId)}/field/${encodeURIComponent(campo)}`, { value: { add: [progetto], rem: [] } });

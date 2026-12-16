@@ -12,6 +12,7 @@ import { registraLetture } from './api-crm.js';
 import { creaClientiCrm } from './clienti-crm.js';
 import { creaAmbitoClienti } from './clienti-ambito.js';
 import { creaClientiScrittura } from './clienti-scrittura.js';
+import { creaServizioTicket } from './ticket-clickup.js';
 import { creaClientiDocumenti } from './clienti-documenti.js';
 import { DURATA_SESSIONE_S, ambitoDiSessione, permessiDiSessione, apri, creaOidc, ErroreLogin, ErroreServizioLogin, firma, impostaCookie, leggiCookie, nuovoTentativo, richiediOtpRecente, statoOtp, uguali, type Oidc, type Sessione } from './dashboard-auth.js';
 import { paginaDashboard } from './dashboard-ui.js';
@@ -205,6 +206,8 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
   const ambitoClienti = creaAmbitoClienti({ pool: d.pool, portale: d.clickup, cfg: d.appCfg, log: app.log });
   const clientiCrm = creaClientiCrm({ pool: d.pool, portale: d.clickup, cfg: d.appCfg, documenti: clientiDocumenti, ambito: ambitoClienti, log: app.log });
   const clientiScrittura = creaClientiScrittura({ pool: d.pool, portale: d.clickup, cfg: d.appCfg, ambito: ambitoClienti, log: app.log });
-  registraLetture(app, { pool: d.pool, clienti: clientiCrm }, '/dashboard/api', [richiediSessione], (req) => ambitoDiSessione(req.sessione!));
-  registraOperativo(app, { pool: d.pool, cfg: d.appCfg, notif: d.notif, sla: d.sla, blocco: d.blocco, transito: d.transito, clickup: d.clickup, clientiDocumenti, clientiCrm, clientiScrittura, configStore: d.configStore, statoVariabili: d.statoVariabili, riavvio: d.riavvio, verificaIntegrazioni: d.verificaIntegrazioni, gotenbergFetch: d.gotenbergFetch, email: d.email }, richiediSessione, cfg.urlBase);
+  // Ticketing in ClickUp (S3-E, #126): stesso strato del portale, regole SLA dal DB, clienti con l'ambito del CRM.
+  const ticket = creaServizioTicket({ pool: d.pool, portale: d.clickup, cfg: d.appCfg, sla: d.sla, ambitoClienti, log: app.log });
+  registraLetture(app, { pool: d.pool, clienti: clientiCrm, ticket, identitaDi: (req) => req.sessione!.email ?? req.sessione!.nome }, '/dashboard/api', [richiediSessione], (req) => ambitoDiSessione(req.sessione!));
+  registraOperativo(app, { pool: d.pool, ticket, cfg: d.appCfg, notif: d.notif, sla: d.sla, blocco: d.blocco, transito: d.transito, clickup: d.clickup, clientiDocumenti, clientiCrm, clientiScrittura, configStore: d.configStore, statoVariabili: d.statoVariabili, riavvio: d.riavvio, verificaIntegrazioni: d.verificaIntegrazioni, gotenbergFetch: d.gotenbergFetch, email: d.email }, richiediSessione, cfg.urlBase);
 }

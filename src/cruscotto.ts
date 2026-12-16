@@ -7,6 +7,9 @@
 // La chiave `pagamento_non_tracciato` si chiama ancora così perché l'interfaccia la legge con questo nome: ora contiene le fatture non pagate.
 import type { Interrogabile } from './db.js';
 import { kpiClienti, kpiTicket, perBusiness, type FiltroKpi } from './kpi.js';
+import { ErroreClickUpNonDisponibile } from './clickup-cache.js';
+import { guasto } from './clienti-documenti.js';
+import type { KpiTicketClickUp, RigheHome, ServizioTicket } from './ticket-clickup.js';
 import { NON_PAGATA, SCADUTA } from './pagamenti.js';
 import { Condizioni, TOT_DOC, businessEffettivi, fatturaDiProforma, type Ambito } from './sql.js';
 
@@ -32,6 +35,32 @@ export interface OpzioniCruscotto {
   anni_confronto?: number;
   /** Solo per i test. */
   adesso?: Date;
+  /** Ticket letti da ClickUp (S3-E): da risolvere, KPI del periodo e del precedente. Assente = sezioni ticket vuote come prima. */
+  ticket?: DatiTicketHome;
+}
+
+export interface DatiTicketHome {
+  da_prendere: RigheHome;
+  sla_scaduti: RigheHome;
+  sla_a_rischio: RigheHome;
+  n_unici: number;
+  per_stato: { voce: string; n: number }[];
+  aperti: number;
+  ora: KpiTicketClickUp;
+  prima: KpiTicketClickUp;
+}
+
+/** Legge i ticket per la home: un guasto di ClickUp non rompe la home (sezioni ticket vuote, avviso nel log senza dati). */
+export async function ticketPerHome(s: ServizioTicket, ambito: Ambito, business: string[] | undefined, giorni: number, log: { warn(o: object, msg: string): void }, adesso = new Date()): Promise<DatiTicketHome | undefined> {
+  try {
+    const periodo = (da: number, a: number) => ({ business, da: new Date(adesso.getTime() - da * 86_400_000), a: new Date(adesso.getTime() - a * 86_400_000 + 60_000) });
+    const [h, ora, prima] = await Promise.all([s.perHome(ambito, business), s.kpi(ambito, periodo(giorni, 0)), s.kpi(ambito, periodo(giorni * 2, giorni))]);
+    return { da_prendere: h.ticket_da_prendere, sla_scaduti: h.sla_scaduti, sla_a_rischio: h.sla_a_rischio, n_unici: h.n_unici, per_stato: h.per_stato, aperti: h.aperti, ora: ora.kpi, prima: prima.kpi };
+  } catch (e) {
+    if (!guasto(e) && !(e instanceof ErroreClickUpNonDisponibile)) throw e;
+    log.warn({ evento: 'home_ticket_non_disponibili' }, 'Ticket non letti da ClickUp per la home');
+    return undefined;
+  }
 }
 
 const euro = (v: unknown): number => Math.round(Number(v ?? 0) * 100) / 100;
@@ -253,7 +282,7 @@ export async function cruscotto(pool: Interrogabile, ambito: Ambito, o: OpzioniC
   const { anno } = annoMeseRoma(adesso);
   const dalPrimoGennaio: FiltroKpi = { business: o.business, da: new Date(Date.UTC(anno, 0, 1) - 3600_000), a: new Date(adesso.getTime() + 60_000) };
 
-  const [fattura, fatt, clientiOra, clientiPrima, ticketOra, ticketPrima, attivita] = await Promise.all([
+  const [fattura, fatt, clientiOra, clientiPrima, ticketOraDb, ticketPrimaDb, attivita] = await Promise.all([
     ambito.soldi ? fatturazioneDaRisolvere(pool, ambito, o.business, o.riservatoMaxOre, adesso) : Promise.resolve(null),
     ambito.soldi ? fatturato(pool, b, adesso, anniConfronto) : Promise.resolve(null),
     kpiClienti(pool, ambito, ultimi),
@@ -264,18 +293,20 @@ export async function cruscotto(pool: Interrogabile, ambito: Ambito, o: OpzioniC
     o.business?.length ? Promise.resolve(null) : perBusiness(pool, ambito, dalPrimoGennaio),
   ]);
 
+  const ticketOra = o.ticket?.ora ?? ticketOraDb;
+  const ticketPrima = o.ticket?.prima ?? ticketPrimaDb;
   return {
     generato_il: adesso.toISOString(),
     da_risolvere: {
       attivita: VUOTO_ATTIVITA,
-      ticket_da_prendere: VUOTO_TICKET,
-      sla_scaduti: VUOTO_TICKET,
-      sla_a_rischio: VUOTO_TICKET,
+      ticket_da_prendere: o.ticket?.da_prendere ?? VUOTO_TICKET,
+      sla_scaduti: o.ticket?.sla_scaduti ?? VUOTO_TICKET,
+      sla_a_rischio: o.ticket?.sla_a_rischio ?? VUOTO_TICKET,
       trattative_ferme: { n: 0, giorni: GIORNI_TRATTATIVE_FERME, righe: [] as Record<string, unknown>[] },
       fatturazione: fattura?.dati ?? null,
       // totali per gruppo senza doppioni (lo stesso elemento in più liste conta una volta); fatturazione e pagamenti solo con il permesso importi
       gruppi: {
-        ticket: { n_unici: 0 },
+        ticket: { n_unici: o.ticket?.n_unici ?? 0 },
         attivita: { n_unici: 0 },
         fatturazione: fattura ? { n_unici: fattura.unici.fatturazione } : null,
         pagamenti: fattura ? { n_unici: fattura.unici.pagamenti } : null,
@@ -301,7 +332,7 @@ export async function cruscotto(pool: Interrogabile, ambito: Ambito, o: OpzioniC
       risoluzione_media_ore_precedente: ticketPrima.risoluzione_media_ore,
       sla_risposta_pct: ticketOra.sla_risposta_pct,
       sla_risoluzione_pct: ticketOra.sla_risoluzione_pct,
-      per_stato: [] as { voce: string; n: number }[],
+      per_stato: o.ticket?.per_stato ?? ([] as { voce: string; n: number }[]),
     },
     per_attivita: attivita
       ? attivita.map((x) => ({ business: x.business as string, fatturato_anno: ambito.soldi ? ((x.fatturato as number | null) ?? 0) : null, ticket_aperti: x.backlog as number }))

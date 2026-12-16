@@ -64,8 +64,8 @@ applicaTema();
 // ---------------------------------------------------------------- stato
 var PAG=40;
 var S={me:null,opz:null,utenti:[],piani:{per_business:{},predefiniti:{},business:[]},business:pref('business',''),risposte:null,badge:{},tasti:null,viste:[],t:{vista:'da_prendere'},c:{},f:{anno:String(new Date().getFullYear())},o:{},a:{},oggi:{filtro:null,cl:'clienti'},oggiVivo:false};
-var ST={aperto:'Da prendere',in_lavorazione:'In lavorazione',in_attesa_cliente:'In attesa cliente',risolto:'Risolto',chiuso:'Chiuso'};
-var STT={aperto:'blu',in_lavorazione:'blu',in_attesa_cliente:'ambra',risolto:'verde',chiuso:''};
+var ST={bozza:'Bozza',aperto:'Da prendere',in_lavorazione:'In lavorazione',in_attesa_cliente:'In attesa cliente',risolto:'Risolto',chiuso:'Chiuso'};
+var STT={bozza:'',aperto:'blu',in_lavorazione:'blu',in_attesa_cliente:'ambra',risolto:'verde',chiuso:''};
 var PR={urgente:'Urgente',alta:'Alta',normale:'Normale',bassa:'Bassa'};
 var FASI={nuova:'Nuova',contattato:'Contattato',proposta:'Proposta',trattativa:'Trattativa',vinta:'Vinta',persa:'Persa'};
 var TIPI={chiamata:'Chiamata',email:'Email',riunione:'Riunione',promemoria:'Promemoria'};
@@ -180,10 +180,13 @@ function contaSu(el,fine,fmt){
 }
 
 /** Stato SLA di un ticket: prossima scadenza con il tempo che manca (o scaduta da). */
+/** Il ticket è stato preso in carico: dal servizio (preso_in_carico, ticket in ClickUp) o, per i dati con la data, prima_risposta_il. */
+function presoInCarico(t){return t.preso_in_carico!==undefined?Boolean(t.preso_in_carico):Boolean(t.prima_risposta_il);}
 function statoSla(t){
   if(t.stato==='risolto'||t.stato==='chiuso')return null;
-  var prossima=t.prima_risposta_il?t.scade_risoluzione:t.scade_prima_risposta;
-  var tipo=t.prima_risposta_il?'risoluzione':'risposta';
+  if(t.stato==='bozza')return {testo:'Bozza: lo SLA non è partito',tono:'',corto:'bozza'};
+  var prossima=presoInCarico(t)?t.scade_risoluzione:t.scade_prima_risposta;
+  var tipo=presoInCarico(t)?'risoluzione':'risposta';
   if(!prossima)return t.piano_sla==='nessuno'?{testo:'Senza SLA',tono:'',corto:'senza SLA'}:null;
   var ms=new Date(prossima).getTime()-Date.now();
   if(ms<0)return {testo:'Scaduta da '+durata(ms)+' ('+tipo+')',tono:'rosso',corto:'scaduta '+durata(ms)};

@@ -7,7 +7,8 @@ import { nonDisponibile } from './crm-ops.js';
 import type { ClientiCrm } from './clienti-crm.js';
 import { ErroreKpi, controllaPeriodo, distribuzioni, kpiClienti, kpiFatturato, kpiTicket, panoramica, perBusiness, serie, type FiltroKpi, type Granularita } from './kpi.js';
 import { AMBITO_TOTALE, type Ambito } from './sql.js';
-import { PRIORITA, STATI_TICKET } from './ticket.js';
+import { PRIORITA, STATI_TICKET, type Priorita, type StatoTicket } from './ticket.js';
+import type { FiltroTicket, ServizioTicket } from './ticket-clickup.js';
 
 /** Errore di una richiesta con parametri sbagliati: diventa un 400 con il messaggio. */
 export class ErroreRichiesta extends Error {}
@@ -75,6 +76,39 @@ const schemaQuery = (nomi: string[]) => ({
 });
 const QUERY_CLIENTI = schemaQuery(['q', 'business', 'limite', 'offset']);
 const QUERY_KPI = schemaQuery(['business', 'fonte', 'da', 'a', 'giorni', 'granularita']);
+const QUERY_TICKET = schemaQuery(['q', 'business', 'stato', 'priorita', 'fonte', 'piano', 'cliente', 'assegnato', 'non_assegnati', 'scaduti', 'a_rischio', 'ordine', 'limite', 'offset']);
+
+const vero = (s: string | undefined, nome: string): boolean => {
+  if (s === undefined || s === '' || s === 'false' || s === '0') return false;
+  if (s === 'true' || s === '1') return true;
+  throw new ErroreRichiesta(`${nome} non valido`);
+};
+
+/** Filtri dell'elenco ticket dai parametri della richiesta (valori sconosciuti: 400). `chi` serve a "assegnati a me". */
+export function filtroTicket(q: Query, chi: string): FiltroTicket {
+  const stati = lista(q.stato);
+  for (const x of stati ?? []) if (!(STATI_TICKET as readonly string[]).includes(x)) throw new ErroreRichiesta(`stato non valido: ${x}`);
+  const priorita = lista(q.priorita);
+  for (const x of priorita ?? []) if (!(PRIORITA as readonly string[]).includes(x)) throw new ErroreRichiesta(`priorita non valida: ${x}`);
+  const ordine = q.ordine;
+  if (ordine && !['scadenza', 'recenti', 'vecchi', 'priorita'].includes(ordine)) throw new ErroreRichiesta('ordine non valido');
+  return {
+    chi,
+    q: q.q?.trim() || undefined,
+    business: lista(q.business),
+    stati: stati as StatoTicket[] | undefined,
+    priorita: priorita as Priorita[] | undefined,
+    piano: q.piano || undefined,
+    cliente: q.cliente || undefined,
+    assegnato: q.assegnato || undefined,
+    nonAssegnati: vero(q.non_assegnati, 'non_assegnati'),
+    scaduti: vero(q.scaduti, 'scaduti'),
+    aRischio: vero(q.a_rischio, 'a_rischio'),
+    ordine: ordine as FiltroTicket['ordine'],
+    limite: intero(q.limite, 'limite', 1, 200),
+    offset: intero(q.offset, 'offset', 0, 1_000_000),
+  };
+}
 
 // ------------------------------------------------------------------ opzioni dei filtri
 
@@ -110,18 +144,24 @@ async function coloriBusiness(pool: Interrogabile, b: string[] | null): Promise<
 /** Rotte di sola lettura: stesse risposte per i token (ambito totale) e per la dashboard (ambito della sessione). */
 export function registraLetture(
   app: FastifyInstance,
-  d: { pool: Interrogabile; /** Clienti letti da ClickUp (solo il portale; le rotte a token non lo ricevono: n8n non tratta dati dei clienti, #62). */ clienti?: ClientiCrm },
+  d: { pool: Interrogabile; /** Ticket letti da ClickUp (solo il portale, come i clienti). */ ticket?: ServizioTicket; /** Identità di chi chiede (email o nome utente), per "assegnati a me". */ identitaDi?: (req: FastifyRequest) => string; /** Clienti letti da ClickUp (solo il portale; le rotte a token non lo ricevono: n8n non tratta dati dei clienti, #62). */ clienti?: ClientiCrm },
   prefisso: string,
   preHandler: preHandlerAsyncHookHandler[],
   ambitoDi: (req: FastifyRequest) => Ambito,
 ) {
-  const { pool, clienti } = d;
+  const { pool, clienti, ticket } = d;
   const opz = { preHandler };
 
   // Ticket non sono nel DB (#59, #74): elenco vuoto, dettaglio 501 `non_disponibile` finché non saranno su ClickUp (S3, #72).
-  app.get(`${prefisso}/ticket`, opz, async () => ({ totale: 0, ticket: [] }));
-  app.get(`${prefisso}/ticket/:ref`, opz, async () => {
-    throw nonDisponibile();
+  // Con il servizio dei ticket (solo il portale) si leggono da ClickUp, nell'ambito della sessione (S3-E, #126).
+  app.get<{ Querystring: Query }>(`${prefisso}/ticket`, { ...opz, schema: { querystring: QUERY_TICKET } }, async (req) => {
+    if (!ticket?.attivo) return { totale: 0, ticket: [] };
+    const r = await ticket.elenco(ambitoDi(req), filtroTicket(req.query, d.identitaDi?.(req) ?? ''));
+    return r;
+  });
+  app.get<{ Params: { ref: string } }>(`${prefisso}/ticket/:ref`, opz, async (req) => {
+    if (!ticket) throw nonDisponibile();
+    return ticket.dettaglio(ambitoDi(req), req.params.ref);
   });
   // Clienti (S3-B): dalla lista CLIENTI di ClickUp, con l'ambito della sessione. Senza `clienti` o con il CRM spento: elenco vuoto e dettaglio 501 come prima.
   app.get<{ Querystring: Query }>(`${prefisso}/clienti`, { ...opz, schema: { querystring: QUERY_CLIENTI } }, async (req) => {
@@ -149,6 +189,10 @@ export function registraLetture(
     const f = filtroKpi(req.query);
     controllaPeriodo(f);
     const a = ambitoDi(req);
+    if (ticket?.attivo) {
+      const r = await ticket.kpi(a, { business: f.business, da: f.da, a: f.a });
+      return { ticket: r.kpi, distribuzioni: r.distribuzioni };
+    }
     return { ticket: await kpiTicket(pool, a, f), distribuzioni: await distribuzioni(pool, a, f) };
   });
   app.get<{ Querystring: Query }>(`${prefisso}/kpi/clienti`, { ...opz, schema: { querystring: QUERY_KPI } }, async (req) => {
