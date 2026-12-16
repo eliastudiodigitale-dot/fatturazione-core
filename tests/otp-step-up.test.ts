@@ -374,6 +374,23 @@ describe('portale (script): la UI gestisce l’OTP', () => {
   it('la pagina che non carica per l’OTP lo chiede (errVista), il caricamento iniziale compreso', () => {
     expect(S).toContain('function errVista(e){if(e&&e.dati&&e.dati.rifai_login)riautentica(e.dati);');
   });
+  it('la pagina Proforme e la tabella delle approvate aprono la riautenticazione con l’OTP scaduto, non l’errore generico', () => {
+    const gestione = 'if(e&&e.dati&&e.dati.rifai_login){riautentica(e.dati);return;}';
+    const catchDi = (inizio: string): string => {
+      const i = S.indexOf(inizio);
+      expect(i, inizio).toBeGreaterThan(0);
+      const c = S.indexOf('\n  }).catch(function(e){', i);
+      expect(c, inizio).toBeGreaterThan(i);
+      return S.slice(c, c + 500);
+    };
+    const pagina = catchDi("return api('/proforme/da-approvare')");
+    expect(pagina).toContain(gestione);
+    expect(pagina.indexOf(gestione)).toBeLessThan(pagina.indexOf('pf_errore'));
+    const sdi = catchDi("return api('/documenti',{tipo:'proforma',stato:'creato'");
+    expect(sdi).toContain(gestione);
+    expect(sdi.indexOf(gestione)).toBeLessThan(sdi.indexOf('Non riesco a caricare le proforme approvate'));
+    expect(() => new Function(S)).not.toThrow();
+  });
   it('l’aggiornamento in silenzio di Oggi riceve il 401 con i dati e mostra l’invito all’OTP, non "Sessione scaduta"', () => {
     expect(S).toContain('e401.otp=Boolean(j.otp_richiesto)');
     expect(S).toContain('Serve di nuovo il codice OTP (vale 5 minuti). Inseriscilo per continuare.');

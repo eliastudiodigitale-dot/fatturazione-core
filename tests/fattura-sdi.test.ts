@@ -45,6 +45,8 @@ const cookie = (ruoli: ('owner' | 'amministrazione' | 'assistenza')[], business:
 });
 const OWNER = cookie(['owner'], null, 'owner');
 const OWNER_VECCHIO = cookie(['owner'], null, 'owner', adesso() - 3600);
+// Tra 5 e 15 minuti: con la vecchia regola del login (15 minuti) sarebbe passato, con l'OTP a 5 minuti (#112, #118) no.
+const OWNER_OTP_SCADUTO = cookie(['owner'], null, 'owner', adesso() - 10 * 60);
 const AMM = cookie(['amministrazione'], [VISUAL], 'amm');
 const AMM_ALTRA = cookie(['amministrazione'], ['901510121735'], 'amm2');
 const ASS = cookie(['assistenza'], [VISUAL], 'ass');
@@ -163,6 +165,13 @@ describe('permessi e guardie', () => {
       const r = await m.app.inject({ method: 'POST', url: url(ref, az), headers: OWNER_VECCHIO, payload: {} });
       expect(r.statusCode).toBe(401);
       expect(r.json().codice ?? r.json().errore).toBeTruthy();
+    }
+    // OTP di 10 minuti fa: scaduto (finestra di 5 minuti, #112), con la risposta che apre la riautenticazione.
+    for (const az of ['segna-pagata', 'segna-sdi'] as const) {
+      const r = await m.app.inject({ method: 'POST', url: url(ref, az), headers: OWNER_OTP_SCADUTO, payload: {} });
+      expect(r.statusCode, az).toBe(401);
+      expect(r.json().codice, az).toBe('otp_richiesto');
+      expect(r.json().rifai_login, az).toBe(true);
     }
     expect((await sdi(m, ref, { data: '15/12/2026' })).statusCode).toBe(400);
     expect((await sdi(m, 'dashboard|nessuno|proforma')).statusCode).toBe(404);

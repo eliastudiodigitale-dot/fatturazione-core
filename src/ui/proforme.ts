@@ -258,6 +258,7 @@ function proformePagina(){
       sdi_approvate(); // fattura (#111.1): sotto l'elenco, le proforme approvate da incassare e fatturare (modulo sdi_, src/ui/fattura-sdi.ts)
     });
   }).catch(function(e){
+    if(e&&e.dati&&e.dati.rifai_login){riautentica(e.dati);return;} // OTP scaduto (#112): si apre la riautenticazione, non l'errore generico
     var pg=pagina('Proforme da approvare');
     var c=E('div');pg.appendChild(c);
     pf_errore(c,e,function(){carica();});

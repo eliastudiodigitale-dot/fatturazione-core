@@ -143,6 +143,7 @@ function sdi_approvate(){
     // Il filtro lavora sulle prime 100 proforme approvate (le più vecchie): se sono tutte, ce ne possono essere altre.
     if((r.documenti||[]).length>=SDI_LIMITE)corpo.appendChild(E('p',{class:'mut',role:'status',text:'Vengono mostrate le prime '+SDI_LIMITE+' proforme approvate, dalla più vecchia. Quando avrai chiuso queste, ricarica la pagina per vedere le successive.'}));
   }).catch(function(e){
+    if(e&&e.dati&&e.dati.rifai_login){riautentica(e.dati);return;} // OTP scaduto (#112): si apre la riautenticazione, non l'errore generico
     corpo.textContent='';
     corpo.appendChild(E('div',{class:'err',role:'alert'},[I('allarme'),E('span',null,[E('b',{text:'Non riesco a caricare le proforme approvate. '}),e&&e.message?e.message:String(e)])]));
   });
