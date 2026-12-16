@@ -73,3 +73,4 @@ Formato: #N | sostituita il AAAA-MM-GG da #M | decisione originale (breve) | mot
 #79 | precisata il 2026-12-16 da #140 (in place, solo i nomi) | piani SLA heyciar 48h, 3g, 5g, 7g | nomi 48h, 3d, 5d, 7d
 #124 | precisata il 2026-12-16 da #142 (in place, solo il nome) | campo custom del tipo documento "tipologia" (proforma, fattura, nota credito) | campo "tipo-doc" (proforma, fattura, nota-credito)
 #132 | precisata il 2026-12-16 da #142 (in place, solo il nome) | task della nota con tipologia = "nota credito" | tipo-doc = "nota-credito"
+#138 | precisata il 2026-12-16 da #145 (in place, solo la parte "solo il giorno") | le scadenze SLA le calcola il servizio dall'ora di creazione del ticket; nei campi scad-risposta e scad-risoluzione scrive solo il giorno (ClickUp senza ora nei campi data) | scadenze con data e ora, dall'apertura effettiva del ticket
