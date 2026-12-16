@@ -26,7 +26,7 @@ function pf_conteggio(opz){
     var n=c&&c.attivo&&c.configurato?(c.da_approvare||0):0;
     S.badge.proforme=n;
     if(prima!==undefined&&n>prima)annuncia('Nuove proforme da approvare. In attesa: '+n,false);
-  }).catch(function(e){if(e&&e.status===401&&S.oggiVivo)segnaScaduta();});
+  }).catch(function(e){if(e&&e.status===401&&S.oggiVivo)segnaScaduta(e);});
 }
 function pf_errore(el,e,riprova){
   el.textContent='';
@@ -52,6 +52,11 @@ function pf_avvisi_liste(d){
 }
 /** Anteprima: il documento è una pagina del servizio (GET, solo owner) mostrata in un iframe senza permessi: i dati del cliente restano nel documento, mai nella pagina del portale. */
 function pf_anteprima(p){
+  // L'iframe non sa gestire un 401 (#112): se per l'orologio della pagina l'OTP e' scaduto (S.otpFino, calcolato da /me), prima si chiede di inserirlo. Nessuna richiesta in piu'.
+  if(typeof S.otpFino==='number'&&Date.now()>=S.otpFino){riautentica({otp_richiesto:true,rifai_login:true,url_login:'/dashboard/login?riautentica=1'});return;}
+  pf_anteprima_apri(p);
+}
+function pf_anteprima_apri(p){
   var url='/dashboard/api/proforme/'+enc(p.task_id)+'/anteprima';
   var stato=E('p',{class:'mut',role:'status',text:'Caricamento dell’anteprima…'});
   var fr=E('iframe',{class:'pf-fr',src:url,sandbox:true,title:'Anteprima della proforma '+p.numero,tabindex:'0',referrerpolicy:'no-referrer'});

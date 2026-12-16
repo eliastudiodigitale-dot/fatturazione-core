@@ -661,10 +661,10 @@ function motivoPausa(c){
   if(c.inCorso)return 'Un’azione è in corso: riprova tra un momento';
   return null;
 }
-var POLL={ok:null,coda:null,generato:null,errori:0,errore:null,offline:false,scaduta:false,volo:0,seq:0,manuale:false,timer:0};
+var POLL={otp:false,ok:null,coda:null,generato:null,errori:0,errore:null,offline:false,scaduta:false,volo:0,seq:0,manuale:false,timer:0};
 function sessioneScaduta(){return POLL.scaduta;}
 /** 401 visto da altre richieste (il badge): stesso invito ad accedere di nuovo, senza reindirizzare. */
-function segnaScaduta(){if(POLL.scaduta)return;POLL.scaduta=true;clearTimeout(POLL.timer);oggiIndicatore();}
+function segnaScaduta(e){if(e&&e.otp)POLL.otp=true;if(POLL.scaduta)return;POLL.scaduta=true;clearTimeout(POLL.timer);oggiIndicatore();}
 /** Una riga della coda ha un'azione in corso (richiesta non ancora conclusa). */
 function oggiAzioneInCorso(){var Q=S.oggi.q;return Boolean(Q&&Q.righe.some(function(r){return r.occupata;}));}
 /** Azione in corso oppure finestra "Annulla" aperta: in entrambi i casi la coda non si ricostruisce. */
@@ -674,7 +674,7 @@ function oggiContesto(){
   return {visibile:!document.hidden,pannello:Boolean(ESP),modale:Boolean(m&&!m.hidden),palette:Boolean(p&&!p.hidden),dettaglio:Boolean(d&&!d.hidden),occupato:oggiOccupato(),inCorso:oggiAzioneInCorso()};
 }
 function pollAvvia(r){
-  POLL.ok=Date.now();POLL.coda=Date.now();POLL.generato=r.generato_il;POLL.errori=0;POLL.errore=null;POLL.scaduta=false;POLL.volo=0;POLL.manuale=false;
+  POLL.ok=Date.now();POLL.coda=Date.now();POLL.generato=r.generato_il;POLL.errori=0;POLL.errore=null;POLL.scaduta=false;POLL.otp=false;POLL.volo=0;POLL.manuale=false;
   POLL.offline=typeof navigator!=='undefined'&&navigator.onLine===false;
 }
 function pollPianifica(ms){
@@ -696,10 +696,12 @@ function oggiIndicatore(){
   }
   var w=S.oggi.bw;if(!w)return;
   var tipo=st==='scaduta'||st==='offline'||st==='rete'?st:'';
-  if(w.getAttribute('data-k')===tipo)return;
-  w.setAttribute('data-k',tipo);w.textContent='';
+  var chiave=tipo+(tipo==='scaduta'&&POLL.otp?'-otp':'');
+  if(w.getAttribute('data-k')===chiave)return;
+  w.setAttribute('data-k',chiave);w.textContent='';
   if(!tipo)return;
-  if(tipo==='scaduta')w.appendChild(E('span',{class:'ag-ban rosso',role:'alert'},[I('allarme','s'),E('span',{class:'ag-bt',text:'Sessione scaduta. Accedi di nuovo per continuare.'}),E('button',{type:'button',class:'ag-bb',text:'Accedi',on:{click:function(){location.href='/dashboard/login';}}})]));
+  if(tipo==='scaduta'&&POLL.otp)w.appendChild(E('span',{class:'ag-ban rosso',role:'alert'},[I('allarme','s'),E('span',{class:'ag-bt',text:'Serve di nuovo il codice OTP (vale 5 minuti). Inseriscilo per continuare.'}),E('button',{type:'button',class:'ag-bb',text:'Inserisci il codice',on:{click:function(){salvaRitorno();location.href='/dashboard/login?riautentica=1';}}})]));
+  else if(tipo==='scaduta')w.appendChild(E('span',{class:'ag-ban rosso',role:'alert'},[I('allarme','s'),E('span',{class:'ag-bt',text:'Sessione scaduta. Accedi di nuovo per continuare.'}),E('button',{type:'button',class:'ag-bb',text:'Accedi',on:{click:function(){location.href='/dashboard/login';}}})]));
   else w.appendChild(E('span',{class:'ag-ban',role:'alert'},[I('allarme','s'),E('span',{class:'ag-bt',text:(tipo==='offline'?'Sei offline. ':'Aggiornamento non riuscito. ')+'Resto sugli ultimi dati.'}),E('button',{type:'button',class:'ag-bb',text:'Riprova',on:{click:function(){oggiAggiorna(true);}}})]));
 }
 /** Un ricaricamento di /oggi. manuale = richiesto dall'utente (Aggiorna ora, tasto r, Riprova). Mai un ridisegno se i dati sono uguali. */
@@ -722,7 +724,7 @@ function oggiAggiorna(manuale){
     // la pagina e' cambiata mentre si aspettava (altra rotta, attivita', periodo): la risposta si scarta
     if(!S.oggiVivo||gen!==S.oggi.gen||b!==bz()||g!==giorniOggi()){if(S.oggiVivo&&gen===S.oggi.gen)pollPianifica();return;}
     if(!pollConsentito(oggiContesto())){oggiIndicatore();pollPianifica(10000);return;}
-    POLL.ok=Date.now();POLL.errori=0;POLL.errore=null;POLL.scaduta=false;POLL.generato=r.generato_il;
+    POLL.ok=Date.now();POLL.errori=0;POLL.errore=null;POLL.scaduta=false;POLL.otp=false;POLL.generato=r.generato_il;
     var cambi=oggiCambi(S.oggi.r,r),dati=cambi.length>0;
     if(daRicostruire(POLL.coda,Date.now())&&cambi.indexOf('da_risolvere')<0)cambi.push('da_risolvere'); // etichette relative ferme: si ricostruisce anche a dati uguali
     if(cambi.length){try{oggiAggiornaPezzi(r,cambi);}catch(e){carica();return;}}
@@ -732,7 +734,7 @@ function oggiAggiorna(manuale){
   }).catch(function(e){
     fine();
     if(!S.oggiVivo||gen!==S.oggi.gen)return;
-    if(e&&e.status===401){segnaScaduta();return;} // invito a rifare il login, niente altri tentativi
+    if(e&&e.status===401){segnaScaduta(e);return;} // invito a rifare il login, niente altri tentativi
     POLL.errori++;POLL.errore=e||true;
     oggiIndicatore();pollPianifica();
   });

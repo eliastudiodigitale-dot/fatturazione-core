@@ -1,17 +1,16 @@
 // API del portale: Impostazioni > Fatturazione, dati dello studio e logo (#104, #105). Solo owner (permesso `impostazioniFatturazione`, #58 D15).
 // Registrata da registraOperativo (src/dashboard-api.ts). Ogni scrittura: sessione + CSRF (guardie.scrittura), permesso (403), validazione (400, un messaggio per
-// campo, mai il valore), poi accesso recente entro 15 minuti (401 rifai_login) e infine la scrittura con il registro nella stessa transazione (solo nomi di campo).
+// campo, mai il valore), poi OTP degli ultimi 5 minuti (401 otp_richiesto, #112, #118) e infine la scrittura con il registro nella stessa transazione (solo nomi di campo).
 // Nessun riavvio del servizio (#105): i dati si leggono dal DB a ogni anteprima. Il corpo con il logo (data URI in base64) sta nel limite della rotta, non in
 // quello globale (BODY_LIMIT può essere più basso).
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { DepsOperativo } from './dashboard-api.js';
 import { consenti, ctx, obj, type Guardie } from './api-comune.js';
 import type { Attore } from './config-store.js';
-import { richiediAccessoRecente } from './dashboard-auth.js';
+import { richiediOtpRecente } from './dashboard-auth.js';
 import { CAMPI_STUDIO, ErroreStudio, ETICHETTE_STUDIO, LOGO_MAX_BYTE, LOGO_MAX_CARATTERI, LUNGHEZZE_STUDIO, CAMPI_STUDIO_OBBLIGATORI, leggiStudio, salvaDatiStudio, salvaLogoStudio, validaDatiStudio, validaLogo } from './studio.js';
 
 const P = '/dashboard/api/impostazioni/studio';
-const MINUTI_ACCESSO_RECENTE = 15;
 /** Il corpo di una scrittura del logo: data URI (30000 caratteri) più la busta JSON. */
 const LIMITE_CORPO_LOGO = 40_000;
 
@@ -59,7 +58,7 @@ export function registraStudio(app: FastifyInstance, deps: DepsOperativo, guardi
       senzaErrori(reply, async () => {
         accesso(req);
         validaDatiStudio(req.body.dati); // prima la validazione: un errore non richiede di rifare il login
-        const recente = richiediAccessoRecente(req.sessione!, MINUTI_ACCESSO_RECENTE);
+        const recente = richiediOtpRecente(req.sessione!);
         if (recente) return reply.code(recente.stato).send(recente.corpo);
         const { cambiati } = await salvaDatiStudio(pool, req.body.dati, attoreDi(req));
         req.log.info({ evento: 'studio', azione: 'dati.modificati', campi: cambiati }, 'impostazioni');
@@ -74,7 +73,7 @@ export function registraStudio(app: FastifyInstance, deps: DepsOperativo, guardi
       senzaErrori(reply, async () => {
         accesso(req);
         validaLogo(req.body.immagine);
-        const recente = richiediAccessoRecente(req.sessione!, MINUTI_ACCESSO_RECENTE);
+        const recente = richiediOtpRecente(req.sessione!);
         if (recente) return reply.code(recente.stato).send(recente.corpo);
         await salvaLogoStudio(pool, req.body.immagine, attoreDi(req));
         req.log.info({ evento: 'studio', azione: 'logo.modificato' }, 'impostazioni');
@@ -84,7 +83,7 @@ export function registraStudio(app: FastifyInstance, deps: DepsOperativo, guardi
 
   app.delete(`${P}/logo`, { preHandler: guardie.scrittura }, async (req, reply) => {
     accesso(req);
-    const recente = richiediAccessoRecente(req.sessione!, MINUTI_ACCESSO_RECENTE);
+    const recente = richiediOtpRecente(req.sessione!);
     if (recente) return reply.code(recente.stato).send(recente.corpo);
     await salvaLogoStudio(pool, null, attoreDi(req));
     req.log.info({ evento: 'studio', azione: 'logo.tolto' }, 'impostazioni');

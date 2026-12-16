@@ -40,7 +40,7 @@ function av_conteggio(opz){
       if(S.avvisi.critici>prima.critici)annuncia('Nuovo avviso critico. Avvisi non letti: '+S.avvisi.non_letti,true);
       else if(S.avvisi.non_letti>prima.non_letti)annuncia('Nuovi avvisi: '+(S.avvisi.non_letti-prima.non_letti)+'. Non letti: '+S.avvisi.non_letti,false);
     }
-  }).catch(function(e){if(e&&e.status===401&&S.oggiVivo)segnaScaduta();});
+  }).catch(function(e){if(e&&e.status===401&&S.oggiVivo)segnaScaduta(e);});
 }
 // tornando sulla scheda si rilegge subito il conteggio (oltre al giro di un minuto di aggiornaBadge)
 document.addEventListener('visibilitychange',function(){if(!document.hidden&&S.me&&puo('avvisi')&&!(S.oggiVivo&&sessioneScaduta()))aggiornaBadge();});

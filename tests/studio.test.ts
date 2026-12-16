@@ -137,20 +137,27 @@ describe('API: permessi, CSRF e accesso recente', () => {
     expect((await admin.query(`SELECT count(*)::int AS n FROM impostazioni WHERE chiave LIKE 'studio.%'`)).rows[0].n).toBe(0);
     await app.close();
   });
-  it('accesso non recente (oltre 15 minuti): 401 rifai_login su dati, logo e rimozione; la validazione viene prima (400 senza rifare il login)', async () => {
+  it('OTP non recente (oltre 5 minuti, #112 e #118): 401 otp_richiesto su dati, logo e rimozione; la validazione viene prima (400 senza rifare il login)', async () => {
     const { app } = await portale();
-    const vecchio = { ...cookie(['owner'], 3600), 'x-richiesta': 'portale', origin: URL_BASE };
-    for (const r of [
-      await app.inject({ method: 'PUT', url: P, headers: vecchio, payload: { dati: DATI } }),
-      await app.inject({ method: 'PUT', url: `${P}/logo`, headers: vecchio, payload: { immagine: PNG() } }),
-      await app.inject({ method: 'DELETE', url: `${P}/logo`, headers: vecchio }),
-    ]) {
-      expect(r.statusCode).toBe(401);
-      expect(r.json()).toMatchObject({ rifai_login: true });
+    // 10 minuti: prima della #112 bastava (finestra di 15), ora no. 3600 secondi: come prima.
+    for (const eta of [600, 3600]) {
+      const vecchio = { ...cookie(['owner'], eta), 'x-richiesta': 'portale', origin: URL_BASE };
+      for (const r of [
+        await app.inject({ method: 'PUT', url: P, headers: vecchio, payload: { dati: DATI } }),
+        await app.inject({ method: 'PUT', url: `${P}/logo`, headers: vecchio, payload: { immagine: PNG() } }),
+        await app.inject({ method: 'DELETE', url: `${P}/logo`, headers: vecchio }),
+      ]) {
+        expect(r.statusCode).toBe(401);
+        expect(r.json()).toMatchObject({ rifai_login: true, otp_richiesto: true, codice: 'otp_richiesto' });
+      }
     }
+    const vecchio = { ...cookie(['owner'], 3600), 'x-richiesta': 'portale', origin: URL_BASE };
     expect((await app.inject({ method: 'PUT', url: P, headers: vecchio, payload: { dati: { ...DATI, iban: 'sbagliato' } } })).statusCode).toBe(400);
     expect((await admin.query(`SELECT count(*)::int AS n FROM impostazioni WHERE chiave LIKE 'studio.%'`)).rows[0].n).toBe(0);
     expect((await admin.query(`SELECT count(*)::int AS n FROM audit_log WHERE azione LIKE 'studio.%'`)).rows[0].n).toBe(0);
+    // 4 minuti fa: l'OTP vale ancora, il salvataggio passa
+    const recente = { ...cookie(['owner'], 240), 'x-richiesta': 'portale', origin: URL_BASE };
+    expect((await app.inject({ method: 'PUT', url: P, headers: recente, payload: { dati: DATI } })).statusCode).toBe(200);
     await app.close();
   });
 });

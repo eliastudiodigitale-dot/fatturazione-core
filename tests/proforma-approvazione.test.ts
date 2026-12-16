@@ -195,13 +195,14 @@ describe('permessi e guardie', () => {
     await m.app.close();
   });
 
-  it('login più vecchio di 15 minuti (o senza auth_time): 401 rifai_login su approva e rifiuta, nessun numero né scrittura', async () => {
+  it('OTP più vecchio di 5 minuti (o senza auth_time): 401 otp_richiesto su approva e rifiuta, nessun numero né scrittura (#112, #110.3)', async () => {
     const m = await monta();
-    for (const h of [OWNER_VECCHIO, OWNER_SENZA_AUTH]) {
+    // 10 minuti fa: con la vecchia finestra di 15 minuti sarebbe passato
+    for (const h of [OWNER_VECCHIO, OWNER_SENZA_AUTH, cookie(['owner'], null, 'owner', adesso() - 600)]) {
       for (const f of [approva, rifiuta]) {
         const r = await f(m, 'p1', h);
         expect(r.statusCode).toBe(401);
-        expect(r.json().rifai_login).toBe(true);
+        expect(r.json()).toMatchObject({ rifai_login: true, otp_richiesto: true, codice: 'otp_richiesto' });
       }
     }
     expect(m.finto.chiamate).toBe(0);

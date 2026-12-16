@@ -188,6 +188,7 @@ describe('accesso', () => {
         ticketScrive: true, crmScrive: true, crmAnagrafica: true, fatture: true, impostazioni: true,
         impostazioniBusiness: true, impostazioniVariabili: true, impostazioniFatturazione: true, impostazioniCrm: true, utenti: true, audit: true, avvisi: true, proforme: true, fattureScrive: true, fatturePagamenti: true,
       },
+      otp: { valido: true, residuo_s: expect.any(Number), attivo: false }, // le prove spengono l'OTP step-up (tests/helpers.ts); tests/otp-step-up.test.ts lo prova acceso
     });
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/ticket', headers: h })).json().totale).toBe(0); // i ticket non sono più nel DB (#74)
     const kpi = (await app.inject({ method: 'GET', url: '/dashboard/api/kpi/panoramica?giorni=30', headers: h })).json();
@@ -981,7 +982,7 @@ describe('aggiornamento automatico e stato dei dati (P8)', () => {
     expect(sorg.split('{senzaLogin').length - 1).toBe(1);
     expect(sorg.match(/api\(/g)?.length).toBe(2);
     expect(sorg.match(/,opz\)/g)?.length).toBe(2);
-    expect(sorg).toContain('segnaScaduta()');
+    expect(sorg).toContain('segnaScaduta(e)');
     expect(blocco('segnaScaduta')).toContain('POLL.scaduta=true');
   });
 

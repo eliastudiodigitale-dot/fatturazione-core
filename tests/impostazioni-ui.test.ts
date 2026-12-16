@@ -231,8 +231,21 @@ describe('scaricaSicuro', () => {
     expect([r2.location.href, e2.message, e2.status]).toEqual(['', 'vietato', 403]);
   });
 
-  it('scarica resta invariato per gli usi esistenti', () => {
-    expect(blocco('scarica')).toBe("function scarica(path,p){location.href='/dashboard/api'+path+qs(p);}");
+  it('scarica (esportazioni) passa da scaricaSicuro e da fallita: con l\u2019OTP scaduto (#112) si apre la riautenticazione, non una pagina d\u2019errore', () => {
+    expect(blocco('scarica')).toBe('function scarica(path,p){return scaricaSicuro(path,p).catch(fallita);}');
+  });
+
+  it('senza nome dato, il file prende il nome dell\u2019intestazione Content-Disposition del servizio (solo caratteri sicuri), altrimenti esportazione.csv', async () => {
+    const conIntestazione = (cd: string | null) => ({ ...risposta(200, {}), headers: { get: (n: string) => (n === 'Content-Disposition' ? cd : null) } });
+    for (const [cd, atteso] of [
+      ['attachment; filename="documenti-2026-12-15.csv"', 'documenti-2026-12-15.csv'],
+      ['attachment; filename="../../x\\y.csv"', 'esportazione.csv'],
+      [null, 'esportazione.csv'],
+    ] as const) {
+      const { scarica, a } = crea(conIntestazione(cd));
+      await scarica('/export/documenti', {});
+      expect(a).toMatchObject({ download: atteso });
+    }
   });
 });
 

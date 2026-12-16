@@ -13,7 +13,7 @@ import { creaClientiCrm } from './clienti-crm.js';
 import { creaAmbitoClienti } from './clienti-ambito.js';
 import { creaClientiScrittura } from './clienti-scrittura.js';
 import { creaClientiDocumenti } from './clienti-documenti.js';
-import { DURATA_SESSIONE_S, ambitoDiSessione, permessiDiSessione, apri, creaOidc, ErroreLogin, ErroreServizioLogin, firma, impostaCookie, leggiCookie, nuovoTentativo, uguali, type Oidc, type Sessione } from './dashboard-auth.js';
+import { DURATA_SESSIONE_S, ambitoDiSessione, permessiDiSessione, apri, creaOidc, ErroreLogin, ErroreServizioLogin, firma, impostaCookie, leggiCookie, nuovoTentativo, richiediOtpRecente, statoOtp, uguali, type Oidc, type Sessione } from './dashboard-auth.js';
 import { paginaDashboard } from './dashboard-ui.js';
 
 export interface DepsDashboard {
@@ -38,6 +38,11 @@ export interface DepsDashboard {
   /** Prove: finto Gotenberg (PDF delle proforme, #110). */
   gotenbergFetch?: typeof fetch;
   ora?: () => number;
+  /**
+   * OTP step-up (#112): acceso per default. Solo le prove e il portale locale senza Keycloak lo spengono passando `false`: non esiste una variabile
+   * d'ambiente né una voce di configurazione per spegnerlo, e `src/index.ts` non lo passa.
+   */
+  otpStepUp?: boolean;
 }
 
 declare module 'fastify' {
@@ -48,6 +53,19 @@ declare module 'fastify' {
 
 const COOKIE_SESSIONE = 'dash_sess';
 const COOKIE_LOGIN = 'dash_oidc';
+
+/**
+ * Rotte del portale che NON chiedono l'OTP recente (#112), per percorso della rotta. Serve la sola sessione. Ogni altra rotta con sessione lo chiede: una rotta nuova
+ * è protetta senza fare nulla (si sbaglia in modo sicuro).
+ *  - /me: serve al portale per partire e per sapere se l'OTP è valido; nessun dato di clienti o documenti.
+ *  - /avvisi/conteggio: il numero sulla campanella, aggiornato ogni minuto (#101, #102).
+ *  - /impostazioni/variabili/servizio: solo l'identificativo del processo, per accorgersi del riavvio dopo un salvataggio (#99).
+ */
+export const ROTTE_SENZA_OTP: ReadonlySet<string> = new Set([
+  '/dashboard/api/me',
+  '/dashboard/api/avvisi/conteggio',
+  '/dashboard/api/impostazioni/variabili/servizio',
+]);
 
 const pagina = (titolo: string, corpo: string) =>
   `<!doctype html><html lang="it"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${titolo}</title>` +
@@ -78,6 +96,20 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
     req.sessione = s;
   };
 
+  // OTP step-up (#112, #118): anche con la sessione attiva, ogni rotta /dashboard/api (letture e azioni) chiede l'OTP degli ultimi 5 minuti, tranne ROTTE_SENZA_OTP.
+  // È un controllo unico a livello di app, prima di validazione e corpo, non una guardia da ricordare in ogni rotta: una rotta nuova è protetta da sola.
+  // Senza sessione non fa nulla (risponde la guardia della rotta con il suo 401). 401 `otp_richiesto` con rifai_login e url_login: il portale apre la riautenticazione.
+  const otpAttivo = d.otpStepUp !== false;
+  if (otpAttivo)
+    app.addHook('onRequest', async (req, reply) => {
+      const rotta = req.routeOptions.url;
+      if (!rotta || !rotta.startsWith('/dashboard/api/') || ROTTE_SENZA_OTP.has(rotta)) return;
+      const s = sessioneDa(req);
+      if (!s) return;
+      const otp = richiediOtpRecente(s, ora());
+      if (otp) return reply.code(otp.stato).send(otp.corpo);
+    });
+
   app.get('/dashboard', async (req, reply) => {
     if (!sessioneDa(req)) return reply.redirect('/dashboard/login');
     const nonce = randomBytes(16).toString('base64');
@@ -92,14 +124,15 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
   app.get<{ Querystring: { riautentica?: string } }>('/dashboard/login', async (req, reply) => {
     if (!limiteLogin(req.ip)) return reply.code(429).type('text/html').send(pagina('Troppi tentativi', '<p>Troppi tentativi, riprova tra un minuto.</p>'));
     const t = nuovoTentativo();
+    const riautentica = req.query.riautentica === '1';
     let url: string;
     try {
-      url = await oidc.urlLogin({ stato: t.stato, nonce: t.nonce, challenge: t.challenge, redirectUri, riautentica: req.query.riautentica === '1' });
+      url = await oidc.urlLogin({ stato: t.stato, nonce: t.nonce, challenge: t.challenge, redirectUri, riautentica });
     } catch (e) {
       req.log.error({ err: (e as Error).message }, 'login dashboard: Keycloak non raggiungibile');
       return reply.code(502).type('text/html').send(pagina('Accesso non disponibile', '<p>Il servizio di accesso non risponde. Riprova più tardi.</p>'));
     }
-    reply.header('Set-Cookie', impostaCookie(COOKIE_LOGIN, firma({ s: t.stato, n: t.nonce, v: t.verifier, exp: t.exp }, cfg.sessionSecret), { maxAgeS: 600, sicuro }));
+    reply.header('Set-Cookie', impostaCookie(COOKIE_LOGIN, firma({ s: t.stato, n: t.nonce, v: t.verifier, exp: t.exp, ...(riautentica ? { r: 1 } : {}) }, cfg.sessionSecret), { maxAgeS: 600, sicuro }));
     return reply.redirect(url);
   });
 
@@ -119,12 +152,16 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
       return reply.code(codice).type('text/html').header('Set-Cookie', impostaCookie(COOKIE_LOGIN, '', { maxAgeS: 0, sicuro })).send(pagina('Accesso negato', `<p>${msg}</p><p><a href="/dashboard/login">Riprova</a></p>`));
     };
     if (req.query.error) return negato(403, 'Accesso non concesso.', 'errore_da_keycloak');
-    const tentativo = apri<{ s: string; n: string; v: string; exp: number }>(leggiCookie(req.headers.cookie, COOKIE_LOGIN), cfg.sessionSecret, ora());
+    const tentativo = apri<{ s: string; n: string; v: string; exp: number; r?: number }>(leggiCookie(req.headers.cookie, COOKIE_LOGIN), cfg.sessionSecret, ora());
     const { code, state } = req.query;
     if (!tentativo || !code || !state || !uguali(state, tentativo.s)) return negato(400, 'Richiesta di accesso non valida o scaduta.', 'richiesta_non_valida');
+    const riautentica = tentativo.r === 1;
+    // Step-up OTP (#112): chi rifà l'accesso deve essere la stessa persona della sessione in corso; un'altra persona non prende il posto senza uscire prima.
+    const precedente = riautentica ? sessioneDa(req) : undefined;
     let s: Sessione;
     try {
-      s = await oidc.completaLogin({ code, verifier: tentativo.v, nonce: tentativo.n, redirectUri });
+      s = await oidc.completaLogin({ code, verifier: tentativo.v, nonce: tentativo.n, redirectUri, riautentica, scadenzaSessione: precedente?.exp });
+      if (precedente && precedente.sub !== s.sub) return negato(403, 'Accesso non consentito per questo utente.', 'riautenticazione_altro_utente', { sub: s.sub });
       // Chi entra diventa assegnabile (ticket e attività): si salvano solo sub, ruoli e attività, mai nome ed email (#76). Un errore qui non deve impedire l'accesso.
       await registraUtente(d.pool, s).catch((e: Error) => req.log.warn({ err: e.message }, 'registrazione utente dashboard non riuscita'));
     } catch (e) {
@@ -141,8 +178,9 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
     }
     reply.header('Set-Cookie', [impostaCookie(COOKIE_LOGIN, '', { maxAgeS: 0, sicuro }), impostaCookie(COOKIE_SESSIONE, firma(s, cfg.sessionSecret), { maxAgeS: DURATA_SESSIONE_S, sicuro })]);
     // Solo identificativo, ruoli e metodi: niente email né token.
-    req.log.info({ evento: 'login', esito: 'ok', sub: s.sub, ruoli: s.ruoli, acr: s.acr, amr: s.amr, rete }, 'login dashboard');
-    if (s.ruoli.includes('owner')) d.notif.accesso?.({ motivo: 'login_owner', sub: s.sub, ruolo: 'owner', ip: req.ip });
+    req.log.info({ evento: 'login', esito: 'ok', sub: s.sub, ruoli: s.ruoli, acr: s.acr, amr: s.amr, rete, ...(riautentica ? { otp_rifatto: true } : {}) }, 'login dashboard');
+    // Un OTP rifatto per un'azione non è un nuovo accesso: niente nuovo avviso "login owner".
+    if (s.ruoli.includes('owner') && !riautentica) d.notif.accesso?.({ motivo: 'login_owner', sub: s.sub, ruolo: 'owner', ip: req.ip });
     return reply.redirect('/dashboard');
   });
 
@@ -156,7 +194,7 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
   app.get('/dashboard/api/me', { preHandler: [richiediSessione] }, async (req) => {
     const s = req.sessione!;
     const a = ambitoDiSessione(s);
-    return { nome: s.nome, email: s.email, ruoli: s.ruoli, business: a.business, soldi: a.soldi, permessi: permessiDiSessione(s) };
+    return { nome: s.nome, email: s.email, ruoli: s.ruoli, business: a.business, soldi: a.soldi, permessi: permessiDiSessione(s), otp: { ...statoOtp(s, ora()), attivo: otpAttivo } };
   });
 
   // Clienti dei documenti (S3-D) e clienti del CRM (S3-B): un'istanza sola, letta da ClickUp e mai salvata (#59, #74).
