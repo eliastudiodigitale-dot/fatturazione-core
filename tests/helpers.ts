@@ -89,7 +89,7 @@ export async function costruisci(o: {
   stripe?: StripeApi;
   sbloccato?: boolean;
   logger?: unknown;
-  dashboard?: { fetchFn?: typeof fetch; gotenbergFetch?: typeof fetch; ora?: () => number };
+  dashboard?: { fetchFn?: typeof fetch; gotenbergFetch?: typeof fetch; ora?: () => number; otpStepUp?: boolean };
   /** ClickUp finto: si cabla come in produzione (strato del portale con cache, `cfg.clickup.cache`). Senza, il portale funziona come prima. */
   clickup?: ClickUpApi;
   /** Variabili attive (#91): store, stato, riavvio e verifica delle integrazioni. Senza, il portale funziona come prima. */
@@ -101,7 +101,7 @@ export async function costruisci(o: {
   const notif = notificheFinte();
   const eventi = creaEventi(o.pool, logMuto, notif, o.elaboratori ?? {}, () => blocco.bloccato);
   const strato = o.clickup ? creaStratoPortale(o.clickup, cfg.clickup!.cache) : undefined;
-  const app = await creaApp({ cfg, pool: o.pool, blocco, eventi, stripe: o.stripe, logger: (o.logger as never) ?? false, notif, dashboard: o.dashboard, clickup: strato?.portale, variabili: o.variabili });
+  const app = await creaApp({ cfg, pool: o.pool, blocco, eventi, stripe: o.stripe, logger: (o.logger as never) ?? false, notif, dashboard: { otpStepUp: false, ...o.dashboard }, clickup: strato?.portale, variabili: o.variabili });
   return { app, blocco, eventi, notif, cfg, portale: strato?.portale, cache: strato?.cache };
 }
 

@@ -1,6 +1,6 @@
 // Impostazioni > Fatturazione (#104, #105, solo owner): dati dello studio (intestazione, IBAN, testo fiscale) e logo dei documenti.
 // Convenzioni: prefisso imp_fat_, nessun backtick né "${" (è String.raw), DOM solo con E/T, niente stili in linea (docs/portale-convenzioni.md).
-// Sono dati dello studio e non di terzi: stanno in chiaro nel DB e la pagina li mostra (nessun segreto qui). Il Salva chiede un accesso recente (15 minuti,
+// Sono dati dello studio e non di terzi: stanno in chiaro nel DB e la pagina li mostra (nessun segreto qui). Il Salva chiede l'OTP degli ultimi 5 minuti (#112, #118,
 // gestito da fallita/riautentica) e NON riavvia il servizio. Il logo si carica con un campo file e FileReader: il browser manda solo il data URI,
 // il servizio controlla tipo, contenuto e dimensione; l'anteprima è un <img> con data: (la CSP del portale ammette solo data: per le immagini).
 // Accessibilità: ogni campo ha la sua etichetta, gli errori sono accanto al campo (role alert, aria-invalid, aria-describedby), la riuscita si annuncia.

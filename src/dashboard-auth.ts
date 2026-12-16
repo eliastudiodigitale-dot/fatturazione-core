@@ -32,9 +32,14 @@ const TOLLERANZA_ORARIO_S = 300;
 /** Pagina di login che costringe a rifare l'autenticazione (prompt=login&max_age=0), per le azioni sensibili. */
 export const URL_RIAUTENTICAZIONE = '/dashboard/login?riautentica=1';
 
+/** Finestra dell'OTP (#112): ogni operazione del portale chiede che l'OTP di Keycloak sia stato inserito negli ultimi 5 minuti. Solo costante nel codice, nessuna variabile. */
+export const FINESTRA_OTP_MINUTI = 5;
+/** Alla riautenticazione per l'OTP il nuovo auth_time deve essere di pochi istanti fa (Keycloak con max_age=0 lo rifà adesso): altrimenti è un accesso vecchio riproposto e si rifiuta. */
+export const ETA_MASSIMA_RIAUTENTICAZIONE_S = 120;
+
 export interface RispostaRifaiLogin {
   stato: 401;
-  corpo: { errore: string; rifai_login: true; url_login: string };
+  corpo: { errore: string; rifai_login: true; url_login: string; codice?: 'otp_richiesto'; otp_richiesto?: true };
 }
 /**
  * Conferma dell'accesso recente per le azioni sensibili (segreti, archiviazione): undefined se l'accesso è più recente di `minuti`,
@@ -45,6 +50,24 @@ export function richiediAccessoRecente(s: Sessione, minuti = 15, oraMs = Date.no
   const t = s.auth_time;
   if (typeof t === 'number' && Number.isFinite(t) && Math.floor(oraMs / 1000) - t <= minuti * 60) return undefined;
   return { stato: 401, corpo: { errore: 'conferma di nuovo l\u2019accesso', rifai_login: true, url_login: URL_RIAUTENTICAZIONE } };
+}
+
+/**
+ * OTP step-up (#112): undefined se l'ultima autenticazione con OTP (auth_time del token Keycloak, che nel nostro flusso è sempre con secondo fattore: acr e amr
+ * sono verificati al login) è più recente di FINESTRA_OTP_MINUTI, altrimenti la risposta 401 `otp_richiesto` da inviare. Senza auth_time non è recente.
+ * Il corpo mantiene `rifai_login` e `url_login`: il portale lo tratta come ogni altra riautenticazione.
+ */
+export function richiediOtpRecente(s: Sessione, oraMs = Date.now()): RispostaRifaiLogin | undefined {
+  if (richiediAccessoRecente(s, FINESTRA_OTP_MINUTI, oraMs) === undefined) return undefined;
+  return { stato: 401, corpo: { errore: 'inserisci di nuovo il codice OTP', codice: 'otp_richiesto', otp_richiesto: true, rifai_login: true, url_login: URL_RIAUTENTICAZIONE } };
+}
+
+/** Stato dell'OTP per il portale (rotta /me): se è ancora valido e per quanti secondi. */
+export function statoOtp(s: Sessione, oraMs = Date.now()): { valido: boolean; residuo_s: number } {
+  const t = s.auth_time;
+  if (typeof t !== 'number' || !Number.isFinite(t)) return { valido: false, residuo_s: 0 };
+  const residuo = FINESTRA_OTP_MINUTI * 60 - (Math.floor(oraMs / 1000) - t);
+  return residuo >= 0 ? { valido: true, residuo_s: residuo } : { valido: false, residuo_s: 0 };
 }
 
 const b64u = (b: Buffer | string) => Buffer.from(b).toString('base64url');
@@ -161,8 +184,8 @@ export class ErroreServizioLogin extends ErroreLogin {}
 export interface Oidc {
   /** `riautentica`: prompt=login&max_age=0, per far rifare l'accesso (azioni sensibili). */
   urlLogin(p: { stato: string; nonce: string; challenge: string; redirectUri: string; riautentica?: boolean }): Promise<string>;
-  /** Scambia il codice e restituisce la sessione già verificata. */
-  completaLogin(p: { code: string; verifier: string; nonce: string; redirectUri: string }): Promise<Sessione>;
+  /** Scambia il codice e restituisce la sessione già verificata. `riautentica`: l'accesso deve essere appena rifatto (auth_time di pochi istanti fa, step-up OTP #112); `scadenzaSessione` (secondi Unix): la sessione che si rinnova non vive oltre quella in corso (massimo 8 ore, #58 D11). */
+  completaLogin(p: { code: string; verifier: string; nonce: string; redirectUri: string; riautentica?: boolean; scadenzaSessione?: number }): Promise<Sessione>;
   urlLogout(): Promise<string | undefined>;
 }
 
@@ -257,7 +280,7 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
     return claims;
   }
 
-  function sessioneDaClaims(claims: Record<string, unknown>): Sessione {
+  function sessioneDaClaims(claims: Record<string, unknown>, riautentica = false, scadenzaSessione?: number): Sessione {
     const realm = (claims.realm_access as { roles?: unknown } | undefined)?.roles;
     const client = (claims.resource_access as Record<string, { roles?: unknown }> | undefined)?.[cfg.clientId]?.roles;
     const tutti = [...(Array.isArray(realm) ? realm : []), ...(Array.isArray(client) ? client : [])].map(String);
@@ -273,6 +296,8 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
     const authTime = claims.auth_time;
     if (typeof authTime !== 'number' || !Number.isFinite(authTime) || adesso - authTime > MAX_AGE_ACCESSO_S) throw new ErroreLogin('mfa mancante', 'mfa_mancante', soggetto);
     if (authTime > adesso + TOLLERANZA_ORARIO_S) throw new ErroreLogin('auth_time nel futuro');
+    // Step-up OTP (#112): con prompt=login&max_age=0 Keycloak rifà password e OTP adesso; un auth_time più vecchio vuol dire che l'OTP non è stato chiesto.
+    if (riautentica && adesso - authTime > ETA_MASSIMA_RIAUTENTICAZIONE_S) throw new ErroreLogin('otp non rifatto', 'mfa_mancante', soggetto);
 
     if (ruoli.length === 0) throw new ErroreLogin('nessun ruolo della dashboard assegnato', 'ruolo_mancante', soggetto);
     const grezzo = claims[cfg.claimBusiness];
@@ -284,7 +309,8 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
       email: typeof claims.email === 'string' ? claims.email.slice(0, 254) : null,
       ruoli,
       business: ruoli.includes('owner') ? null : business,
-      exp: adesso + DURATA_SESSIONE_S,
+      // Con la riautenticazione (OTP) la durata massima resta quella della sessione in corso: un OTP rifatto non allunga le 8 ore (#58 D11).
+      exp: riautentica && typeof scadenzaSessione === 'number' ? Math.min(adesso + DURATA_SESSIONE_S, scadenzaSessione) : adesso + DURATA_SESSIONE_S,
       acr: String(claims.acr),
       amr,
       auth_time: authTime,
@@ -319,7 +345,7 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
         body: corpo,
       });
       if (!r.id_token) throw new ErroreLogin('Keycloak non ha restituito un ID token');
-      return sessioneDaClaims(await verificaIdToken(r.id_token, p.nonce));
+      return sessioneDaClaims(await verificaIdToken(r.id_token, p.nonce), p.riautentica === true, p.scadenzaSessione);
     },
     async urlLogout() {
       const s = await scopri();

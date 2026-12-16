@@ -87,7 +87,10 @@ function chiama(metodo,path,body,opz){
   return fetch('/dashboard/api'+path,o).then(function(r){
     if(r.status===401){
       fin();
-      if(opz&&opz.senzaLogin){var e401=new Error('sessione scaduta');e401.status=401;throw e401;}
+      if(opz&&opz.senzaLogin){
+        // OTP scaduto (#112): l'errore porta i dati e il segno otp, così chi aggiorna in silenzio (Oggi) sa che serve l'OTP e non un nuovo accesso.
+        return r.json().catch(function(){return {};}).then(function(j){var e401=new Error('sessione scaduta');e401.status=401;if(j&&j.rifai_login){e401.dati=j;e401.otp=Boolean(j.otp_richiesto);}throw e401;});
+      }
       // 401 con rifai_login: la sessione c'e' ma l'azione e' sensibile e serve un accesso recente (#58 D11). Niente reindirizzamento: l'errore porta i dati e chi chiama (fallita) apre riautentica.
       return r.json().catch(function(){return {};}).then(function(j){
         if(j&&j.rifai_login){var er=new Error(j.errore||'Conferma di nuovo l’accesso');er.status=401;er.dati=j;throw er;}
@@ -99,14 +102,16 @@ function chiama(metodo,path,body,opz){
 }
 function qs(p){var q=new URLSearchParams();Object.keys(p||{}).forEach(function(k){if(p[k]!==''&&p[k]!=null&&p[k]!==false)q.set(k,p[k]);});var s=q.toString();return s?'?'+s:'';}
 function api(path,p,opz){return chiama('GET',path+qs(p),undefined,opz);}
-function scarica(path,p){location.href='/dashboard/api'+path+qs(p);}
+/** Esportazioni: passano dalla sessione (scaricaSicuro) così, se l'OTP e' scaduto (#112), si apre la riautenticazione invece di una pagina d'errore. Il nome del file e' quello del servizio. */
+function scarica(path,p){return scaricaSicuro(path,p).catch(fallita);}
 /** Scarica un file con la sessione e, su 401 con rifai_login, apre riautentica invece di mostrare una pagina d'errore: va usato per i CSV delle azioni sensibili. Gli altri usano scarica. */
 function scaricaSicuro(path,p,nomeFile){
   var o={method:'GET',credentials:'same-origin',headers:{Accept:'application/json'}};
   return fetch('/dashboard/api'+path+qs(p),o).then(function(r){
     if(r.ok){
       return r.blob().then(function(b){
-        var u=URL.createObjectURL(b),a=E('a',{href:u,download:nomeFile||'esportazione.csv'});
+        var cd=r.headers&&r.headers.get?r.headers.get('Content-Disposition'):null,mn=cd&&/filename="([A-Za-z0-9._-]{1,80})"/.exec(cd);
+        var u=URL.createObjectURL(b),a=E('a',{href:u,download:nomeFile||(mn&&mn[1])||'esportazione.csv'});
         document.body.appendChild(a);a.click();document.body.removeChild(a);
         setTimeout(function(){URL.revokeObjectURL(u);},1000);
       });
@@ -139,6 +144,13 @@ function ripristinaRitorno(){
 /** Azione sensibile con accesso non recente (401 rifai_login): chiede di confermare di nuovo l'accesso. dati.url_login deve restare nel portale (/dashboard/login...). */
 function riautentica(dati){
   var url=dati&&typeof dati.url_login==='string'&&dati.url_login.indexOf('/dashboard/login')===0?dati.url_login:'/dashboard/login?riautentica=1';
+  if(dati&&dati.otp_richiesto){
+    // OTP step-up (#112): vale 5 minuti. Piu' richieste che falliscono insieme aprono una sola finestra. Le letture si ricaricano da sole al ritorno; le modifiche le ripete chi le stava facendo.
+    var aperta=$('#modale');
+    if(aperta&&!aperta.hidden&&$('#modale-t',aperta)&&$('#modale-t',aperta).textContent==='Inserisci di nuovo il codice OTP')return;
+    modale('Inserisci di nuovo il codice OTP',E('p',{text:'Per sicurezza il codice OTP serve ogni 5 minuti. Tornerai a questa pagina; se stavi facendo una modifica, dopo il codice controlla e ripeti tu l’azione.'}),[{testo:'Annulla'},{testo:'Inserisci il codice',pri:true,fn:function(){salvaRitorno();location.href=url;}}]);
+    return;
+  }
   modale('Conferma di nuovo l’accesso',E('p',{text:'Per questa azione serve confermare di nuovo l’accesso. Tornerai a questa pagina, poi potrai ripetere l’azione.'}),[{testo:'Annulla'},{testo:'Conferma l’accesso',pri:true,fn:function(){salvaRitorno();location.href=url;}}]);
 }
 
@@ -379,7 +391,7 @@ function caricamento(vistaOggi){
   var v=$('#vista');v.textContent='';v.setAttribute('aria-busy','true');
   v.appendChild(E('div',{class:'pg'},[E('div',{class:'sr',role:'status',text:'Caricamento in corso'}),E('div',{class:'skel t','aria-hidden':'true'}),E('div',{class:'kpis','aria-hidden':'true'},[E('div',{class:'skel k'}),E('div',{class:'skel k'}),E('div',{class:'skel k'}),E('div',{class:'skel k'})]),E('div',{class:'skel b','aria-hidden':'true'})]));
 }
-function errVista(e){var v=$('#vista');v.textContent='';v.removeAttribute('aria-busy');v.appendChild(E('div',{class:'err',role:'alert'},[I('allarme'),E('span',null,[E('b',{text:'Non riesco a caricare questa pagina. '}),e&&e.message?e.message:String(e)]),E('span',{class:'sp'}),btn('Riprova',carica,'sm')]));}
+function errVista(e){if(e&&e.dati&&e.dati.rifai_login)riautentica(e.dati);var v=$('#vista');v.textContent='';v.removeAttribute('aria-busy');v.appendChild(E('div',{class:'err',role:'alert'},[I('allarme'),E('span',null,[E('b',{text:'Non riesco a caricare questa pagina. '}),e&&e.message?e.message:String(e)]),E('span',{class:'sp'}),btn('Riprova',carica,'sm')]));}
 /** Pagina standard: contenitore con titolo, sottotitolo e azioni; restituisce il contenitore dove aggiungere il resto. */
 function pagina(titolo,azioni,sotto){
   var v=$('#vista');v.textContent='';v.removeAttribute('aria-busy');
@@ -502,7 +514,7 @@ function aggiornaBriciole(){
 /** In Oggi (S.oggiVivo) un 401 non porta al login da qui: lo mostra la pagina con il suo invito (segnaScaduta, oggi.ts). Altrove resta il reindirizzamento. */
 function aggiornaBadge(){
   var opz={senzaLogin:Boolean(S.oggiVivo)};
-  function ko(e){if(e&&e.status===401&&S.oggiVivo)segnaScaduta();}
+  function ko(e){if(e&&e.status===401&&S.oggiVivo)segnaScaduta(e);}
   var p=[api('/ticket-viste',{business:bz()},opz).then(function(c){S.badge.ticket=c.da_prendere||0;}).catch(ko),
     api('/attivita',{assegnato:io(),scadute:'true',limite:1,business:bz()},opz).then(function(c){S.badge.attivita=c.totale||0;}).catch(ko)];
   if(puo('avvisi'))p.push(av_conteggio(opz)); // campanella e badge della voce Avvisi (solo owner)

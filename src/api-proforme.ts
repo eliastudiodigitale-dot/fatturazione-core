@@ -6,7 +6,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { DepsOperativo } from './dashboard-api.js';
 import { consenti, ctx, type Guardie } from './api-comune.js';
-import { richiediAccessoRecente } from './dashboard-auth.js';
+import { richiediOtpRecente } from './dashboard-auth.js';
 import { contestoEmissione } from './emissione.js';
 import { creaGotenberg } from './gotenberg.js';
 import { approvaProforma, rifiutaProforma, salvaNote, NOTE_MAX, type DepsApprovazione, type Richiedente } from './proforma-approvazione.js';
@@ -23,7 +23,6 @@ import { elencaDaInviare, inviaProforma, type DocumentoDaInviare } from './profo
 import { randomBytes } from 'node:crypto';
 
 const P = '/dashboard/api/proforme';
-const MINUTI_ACCESSO_RECENTE = 15;
 const taskIdSchema = { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$' };
 
 /**
@@ -173,11 +172,11 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
     const { ambito, s } = ctx(req);
     return { ambito, sub: s.sub, ruoli: s.ruoli.join(','), rete: req.ip };
   };
-  /** Controlli comuni delle scritture: permesso (solo owner), accesso recente (15 minuti, 401 rifai_login), ClickUp configurato. */
+  /** Controlli comuni delle scritture: permesso (solo owner), OTP degli ultimi 5 minuti (401 otp_richiesto, #112, #110.3), ClickUp configurato. */
   const preparaScrittura = (req: Parameters<typeof ctx>[0], reply: { code(n: number): { send(b: unknown): unknown } }, azione: string, recente: boolean) => {
     consenti(ctx(req).p.proforme, azione);
     if (recente) {
-      const r = richiediAccessoRecente(req.sessione!, MINUTI_ACCESSO_RECENTE);
+      const r = richiediOtpRecente(req.sessione!);
       if (r) return reply.code(r.stato).send(r.corpo);
     }
     if (!deps.clickup) return reply.code(409).send({ errore: 'ClickUp non è configurato: il flusso proforme non può funzionare.', codice: 'flusso_non_attivo' });

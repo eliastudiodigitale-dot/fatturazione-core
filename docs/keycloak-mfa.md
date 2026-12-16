@@ -408,6 +408,12 @@ else:
 
 Questa prova si fa solo dopo il rilascio 0.2.0 [DA VERIFICARE]. Con `prova-mfa` (ormai con OTP configurato, attività e ruolo del punto 11.0.3): finestra privata, `https://gestione.gazzolaelia.it/dashboard`, password, codice OTP: il portale si apre. Con la password sbagliata o senza il secondo fattore non si entra. Prova anche un'azione sensibile: il portale manda `prompt=login&max_age=0` e deve chiedere di nuovo password e OTP (comportamento atteso, passo 4.2).
 
+### 11.2b OTP ogni 5 minuti nel portale (#112, #118) [DA VERIFICARE con Keycloak vero]
+
+Il portale non si fida più della sola sessione: ogni operazione (leggere un elenco, aprire una scheda, salvare, approvare) chiede che il codice OTP sia stato inserito negli ultimi 5 minuti. Passati i 5 minuti il servizio risponde 401 `otp_richiesto`; il portale mostra "Inserisci di nuovo il codice OTP" e manda a Keycloak `prompt=login&max_age=0` (come per le azioni sensibili, punto 4.2): Keycloak chiede di nuovo password e secondo fattore, il servizio controlla che `acr` e `amr` siano giusti, che `auth_time` sia di pochi istanti fa (non oltre 120 secondi) e che la persona sia la stessa della sessione, poi rimette `auth_time` nella sessione. Il servizio non gestisce mai l'OTP: lo controlla solo Keycloak. Nessuna impostazione nuova né segreto nuovo: la finestra (5 minuti) è una costante nel codice (`FINESTRA_OTP_MINUTI` in `src/dashboard-auth.ts`).
+
+Prova dopo il rilascio (finestra privata, `prova-mfa` o l'owner): 1) entra nel portale, lavora normalmente per meno di 5 minuti; 2) aspetta più di 5 minuti, poi apri una pagina o clicca un pulsante: compare la finestra dell'OTP; 3) premi "Inserisci il codice", inserisci password e OTP: si torna alla stessa pagina; le pagine si ricaricano da sole, le modifiche vanno ripetute a mano; 4) controlla nel registro eventi di Keycloak che compaia un `LOGIN` a ogni rifacimento. [DA VERIFICARE] che con `prompt=login` Keycloak richieda anche la password (si accetta: è il comportamento più sicuro); se in futuro vorrai solo l'OTP si può usare lo step-up con livelli di Keycloak (condizione "Level of Authentication" con Max age 300 sul livello 2), senza cambiare il servizio. [DA VERIFICARE] se il tempo trascorso su Keycloak (password e OTP) con `auth_time` oltre i 120 secondi dà rifiuti: in quel caso il servizio risponde "Accesso non consentito" e basta riprovare.
+
 ### 11.3 Token senza `acr=mfa`: il portale deve rifiutarlo
 
 Anche questa prova solo dopo il rilascio 0.2.0. Non si fa mai toccando il client di produzione, né con l'account owner.
