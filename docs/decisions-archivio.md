@@ -70,3 +70,6 @@ Formato: #N | sostituita il AAAA-MM-GG da #M | decisione originale (breve) | mot
 #114 | sostituita il 2026-12-16 da #130 (in place) | PDF caricato dal portale per la copia di cortesia: oltre all'invio da RAM si allega anche al campo doc-allegati della task ClickUp, se possibile | Elia non vuole file in ClickUp, l'allegato è tolto
 #121 | precisata il 2026-12-16 da #130 (in place, solo l'ultima frase) | allegare in doc-allegati (#114): si prova, se al primo test non funziona si toglie | nessun allegato in doc-allegati
 #125 | sostituita il 2026-12-16 da #133 (in place) | P5: solo visual ha liste di progetti (3d e Rendering); gli altri business hanno solo CRM e documenti | P5 da fare per reti e visual, lista progetti per attività scelta dal portale
+#79 | precisata il 2026-12-16 da #140 (in place, solo i nomi) | piani SLA heyciar 48h, 3g, 5g, 7g | nomi 48h, 3d, 5d, 7d
+#124 | precisata il 2026-12-16 da #142 (in place, solo il nome) | campo custom del tipo documento "tipologia" (proforma, fattura, nota credito) | campo "tipo-doc" (proforma, fattura, nota-credito)
+#132 | precisata il 2026-12-16 da #142 (in place, solo il nome) | task della nota con tipologia = "nota credito" | tipo-doc = "nota-credito"
