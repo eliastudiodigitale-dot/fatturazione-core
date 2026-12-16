@@ -15,6 +15,7 @@ import { ErroreCodaClickUpPiena } from './clickup.js';
 import { guasto, testoDi } from './clienti-documenti.js';
 import type { ProformeConfig } from './config.js';
 import { leggiProformeDaApprovare, type EsitoLista, type FonteProforme, type ProformaDaApprovare } from './proforme-da-approvare.js';
+import { creaProformaDaBozza, leggiBozzeDaCreare, type BozzaProforma, type EsitoCreaProforma } from './proforme-bozze.js';
 import { anteprimaProforma } from './proforma-anteprima.js';
 import { escapeHtml } from './proforma-html.js';
 import { obj, testoOVuoto } from './api-comune.js';
@@ -94,6 +95,17 @@ export interface RispostaDaInviare {
   vecchio: boolean;
 }
 
+export interface RispostaBozze {
+  /** Interruttore acceso (PROFORME_FLUSSO_ATTIVO). Spento: l'elenco si legge lo stesso, ma "Crea proforma" non è consentito (n8n è ancora acceso). */
+  attivo: boolean;
+  /** ClickUp configurato e almeno una lista in PROFORME_LISTE. */
+  configurato: boolean;
+  totale: number;
+  bozze: BozzaProforma[];
+  liste: EsitoLista[];
+  vecchio: boolean;
+}
+
 const VUOTA = (attivo: boolean, configurato: boolean): RispostaDaApprovare => ({ attivo, configurato, totale: 0, proforme: [], liste: [], vecchio: false });
 
 export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guardie: Guardie): void {
@@ -108,6 +120,16 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
     const r = await leggiProformeDaApprovare(fonteDaPortale(deps.clickup, { conNomeCliente: completa }), cfg.liste, { verificaBusiness: completa });
     return { attivo: true, configurato: true, totale: r.proforme.length, proforme: r.proforme, liste: r.liste, vecchio: r.vecchio };
   };
+
+  // "Bozze da creare": progetti con lo stato "da creare pf" (anche se di tipo done in ClickUp). Si leggono anche con l'interruttore spento (la pagina le mostra, il
+  // pulsante no): è una lettura del portale con la cache di 3 minuti, come le da approvare. Nessun dato nel DB o nei log.
+  app.get(`${P}/bozze`, { preHandler: lettura }, async (req, reply): Promise<RispostaBozze> => {
+    accesso(req);
+    reply.header('Cache-Control', 'no-store');
+    if (!deps.clickup || cfg.liste.length === 0) return { attivo: cfg.attivo, configurato: false, totale: 0, bozze: [], liste: [], vecchio: false };
+    const r = await leggiBozzeDaCreare(fonteDaPortale(deps.clickup), cfg.liste, { verificaBusiness: true });
+    return { attivo: cfg.attivo, configurato: true, totale: r.bozze.length, bozze: r.bozze, liste: r.liste, vecchio: r.vecchio };
+  });
 
   // Anteprima (P2): lo stesso HTML del PDF, generato in RAM a ogni richiesta, mai salvato. GET senza effetti: serve come `src` dell'iframe. Solo task che risultano
   // nell'elenco da approvare. Chi chiede JSON (Accept: application/json) riceve l'errore come JSON { errore, messaggio }, gli altri una pagina d'errore leggibile.
@@ -207,6 +229,22 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
       if (no) return no;
       const r = await rifiutaProforma(depsApprovazione(req), req.params.taskId, richiedente(req));
       req.log.info({ evento: 'proforma_rifiutata' }, 'proforma rifiutata dal portale');
+      reply.header('Cache-Control', 'no-store');
+      return r;
+    },
+  );
+
+  // "Crea proforma" da una bozza (stato "da creare pf"): casella proforma a vero sul progetto e proforma subito tra le da approvare, senza aspettare il giro dei 5
+  // minuti. Non riserva numeri (resta all'Approva). Solo owner, OTP degli ultimi 5 minuti, interruttore acceso (409 flusso_non_attivo). Due clic = una scrittura.
+  app.post<{ Params: { taskId: string } }>(
+    `${P}/:taskId/crea`,
+    { preHandler: guardie.scrittura, schema: { params: obj({ taskId: taskIdSchema }, ['taskId']) } },
+    async (req, reply): Promise<EsitoCreaProforma | unknown> => {
+      const no = preparaScrittura(req, reply, 'creare le proforme', true);
+      if (no) return no;
+      const r = await creaProformaDaBozza(depsApprovazione(req), req.params.taskId, richiedente(req));
+      // Nel log solo l'esito (mai nomi, importi o id del cliente).
+      req.log.info({ evento: 'proforma_creata_da_bozza', esito: r.esito, in_elenco: r.in_elenco }, 'proforma creata dal portale da una bozza');
       reply.header('Cache-Control', 'no-store');
       return r;
     },

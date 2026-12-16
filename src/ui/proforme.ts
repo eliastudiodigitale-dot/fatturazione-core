@@ -4,6 +4,9 @@
 // assegnato e il riquadro delle note facoltative con "Invia email") e Rifiuta (conferma, nessun numero consumato). P4 (#106, #109): sotto la tabella la sezione
 // "Approvate da inviare" (proforme con numero reale la cui task non è ancora "pf inviata") e "Invia email": scrive le note, invia con Brevo e porta la task a
 // "pf inviata"; un secondo clic non rimanda l'email.
+// "Bozze da creare": sotto la tabella delle da approvare, i progetti con lo stato ClickUp "da creare pf" (anche se di tipo done) con i dati per il controllo e il
+// pulsante "Crea proforma" (conferma, poi casella proforma vera e proforma subito tra le da approvare; nessun numero consumato). Spento l'interruttore del flusso
+// il pulsante è disattivato e la pagina dice perché (n8n è ancora acceso).
 // I dati si leggono da ClickUp a ogni apertura e non si salvano in nessun posto del browser (#65): le note restano solo nel riquadro finché non si salvano
 // nel servizio (RAM cifrata) e si perdono se si chiude la finestra senza salvarle.
 // Convenzioni: prefisso pf_, nessun backtick né "${" (è String.raw), DOM solo con E/T, niente stili in linea (docs/portale-convenzioni.md).
@@ -15,6 +18,8 @@ export const PROFORME = String.raw`
 // ---------------------------------------------------------------- Proforme da approvare
 var PF_CAMPI={pubTrackId:'pubTrackId',proforma:'proforma',pfCreata:'pf-creata',cliente:'cliente',firmatoPer:'Firmato per'};
 var PF_PROBLEMI={email_mancante:'Email mancante',totale_zero:'Totale zero',business_non_riconosciuto:'Business non riconosciuto'};
+var PF_PROBLEMI_BOZZA={email_mancante:'Email mancante',totale_zero:'Totale zero',business_non_riconosciuto:'Business non riconosciuto',cliente_mancante:'Cliente non collegato',pubtrackid_mancante:'pubTrackId mancante'};
+var PF_STATO_BOZZA={gia_richiesta:'Già tra le proforme da approvare',gia_creata:'Proforma già creata'};
 var PF_NOTA='Approva assegna il numero vero, crea il PDF e la task in "proforme e fatture". Rifiuta toglie la casella senza consumare nessun numero.';
 var PF_NOTE_MAX=2000;
 function pf_campi(l){return (l||[]).map(function(k){return PF_CAMPI[k]||k;}).join(', ');}
@@ -241,9 +246,58 @@ function pf_disegna_approvare(pg,d){
   ]));
   annuncia(pf_etichetta(d.proforme.length),false);
 }
-function pf_disegna(d,di){
+/** Messaggio dopo "Crea proforma": dice se il progetto è già tra le da approvare o se la casella era già a posto (nessuna scrittura). */
+function pf_crea_esito(r){
+  if(r&&r.esito==='gia_creata')return 'La proforma di questo progetto risulta già creata: nessuna scrittura.';
+  if(r&&r.esito==='gia_richiesta')return 'La casella proforma era già attiva: il progetto è tra le proforme da approvare.';
+  if(r&&r.in_elenco===true)return 'Proforma creata: il progetto è tra le proforme da approvare. Il numero si assegna con Approva.';
+  return 'Casella proforma attivata in ClickUp. Se il progetto non compare tra le proforme da approvare, aggiorna l’elenco.';
+}
+function pf_crea(b){
+  pf_conferma('Crea la proforma di '+b.progetto,'Il progetto va subito tra le proforme da approvare, senza aspettare i 5 minuti: la casella proforma si attiva in ClickUp. Non si consuma nessun numero: il numero vero si assegna solo con Approva. Totale: '+euro2(b.totale)+'.','Crea proforma',
+    function(){return chiama('POST','/proforme/'+enc(b.task_id)+'/crea',{});},
+    function(r){chiudiModale();avviso(pf_crea_esito(r));carica();});
+}
+function pf_riga_bozza(b,spento){
+  var etichette=(b.problemi||[]).map(function(k){return PF_PROBLEMI_BOZZA[k]||k;});
+  var stato=PF_STATO_BOZZA[b.stato];
+  var crea=E('button',{type:'button',class:'btn sm pri','aria-label':'Crea proforma di '+b.progetto,'aria-haspopup':'dialog',on:{click:function(){pf_crea(b);}},text:'Crea proforma'});
+  if(spento||!b.creabile){crea.disabled=true;crea.setAttribute('aria-describedby',spento?'pf-bozze-spento':'pf-bozze-nota');}
+  return E('tr',{'data-id':b.task_id},[
+    E('td',{text:b.progetto}),
+    E('td',null,b.cliente?T(b.cliente):E('span',{class:'mut',text:'non letto da ClickUp'})),
+    E('td',{class:'n num',text:euro2(b.firmato_per)}),
+    E('td',{class:'n num'},b.valorepf===null||b.valorepf===undefined?E('span',{class:'mut',text:'sulle sottotask'}):T(euro2(b.valorepf))),
+    E('td',{class:'n num',text:euro2(b.totale)}),
+    E('td',null,[puntoBiz(b.attivita_nome),b.attivita_nome||b.attivita]),
+    E('td',null,(stato||etichette.length)?E('div',{class:'row w'},(stato?[tag(stato,'verde')]:[]).concat(etichette.map(function(t){return tag(t,'ambra');}))):E('span',{class:'mut',text:'Nessuno'})),
+    E('td',null,crea)
+  ]);
+}
+/** Sezione "Bozze da creare": progetti nello stato "da creare pf" da controllare e avviare. b nullo = la lettura non è riuscita (si dice, con "Riprova"). */
+function pf_disegna_bozze(pg,b,avvisiListe){
+  var titolo=E('h2',{class:'pf-h2',text:'Bozze da creare'});
+  if(!b){var c=E('div');pg.appendChild(c);pf_errore(c,{message:'Le bozze da creare non si leggono.'},function(){carica();});return;}
+  if(!b.configurato)return;
+  if(avvisiListe)pf_avvisi_liste(b).forEach(function(n){pg.appendChild(n);});
+  var spento=!b.attivo;
+  var righe=b.bozze||[];
+  var testa=E('div',{class:'h'},[titolo,E('span',{class:'sp'}),E('span',{class:'mut',text:righe.length===1?'1 bozza':righe.length+' bozze'})]);
+  var avv=spento?[E('p',{class:'err',id:'pf-bozze-spento',role:'status'},[I('allarme'),E('span',null,[E('b',{text:'Flusso proforme spento. '}),'"Crea proforma" è disattivato finché n8n è acceso: si accende da Impostazioni > Variabili (PROFORME_FLUSSO_ATTIVO) quando n8n è spento.'])])]:[];
+  var nota=E('p',{class:'mut pf-nota',id:'pf-bozze-nota',text:'Sono i progetti nello stato "da creare pf". "Crea proforma" attiva la casella proforma del progetto in ClickUp (come Inviapf) e la proforma compare subito tra quelle da approvare; non si assegna nessun numero. Serve un cliente collegato e il pubTrackId.'});
+  if(!righe.length){pg.appendChild(E('div',{class:'card sp0'},[testa].concat(avv).concat([nota,E('p',{class:'mut pf-nota',text:'Nessun progetto è nello stato "da creare pf".'})])));return;}
+  var tab=E('table',{class:'tbl pf-t'},[
+    E('caption',{class:'sr',text:'Bozze di proforma da creare'}),
+    E('thead',null,E('tr',null,[['Progetto',0],['Cliente',0],['Firmato per',1],['valorepf',1],['Totale',1],['Attività',0],['Stato e problemi',0],['Azioni',0]].map(function(h){return E('th',{scope:'col',class:h[1]?'n':'',text:h[0]});}))),
+    E('tbody',null,righe.map(function(x){return pf_riga_bozza(x,spento);}))
+  ]);
+  if(b.vecchio)avv.push(E('p',{class:'mut',role:'status',text:'ClickUp non risponde: i dati vengono dalla memoria e potrebbero non essere aggiornati.'}));
+  pg.appendChild(E('div',{class:'card sp0'},[testa].concat(avv).concat([nota,E('div',{class:'scroll pf-scorri',role:'region','aria-label':'Tabella delle bozze da creare',tabindex:'0'},tab)])));
+}
+function pf_disegna(d,di,bz){
   var pg=pagina('Proforme da approvare',[btn('Aggiorna',function(){carica();},'','riapri','Aggiorna')],'progetti con la casella proforma attiva in ClickUp, e proforme approvate che aspettano l’email');
   pf_disegna_approvare(pg,d);
+  pf_disegna_bozze(pg,bz,!d.attivo);
   if(di)pf_disegna_inviare(pg,di);
   else{var c=E('div');pg.appendChild(c);pf_errore(c,{message:'Le proforme approvate da inviare non si leggono.'},function(){carica();});}
 }
@@ -252,10 +306,13 @@ function proformePagina(){
   return api('/proforme/da-approvare').then(function(d){
     S.badge.proforme=d.attivo&&d.configurato?d.totale:0;
     // Le approvate da inviare: un guasto qui non toglie la tabella delle proforme da approvare (si dice sotto, con "Riprova").
-    return api('/proforme/da-inviare').catch(function(e){if(e&&e.status===401)throw e;return null;}).then(function(di){
-      pf_disegna(d,di);
-      menu();
-      sdi_approvate(); // fattura (#111.1): sotto l'elenco, le proforme approvate da incassare e fatturare (modulo sdi_, src/ui/fattura-sdi.ts)
+    // Le bozze da creare: stessa regola, un guasto qui non toglie le altre tabelle.
+    return api('/proforme/bozze').catch(function(e){if(e&&e.status===401)throw e;return null;}).then(function(bz){
+      return api('/proforme/da-inviare').catch(function(e){if(e&&e.status===401)throw e;return null;}).then(function(di){
+        pf_disegna(d,di,bz);
+        menu();
+        sdi_approvate(); // fattura (#111.1): sotto l'elenco, le proforme approvate da incassare e fatturare (modulo sdi_, src/ui/fattura-sdi.ts)
+      });
     });
   }).catch(function(e){
     if(e&&e.dati&&e.dati.rifai_login){riautentica(e.dati);return;} // OTP scaduto (#112): si apre la riautenticazione, non l'errore generico
