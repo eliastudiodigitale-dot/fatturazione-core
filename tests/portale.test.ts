@@ -47,14 +47,14 @@ describe('SLA a piani (#46)', () => {
     return leggiSla(pool);
   };
 
-  it('heyciar: piani 48h, 3g, 5g, 7g; il piano ha termini fissi e la priorità non li cambia', async () => {
+  it('heyciar: piani 48h, 3d, 5d, 7d; il piano ha termini fissi e la priorità non li cambia', async () => {
     const c = await sla();
-    expect(Object.keys(c.business['1201170000006998']!.piani).sort()).toEqual(['3g', '48h', '5g', '7g']);
+    expect(Object.keys(c.business['1201170000006998']!.piani).sort()).toEqual(['3d', '48h', '5d', '7d']);
     const normale = scadenze(c, '1201170000006998', 'normale', t0, '48h');
     const urgente = scadenze(c, '1201170000006998', 'urgente', t0, '48h');
     expect(normale.risoluzione!.toISOString()).toBe('2026-11-03T10:00:00.000Z');
     expect(urgente.risoluzione!.toISOString()).toBe(normale.risoluzione!.toISOString());
-    expect(scadenze(c, '1201170000006998', 'normale', t0, '7g').risoluzione!.toISOString()).toBe('2026-11-08T10:00:00.000Z');
+    expect(scadenze(c, '1201170000006998', 'normale', t0, '7d').risoluzione!.toISOString()).toBe('2026-11-08T10:00:00.000Z');
     expect(normale.piano).toBe('48h');
   });
   it('senza piano a pagamento (nessuno) non ci sono scadenze: best effort', async () => {
@@ -79,7 +79,7 @@ describe('SLA a piani (#46)', () => {
 
 describe('impostazioni SLA dal portale (#46)', () => {
   const url = '/dashboard/api/impostazioni/sla';
-  const heyciar = { business: '1201170000006998', standard: null, piano_predefinito: 'nessuno', piani: [{ piano: '48h', prima_risposta_ore: 24, risoluzione_ore: 48 }, { piano: '3g', prima_risposta_ore: 36, risoluzione_ore: 72 }] };
+  const heyciar = { business: '1201170000006998', standard: null, piano_predefinito: 'nessuno', piani: [{ piano: '48h', prima_risposta_ore: 24, risoluzione_ore: 48 }, { piano: '3d', prima_risposta_ore: 36, risoluzione_ore: 72 }] };
   const reti = (extra: Record<string, unknown> = {}) => ({ business: '901510121735', standard: { prima_risposta_ore: 8, risoluzione_ore: 24 }, piano_predefinito: null, piani: [{ piano: 'oro', prima_risposta_ore: 2, risoluzione_ore: 4 }], ...extra });
   const put = (app: Awaited<ReturnType<typeof portale>>['app'], body: unknown, h: Record<string, string> = { ...OWNER, ...scrive }) => app.inject({ method: 'PUT', url, headers: h, payload: body as never });
 
@@ -89,7 +89,7 @@ describe('impostazioni SLA dal portale (#46)', () => {
     expect(r.predefinito).toEqual({ prima_risposta_ore: 24, risoluzione_ore: 72 });
     const h = r.business.find((b: { business: string }) => b.business === '1201170000006998');
     expect(h.piano_predefinito).toBe('nessuno');
-    expect(h.piani.map((p: { piano: string }) => p.piano).sort()).toEqual(['3g', '48h', '5g', '7g']);
+    expect(h.piani.map((p: { piano: string }) => p.piano).sort()).toEqual(['3d', '48h', '5d', '7d']);
     expect(r.business.map((b: { business: string }) => b.business)).toEqual(expect.arrayContaining(['1201170000006998', '900000000001', '901510121735']));
     await app.close();
   });
@@ -118,11 +118,11 @@ describe('impostazioni SLA dal portale (#46)', () => {
 
   it('un piano tolto resta nel DB ma non si può più assegnare; si può rimettere', async () => {
     const { app } = await portale();
-    const r = await put(app, { predefinito: { prima_risposta_ore: 24, risoluzione_ore: 72 }, business: [{ ...heyciar, piani: [{ piano: '3g', prima_risposta_ore: 36, risoluzione_ore: 72 }] }] });
+    const r = await put(app, { predefinito: { prima_risposta_ore: 24, risoluzione_ore: 72 }, business: [{ ...heyciar, piani: [{ piano: '3d', prima_risposta_ore: 36, risoluzione_ore: 72 }] }] });
     expect(r.statusCode).toBe(200);
     const sla = await leggiSla(pool);
     expect((await admin.query(`SELECT piano, attivo FROM sla_piani WHERE business = '1201170000006998' ORDER BY piano`)).rows).toEqual([
-      { piano: '3g', attivo: true }, { piano: '48h', attivo: false }, { piano: '5g', attivo: false }, { piano: '7g', attivo: false },
+      { piano: '3d', attivo: true }, { piano: '48h', attivo: false }, { piano: '5d', attivo: false }, { piano: '7d', attivo: false },
     ]);
     expect(() => scadenze(sla, '1201170000006998', 'normale', new Date(), '48h')).toThrow('48h');
     await put(app, { predefinito: { prima_risposta_ore: 24, risoluzione_ore: 72 }, business: [heyciar] });
@@ -167,7 +167,7 @@ describe('impostazioni SLA dal portale (#46)', () => {
   it('piani per attività disponibili ai menu', async () => {
     const { app } = await portale();
     const r = (await app.inject({ method: 'GET', url: '/dashboard/api/piani-sla', headers: cookie(['assistenza'], ['1201170000006998']) })).json();
-    expect(r.per_business['1201170000006998'].sort()).toEqual(['3g', '48h', '5g', '7g', 'nessuno']);
+    expect(r.per_business['1201170000006998'].sort()).toEqual(['3d', '48h', '5d', '7d', 'nessuno']);
     expect(r.predefiniti['1201170000006998']).toBe('nessuno');
     await app.close();
   });

@@ -123,6 +123,8 @@ export function catalogoVariabili(): VoceCatalogo[] {
     testo('CLICKUP_LIST_ID_FATTURA', 'ClickUp', 'Lista delle fatture', { controllo: idClickUp, maxLen: 64 }),
     testo('CLICKUP_LIST_ID_PROFORMA', 'ClickUp', 'Lista delle proforme', { controllo: idClickUp, maxLen: 64 }),
     testo('CLICKUP_LIST_ID_CLIENTI', 'ClickUp', 'Lista dei clienti', { controllo: idClickUp, maxLen: 64 }),
+    testo('CLICKUP_LIST_ID_TICKET', 'ClickUp', 'Lista dei ticket (cartella Assistenza); senza valore si usa quella del workspace reale', { controllo: idClickUp, maxLen: 64 }),
+    testo('CLICKUP_LIST_ID_PACCHETTI', 'ClickUp', 'Lista dei pacchetti ore (cartella Assistenza); senza valore si usa quella del workspace reale', { controllo: idClickUp, maxLen: 64 }),
     ...CAMPI_CLICKUP.map(([k, nome]) => testo(k, 'ClickUp: campi', `Identificativo del campo «${nome}»`, { controllo: idClickUp, maxLen: 64 })),
     // Worker, riconciliazione
     intero('WORKER_INTERNI_SEC', 'Worker', 'Intervallo del worker sui documenti interni (secondi)', 30, 3600),

@@ -23,7 +23,7 @@ export type ChiaveCampoCliente =
   | 'progettiCollegati'
   | 'ruolo';
 
-interface AttesoCampo {
+export interface AttesoCampo {
   /** Nomi accettati, confrontati con `norm` (minuscole, solo lettere e cifre): "P. IVA" e "p.iva" sono uguali. */
   nomi: string[];
   /** Tipi ClickUp preferiti se più campi hanno lo stesso nome; con un solo campo il tipo non conta per la scelta, ma un tipo fuori elenco finisce in `incerti`. */
@@ -95,7 +95,7 @@ export interface CampiClienteRisolti {
  * Campo di una lista per nome. Con più campi dello stesso nome vince il primo tipo preferito (nell'ordine di `atteso.tipi`) che ne ha uno solo;
  * se nemmeno il tipo basta a scegliere, si prende il primo e `ambiguo` è vero.
  */
-function perNome(campi: CampoLista[], atteso: AttesoCampo): { campo?: CampoLista; ambiguo: boolean } {
+export function perNome(campi: CampoLista[], atteso: AttesoCampo): { campo?: CampoLista; ambiguo: boolean } {
   const nomi = atteso.nomi.map(norm);
   const candidati = campi.filter((c) => nomi.includes(norm(c.name)));
   if (candidati.length <= 1) return { campo: candidati[0], ambiguo: false };
@@ -197,4 +197,50 @@ export async function scopriCampoClienteDocumenti(api: Pick<ClickUpApi, 'campiLi
  */
 export async function scopriCampoProgettoDocumenti(api: Pick<ClickUpApi, 'campiLista'>, listaDocumenti: string, o: { sovrascrittura?: string } = {}): Promise<CampoProgettoDocumenti> {
   return scopriRelazioneDocumenti(api, listaDocumenti, NOMI_CAMPO_PROGETTO_DOCUMENTI, o.sovrascrittura);
+}
+
+
+// ------------------------------------------------------------------ ticketing (#126, #137): campi delle liste "Ticket" e "Pacchetti ore", trovati per nome
+
+export type ChiaveCampoTicket = 'business' | 'cliente' | 'piano' | 'scadRisposta' | 'scadRisoluzione' | 'minuti' | 'pacchetto';
+export type ChiaveCampoPacchetto = 'business' | 'ore' | 'cliente';
+
+/** Nomi reali letti da Elia nella struttura del 2026-12-16 (docs/clickup/struttura-2026-12-16.md). La priorità è quella nativa di ClickUp, la scadenza del pacchetto la due date nativa (#140, #141). */
+export const CAMPI_TICKET_ATTESI: Record<ChiaveCampoTicket, AttesoCampo> = {
+  business: { nomi: ['Business'], tipi: ['drop_down'] },
+  cliente: { nomi: ['cliente-rif'], tipi: TIPI_RELAZIONE },
+  piano: { nomi: ['piano-sla'], tipi: ['drop_down'] },
+  scadRisposta: { nomi: ['scad-risposta'], tipi: ['date'] },
+  scadRisoluzione: { nomi: ['scad-risoluzione'], tipi: ['date'] },
+  minuti: { nomi: ['minuti-telefono'], tipi: ['number'] },
+  pacchetto: { nomi: ['pacchetto-rif'], tipi: TIPI_RELAZIONE },
+};
+export const CAMPI_PACCHETTO_ATTESI: Record<ChiaveCampoPacchetto, AttesoCampo> = {
+  business: { nomi: ['Business'], tipi: ['drop_down'] },
+  ore: { nomi: ['ore-acquistate'], tipi: ['number'] },
+  cliente: { nomi: ['cliente-rif-p'], tipi: TIPI_RELAZIONE },
+};
+
+export interface CampiListaRisolti<K extends string> {
+  /** Solo i campi trovati senza dubbi (un nome, un tipo atteso): gli altri non si usano né si scrivono (fail closed, #4). */
+  ids: Partial<Record<K, string>>;
+  campi: Partial<Record<K, CampoLista>>;
+  scartati: { campo: K; motivo: MotivoCampoScartato }[];
+}
+
+/** Campi di una lista per nome: mancante, ambiguo o di tipo diverso dall'atteso = scartato, con il motivo (mai valori). */
+export async function scopriCampiLista<K extends string>(api: Pick<ClickUpApi, 'campiLista'>, lista: string, attesi: Record<K, AttesoCampo>): Promise<CampiListaRisolti<K>> {
+  const campi = await api.campiLista(lista);
+  const out: CampiListaRisolti<K> = { ids: {}, campi: {}, scartati: [] };
+  for (const k of Object.keys(attesi) as K[]) {
+    const { campo, ambiguo } = perNome(campi, attesi[k]);
+    if (!campo) out.scartati.push({ campo: k, motivo: 'mancante' });
+    else if (ambiguo) out.scartati.push({ campo: k, motivo: 'ambiguo' });
+    else if (!attesi[k].tipi.includes(campo.type)) out.scartati.push({ campo: k, motivo: 'incerto' });
+    else {
+      out.ids[k] = campo.id;
+      out.campi[k] = campo;
+    }
+  }
+  return out;
 }

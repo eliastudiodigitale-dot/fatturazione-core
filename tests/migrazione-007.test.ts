@@ -186,7 +186,7 @@ describe('migrazione 007: DB storico con le etichette vecchie', () => {
     await q(`INSERT INTO risposte_rapide (nome, testo, business, creato_da) VALUES ('a', 'ciao', 'heyciar.it', 'sub1'), ('b', 'ciao', NULL, 'sub1'), ('c', 'ciao', 'serrandasu.it', 'sub1')`);
     await q(`INSERT INTO utenti_dashboard (sub, ruoli, business) VALUES ('u1', '{assistenza}', '{reti.gazzolaelia.it,serrandasu.it,heyciar.it}'), ('u2', '{owner}', NULL)`);
     await q(`INSERT INTO sla_business (business, prima_risposta_ore, risoluzione_ore, piano_predefinito) VALUES ('heyciar.it', 48, 72, '48h'), ('serrandasu.it', 12, 36, NULL)`); // la riga '*' c'è già dalla 005
-    await q(`INSERT INTO sla_piani (business, piano, prima_risposta_ore, risoluzione_ore) VALUES ('heyciar.it', '48h', 24, 48), ('heyciar.it', '7g', 84, 168)`);
+    await q(`INSERT INTO sla_piani (business, piano, prima_risposta_ore, risoluzione_ore) VALUES ('heyciar.it', '48h', 24, 48), ('heyciar.it', '7d', 84, 168)`);
     await q(`INSERT INTO audit_log (chi, azione, business) VALUES ('sub1', 'ticket.risposto', 'heyciar.it')`);
     esito007 = psql(DB_STORICO, 'fatturazione', SQL_007, true);
   });
@@ -265,7 +265,7 @@ describe('migrazione 007: DB storico con le etichette vecchie', () => {
     const s = await storico.query(`SELECT business, prima_risposta_ore AS p, piano_predefinito AS piano FROM sla_business ORDER BY business`);
     expect(s.rows).toEqual([{ business: '*', p: 24, piano: null }, { business: HEYCIAR, p: 48, piano: '48h' }, { business: 'serrandasu.it', p: 12, piano: null }]);
     const p = await storico.query(`SELECT business, piano FROM sla_piani ORDER BY piano`);
-    expect(p.rows).toEqual([{ business: HEYCIAR, piano: '48h' }, { business: HEYCIAR, piano: '7g' }]);
+    expect(p.rows).toEqual([{ business: HEYCIAR, piano: '48h' }, { business: HEYCIAR, piano: '7d' }]);
     expect((await storico.query(`SELECT business FROM audit_log`)).rows).toEqual([{ business: 'heyciar.it' }]);
   });
 

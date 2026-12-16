@@ -8,6 +8,7 @@ var VISTE=[
   ['sla_scaduti','SLA scaduti','sla_scaduti','rosso','allarme'],
   ['sla_rischio','SLA a rischio (4 h)','sla_a_rischio','ambra','orologio'],
   ['aperti','Tutti gli aperti','aperti','','ticket'],
+  ['bozze','Bozze (SLA non avviato)',null,'','nota'],
   ['risolti','Risolti di recente','risolti_7g','','ok'],
   ['tutti','Tutti i ticket',null,'','livelli']
 ];
@@ -29,6 +30,7 @@ function parametriTicket(){
     case 'sla_scaduti':p.scaduti='true';p.ordine=p.ordine||'scadenza';break;
     case 'sla_rischio':p.a_rischio='true';p.ordine=p.ordine||'scadenza';break;
     case 'aperti':p.stato=APERTI;p.ordine=p.ordine||'scadenza';break;
+    case 'bozze':p.stato='bozza';p.ordine=p.ordine||'recenti';break;
     case 'risolti':p.stato='risolto,chiuso';p.ordine=p.ordine||'recenti';break;
     default:break;
   }
@@ -46,7 +48,7 @@ function ticketPagina(){
   if(st!==(t.stato||'')){t.stato=st;t.offset=0;t.sel={};t.aperto=null;if(st)t.vista='tutti';}
   if(!t.righe)t.righe=[];
   t.sel=t.sel||{};
-  return Promise.all([api('/ticket-viste',{business:bz()}),api('/viste',{sezione:'ticket'}).catch(function(){return {viste:[]};}),S.risposte?Promise.resolve(null):api('/risposte-rapide').then(function(r){S.risposte=r.risposte;}).catch(function(){S.risposte=[];})]).then(function(r){
+  return Promise.all([api('/ticket-viste',{business:bz()}),api('/viste',{sezione:'ticket'}).catch(function(){return {viste:[]};}),S.risposte?Promise.resolve(null):api('/risposte-rapide').then(function(r){S.risposte=r.risposte;}).catch(function(){S.risposte=[];}),S.ticketOpz?Promise.resolve(null):api('/ticket-opzioni').then(function(r){S.ticketOpz=r;}).catch(function(){S.ticketOpz={assegnatari:[],business:[]};})]).then(function(r){
     t.conti=r[0];S.viste=r[1].viste;
     var v=$('#vista');v.textContent='';
     var elc=E('div',{class:'elc'});
@@ -97,8 +99,7 @@ function disegnaElencoTicket(elc){
   var filtri=E('div',{class:'row w'},[
     t.stato?chipRimovibile('Stato',etichettaStati(t.stato),function(){t.stato='';history.replaceState(null,'',hashTicket(t.aperto));rifai();}):null,
     fchip('Priorità',['urgente','alta','normale','bassa'].map(function(x){return [x,PR[x]];}),t.prio,function(v){t.prio=v;rifai();}),
-    fchip('Fonte',(S.opz.fonti||[]).map(function(x){return [x,x];}),t.fonte,function(v){t.fonte=v;rifai();}),
-    fchip('Piano SLA',[['standard','Standard'],['nessuno','Nessun SLA']].concat(pianiTutti.map(function(x){return [x,'Piano '+x];})),t.piano,function(v){t.piano=v;rifai();}),
+    fchip('Piano SLA',[['standard','Standard'],['nessuno','Senza scadenze']].concat(pianiTutti.map(function(x){return [x,'Piano '+x];})),t.piano,function(v){t.piano=v;rifai();}),
     fchip('Ordine',[['scadenza','Per scadenza SLA'],['recenti','Più recenti'],['vecchi','Più vecchi'],['priorita','Per priorità']],t.ordine,function(v){t.ordine=v;rifai();})
   ]);
   var nv=nomeVista();
@@ -141,7 +142,7 @@ function rigaTicketLista(x){
 function disegnaRighe(){
   var t=S.t,box=$('#t-righe');if(!box)return;
   box.textContent='';
-  if(!t.righe.length)box.appendChild(vuoto('Nessun ticket in questa vista','Quando arrivano dai backend dei business compaiono qui.','ticket'));
+  if(!t.righe.length)box.appendChild(vuoto('Nessun ticket in questa vista','I ticket si aprono con il pulsante Nuovo oppure direttamente in ClickUp, nella lista Ticket.','ticket'));
   t.righe.forEach(function(x){box.appendChild(rigaTicketLista(x));});
   $('#t-conta').textContent=num(t.totale||0)+' ticket';
   var altri=$('#t-altri');altri.textContent='';
@@ -153,12 +154,19 @@ function disegnaBulk(){
   var refs=Object.keys(t.sel||{});
   if(!refs.length||!puo('ticketScrive'))return;
   function su(mod,msg){
-    Promise.all(refs.map(function(r){return chiama('PATCH','/ticket/'+enc(r),mod);})).then(function(){t.sel={};avviso(refs.length+' ticket aggiornati'+(msg?': '+msg:''));aggiornaTutto();}).catch(function(e){fallita(e);aggiornaTutto();});
+    // una sola richiesta: il servizio li aggiorna uno alla volta, entro il limite di richieste di ClickUp
+    chiama('POST','/ticket/bulk',Object.assign({refs:refs},mod)).then(function(r){
+      var ko=r.risultati.filter(function(x){return !x.ok;});
+      t.sel={};
+      if(ko.length)avviso((r.risultati.length-ko.length)+' ticket aggiornati, '+ko.length+' no: '+ko[0].errore,true);
+      else avviso(refs.length+' ticket aggiornati'+(msg?': '+msg:''));
+      aggiornaTutto();
+    }).catch(function(e){fallita(e);aggiornaTutto();});
   }
   box.appendChild(E('div',{class:'bulk'},[
     E('b',{text:refs.length+' selezionati'}),
     btn('Assegna a me',function(){su({assegnato_a:io()});},'sm'),
-    (function(){var s=sel('b-ass',utentiOpz(),'','Assegna a…');s.addEventListener('change',function(){if(s.value)su({assegnato_a:s.value});});return s;})(),
+    (function(){var s=sel('b-ass',assegnatariOpz(),'','Assegna a…');s.addEventListener('change',function(){if(s.value)su({assegnato_a:s.value});});return s;})(),
     (function(){var s=sel('b-st',Object.keys(ST).map(function(k){return [k,ST[k]];}),'','Stato…');s.addEventListener('change',function(){if(s.value)su({stato:s.value});});return s;})(),
     btn('Annulla',function(){t.sel={};disegnaRighe();},'ghost sm')
   ]));
@@ -186,23 +194,48 @@ function tastiTicket(ev){
 function modificaTicket(ref,mod,msg){
   return chiama('PATCH','/ticket/'+enc(ref),mod).then(function(){avviso(msg||'Salvato');return aggiornaTutto();}).then(function(){if(S.t.aperto===ref)apriTicket(ref);}).catch(function(e){fallita(e);if(S.t.aperto===ref)apriTicket(ref);});
 }
+function assegnatariOpz(){return ((S.ticketOpz&&S.ticketOpz.assegnatari)||[]).map(function(u){return [u.valore,u.nome];});}
+/** Piani scegliibili sul singolo ticket: standard (vuoto) e i piani dell'attività; "nessun SLA" si imposta solo come piano predefinito dell'attività. */
+function pianiTicket(bs){
+  var o=[['','Standard dell’attività']];
+  pianiDi(bs).forEach(function(x){if(x!=='nessuno')o.push([x,'Piano '+x]);});
+  return o;
+}
 function nuovoTicket(){
   var bus=(S.me.business||S.opz.business||[]);
   var bsel=sel('nt-bus',bus.map(function(x){return [x,x];}),S.business||bus[0]||'');
-  var psel=sel('nt-piano',pianiOpz([bsel.value],true),'');
-  bsel.addEventListener('change',function(){psel.textContent='';pianiOpz([bsel.value],true).forEach(function(o){psel.appendChild(E('option',{value:o[0],text:o[1]}));});});
+  var psel=sel('nt-piano',pianiTicket([bsel.value]),'');
+  bsel.addEventListener('change',function(){psel.textContent='';pianiTicket([bsel.value]).forEach(function(o){psel.appendChild(E('option',{value:o[0],text:o[1]}));});scegliCliente(null);});
+  var clienteId=null,clienteNome=E('div',{class:'mut',id:'nt-cl-nome',text:'Nessun cliente collegato'}),esiti=E('div',{class:'col',id:'nt-cl-esiti'});
+  function scegliCliente(c){
+    clienteId=c?c.clickup_task_id:null;clienteNome.textContent=c?'Cliente: '+c.nome:'Nessun cliente collegato';esiti.textContent='';
+  }
+  var cerca=inp('nt-cerca','','search',{placeholder:'Cerca un cliente (almeno 2 lettere)','aria-label':'Cerca un cliente'});
+  cerca.addEventListener('keydown',function(e){
+    if(e.key!=='Enter')return;e.preventDefault();
+    var q=cerca.value.trim();if(q.length<2){avviso('Scrivi almeno 2 lettere',true);return;}
+    api('/clienti',{q:q,business:bsel.value,limite:8}).then(function(d){
+      esiti.textContent='';
+      if(!d.clienti.length)esiti.appendChild(E('div',{class:'mut',text:'Nessun cliente trovato nell’attività scelta'}));
+      d.clienti.forEach(function(c){esiti.appendChild(btn(c.nome+(c.azienda?' · '+c.azienda:''),function(){scegliCliente(c);},'sm'));});
+    }).catch(fallita);
+  });
   var corpo=E('div',{class:'campi'},[
     campo('Attività',bsel),campo('Priorità',sel('nt-prio',['normale','urgente','alta','bassa'].map(function(x){return [x,PR[x]];}),'normale')),
     campo('Oggetto',inp('nt-ogg','','text',{maxlength:'300'}),'l'),campo('Descrizione',E('textarea',{id:'nt-txt',maxlength:'8000'}),'l'),
-    campo('Cliente (nome)',inp('nt-nome','')),campo('Cliente (email)',inp('nt-mail','','email')),
-    campo('Categoria',inp('nt-cat','')),campo('Piano SLA',psel)
+    campo('Cliente',E('div',{class:'col'},[cerca,esiti,clienteNome]),'l'),
+    campo('Piano SLA',psel),campo('Assegna a',sel('nt-ass',assegnatariOpz(),'','Nessuno')),
+    E('label',{class:'ck l'},[E('input',{type:'checkbox',id:'nt-bozza'}),'Salva come bozza (lo SLA parte quando lo apri)'])
   ]);
   modale('Nuovo ticket',corpo,[{testo:'Annulla'},{testo:'Apri ticket',pri:true,fn:function(){
     var b={business:val('nt-bus'),oggetto:val('nt-ogg'),priorita:val('nt-prio')};
     if(!b.business||!b.oggetto){avviso('Servono attività e oggetto',true);return;}
-    if(val('nt-txt'))b.testo=val('nt-txt');if(val('nt-cat'))b.categoria=val('nt-cat');if(val('nt-piano'))b.piano_sla=val('nt-piano');
-    var c={};if(val('nt-nome'))c.nome=val('nt-nome');if(val('nt-mail'))c.email=val('nt-mail');if(Object.keys(c).length)b.cliente=c;
-    chiama('POST','/ticket',b).then(function(r){chiudiModale();avviso('Ticket aperto');S.t.vista='tutti';return aggiornaTutto().then(function(){selezionaTicket(r.ref);});}).catch(fallita);
+    if(val('nt-txt'))b.testo=val('nt-txt');if(val('nt-piano'))b.piano_sla=val('nt-piano');if(val('nt-ass'))b.assegnato_a=val('nt-ass');
+    if(clienteId)b.cliente_task_id=clienteId;if(spunta('nt-bozza'))b.stato='bozza';
+    chiama('POST','/ticket',b).then(function(r){
+      chiudiModale();avviso(r.avvisi&&r.avvisi.length?'Ticket aperto, ma il collegamento di cliente o pacchetto non è riuscito: ripetilo dalla scheda':'Ticket aperto',!!(r.avvisi&&r.avvisi.length));
+      S.t.vista='tutti';return aggiornaTutto().then(function(){selezionaTicket(r.ref);});
+    }).catch(fallita);
   }}]);
 }
 
@@ -230,31 +263,39 @@ function kv(righe){
   return dl;
 }
 function slaBlocco(etichetta,scadenza,fatto,piano){
-  if(fatto)return E('div',{class:'sla verde'},[I('fatto'),etichetta,E('b',{text:data(fatto)})]);
+  if(fatto)return E('div',{class:'sla verde'},[I('fatto'),etichetta,E('b',{text:fatto})]);
   if(!scadenza)return E('div',{class:'sla'},[I('orologio'),etichetta,E('b',{text:piano==='nessuno'?'senza SLA':'-'})]);
   var ms=new Date(scadenza).getTime()-Date.now();
   return E('div',{class:'sla '+(ms<0?'rosso':ms<4*3600e3?'ambra':'')},[I('orologio'),etichetta,E('b',{text:ms<0?'scaduta da '+durata(ms):'entro '+durata(ms)})]);
 }
+/** Saldo di un pacchetto ore: "ore acquistate, minuti usati, residui" (il saldo negativo si mostra com'è). */
+function testoSaldo(p){
+  if(!p)return '';
+  if(!p.saldo)return p.nome+' · saldo non disponibile';
+  var s=p.saldo,res=s.minuti_residui;
+  return p.nome+' · '+num(s.ore_acquistate)+' h acquistate, '+num(s.minuti_usati)+' min usati, '+(res<0?'oltre il pacchetto di '+num(-res):num(res))+' min '+(res<0?'':'residui');
+}
 function disegnaAreaTicket(t,conv){
   var ws=$('#ws'),puoS=puo('ticketScrive'),ref=t.ref;
   ws.className='ws';ws.textContent='';
-  var chiuso=t.stato==='risolto'||t.stato==='chiuso';
+  var chiuso=t.stato==='risolto'||t.stato==='chiuso',bozza=t.stato==='bozza';
   var chiudiWs=btn('',function(){S.t.aperto=null;history.replaceState(null,'',hashTicket());evidenzia();ws.className='ws vuota';ws.textContent='';ws.appendChild(vuoto('Nessun ticket selezionato','','ticket'));},'ghost ic sm','chiudi','Chiudi il ticket');
   var head=E('div',{class:'head'},[
     E('div',{class:'row'},[E('h2',{text:t.oggetto}),E('span',{class:'sp'}),chiudiWs]),
-    E('div',{class:'row w'},[stDot(t.stato),prio(t.priorita),tag(t.business,'blu'),E('span',{class:'mut',text:t.ref+' · aperto '+fa(t.aperto_il)}),E('span',{class:'sp'}),
-      puoS&&!t.assegnato_a?btn('Assegna a me',function(){modificaTicket(ref,{assegnato_a:io()},'Assegnato a te');},'sm pri','utente'):null,
-      puoS&&!chiuso?btn('Risolvi',function(){modificaTicket(ref,{stato:'risolto'},'Ticket risolto');},'sm','fatto'):null,
+    E('div',{class:'row w'},[stDot(t.stato),prio(t.priorita),tag(t.business||'attività sconosciuta','blu'),E('span',{class:'mut',text:t.ref+' · aperto '+fa(t.aperto_il)}),E('span',{class:'sp'}),
+      puoS&&bozza?btn('Apri il ticket',function(){modificaTicket(ref,{stato:'aperto'},'Ticket aperto: lo SLA è partito');},'sm pri','piu'):null,
+      puoS&&!bozza&&!t.assegnato_a?btn('Assegna a me',function(){modificaTicket(ref,{assegnato_a:io()},'Assegnato a te');},'sm pri','utente'):null,
+      puoS&&!chiuso&&!bozza?btn('Risolvi',function(){modificaTicket(ref,{stato:'risolto'},'Ticket risolto');},'sm','fatto'):null,
       puoS&&chiuso?btn('Riapri',function(){modificaTicket(ref,{stato:'aperto'},'Ticket riaperto');},'sm','riapri'):null])
   ]);
   var thread=E('div',{class:'thread'});
   annuncia('Ticket aperto: '+t.oggetto,false);
-  if(conv.errore)thread.appendChild(E('div',{class:'err',role:'alert'},['Non riesco a leggere i messaggi: '+conv.errore]));
-  else if(!conv.messaggi.length)thread.appendChild(vuoto('Nessun messaggio','La conversazione compare qui appena il cliente scrive.','conversazione'));
+  if(conv.errore)thread.appendChild(E('div',{class:'err',role:'alert'},['Non riesco a leggere i commenti: '+conv.errore]));
+  else if(!conv.messaggi.length)thread.appendChild(vuoto('Nessun commento','I commenti interni della task di ClickUp compaiono qui. In questa versione non c’è l’invio di email al cliente.','conversazione'));
   else conv.messaggi.forEach(function(m){
-    thread.appendChild(E('div',{class:'msg '+(m.interno?'nt':m.da==='staff'?'st':'cl')},[
-      av(m.autore||(m.da==='staff'?'Staff':t.cliente_nome),'g'),
-      E('div',{class:'bd'},[E('div',{class:'mh'},[E('b',{text:m.autore||(m.da==='staff'?'Staff':'Cliente')}),' · '+data(m.quando)+(m.interno?' · nota interna':'')]),E('div',{class:'tx',text:m.testo||''})])
+    thread.appendChild(E('div',{class:'msg nt'},[
+      av(m.autore||'Staff','g'),
+      E('div',{class:'bd'},[E('div',{class:'mh'},[E('b',{text:m.autore||'Staff'}),' · '+data(m.quando)+' · commento interno']),E('div',{class:'tx',text:m.testo||''})])
     ]));
   });
   var conv2=E('div',{class:'conv'},[head,thread]);
@@ -266,65 +307,66 @@ function disegnaAreaTicket(t,conv){
     s.addEventListener('change',function(){var m={};m[campoApi]=s.value;modificaTicket(ref,m,'Salvato');});
     return s;
   }
-  prop.appendChild(E('section',null,[E('h3',{text:'SLA'}),slaBlocco('Prima risposta',t.scade_prima_risposta,t.prima_risposta_il,t.piano_sla),slaBlocco('Risoluzione',t.scade_risoluzione,t.risolto_il,t.piano_sla)]));
+  prop.appendChild(E('section',null,[E('h3',{text:'SLA'}),bozza?E('div',{class:'mut',text:'Bozza: lo SLA parte quando il ticket viene aperto e non conta nei ritardi.'}):E('div',null,[
+    slaBlocco('Prima risposta',t.scade_prima_risposta,t.preso_in_carico?'presa in carico':null,t.piano_sla),slaBlocco('Risoluzione',t.scade_risoluzione,t.risolto_il?data(t.risolto_il):null,t.piano_sla),
+    t.piano_non_valido?E('div',{class:'mut',text:'Il piano scritto sul ticket non esiste tra i piani di questa attività: nessuna scadenza calcolata.'}):null
+  ])]));
+  var assOpz=assegnatariOpz();
+  if(t.assegnato_a&&!assOpz.some(function(u){return u[0]===t.assegnato_a;}))assOpz=assOpz.concat([[t.assegnato_a,t.assegnato_a]]);
+  var minuti=inp('p-min',t.minuti_telefono==null?'':t.minuti_telefono,'number',{min:'0',max:'100000',step:'1'});
+  if(!puoS)minuti.setAttribute('disabled','');
+  minuti.addEventListener('change',function(){modificaTicket(ref,{minuti_telefono:minuti.value===''?null:Number(minuti.value)},'Salvato');});
+  var pacchetti=(t.pacchetti_cliente||[]).slice();
+  if(t.pacchetto&&!pacchetti.some(function(x){return x.id===t.pacchetto.id;}))pacchetti.push(t.pacchetto);
+  var pacSel=sel('p-pac',pacchetti.map(function(x){return [x.id,x.nome];}),t.pacchetto_id||'','Nessun pacchetto');
+  if(!puoS||!t.cliente)pacSel.setAttribute('disabled','');
+  pacSel.addEventListener('change',function(){modificaTicket(ref,{pacchetto_id:pacSel.value||null},'Salvato');});
   prop.appendChild(E('section',null,[E('h3',{text:'Gestione'}),kv([
     ['Stato',cambio('p-st',Object.keys(ST).map(function(k){return [k,ST[k]];}),t.stato,'stato')],
     ['Priorità',cambio('p-pr',Object.keys(PR).map(function(k){return [k,PR[k]];}),t.priorita,'priorita')],
-    ['Assegnato a',cambio('p-as',utentiOpz().concat(t.assegnato_a&&!utentiOpz().some(function(u){return u[0]===t.assegnato_a;})?[[t.assegnato_a,t.assegnato_a]]:[]),t.assegnato_a||'','assegnato_a')],
-    ['Categoria',(function(){var i=inp('p-ca',t.categoria||'','text',{maxlength:'80'});if(!puoS)i.setAttribute('disabled','');i.addEventListener('change',function(){modificaTicket(ref,{categoria:i.value.trim()},'Salvato');});return i;})()],
-    ['Piano SLA',(function(){var s=sel('p-pi',pianiOpz([t.business],true),t.piano_sla||'');if(!puoS)s.setAttribute('disabled','');s.addEventListener('change',function(){modificaTicket(ref,{piano_sla:s.value||'standard'},'Piano aggiornato, scadenze ricalcolate');});return s;})()]
-  ])]));
+    ['Assegnato a',cambio('p-as',assOpz,t.assegnato_a||'','assegnato_a')],
+    ['Piano SLA',(function(){var s=sel('p-pi',pianiTicket([t.business]),t.piano_sla||'');if(!puoS||!t.business)s.setAttribute('disabled','');s.addEventListener('change',function(){modificaTicket(ref,{piano_sla:s.value||null},'Piano aggiornato, scadenze ricalcolate');});return s;})()],
+    ['Minuti di telefono',minuti],
+    ['Pacchetto ore',pacSel]
+  ]),t.pacchetto?E('div',{class:'mut',text:testoSaldo(t.pacchetto)}):(t.cliente&&!pacchetti.length?E('div',{class:'mut',text:'Il cliente non ha pacchetti ore attivi.'}):null)]));
   var cl=t.cliente;
   var altri=E('div',{id:'p-altri'});
   prop.appendChild(E('section',null,[E('h3',{text:'Cliente'}),kv([
-    ['Nome',cl?E('a',{href:'#/crm/clienti/'+enc(cl.clickup_task_id),text:cl.nome}):(t.cliente_nome||'-')],
-    ['Email',t.cliente_email||(cl&&cl.email)||'-'],
-    cl?['Attività',cl.businesses.join(', ')]:null
+    ['Nome',cl?E('a',{href:'#/crm/clienti/'+enc(cl.clickup_task_id),text:cl.nome||'Apri la scheda'}):(t.cliente_nome||'Nessun cliente collegato')],
+    cl?['Email',cl.email||'-']:null
   ]),altri]));
   if(cl)api('/ticket',{cliente:cl.clickup_task_id,limite:6}).then(function(d){
     var altro=d.ticket.filter(function(x){return x.ref!==ref;});
     if(!altro.length)return;
     altri.appendChild(E('div',{class:'cap',text:'Altri ticket del cliente'}));
-    altro.slice(0,5).forEach(function(x){altri.appendChild(E('div',{class:'li'},[E('div',{class:'tt'},[E('a',{href:'#/ticket/'+enc(x.ref),text:x.oggetto,on:{click:function(e){e.preventDefault();selezionaTicket(x.ref);}}}),E('span',{text:ST[x.stato]+' · '+fa(x.aperto_il)})])]));});
+    altro.slice(0,5).forEach(function(x){altri.appendChild(E('div',{class:'li'},[E('div',{class:'tt'},[E('a',{href:'#/ticket/'+enc(x.ref),text:x.oggetto,on:{click:function(e){e.preventDefault();selezionaTicket(x.ref);}}}),E('span',{text:(ST[x.stato]||x.stato)+' · '+fa(x.aperto_il)})])]));});
   }).catch(function(){});
   prop.appendChild(E('section',null,[E('h3',{text:'Dettagli'}),kv([
-    ['Riferimento',t.ref],['Fonte',t.fonte+(t.canale?' · '+t.canale:'')],['Dove vive',t.origine==='remoto'?'nel backend di '+t.fonte:'in questo servizio'],
-    ['Aperto',data(t.aperto_il)],['Risolto',data(t.risolto_il)]
+    ['Riferimento',t.ref],['Dove vive','nella lista Ticket di ClickUp'],
+    ['Aperto',data(t.aperto_il)],['Risolto',data(t.risolto_il)],
+    ['Scadenze',t.scadenze_scritte?'giorno scritto in ClickUp, ora calcolata dal servizio':'calcolate adesso (non ancora scritte in ClickUp)']
   ])]));
-  var cron=E('details',{class:'mut'},[E('summary',{text:'Cronologia ('+t.eventi.length+')'}),E('div',null,t.eventi.map(function(e){return E('div',{class:'sb'},[data(e.quando)+' · '+e.tipo+(e.da?' · '+e.da:'')+(e.dettaglio&&e.dettaglio.a!==undefined?' → '+(e.dettaglio.a==null?'nessuno':e.dettaglio.a):'')]);}))]);
-  prop.appendChild(E('section',null,cron));
   ws.appendChild(conv2);ws.appendChild(prop);
   var th=$('.thread',ws);if(th)th.scrollTop=th.scrollHeight;conv2.scrollTop=conv2.scrollHeight;
 }
+/** Prima versione (#126): le risposte sono commenti interni della task, nessuna email al cliente. */
 function composer(t){
-  var ref=t.ref,modo='risposta';
-  var area=E('textarea',{id:'r-testo',maxlength:'8000','aria-label':'Messaggio',placeholder:'Scrivi una risposta al cliente…'});
-  var box=E('div',{class:'comp'});
-  var tabRis=E('button',{type:'button',class:'btn sm pri','aria-pressed':'true'},[I('messaggio','s'),'Rispondi']),tabNota=E('button',{type:'button',class:'btn sm ghost','aria-pressed':'false'},[I('nota','s'),'Nota interna']);
-  var rapide=E('select',{id:'r-rapide','aria-label':'Risposte rapide'},[E('option',{value:'',text:'Risposte rapide…'})].concat((S.risposte||[]).filter(function(x){return !x.business||x.business===t.business;}).map(function(x){return E('option',{value:x.id,text:x.nome});})));
+  var ref=t.ref;
+  var area=E('textarea',{id:'r-testo',maxlength:'8000','aria-label':'Commento interno',placeholder:'Commento interno, visibile solo allo staff (resta nella task di ClickUp)…'});
+  var box=E('div',{class:'comp nota'});
+  var rapide=E('select',{id:'r-rapide','aria-label':'Risposte rapide'},[E('option',{value:'',text:'Testi pronti…'})].concat((S.risposte||[]).filter(function(x){return !x.business||x.business===t.business;}).map(function(x){return E('option',{value:x.id,text:x.nome});})));
   rapide.addEventListener('change',function(){
     var r=(S.risposte||[]).filter(function(x){return String(x.id)===rapide.value;})[0];
     if(r){area.value=(area.value?area.value+'\n':'')+sostituisciSegnaposto(r.testo,t);area.focus();}
     rapide.value='';
   });
-  var bInvia=btn('Invia',function(){invia(false);},'pri','invia'),bRisolvi=btn('Invia e risolvi',function(){invia(true);},'','fatto');
   function invia(risolvi){
-    var testo=area.value.trim();if(!testo){avviso('Scrivi un messaggio',true);return;}
-    var interno=modo==='nota';
-    chiama('POST','/ticket/'+enc(ref)+'/messaggi',{testo:testo,interno:interno}).then(function(){
-      if(risolvi&&!interno)return chiama('PATCH','/ticket/'+enc(ref),{stato:'risolto'});
-    }).then(function(){avviso(interno?'Nota aggiunta':risolvi?'Risposta inviata, ticket risolto':'Risposta inviata');return aggiornaTutto();}).then(function(){apriTicket(ref);}).catch(fallita);
+    var testo=area.value.trim();if(!testo){avviso('Scrivi un commento',true);return;}
+    chiama('POST','/ticket/'+enc(ref)+'/messaggi',{testo:testo,interno:true}).then(function(){
+      if(risolvi)return chiama('PATCH','/ticket/'+enc(ref),{stato:'risolto'});
+    }).then(function(){avviso(risolvi?'Commento aggiunto, ticket risolto':'Commento aggiunto');return aggiornaTutto();}).then(function(){apriTicket(ref);}).catch(fallita);
   }
-  function imposta(m){
-    modo=m;box.classList.toggle('nota',m==='nota');
-    tabRis.className='btn sm '+(m==='risposta'?'pri':'ghost');tabNota.className='btn sm '+(m==='nota'?'pri':'ghost');
-    tabRis.setAttribute('aria-pressed',m==='risposta'?'true':'false');tabNota.setAttribute('aria-pressed',m==='nota'?'true':'false');
-    area.placeholder=m==='nota'?'Nota visibile solo allo staff…':'Scrivi una risposta al cliente…';
-    bInvia.lastChild.textContent=m==='nota'?'Aggiungi nota':'Invia';bRisolvi.classList.toggle('hid',m==='nota');rapide.classList.toggle('hid',m==='nota');
-  }
-  tabRis.addEventListener('click',function(){imposta('risposta');});tabNota.addEventListener('click',function(){imposta('nota');});
-  box.appendChild(E('div',{class:'row'},[tabRis,tabNota]));
-  box.appendChild(E('div',{class:'col'},[area,E('div',{class:'row w'},[rapide,E('span',{class:'sp'}),bRisolvi,bInvia])]));
+  box.appendChild(E('div',{class:'col'},[area,E('div',{class:'row w'},[rapide,E('span',{class:'sp'}),btn('Commenta e risolvi',function(){invia(true);},'','fatto'),btn('Aggiungi commento',function(){invia(false);},'pri','invia')])]));
   return box;
 }
 `;

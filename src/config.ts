@@ -33,6 +33,8 @@ export interface Config {
   worker: { interniSec: number; esterniSec: number; attesaClickupMin: number };
   /** Clienti su ClickUp (#42, #67): attivo solo con ClickUp configurato e la lista Clienti. */
   crm?: CrmConfig;
+  /** Ticketing in ClickUp: presente solo con ClickUp configurato (default sulle liste reali, CLICKUP_LIST_ID_TICKET e CLICKUP_LIST_ID_PACCHETTI). */
+  ticketing?: TicketingConfig;
   /** Flusso proforme (#62, #64, #68, #103), pezzo P1: ricerca ogni 5 minuti dei progetti con la casella "proforma" vera. Spento di default. */
   proforme: ProformeConfig;
   /** Flusso fattura (#111.1): scanner delle task con la casella fattura vera, spento di default. */
@@ -58,7 +60,7 @@ export interface SlaBusiness {
   standard?: { primaRispostaOre: number; risoluzioneOre: number };
   /** Piano di partenza dei ticket di questa attività ("nessuno" = senza SLA); assente = SLA standard. */
   pianoPredefinito?: string;
-  /** Piani a pagamento attivi (es. 48h, 3g): termini fissi, la priorità non li cambia. */
+  /** Piani a pagamento attivi (es. 48h, 3d): termini fissi, la priorità non li cambia. */
   piani: Record<string, { primaRispostaOre: number; risoluzioneOre: number }>;
 }
 /** Una lista di progetti con la casella "proforma" (#68): `attivita` è l'id dello spazio ClickUp (#73), `lista` l'id della lista. */
@@ -78,6 +80,13 @@ export interface FattureConfig {
   /** Interruttore (FATTURE_SCANNER_ATTIVO, #111.1): acceso, ogni 5 minuti il servizio assegna il numero alle task di "proforme e fatture" con la casella fattura vera e senza nr-fattura. Spento = nessuna lettura. */
   scannerAttivo: boolean;
 }
+/** Liste ClickUp del ticketing (#126, #137): "Ticket" e "Pacchetti ore" nella cartella Assistenza dello spazio P.Iva. I campi si trovano per nome (#86). */
+export interface TicketingConfig {
+  listaTicket: string;
+  listaPacchetti: string;
+}
+export const LISTA_TICKET_DEFAULT = '1201170000010237';
+export const LISTA_PACCHETTI_DEFAULT = '1201170000010238';
 export interface CampiClienti {
   email?: string;
   partitaIva?: string;
@@ -348,6 +357,11 @@ export function caricaConfig(env: Env = process.env): Config {
     };
   }
 
+  // Ticketing (#126): stesse liste del workspace reale per default, sovrascrivibili dalle Variabili; senza ClickUp resta spento.
+  if (cfg.clickup) {
+    cfg.ticketing = { listaTicket: opt(env, 'CLICKUP_LIST_ID_TICKET') ?? LISTA_TICKET_DEFAULT, listaPacchetti: opt(env, 'CLICKUP_LIST_ID_PACCHETTI') ?? LISTA_PACCHETTI_DEFAULT };
+  }
+
   // Dashboard: tutte le variabili o nessuna. I segreti arrivano solo dall'ambiente e non vengono mai mostrati.
   const varDash = ['KEYCLOAK_ISSUER', 'KEYCLOAK_CLIENT_ID', 'KEYCLOAK_CLIENT_SECRET', 'DASHBOARD_SESSION_SECRET', 'DASHBOARD_URL_BASE'];
   const presenti = varDash.filter((k) => opt(env, k)).length;
@@ -428,6 +442,7 @@ export function riassuntoConfig(c: Config): Record<string, unknown> {
     gocardless: c.gocardless ? c.gocardless.trigger : false,
     stripeLivemode: c.stripe?.livemode ?? null,
     crm: c.crm ? { clienti: Boolean(c.crm.clientiListId) } : false,
+    ticketing: Boolean(c.ticketing),
     dashboard: Boolean(c.dashboard),
     cifratura: Boolean(c.cifratura),
     clickup: Boolean(c.clickup),
