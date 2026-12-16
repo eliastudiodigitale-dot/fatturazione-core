@@ -30,7 +30,7 @@ import {
   noteValide,
   numeroDocumento,
   preparaPdf,
-  refProforma,
+  refCorrente,
   refVocePf,
   salvaNoteSenzaLock,
   scopriRelazioni,
@@ -47,8 +47,8 @@ export type DepsInvio = Omit<DepsApprovazione, 'cfg'> & {
 };
 
 const EMAIL_VALIDA = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-/** Ref delle proforme approvate dal portale: `dashboard|pf-<id del progetto>|proforma` (src/proforma-approvazione.ts, refProforma). */
-const RE_REF = /^dashboard\|pf-([A-Za-z0-9_-]{1,64})\|proforma$/;
+/** Ref delle proforme approvate dal portale: `dashboard|pf-<id del progetto>|proforma`, con `|v2`, `|v3`... per i rifacimenti dopo un annullo (#122; src/proforma-approvazione.ts, refProforma). */
+const RE_REF = /^dashboard\|pf-([A-Za-z0-9_-]{1,64})\|proforma(?:\|v\d{1,2})?$/;
 /** Quante proforme approvate si considerano al massimo (le più recenti). */
 const MAX_DA_INVIARE = 100;
 
@@ -103,7 +103,7 @@ export async function elencaDaInviare(deps: DepsInvio): Promise<{ documenti: Doc
     await deps.pool.query<RigaDb>(
       `SELECT d.ref, d.numero, d.anno, d.data_riserva, d.business, d.clickup_task_id, d.totale::text AS totale
          FROM documenti d
-        WHERE d.tipo = 'proforma' AND d.stato = 'creato' AND d.clickup_task_id IS NOT NULL AND d.ref LIKE 'dashboard|pf-%|proforma'
+        WHERE d.tipo = 'proforma' AND d.stato = 'creato' AND d.clickup_task_id IS NOT NULL AND (d.ref LIKE 'dashboard|pf-%|proforma' OR d.ref LIKE 'dashboard|pf-%|proforma|v%')
           AND NOT EXISTS (SELECT 1 FROM documenti f WHERE f.tipo = 'fattura' AND f.stato <> 'annullato' AND f.clickup_task_id = d.clickup_task_id)
         ORDER BY d.anno DESC, d.numero DESC
         LIMIT $1`,
@@ -181,7 +181,7 @@ export async function inviaProforma(deps: DepsInvio, taskId: string, chi: Richie
   if (!trasporto || !cfgEmail) throw ko(409, 'email_non_configurata', 'Brevo non è configurato (BREVO_API_KEY in Impostazioni > Variabili): l’email non si può inviare.');
   if (!mittente) throw ko(409, 'mittente_mancante', 'Manca il mittente delle email (EMAIL_MITTENTE in Impostazioni > Variabili): l’email non si può inviare.');
   if (note !== undefined && !noteValide(note)) throw ko(400, 'note_non_valide', 'Le note sono troppo lunghe o contengono caratteri non ammessi.');
-  const ref = refProforma(taskId);
+  const { ref } = await refCorrente(deps.pool, taskId);
 
   return conLockDocumento(deps.pool, ref, async () => {
     const d: Documento | undefined = await perRef(deps.pool, ref);

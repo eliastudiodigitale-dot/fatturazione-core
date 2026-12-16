@@ -68,6 +68,8 @@ export interface NuovoDocumento {
   note?: string;
   /** Id tecnici del progetto ClickUp (e, in RAM, nome e cliente) per la creazione della task: solo per la proforma approvata nel portale (#110). */
   dati_fonte?: Busta['dati_fonte'];
+  /** Rifacimento di una proforma annullata (#122): il ref prende il suffisso `|v<versione>` (2, 3...), come per POST /v1/documenti; senza, il ref base. */
+  versione?: number;
 }
 
 /** Ref di un documento emesso dal portale (#18): lo stesso id di richiesta dà sempre lo stesso ref, quindi lo stesso numero. */
@@ -84,11 +86,12 @@ export async function emettiDaPortale(
   if (!(await businessAttivo(db, n.business))) throw new ErroreCrm(400, 'attività sconosciuta o archiviata', { codice: 'business_non_valido' });
   const b: Busta = {
     fonte: 'dashboard',
-    ref: refPortale(n.id_richiesta, n.tipo),
+    ref: refPortale(n.id_richiesta, n.tipo) + (n.versione && n.versione > 1 ? `|v${n.versione}` : ''),
     tipo: n.tipo,
     business: n.business,
     cliente: n.cliente,
     righe: n.righe,
+    ...(n.versione && n.versione > 1 ? { versione: n.versione } : {}),
     ...(n.rata ? { rata: n.rata } : {}),
     ...(n.note ? { note: n.note } : {}),
     ...(n.dati_fonte ? { dati_fonte: n.dati_fonte } : {}),

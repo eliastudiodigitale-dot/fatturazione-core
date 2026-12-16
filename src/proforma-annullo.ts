@@ -1,0 +1,225 @@
+// Annullo di una proforma dal portale (#111.4, #122, #43, #9): solo owner, OTP recente, motivo da elenco chiuso e nota breve facoltativa.
+//
+// Passi nell'ordine:
+//   1 DB (una transazione, sotto il lock del documento): stato 'annullato', motivo in note_annullo ("codice" o "codice: nota"), storico e registro delle attività
+//     (nel registro il codice del motivo, MAI la nota). Una proforma già convertita in fattura non si annulla (409); le fatture non si annullano mai (#9).
+//   2 ClickUp, dopo il commit: la task del documento passa a "annullata" (lo stato lo crea Elia nella lista) con un commento senza motivo
+//     ("Proforma 16/2026 annullata il 16/12/2026"); sul progetto si toglie pf-creata, così rimettendo Inviapf la proforma torna "da approvare" e all'approvazione prende
+//     un numero nuovo (#122, #43): la nuova versione ha un ref nuovo (`|v2`...) e una task nuova, la task annullata resta.
+// Se ClickUp non risponde o rifiuta, l'annullo nel DB RESTA (il numero non torna libero) e la risposta lo dice, con un avviso senza dati nel centro avvisi.
+// Ripetere la richiesta è innocuo: su una proforma già annullata non si tocca il DB e si rifà solo il passo ClickUp (stato già giusto = nessuna scrittura,
+// commento già presente = nessun doppione). È anche il modo di riprovare dopo un guasto di ClickUp.
+//
+// Nel DB, nei log, negli avvisi e su ClickUp: solo numeri, codici e id di task; la nota (testo libero) sta solo in note_annullo, mai nel registro né nei log (#59, #97).
+import type pg from 'pg';
+import { scriviAudit, type VoceAudit } from './audit.js';
+import { norm } from './business-clickup.js';
+import { ErroreClickUp } from './clickup.js';
+import { clickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
+import type { Config } from './config.js';
+import { ErroreStato, perRef, vistaLeggera, type Documento } from './documenti.js';
+import { annullaProforma } from './emissione.js';
+import { conLockDocumento } from './lock-documento.js';
+import type { Notificatore } from './notifiche.js';
+import { oggiRoma } from './pagamenti.js';
+import { numeroDocumento, refCorrente, type Richiedente } from './proforma-approvazione.js';
+import { scopriCampiProgetto, vero } from './proforme-da-approvare.js';
+import type { ArchivioTransito } from './transito.js';
+
+/** Motivi dell'annullo (#122): elenco chiuso. Il codice va nel DB e nel registro, l'etichetta sul portale. */
+export const MOTIVI_ANNULLO = [
+  ['errore_importi', 'Errore negli importi'],
+  ['cliente_sbagliato', 'Cliente sbagliato'],
+  ['lavoro_annullato', 'Lavoro annullato'],
+  ['doppione', 'Doppione'],
+  ['altro', 'Altro'],
+] as const;
+export type MotivoAnnullo = (typeof MOTIVI_ANNULLO)[number][0];
+export const CODICI_MOTIVO_ANNULLO: string[] = MOTIVI_ANNULLO.map((m) => m[0]);
+/** Nota facoltativa: testo libero breve. Niente nomi né dati dei clienti (lo dice il portale); resta solo in note_annullo. */
+export const NOTA_ANNULLO_MAX = 200;
+/** Niente caratteri di controllo (a capo compresi: è una nota su una riga). */
+export const notaAnnulloValida = (t: string): boolean => t.length <= NOTA_ANNULLO_MAX && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(t);
+
+/** Come si salva in note_annullo: "codice" oppure "codice: nota". */
+export const noteAnnullo = (motivo: MotivoAnnullo, nota?: string): string => {
+  const n = (nota ?? '').trim();
+  return n ? `${motivo}: ${n}` : motivo;
+};
+
+/** Stato della task del documento dopo l'annullo (#122): lo crea Elia nella lista "proforme e fatture". Il confronto ignora maiuscole e punteggiatura. */
+export const STATO_ANNULLATA = 'annullata';
+
+/** Il ref di una proforma del portale ricava l'id del progetto: `dashboard|pf-<progetto>|proforma[|v<n>]`. */
+const RE_REF_PF = /^dashboard\|pf-([A-Za-z0-9_-]{1,64})\|proforma(?:\|v(\d{1,2}))?$/;
+
+export interface DepsAnnullo {
+  pool: pg.Pool;
+  cfg: Pick<Config, 'clickup'>;
+  notif: Pick<Notificatore, 'anomalia'>;
+  /** Strato ClickUp del portale; senza (ClickUp non configurato) si annulla solo nel DB. */
+  portale?: PortaleClickUp;
+  transito: ArchivioTransito;
+  /** Solo codici e id: mai valori. */
+  log: { warn(o: object, msg: string): void };
+  /** Per le prove. */
+  ora?: () => Date;
+}
+
+/** Problemi del passo ClickUp (solo codici): vanno nella risposta e nell'avviso, mai valori. */
+export type ProblemaAnnulloClickUp = 'stato_annullata_mancante' | 'clickup_non_disponibile' | 'task_non_trovata' | 'pf_creata_non_trovato' | 'clickup_errore';
+
+export interface EsitoAnnullo {
+  documento: ReturnType<typeof vistaLeggera>;
+  /** Vero se la proforma era già annullata: il DB non è stato toccato. */
+  gia_annullata: boolean;
+  /** ok: task e progetto aggiornati; non_aggiornato: da riprovare (vedi `problemi`); non_applicabile: ClickUp non configurato o nessuna task per questo documento. */
+  clickup: 'ok' | 'non_aggiornato' | 'non_applicabile';
+  problemi: ProblemaAnnulloClickUp[];
+  /** Frase pronta per il portale, solo se c'è un problema. */
+  messaggio?: string;
+}
+
+const itData = (g: string): string => g.split('-').reverse().join('/');
+
+const FRASE: Record<ProblemaAnnulloClickUp, string> = {
+  stato_annullata_mancante: 'ClickUp ha rifiutato lo stato "annullata": crealo nella lista "proforme e fatture"',
+  clickup_non_disponibile: 'ClickUp non risponde',
+  task_non_trovata: 'la task del documento non si trova più in ClickUp',
+  pf_creata_non_trovato: 'nella lista dei progetti non c’è (o è doppio) il campo pf-creata',
+  clickup_errore: 'ClickUp ha dato un errore',
+};
+
+function problemaDa(e: unknown, quando: 'lettura' | 'scrittura'): ProblemaAnnulloClickUp {
+  if (clickUpNonDisponibile(e)) return 'clickup_non_disponibile';
+  if (e instanceof ErroreClickUp) {
+    if (e.status === 404) return 'task_non_trovata';
+    if (e.status === 400 && quando === 'scrittura') return 'stato_annullata_mancante';
+  }
+  return 'clickup_errore';
+}
+
+/** Vero se `versione` è l'ultima del progetto: la versione corrente (prima non annullata) è proprio la successiva e questa ancora non esiste nel DB. */
+async function eUltimaVersione(pool: pg.Pool, progetto: string, versione: number): Promise<boolean> {
+  try {
+    const c = await refCorrente(pool, progetto);
+    // La successiva non deve esistere: se c'è (v2 già approvata o in corso) il progetto è suo.
+    return c.versione === versione + 1 && !(await perRef(pool, c.ref));
+  } catch {
+    return false; // versioni esaurite: nessuna "ultima"
+  }
+}
+
+/**
+ * Passo ClickUp, ripetibile. `ripetizione`: la proforma era già annullata, quindi un commento potrebbe esserci già (si controlla); alla prima volta si scrive e basta.
+ * Non lancia mai: ogni guasto diventa un problema nella risposta (il DB è già a posto).
+ */
+async function aggiornaClickUp(deps: DepsAnnullo, d: Documento, ripetizione: boolean): Promise<{ problemi: ProblemaAnnulloClickUp[]; applicabile: boolean }> {
+  const cu = deps.cfg.clickup;
+  const portale = deps.portale;
+  if (!cu || !portale || !d.clickup_task_id) return { problemi: [], applicabile: false };
+  const docId = d.clickup_task_id;
+  const lista = cu.listId.proforma;
+  const numero = numeroDocumento(d);
+  const problemi = new Set<ProblemaAnnulloClickUp>();
+  const registra = (e: unknown, quando: 'lettura' | 'scrittura', passo: string) => {
+    const p = problemaDa(e, quando);
+    problemi.add(p);
+    deps.log.warn({ evento: 'proforma_annullo_clickup', passo, problema: p, ...(e instanceof ErroreClickUp ? { status: e.status } : {}) }, 'annullo proforma: ClickUp non aggiornato');
+  };
+
+  // 1 stato della task del documento (letto adesso, mai dalla cache): già "annullata" = niente da scrivere
+  let taskEsiste = true;
+  try {
+    const t = await portale.taskDiretta(docId);
+    if (norm(t.stato.nome) !== norm(STATO_ANNULLATA)) {
+      try {
+        await portale.aggiorna(docId, lista, { stato: STATO_ANNULLATA });
+      } catch (e) {
+        registra(e, 'scrittura', 'stato');
+      }
+    }
+  } catch (e) {
+    taskEsiste = false;
+    registra(e, 'lettura', 'task');
+  }
+
+  // 2 commento, senza il motivo (#122)
+  if (taskEsiste) {
+    const testo = `Proforma ${numero} annullata il ${itData(oggiRoma(deps.ora?.() ?? new Date()))}`;
+    try {
+      let presente = false;
+      if (ripetizione) presente = (await portale.commenti(docId)).valore.some((c) => c.testo.trim().startsWith(`Proforma ${numero} annullata il `));
+      if (!presente) await portale.commenta(docId, testo);
+    } catch (e) {
+      registra(e, 'scrittura', 'commento');
+    }
+  }
+
+  // 3 progetto: pf-creata si toglie, così il progetto può tornare "da approvare" con Inviapf e la nuova proforma prende un numero nuovo (#122)
+  // Solo se questa è l'ultima versione: se ne esiste una successiva (annullata o approvata) il progetto non è più suo e pf-creata non si tocca (altrimenti una ripetizione
+  // su una versione vecchia rovinerebbe lo stato della nuova).
+  const m = RE_REF_PF.exec(d.ref);
+  const progetto = m?.[1];
+  if (progetto && (await eUltimaVersione(deps.pool, progetto, Number(m![2] ?? 1)))) {
+    try {
+      const p = await portale.taskDiretta(progetto);
+      if (p.lista) {
+        const campi = scopriCampiProgetto(await portale.campiLista(p.lista));
+        const id = campi.ids.pfCreata;
+        if (!id) problemi.add('pf_creata_non_trovato');
+        else if (vero(p.campi[id])) await portale.impostaCampo(p.id, p.lista, id, false);
+      }
+    } catch (e) {
+      // Progetto sparito da ClickUp (404): niente da riaprire, non è un problema. Il resto si riprova.
+      if (!(e instanceof ErroreClickUp && e.status === 404)) registra(e, 'scrittura', 'progetto');
+    }
+  }
+  return { problemi: [...problemi], applicabile: true };
+}
+
+/**
+ * Annulla (o, se già annullata, riprova ClickUp) la proforma `ref` di chi può vederla. Le fatture e le proforme già convertite si rifiutano (409, #9).
+ * `audit` è la voce del registro scritta nella stessa transazione dell'annullo (senza la nota).
+ */
+export async function annullaProformaDalPortale(
+  deps: DepsAnnullo,
+  chi: Pick<Richiedente, 'ambito' | 'sub'>,
+  ref: string,
+  motivo: { codice: MotivoAnnullo; nota?: string },
+  audit: (d: ReturnType<typeof vistaLeggera>, business: string | null) => VoceAudit,
+): Promise<EsitoAnnullo> {
+  return conLockDocumento(deps.pool, ref, async () => {
+    let gia = false;
+    let documento: ReturnType<typeof vistaLeggera> | undefined;
+    const prima = await perRef(deps.pool, ref);
+    if (prima?.stato === 'annullato' && prima.tipo === 'proforma') {
+      // Visibile solo a chi ne ha diritto: stessa regola dell'annullo (404 altrimenti).
+      if (chi.ambito.business !== null && (prima.business === null || !chi.ambito.business.includes(prima.business))) throw new ErroreStato(404, 'documento non trovato');
+      gia = true;
+      documento = vistaLeggera(prima);
+    } else {
+      try {
+        documento = await annullaProforma(deps.pool, chi.ambito, ref, noteAnnullo(motivo.codice, motivo.nota), chi.sub, (c, doc, business) => scriviAudit(c, audit(doc, business)), deps.transito);
+      } catch (e) {
+        // Due richieste insieme: la seconda trova la proforma già annullata dalla prima, non è un errore.
+        if (!(e instanceof ErroreStato && e.codice === 409)) throw e;
+        const ora = await perRef(deps.pool, ref);
+        if (ora?.tipo !== 'proforma' || ora.stato !== 'annullato') throw e;
+        gia = true;
+        documento = vistaLeggera(ora);
+      }
+    }
+    // Il documento com'è adesso (task e ref), per il passo ClickUp.
+    const d = (await perRef(deps.pool, ref))!;
+    const { problemi, applicabile } = await aggiornaClickUp(deps, d, gia);
+    if (problemi.length) {
+      deps.notif.anomalia('proforma_annullo_clickup_non_aggiornato', { codice: problemi.join(' | '), task: d.clickup_task_id ?? '', numero: numeroDocumento(d) });
+    }
+    const esito: EsitoAnnullo = { documento, gia_annullata: gia, clickup: !applicabile ? 'non_applicabile' : problemi.length ? 'non_aggiornato' : 'ok', problemi };
+    if (problemi.length) {
+      esito.messaggio = `La proforma ${numeroDocumento(d)} è annullata (il numero non torna libero), ma ClickUp non è stato aggiornato del tutto: ${problemi.map((p) => FRASE[p]).join('; ')}. Sistema e poi premi "Riprova ClickUp" nel dettaglio: ripete solo il passo ClickUp.`;
+    }
+    return esito;
+  });
+}
