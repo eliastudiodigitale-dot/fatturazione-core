@@ -1,7 +1,7 @@
 // Strato ClickUp per il portale (#59): coda con corsia interattiva, primitive API v2, cache in memoria.
 // Nessuna chiamata a ClickUp vero: fetch finto; nessun dato personale nei log.
 import Fastify from 'fastify';
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { attesaDaIntestazioni, capacitaRaffica, creaClickUp, elencaTaskListe, ErroreClickUp, ErroreCodaClickUpPiena, massimoInFinestra, RISERVA_BACKGROUND, type LogClickUp } from '../src/clickup.js';
 import { CacheClickUp, clickUpNonDisponibile, creaPortaleClickUp, ErroreClickUpNonDisponibile } from '../src/clickup-cache.js';
 import { ClickUpFinto, cfgTest, costruisci, logCatturato, poolApp } from './helpers.js';
@@ -131,12 +131,23 @@ describe('coda ClickUp: equità, tetto di profondità e backoff', () => {
   });
 
   describe('backoff su 429', () => {
-    /** Due richieste: la prima 429 con le intestazioni date, la seconda 200. Restituisce la distanza fra le due. */
+    // Timer finti: l'orologio avanza solo quando lo dice il test, quindi le distanze sono esatte e non dipendono dal carico della macchina.
+    // `Date.now()` e `setTimeout` sono finti insieme, così anche le intestazioni calcolate dal test (data HTTP, epoch) restano coerenti con il client.
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** Due richieste: la prima 429 con le intestazioni date, la seconda 200. Restituisce la distanza fra le due (in ms simulati). */
     async function distanza(intestazioni: Record<string, string>): Promise<number> {
       let n = 0;
       const { chiamate, fetchFn } = fetchFinto(() => (n++ === 0 ? new Response('{}', { status: 429, headers: intestazioni }) : json({ id: 'ok' })));
       const cu = creaClickUp({ token: 't', apiUrl: 'https://cu.test/api/v2', rpm: 600, campi: cfgTest().clickup!.campi, fetchFn, backoffBaseMs: 150 });
-      await cu.leggiTask('x');
+      const p = cu.leggiTask('x');
+      await avantiFinche(() => chiamate.length >= 2, 10);
+      await p;
       expect(chiamate).toHaveLength(2);
       return chiamate[1]!.t - chiamate[0]!.t;
     }

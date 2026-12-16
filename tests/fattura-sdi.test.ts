@@ -980,10 +980,106 @@ describe('ripresa dal portale dopo un guasto', () => {
     await m.app.close();
   });
 
-  it('la tabella "Approvate" avverte quando raggiunge il limite di 100 righe', async () => {
+  it('la tabella "Approvate" non ha più un tetto fisso: filtro sul server (da_fatturare) e "Carica altre" a pagine', async () => {
     const { FATTURA_SDI } = await import('../src/ui/fattura-sdi.js');
-    expect(FATTURA_SDI).toContain('var SDI_LIMITE=100;');
-    expect(FATTURA_SDI).toMatch(/length>=SDI_LIMITE\)corpo\.appendChild/);
-    expect(FATTURA_SDI).toContain('limite:SDI_LIMITE');
+    expect(FATTURA_SDI).not.toContain('SDI_LIMITE');
+    expect(FATTURA_SDI).toContain('var SDI_PAGINA=100;');
+    expect(FATTURA_SDI).toContain("da_fatturare:'1'");
+    expect(FATTURA_SDI).toContain('offset:st.righe');
+    expect(FATTURA_SDI).toContain("'Carica altre ('");
+    expect(FATTURA_SDI).not.toContain('Vengono mostrate le prime');
+    // hidden va sul wrapper, non sull'elemento con classe more (display:flex batte l'attributo hidden)
+    expect(FATTURA_SDI).toContain("st.piu=E('div',{hidden:true},E('div',{class:'more'},st.piuBt));");
+    expect(FATTURA_SDI).not.toMatch(/E\('div',\{class:'more'[^}]*hidden/);
+    expect(FATTURA_SDI).not.toMatch(/E\('div',\{hidden:true,class:'more'/);
+  });
+});
+
+describe('elenco server "da fatturare" (tabella Approvate, senza tetto)', () => {
+  const URL_DF = '/dashboard/api/documenti?tipo=proforma&stato=creato&da_fatturare=1&ordine=vecchi';
+  const ALTRA = '901510121735';
+  /** Inserisce n proforme 'creato' con task `t-<prefisso>-<i>`; numeri da `da`. Restituisce i numeri. */
+  async function proforme(prefisso: string, n: number, da: number, business: string, stato = 'creato'): Promise<void> {
+    await admin.query(
+      `INSERT INTO documenti (ref, anno, tipo, numero, stato, fonte, business, payload, clickup_task_id, totale)
+       SELECT 'dashboard|' || $1 || '-' || g || '|proforma', 2026, 'proforma', $2::int + g, $5, 'dashboard', $3, '{}'::jsonb, 't-' || $1 || '-' || g, 10
+         FROM generate_series(1, $4::int) g`,
+      [prefisso, da, business, n, stato],
+    );
+  }
+  /** Una fattura sulla stessa task della proforma `t-<prefisso>-<i>` (come la crea "Segna inviata SDI"). */
+  async function fatturaSu(prefisso: string, i: number, numero: number, stato: string, business = VISUAL): Promise<void> {
+    await admin.query(
+      `INSERT INTO documenti (ref, anno, tipo, numero, stato, fonte, business, payload, clickup_task_id, totale)
+       VALUES ($1, 2026, 'fattura', $2, $3, 'dashboard', $4, '{}'::jsonb, $5, 10)`,
+      [`dashboard|ft-${prefisso}-${i}|fattura`, numero, stato, business, `t-${prefisso}-${i}`],
+    );
+  }
+  const leggi = async (m: Montato, query = '', h: Record<string, string> = OWNER) => {
+    const r = await m.app.inject({ method: 'GET', url: URL_DF + query, headers: h });
+    return { stato: r.statusCode, corpo: r.json() as { totale: number; documenti: { ref: string; numero: number; fattura_collegata: { stato: string } | null }[] } };
+  };
+
+  it('più di 100 proforme: totale vero, pagine con offset senza buchi né doppioni, dalla più vecchia', async () => {
+    await proforme('a', 130, 1000, VISUAL);
+    const m = await monta({ finto: new ClickUpFinto() });
+    const p1 = await leggi(m, '&limite=100');
+    expect(p1.stato).toBe(200);
+    expect(p1.corpo.totale).toBe(130);
+    expect(p1.corpo.documenti).toHaveLength(100);
+    const p2 = await leggi(m, '&limite=100&offset=100');
+    expect(p2.corpo.totale).toBe(130);
+    expect(p2.corpo.documenti).toHaveLength(30);
+    const numeri = [...p1.corpo.documenti, ...p2.corpo.documenti].map((x) => x.numero);
+    expect(new Set(numeri).size).toBe(130);
+    expect(numeri).toEqual([...numeri].sort((a, b) => a - b));
+    expect(numeri[0]).toBe(1001);
+    expect(numeri[129]).toBe(1130);
+    await m.app.close();
+  });
+
+  it('solo le proforme non fatturate: fattura inviata/consegnata esclude, riservata/creata (ripresa) resta, annullata non conta; proforma annullata, senza task o fattura vera escluse', async () => {
+    await proforme('b', 8, 2000, VISUAL);
+    await fatturaSu('b', 1, 501, 'inviato_sdi');
+    await fatturaSu('b', 2, 502, 'consegnato');
+    await fatturaSu('b', 3, 503, 'riservato');
+    await fatturaSu('b', 4, 504, 'creato');
+    await fatturaSu('b', 5, 505, 'annullato');
+    await proforme('c', 2, 3000, VISUAL, 'annullato'); // proforma annullata
+    await proforme('d', 1, 3100, VISUAL, 'riservato'); // mai approvata
+    await admin.query(`UPDATE documenti SET clickup_task_id = NULL WHERE ref = 'dashboard|b-8|proforma'`); // senza task
+    await admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, stato, fonte, business, payload, clickup_task_id, totale) VALUES ('dashboard|f-solo|fattura', 2026, 'fattura', 600, 'creato', 'dashboard', $1, '{}'::jsonb, 't-sola', 10)`, [VISUAL]);
+    const m = await monta({ finto: new ClickUpFinto() });
+    const r = await leggi(m);
+    expect(r.corpo.documenti.map((x) => x.ref)).toEqual(['dashboard|b-3|proforma', 'dashboard|b-4|proforma', 'dashboard|b-5|proforma', 'dashboard|b-6|proforma', 'dashboard|b-7|proforma']);
+    expect(r.corpo.totale).toBe(5);
+    const stati = Object.fromEntries(r.corpo.documenti.map((x) => [x.ref, x.fattura_collegata?.stato ?? null]));
+    expect(stati['dashboard|b-3|proforma']).toBe('riservato');
+    expect(stati['dashboard|b-4|proforma']).toBe('creato');
+    expect(stati['dashboard|b-5|proforma']).toBeNull();
+    // La stessa regola dell'interfaccia (sdi_daFatturare) sulle righe restituite: nessuna esclusa.
+    const { FATTURA_SDI } = await import('../src/ui/fattura-sdi.js');
+    const estrai = (nome: string) => {
+      const i = FATTURA_SDI.indexOf(`function ${nome}(`);
+      return FATTURA_SDI.slice(i, FATTURA_SDI.indexOf('\n}\n', i) + 2);
+    };
+    const f = new Function(`${estrai('sdi_inCorso')}\n${estrai('sdi_daFatturare')}\nreturn sdi_daFatturare;`)() as (d: unknown) => boolean;
+    for (const x of r.corpo.documenti) expect(f({ ...x, tipo: 'proforma', stato: 'creato', clickup_task_id: 't' })).toBe(true);
+    await m.app.close();
+  });
+
+  it('ambito: amministrazione vede solo la propria attività (anche chiedendo l\'altra), owner tutte; assistenza 403; parametro non valido 400', async () => {
+    await proforme('e', 3, 4000, VISUAL);
+    await proforme('g', 2, 4100, ALTRA);
+    const m = await monta({ finto: new ClickUpFinto() });
+    expect((await leggi(m)).corpo.totale).toBe(5);
+    const amm = await leggi(m, '', AMM);
+    expect(amm.corpo.totale).toBe(3);
+    expect(amm.corpo.documenti.every((x) => x.ref.startsWith('dashboard|e-'))).toBe(true);
+    expect((await leggi(m, '', AMM_ALTRA)).corpo.totale).toBe(2);
+    expect((await leggi(m, `&business=${ALTRA}`, AMM)).corpo.totale).toBe(0);
+    expect((await leggi(m, '', ASS)).stato).toBe(403);
+    expect((await leggi(m, '&da_fatturare=forse')).stato).toBe(400);
+    await m.app.close();
   });
 });

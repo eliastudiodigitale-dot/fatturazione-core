@@ -76,6 +76,12 @@ const DATI_SENSIBILI = [
   'Referente Nuovo', 'nuovo.ref@example.org', 'Chiamare il lunedì', 'PEC.NUOVA', 'pec.nuova@example.org', 'Luca Referente', PIVA_1, PIVA_2, 'RSSMRA80A01H501U',
 ];
 
+/**
+ * Il valore compare nel testo? Le sequenze di sole cifre (le P.IVA di prova) si cercano come numero a sé, non come pezzo di un altro numero: il log di Fastify
+ * ha `responseTime` come float (es. 0.01675000000000182), che ogni tanto contiene per caso "00000000018". Gli altri valori restano una ricerca di sottostringa.
+ */
+const contieneDato = (testo: string, v: string): boolean => (/^\d+$/.test(v) ? new RegExp(`(?<![\\d.])${v}(?!\\d|\\.\\d)`).test(testo) : testo.includes(v));
+
 interface Scenario {
   finto: ClickUpFinto;
 }
@@ -325,7 +331,7 @@ describe('campi mancanti, ambigui o incerti: rifiuto (fail closed)', () => {
     // Una sola riga per campo scartato: solo "campo_non_scrivibile", mai anche "campo_ignorato".
     expect(righe.filter((l) => l.includes('clienti_crm_campo_ignorato'))).toHaveLength(0);
     for (const campoK of ['partitaIva', 'email', 'telefono']) expect(righe.filter((l) => l.includes(`"campo":"${campoK}"`)), campoK).toHaveLength(1);
-    for (const v of DATI_SENSIBILI) expect(righe.join('')).not.toContain(v);
+    for (const v of DATI_SENSIBILI) expect(contieneDato(righe.join(''), v), `il log contiene "${v}"`).toBe(false);
   });
 
   it('campo Business mancante: nessuna creazione', async () => {
@@ -362,7 +368,7 @@ describe('errori di ClickUp', () => {
     await a.close();
     expect(create(finto)).toHaveLength(0);
     expect(await audit()).toHaveLength(0); // niente scritto, niente nel registro
-    for (const v of DATI_SENSIBILI) expect(righe.join('')).not.toContain(v);
+    for (const v of DATI_SENSIBILI) expect(contieneDato(righe.join(''), v), `il log contiene "${v}"`).toBe(false);
   });
 });
 
@@ -603,7 +609,7 @@ describe('registro operazioni e privacy', () => {
     }
     const log = righe.join('');
     expect(log.length).toBeGreaterThan(0);
-    for (const v of [...DATI_SENSIBILI, 'Via Nuova', 'Nuovo Cliente', 'cliente.example']) expect(log, `il log contiene "${v}"`).not.toContain(v);
+    for (const v of [...DATI_SENSIBILI, 'Via Nuova', 'Nuovo Cliente', 'cliente.example']) expect(contieneDato(log, v), `il log contiene "${v}"`).toBe(false);
     // Il registro ha solo nomi di campi, id, ruolo e sub: nessun nome, email o valore.
     const registro = JSON.stringify(await audit());
     for (const v of ['example.org', 'Rossi', 'Nuovo', '+39']) expect(registro).not.toContain(v);

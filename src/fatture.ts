@@ -24,6 +24,12 @@ export interface FiltroDocumenti {
   /** Intervallo di scadenza, estremi inclusi (AAAA-MM-GG). Le fatture senza scadenza non rientrano mai. */
   scadenzaDa?: string;
   scadenzaA?: string;
+  /**
+   * Solo le proforme approvate che aspettano ancora un passo del flusso fattura (#111.1): stato 'creato', task ClickUp presente, e nessuna fattura collegata oppure
+   * la fattura già riservata o creata ma non ancora inviata allo SDI ("Riprendi", #4). Si combina con gli altri filtri (ambito, business, ordine, limite, offset);
+   * `totale` della risposta è il numero di righe che corrispondono, così la pagina può caricarne altre senza un tetto fisso.
+   */
+  daFatturare?: boolean;
   ordine?: 'recenti' | 'vecchi' | 'importo' | 'numero';
   limite?: number;
   offset?: number;
@@ -63,6 +69,10 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
   if (f.stato?.length) cond.aggiungi('d.stato = ANY(?)', f.stato);
   if (f.fonte?.length) cond.aggiungi('d.fonte = ANY(?)', f.fonte);
   if (f.anno) cond.aggiungi('d.anno = ?', f.anno);
+  if (f.daFatturare) {
+    // Stessa regola di sdi_daFatturare in src/ui/fattura-sdi.ts, calcolata nel DB: la fattura collegata è la prima non annullata (FATTURA_COLLEGATA).
+    cond.fissa(`(d.tipo = 'proforma' AND d.stato = 'creato' AND d.clickup_task_id IS NOT NULL AND COALESCE(${FATTURA_COLLEGATA}->>'stato', 'nessuna') IN ('nessuna', 'riservato', 'creato'))`);
+  }
   if (f.da) cond.aggiungi('d.data_riserva >= ?::timestamptz', f.da);
   if (f.a) cond.aggiungi('d.data_riserva < ?::timestamptz', f.a);
   // Il filtro per cliente non passa più dalla copia dei clienti nel DB (#59, #74): si cerca il nome tra i clienti di ClickUp, si prendono i documenti

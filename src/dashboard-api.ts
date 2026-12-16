@@ -90,6 +90,13 @@ const unico = (v: unknown, nome: string): string | undefined => {
   if (typeof v !== 'string') throw new ErroreRichiesta(`${nome} non valido (parametro ripetuto)`);
   return v;
 };
+/** Interruttore di un filtro: assente = spento; `1` o `true` = acceso; `0` o `false` = spento; altro 400. */
+const booleano = (v: unknown, nome: string): boolean => {
+  const s = unico(v, nome);
+  if (s === undefined || s === '' || s === '0' || s === 'false') return false;
+  if (s === '1' || s === 'true') return true;
+  throw new ErroreRichiesta(`${nome} non valido (1 o 0)`);
+};
 /** Giorno di calendario AAAA-MM-GG (colonne `date`: scadenza), senza fuso orario; estremi inclusi. */
 const giornoCalendario = (v: unknown, nome: string): string | undefined => {
   const s = unico(v, nome);
@@ -245,7 +252,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
       tipo: lista(q.tipo), stato: lista(q.stato), fonte: lista(q.fonte), business: lista(q.business), anno, q: unico(q.q, 'q')?.trim() || undefined, cliente: unico(q.cliente, 'cliente')?.trim() || undefined,
       da: giorno(q.da, 'da'), a: giorno(q.a, 'a', true), importoMin: numero(q.importo_min, 'importo_min'), importoMax: numero(q.importo_max, 'importo_max'), ordine,
       pagamento: statiPagamento(q.pagamento), scadenzaDa: giornoCalendario(q.scadenza_da, 'scadenza_da'), scadenzaA: giornoCalendario(q.scadenza_a, 'scadenza_a'),
-      limite: numero(q.limite, 'limite'), offset: numero(q.offset, 'offset'),
+      limite: numero(q.limite, 'limite'), offset: numero(q.offset, 'offset'), daFatturare: booleano(q.da_fatturare, 'da_fatturare'),
     };
   };
   app.get<{ Querystring: Q }>(`${P}/documenti`, { preHandler: lettura }, async (req) => elencoDocumenti(pool, ctx(req).ambito, filtroDocumenti(req.query), false, clienti));
