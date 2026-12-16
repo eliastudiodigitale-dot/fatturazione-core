@@ -7,6 +7,7 @@ import { Blocco } from '../src/blocco.js';
 import { creaApp, opzioniLogger, type DepsApp } from '../src/app.js';
 import { creaEventi, type Elaboratore } from '../src/eventi.js';
 import type { Notificatore } from '../src/notifiche.js';
+import type { ClienteEmail } from '../src/email-brevo.js';
 import { ErroreClickUp, leggiChiave, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type NuovaTask, type Priorita, type TaskCrm, type TaskDettaglio, type TaskInfo } from '../src/clickup.js';
 import type { StripeApi } from '../src/stripe.js';
 import { creaStratoPortale } from '../src/clickup-cache.js';
@@ -89,7 +90,7 @@ export async function costruisci(o: {
   stripe?: StripeApi;
   sbloccato?: boolean;
   logger?: unknown;
-  dashboard?: { fetchFn?: typeof fetch; gotenbergFetch?: typeof fetch; ora?: () => number; otpStepUp?: boolean };
+  dashboard?: { fetchFn?: typeof fetch; gotenbergFetch?: typeof fetch; ora?: () => number; otpStepUp?: boolean; email?: ClienteEmail };
   /** ClickUp finto: si cabla come in produzione (strato del portale con cache, `cfg.clickup.cache`). Senza, il portale funziona come prima. */
   clickup?: ClickUpApi;
   /** Variabili attive (#91): store, stato, riavvio e verifica delle integrazioni. Senza, il portale funziona come prima. */
