@@ -29,6 +29,7 @@ Rilascio manuale, lo esegue solo Elia. Tu verifichi test e build in locale sul c
 ## Memoria: regole aggiuntive di questo repo
 - Quando dico o scelgo qualcosa di durevole ("decido", "d'ora in poi", "scelgo A"), esegui i passi di /decidi e rispondi in una riga "annotato: <decisione>". Le tue proposte non contano finché non le confermo io.
 - Se la richiesta cambia argomento rispetto alla sessione, suggerisci /chiudi e una nuova sessione.
+- Tutte le decisioni e scelte di Elia vanno registrate subito. Ogni file, export o informazione che Elia carica in sessione va committato nel repo (o annotato con percorso in docs/STATO.md se è fuori dal repo) nella stessa sessione, così non si perde (#129).
 
 ## Push: lo propone Claude, lo esegue Elia
 - Non eseguire mai git push. A fine /chiudi, se ci sono commit non pushati, proponi UN solo comando da copiare e incollare nel terminale del Mac, in questa forma (sostituisci il percorso con quello assoluto del repo):

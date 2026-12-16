@@ -1,0 +1,384 @@
+{
+  "name": "auto_invia copia fattura (from clickup)",
+  "nodes": [
+    {
+      "parameters": {
+        "chatId": "21500777",
+        "text": "=❌ Invio copia di cortesia fattura <b>{{ $('Code in JavaScript1').item.json.nr_fattura }}/{{ $('Code in JavaScript1').item.json.anno }}</b> FALLITO\nCliente: {{ $('Code in JavaScript1').item.json.nome }} {{ $('Code in JavaScript1').item.json.cognome }}\nEmail: {{ $('Code in JavaScript1').item.json.email_lavoro }}\nErrore: {{ $json.error?.message ?? $json.error ?? 'sconosciuto' }}\nTask: https://app.clickup.com/t/{{ $('Code in JavaScript1').item.json.task_id }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2080,
+        64
+      ],
+      "id": "b8b1235b-aa08-4324-9cec-a81d4bbe2cf2",
+      "name": "Send a text message",
+      "webhookId": "e5ede652-4ee9-441e-b338-730e438223a4",
+      "credentials": {
+        "telegramApi": {
+          "id": "zD7OwkRpBxNXWYYm",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "operation": "getAll",
+        "team": "90151964706",
+        "space": "1201170000003146",
+        "folder": "901512540508",
+        "list": "901518874514",
+        "filters": {
+          "includeClosed": true,
+          "statuses": [
+            "complete"
+          ],
+          "subtasks": false
+        }
+      },
+      "type": "n8n-nodes-base.clickUp",
+      "typeVersion": 1,
+      "position": [
+        624,
+        -128
+      ],
+      "id": "0568b50e-5686-4d84-b1f1-528cd27bbbc5",
+      "name": "Get many tasks",
+      "credentials": {
+        "clickUpOAuth2Api": {
+          "id": "uC47Li19p6keMnud",
+          "name": "ClickUp account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "operation": "get",
+        "id": "={{ $json.custom_fields[4].type_config.subcategory_id }}"
+      },
+      "type": "n8n-nodes-base.clickUp",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        -128
+      ],
+      "id": "21e202f5-aea6-439f-abde-312ec1746529",
+      "name": "Get a task",
+      "credentials": {
+        "clickUpOAuth2Api": {
+          "id": "uC47Li19p6keMnud",
+          "name": "ClickUp account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "amministrazione@gazzolaelia.it",
+        "toEmail": "={{ $('Code in JavaScript1').item.json.email_lavoro }}",
+        "subject": "=Copia di cortesia fattura {{ $('Code in JavaScript1').item.json.nr_fattura }}/{{ $('Code in JavaScript1').item.json.anno }}",
+        "html": "=<!DOCTYPE html>\n<html lang=\"it\">\n<body style=\"margin:0;padding:0;background:#ffffff;font-family:Helvetica,Arial,sans-serif;color:#231E15;\">\n<div style=\"max-width:640px;padding:24px 53px;font-size:15px;line-height:1.6;\">\n  <p>Buongiorno {{ $('Code in JavaScript1').item.json.nome }},</p>\n  <p>con la presente inoltro copia di cortesia della fattura\n    <strong>n. {{ $('Code in JavaScript1').item.json.nr_fattura }}/{{ $('Code in JavaScript1').item.json.anno }}</strong>,\n    in allegato in formato PDF.</p>\n  <p>La fattura elettronica è stata trasmessa tramite Sistema di Interscambio e sarà disponibile nel cassetto fiscale.</p>\n  <p>Resto a disposizione per qualsiasi chiarimento.</p>\n  <p style=\"margin-top:18px;\">Grazie!<br></p>\n</div>\n<table cellpadding=\"0\" cellspacing=\"0\" border=\"0\" width=\"100%\" style=\"font-family: Helvetica, Arial, sans-serif!important;\">\n  <tr>\n    <td>\n      <table cellpadding=\"0\" cellspacing=\"0\" border=\"0\" width=\"100%\" style=\"max-width: 640px; background: #fff;\">\n        <tr>\n          <td style=\"padding: 0 53px;\">\n            <table cellpadding=\"0\" cellspacing=\"0\" border=\"0\" width=\"100%\">\n              <tr>\n                <td style=\"text-align: left;\">\n                  <table cellpadding=\"0\" cellspacing=\"0\" border=\"0\">\n                    <tr>\n                      <td style=\"padding-right: 12px;\">\n                        <img src=\"https://cms.gazzolaelia.it/assets/c54ebafa-1a7b-481a-8bb0-563975065233\"\n                             alt=\"Elia Gazzola Progettista 3d e rendering\"\n                             style=\"width:70px;height:70px;border-radius:50%;object-fit:cover;display:block;\" />\n                      </td>\n                      <td style=\"text-align:left;\">\n                        <div style=\"font-weight:400;font-size:17px;color:#231E15;line-height:1.2;\">\n                          Elia Gazzola\n                        </div>\n                        <div style=\"font-weight:400;font-size:15px;color:#564a37;line-height:1.2;\">\n                          Titolare\n                        </div>\n                        <div style=\"font-weight:400;font-size:13px;color:#a6a6a6;line-height:1.2;\">\n                          <a href=\"tel:+390423077884\" style=\"color:#a6a6a6;text-decoration:none;\">+39 0423 077 884</a> | \n                          <a href=\"https://visual.gazzolaelia.it\" style=\"color:#a6a6a6;text-decoration:none;\">visual.gazzolaelia.it</a><br><br>\n                          Loria 31037 (TV) | P.Iva 05376850268\n                        </div>\n                      </td>\n                    </tr>\n                  </table>\n                </td>\n              </tr>\n           </table>\n        </td>\n      </tr>\n    </table>\n  </td>\n</tr>\n</table>\n</body>\n</html>",
+        "options": {
+          "appendAttribution": false,
+          "attachments": "=data",
+          "bccEmail": "amministrazione@gazzolaelia.it"
+        }
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1872,
+        -128
+      ],
+      "id": "6effe4f9-2050-420d-bd30-3642fe5277aa",
+      "name": "Send email",
+      "webhookId": "ae17ec39-5f68-4390-9177-9e7d522f03c7",
+      "notesInFlow": false,
+      "credentials": {
+        "smtp": {
+          "id": "EiJaQFmMU1GRwWVE",
+          "name": "SMTP account 2"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 2,
+              "triggerAtMinute": 1
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        384,
+        -128
+      ],
+      "id": "13319239-aba0-4a70-ac73-b57dcf262a2d",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "content": "ogni 2 ore cerca tra le fatture quelle completate con invio-copia=false, e in base a quelle cerca il cliente e invia i dati ai prossimi nodi. solo se c'è  un pdf allegato.",
+        "height": 320,
+        "width": 672,
+        "color": 5
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        592,
+        -224
+      ],
+      "typeVersion": 1,
+      "id": "4e00e5fe-9ef9-460e-95b0-47073d356f4b",
+      "name": "Sticky Note1"
+    },
+    {
+      "parameters": {
+        "chatId": "21500777",
+        "text": "=✅ Copia di cortesia fattura <b>{{ $('Code in JavaScript1').item.json.nr_fattura }}/{{ $('Code in JavaScript1').item.json.anno }}</b> inviata a {{ $('Code in JavaScript1').item.json.nome }} {{ $('Code in JavaScript1').item.json.cognome }} all'email {{ $('Code in JavaScript1').item.json.email_lavoro }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2080,
+        -144
+      ],
+      "id": "52d837fd-85da-41a1-8049-049a904d3245",
+      "name": "messaggio finale",
+      "webhookId": "782459a6-bee9-4c7e-8de6-d2cee9ed4cb7",
+      "credentials": {
+        "telegramApi": {
+          "id": "zD7OwkRpBxNXWYYm",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const val = (t, name) => (t.custom_fields || []).find(f => f.name === name)?.value;\n\nconst c = $input.first().json;\nconst d = $('Code in JavaScript').first().json;\n\nreturn [{\n  json: {\n    task_id: d.task_id,\n    nr_fattura: d.nr_fattura,\n    anno: d.anno,\n    pdf_presente: d.pdf_presente,\n    pdf_url: d.pdf_url,\n    pdf_title: d.pdf_title,\n    contact_id: c.id,\n    nome: val(c, 'nome') ?? c.name,\n    cognome: val(c, 'Cognome') ?? null,\n    azienda: val(c, 'Azienda') ?? null,\n    email_lavoro: val(c, 'email lavoro') ?? null,\n    ok_invio: !!(d.pdf_presente && val(c, 'email lavoro')),\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1376,
+        -128
+      ],
+      "id": "3643d41d-2b00-4dbc-8d32-56608317fadf",
+      "name": "Code in JavaScript1"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.pdf_url }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1552,
+        -128
+      ],
+      "id": "c6e5922a-b145-42c5-b53a-e106c4fde92f",
+      "name": "HTTP Request"
+    },
+    {
+      "parameters": {
+        "content": "raccoglie il pdf, invia la mail e se ok messaggio in telegram di conferma, altrimenti errore in telegram.",
+        "height": 240,
+        "width": 896
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        1328,
+        -208
+      ],
+      "typeVersion": 1,
+      "id": "f17e39da-42de-4206-806f-b0ce34329837",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "operation": "setCustomField",
+        "task": "={{ $('Code in JavaScript').item.json.task_id }}",
+        "field": "d1442fbf-5307-4ba2-b4e5-2b5360e28652",
+        "jsonParse": true,
+        "value": "={{true}}"
+      },
+      "type": "n8n-nodes-base.clickUp",
+      "typeVersion": 1,
+      "position": [
+        2464,
+        -144
+      ],
+      "id": "4d2a432a-69b1-4385-8426-5f14d30ea2c6",
+      "name": "Set a custom Field on a task",
+      "credentials": {
+        "clickUpOAuth2Api": {
+          "id": "uC47Li19p6keMnud",
+          "name": "ClickUp account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "chiude con set campo invio-copia=true",
+        "height": 352,
+        "width": 304,
+        "color": 4
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        2352,
+        -240
+      ],
+      "typeVersion": 1,
+      "id": "c6df362a-333c-42eb-9a92-6c4019e26f75",
+      "name": "Sticky Note2"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first();\nconst title = $('Code in JavaScript1').first().json.pdf_title;\nitem.binary.data.fileName = title;\nreturn [item];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1712,
+        -128
+      ],
+      "id": "34159ed3-c13e-42c6-865b-e94a53019c04",
+      "name": "Code in JavaScript2"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Get many tasks": {
+      "main": [
+        [
+          {
+            "node": "Get a task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get a task": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send email": {
+      "main": [
+        [
+          {
+            "node": "messaggio finale",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send a text message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get many tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "messaggio finale": {
+      "main": [
+        [
+          {
+            "node": "Set a custom Field on a task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript1": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript2": {
+      "main": [
+        [
+          {
+            "node": "Send email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false,
+    "errorWorkflow": "YlQhn2jRBzz85Pua"
+  },
+  "versionId": "2ec6cc13-4730-497e-8aa5-ce9ac3f1952c",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "87d49ad1afeb0bff5816d22f235c397ac1a3ef5979bb2ffa19d5a387931eefd9"
+  },
+  "nodeGroups": [],
+  "id": "gzo8XaorcDTR4rhs",
+  "tags": []
+}
