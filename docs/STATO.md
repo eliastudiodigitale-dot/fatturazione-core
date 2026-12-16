@@ -1,6 +1,6 @@
 # STATO
 
-Aggiornato: 2026-12-16 (sessione: P4 invio email proforme (266010f, merge 3eb06cf), pulsanti fattura e scanner (2021fe2, merge e487df4), OTP step-up (35b0bd2, merge 15b08f0) e correzione 518b5f9; decisioni #1-#118). File sovrascritto a ogni chiusura (max 80 righe).
+Aggiornato: 2026-12-16 (sessione: P4 invio email proforme (266010f, merge 3eb06cf), pulsanti fattura e scanner (2021fe2, merge e487df4), OTP step-up (35b0bd2, merge 15b08f0) e correzione 518b5f9; decisioni #1-#120; push dei commit fatto da Elia, origin allineato). File sovrascritto a ogni chiusura (max 80 righe).
 
 ## Fatto
 - Specifica SPEC.md (fb69474). Memoria di progetto e orchestratore (2abc331: agenti in `.claude/agents/`, comandi /orchestra, /decidi, /chiudi; che una nuova sessione parta davvero come orchestratore [DA VERIFICARE]).
@@ -20,12 +20,12 @@ Aggiornato: 2026-12-16 (sessione: P4 invio email proforme (266010f, merge 3eb06c
 - Fatture 2021fe2, merge e487df4 (#111, #113, #117): "Segna pagata" e "Segna inviata SDI" dal portale (numero dal contatore, stessa task della proforma, t-fattura = importo della proforma, data di default oggi in ordine con le vicine, "Riprendi" con lo stesso numero); controllo del contatore anche contro `nr-fattura` in ClickUp (fail closed); scanner della casella fattura con `FATTURE_SCANNER_ATTIVO` spento di default. Cerca-o-crea cliente per Stripe/GoCardless 3a3cd04, merge 8e044bb (`src/clienti-pagamenti.ts`, #111.5, #116).
 - OTP step-up 35b0bd2, merge 15b08f0, correzione 518b5f9 (#112, #118, #58 D11): hook su `/dashboard/api` con 3 esenzioni, OTP negli ultimi 5 minuti per tutte le operazioni e tutti i ruoli, sessione massima 8 h, riautenticazione con `prompt=login`; Approva proforme e Salva dati dello studio a 5 minuti; il cambio di Business resta a 15 minuti (#96). La correzione fa riaprire la riautenticazione da pagina Proforme e tabella Approvate con OTP scaduto e porta Segna pagata e Segna inviata SDI a 5 minuti.
 - Verifica finale su main (revisore OK): 1509 test su 1509 in 62 file, typecheck, typecheck:test e build OK, Node 24.22.2. Due test intermittenti sotto carico: `tests/clickup-strato.test.ts` (backoff 429, timer reali) ed `emissione-portale`; prima segnalato anche `tests/clienti-scrittura.test.ts` ('00000000018' nel log).
-- Decisioni recenti: #98-#102 (Variabili attive, centro avvisi), #103-#110 (proforme), #111-#118 (fatture, OTP; #117 numero fattura dal contatore con controllo su ClickUp, #118 ambito OTP).
+- Decisioni recenti: #98-#102 (Variabili attive, centro avvisi), #103-#110 (proforme), #111-#120 (fatture, OTP; #117 numero fattura dal contatore con controllo su ClickUp, #118 ambito OTP, #119 riautenticazione solo OTP con step-up a livelli in Keycloak, #120 date d'incasso approssimate accettate).
 
 ## In corso ([DA VERIFICARE])
 - P4: lo stato "pf inviata" deve esistere in ClickUp; filtro closed/done; il flag "inviata" vive solo in RAM; 4 controlli nel pannello Brevo a carico di Elia (#106) e limiti del piano gratuito.
 - Fatture: nomi reali dei campi (d-fattura, Anno, d-documento, pagata, d-incasso); automazioni ClickUp sugli stessi clic; `nr-fattura` senza data non controllato; limite di 100 nella tabella Approvate (le proforme fatturate restano "creato").
-- OTP: `prompt=login` chiede anche la password, a meno di configurare Keycloak con step-up a livelli; limite di 120 s su `auth_time`; UI mai provata in browser.
+- OTP: `prompt=login` chiede anche la password finché Keycloak non ha lo step-up a livelli (#119); limite di 120 s su `auth_time`; UI mai provata in browser.
 - Proforme P1-P3: ClickUp vero (campi proforma, pf-creata, cliente, Firmato per, valorepf, Sconto appl., Extra, spese, pubTrackId; include_subtasks e custom_fields delle subtask); Gotenberg vero ed etichetta del pod per la regola egress; anteprima mai provata in browser (iframe sandbox, CSP); markdown grezzo nel PDF (`src/clickup.ts:325,328`); logo reale contro il limite di 32 KB; testo fiscale e dati dello studio da inserire da Elia dal portale; una proforma annullata non si può rifare; pool di 10 connessioni al DB; a ogni riavvio può ripartire un Telegram per le proforme in attesa.
 - Centro avvisi: `verifica-008`/`rollback-008` mai eseguiti; commenti "RLS 008" in `migrations/006` e `007` non aggiornati; `accesso_login_owner` crea un non letto a ogni login; `idMax` in `src/ui/avvisi.ts:141`.
 - Variabili attive: prove mai fatte con servizi veri; uscita con riavvio k8s non coperta da test; al rilascio i valori nel DB prevalgono sull'env: aggiornare `STRIPE_BUSINESS_PER_ACCOUNT` e `GC_BUSINESS_PREDEFINITO` agli id degli spazi (#73).
@@ -35,10 +35,10 @@ Aggiornato: 2026-12-16 (sessione: P4 invio email proforme (266010f, merge 3eb06c
 - Rifiniture aperte: JSDoc di taskFresca (`src/clickup-cache.ts:241-246`); import doppio in `src/api-proforme.ts:12-19`; CSS morto `.ag-sy`/`.ag-e`; `docs/crm-ticket.md` storico; testo `src/ui/impostazioni.ts:120`; nome nell'avviso Telegram di login owner (`src/dashboard.ts:130`, #76); piani SLA heyciar da inserire dal portale.
 - Schermate mai provate in browser né con lettore di schermo; login mai provato con Keycloak reale; `trustProxy` e `X-Forwarded-For` di Traefik; #65 su k3s (swap e dump spenti, non root, file system in sola lettura).
 - Non committati e da non aggiungere: `.DS_Store`, `n8n/.DS_Store`, `a7-shots.mjs`, `a7.out`, `.claude/worktrees/`.
-- [DA FARE da Elia] Al rilascio: togliere `TICKET_*` e `CRM_*` da ConfigMap e Secret; aggiornare il file di esempio delle variabili (solo nomi); togliere serrandasu.it da `STRIPE_BUSINESS_PER_ACCOUNT`; aggiornare alias del flusso n8n e attributi business degli utenti Keycloak; verificare `docs/deploy.manifest.md`. Campo Business: sistemare a mano 2 conflitti e 13 non deducibili, poi cancellare `/Users/elia/clickup-business`. Misure GDPR di #71 (DPA, registro, informativa, TIA, ClickUp Brain spento; controllo DPF su dataprivacyframework.gov).
+- [DA FARE da Elia] Al rilascio: togliere `TICKET_*` e `CRM_*` da ConfigMap e Secret; aggiornare il file di esempio delle variabili (solo nomi); togliere serrandasu.it da `STRIPE_BUSINESS_PER_ACCOUNT`; aggiornare alias del flusso n8n e attributi business degli utenti Keycloak; verificare `docs/deploy.manifest.md`. Campo Business: sistemare a mano 2 conflitti e 13 non deducibili, poi cancellare `/Users/elia/clickup-business`. Configurare in Keycloak lo step-up a livelli (solo OTP ogni 5 minuti, #119; vedi `docs/keycloak-mfa.md`). Misure GDPR di #71 (DPA, registro, informativa, TIA, ClickUp Brain spento; controllo DPF su dataprivacyframework.gov).
 
 ## Decisioni aperte per Elia
-- Date d'incasso approssimate negli script storici (#61): accettarle o no.
+- (Chiuse il 2026-12-16: riautenticazione solo OTP #119; date d'incasso approssimate negli script storici #120.)
 - Piani SLA per le altre attività. Testi a 13 px e assi a 12 px sotto i 14 px della #57. jsdom come devDependency: non approvata. 409 `totale_diverso`. IP ridotti nel log accessi (#76). La 009 (RLS) la approva e la applica Elia (#54.7) [DA VERIFICARE: #58 D2 dice ancora RLS in 007]. U-F2 (Nuova fattura, Converti) sospesa fino al piano di migrazione. Provider SDI ferma (#111.7).
 
 ## Prossimo passo
@@ -46,7 +46,7 @@ Nuova sessione /orchestra, in quest'ordine: copia di cortesia della fattura (#11
 Rilascio 0.2.0 (#61; `package.json`, `package-lock.json` e `k8s/app.yaml` ancora a 0.1.4): 005, 007 e 008 col Job subito prima del deploy (#108), poi script storici; comandi completi preparati da Claude a rilascio pronto, li esegue Elia.
 
 ## Bloccanti e note
-- Push: commit non pushati da inviare (vedi `git log --oneline @{u}..HEAD`); lo esegue Elia.
+- Push: i 9 commit della sessione sono stati pushati da Elia (origin allineato al 2026-12-16); i commit successivi li invia Elia.
 - Numeri doppi storici in ClickUp (fattura 2026 n.3 x3; proforma 9 e 10 x3): da controllare col commercialista. Chiave Stripe di organizzazione in lettura; per gli script meglio una chiave ristretta [DA VERIFICARE]. #30: stato dell'avvio con i numeri storici [DA VERIFICARE con `scripts/rilascio/verifica.sh`].
 - `docs/VPS.md` riflette il 2026-11-07 (0.1.2); `docs/wiki/stack.md` e #11 parlano ancora di dashboard Next.js [DA VERIFICARE]. SPEC sez. 12: ruolo DB proprio per n8n; PG_SSL=disable (#17 [DA VERIFICARE]); SPEC.md e `k8s/app.yaml` da aggiornare per S2; un Postgres di test condiviso non regge lanci in parallelo (serve "DB di test per agente").
 
