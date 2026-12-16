@@ -195,7 +195,7 @@ export async function inviaCopiaCortesia(deps: DepsCopia, ref: string, chi: Rich
       if (!(e instanceof ErroreEmail)) throw e;
       nonInviata(deps, docId, numero, e.codice);
       deps.log.warn({ evento: 'fattura_copia_non_inviata', codice: e.codice }, 'copia di cortesia: email non inviata');
-      if (e.codice === 'dati_non_validi') throw ko(422, 'email_non_valida', 'L’indirizzo del cliente o i dati dell’email non sono accettati da Brevo: controlla l’email nella scheda del cliente. L’email non è partita.');
+      if (e.codice === 'dati_non_validi') throw ko(422, 'email_non_valida', 'Brevo non ha accettato l’email: controlla l’indirizzo del cliente e la dimensione del PDF. L’email non è partita.');
       // Timeout o rete caduta: l'esito è INCERTO (la richiesta può essere arrivata a Brevo): prima di riprovare si guarda il registro dei transazionali.
       if (e.codice === 'tempo_scaduto' || e.codice === 'non_raggiungibile') {
         throw ko(502, 'email_esito_incerto', `Brevo non ha risposto: la copia della fattura ${numero} potrebbe essere partita. Controlla il registro dei transazionali su Brevo prima di riprovare; invio-copia non è stato segnato.`, { numero, esito_incerto: true });

@@ -391,6 +391,7 @@ describe('guasti di Brevo e di ClickUp', () => {
     const r = await copia(m, s.ref);
     expect(r.statusCode).toBe(422);
     expect(r.json().codice).toBe('email_non_valida');
+    expect(r.json().errore).toBe('Brevo non ha accettato l’email: controlla l’indirizzo del cliente e la dimensione del PDF. L’email non è partita.');
     expect(flagScritti(m)).toEqual([]);
     await m.app.close();
   });

@@ -249,7 +249,7 @@ export async function inviaProforma(deps: DepsInvio, taskId: string, chi: Richie
       if (!(e instanceof ErroreEmail)) throw e;
       nonInviata(deps, taskId, numero, e.codice);
       deps.log.warn({ evento: 'proforma_email_non_inviata', codice: e.codice }, 'proforma: email non inviata');
-      if (e.codice === 'dati_non_validi') throw ko(422, 'email_non_valida', 'L’indirizzo del cliente o i dati dell’email non sono accettati da Brevo: controlla l’email nella scheda del cliente. L’email non è partita.');
+      if (e.codice === 'dati_non_validi') throw ko(422, 'email_non_valida', 'Brevo non ha accettato l’email: controlla l’indirizzo del cliente e la dimensione del PDF. L’email non è partita.');
       // Timeout o rete caduta: l'esito è INCERTO (la richiesta può essere arrivata a Brevo). Non si dice "non è partita": prima di riprovare si guarda il registro dei transazionali.
       if (e.codice === 'tempo_scaduto' || e.codice === 'non_raggiungibile') {
         throw ko(502, 'email_esito_incerto', `Brevo non ha risposto: l’email della proforma ${numero} potrebbe essere partita. Controlla il registro dei transazionali su Brevo prima di riprovare; lo stato della task non è cambiato.`, { numero, esito_incerto: true });
