@@ -1,5 +1,7 @@
 // Sezione Ticket: viste con i numeri | elenco | area di lavoro (conversazione, risposta/nota, proprietà). Modello: gli help desk professionali.
 export const TICKET = String.raw`
+/** Come BULK_MAX del servizio: tanti ticket per volta nella modifica in blocco (uno alla volta su ClickUp). */
+var BULK_MAX=20;
 var VISTE=[
   ['da_prendere','Da prendere','da_prendere','blu','inbox'],
   ['miei','Assegnati a me','miei','','utente'],
@@ -126,7 +128,13 @@ function caricaRighe(reset){
 function evidenzia(){$$('.tr').forEach(function(r){var su=r.getAttribute('data-ref')===S.t.aperto,b=$('.rl',r);r.classList.toggle('sel',su);if(b){if(su)b.setAttribute('aria-current','true');else b.removeAttribute('aria-current');}});}
 function rigaTicketLista(x){
   var t=S.t,s=statoSla(x);
-  var cb=E('input',{type:'checkbox','aria-label':'Seleziona il ticket: '+x.oggetto,on:{click:function(e){e.stopPropagation();},change:function(e){if(e.target.checked)t.sel[x.ref]=true;else delete t.sel[x.ref];disegnaBulk();}}});
+  var cb=E('input',{type:'checkbox','aria-label':'Seleziona il ticket: '+x.oggetto,on:{click:function(e){e.stopPropagation();},change:function(e){
+    if(e.target.checked){
+      if(Object.keys(t.sel).length>=BULK_MAX){e.target.checked=false;avviso('Puoi selezionare al massimo '+BULK_MAX+' ticket per volta',true);return;}
+      t.sel[x.ref]=true;
+    }else delete t.sel[x.ref];
+    disegnaBulk();
+  }}});
   if(t.sel[x.ref])cb.setAttribute('checked','');
   return E('div',{class:'tr '+x.priorita+(t.aperto===x.ref?' sel':''),'data-ref':x.ref,on:{click:function(){selezionaTicket(x.ref);}}},[
     puo('ticketScrive')?cb:null,
@@ -142,7 +150,7 @@ function rigaTicketLista(x){
 function disegnaRighe(){
   var t=S.t,box=$('#t-righe');if(!box)return;
   box.textContent='';
-  if(!t.righe.length)box.appendChild(vuoto('Nessun ticket in questa vista','I ticket si aprono con il pulsante Nuovo oppure direttamente in ClickUp, nella lista Ticket.','ticket'));
+  if(!t.righe.length)box.appendChild(vuoto('Nessun ticket in questa vista',puo('ticketScrive')?'Prova un’altra vista o altri filtri. Per aprire un ticket usa il pulsante Nuovo in alto, oppure crealo direttamente in ClickUp, nella lista Ticket.':'Prova un’altra vista o altri filtri. I ticket si aprono dal portale da chi può farlo o direttamente in ClickUp, nella lista Ticket.','ticket'));
   t.righe.forEach(function(x){box.appendChild(rigaTicketLista(x));});
   $('#t-conta').textContent=num(t.totale||0)+' ticket';
   var altri=$('#t-altri');altri.textContent='';
@@ -164,7 +172,7 @@ function disegnaBulk(){
     }).catch(function(e){fallita(e);aggiornaTutto();});
   }
   box.appendChild(E('div',{class:'bulk'},[
-    E('b',{text:refs.length+' selezionati'}),
+    E('b',{text:refs.length+' selezionati (massimo '+BULK_MAX+' per volta)'}),
     btn('Assegna a me',function(){su({assegnato_a:io()});},'sm'),
     (function(){var s=sel('b-ass',assegnatariOpz(),'','Assegna a…');s.addEventListener('change',function(){if(s.value)su({assegnato_a:s.value});});return s;})(),
     (function(){var s=sel('b-st',Object.keys(ST).map(function(k){return [k,ST[k]];}),'','Stato…');s.addEventListener('change',function(){if(s.value)su({stato:s.value});});return s;})(),
@@ -206,24 +214,29 @@ function nuovoTicket(){
   var bsel=sel('nt-bus',bus.map(function(x){return [x,x];}),S.business||bus[0]||'');
   var psel=sel('nt-piano',pianiTicket([bsel.value]),'');
   bsel.addEventListener('change',function(){psel.textContent='';pianiTicket([bsel.value]).forEach(function(o){psel.appendChild(E('option',{value:o[0],text:o[1]}));});scegliCliente(null);});
-  var clienteId=null,clienteNome=E('div',{class:'mut',id:'nt-cl-nome',text:'Nessun cliente collegato'}),esiti=E('div',{class:'col',id:'nt-cl-esiti'});
+  var clienteId=null,clienteNome=E('div',{class:'mut',id:'nt-cl-nome',role:'status','aria-live':'polite',text:'Nessun cliente collegato'}),esiti=E('div',{class:'col',id:'nt-cl-esiti',role:'group','aria-label':'Risultati della ricerca del cliente'});
   function scegliCliente(c){
     clienteId=c?c.clickup_task_id:null;clienteNome.textContent=c?'Cliente: '+c.nome:'Nessun cliente collegato';esiti.textContent='';
   }
-  var cerca=inp('nt-cerca','','search',{placeholder:'Cerca un cliente (almeno 2 lettere)','aria-label':'Cerca un cliente'});
-  cerca.addEventListener('keydown',function(e){
-    if(e.key!=='Enter')return;e.preventDefault();
-    var q=cerca.value.trim();if(q.length<2){avviso('Scrivi almeno 2 lettere',true);return;}
+  var cerca=inp('nt-cerca','','search',{'aria-describedby':'nt-cerca-aiuto'});
+  var aiuto=E('span',{class:'mut',id:'nt-cerca-aiuto',text:'Scrivi almeno 2 lettere del nome o dell’azienda, poi premi Cerca o Invio. I risultati sono i clienti dell’attività scelta.'});
+  var annuncio=E('div',{class:'sr',role:'status','aria-live':'polite',id:'nt-cl-annuncio'});
+  function annunciaRicerca(t){annuncio.textContent='';setTimeout(function(){annuncio.textContent=t;},40);}
+  function cercaCliente(){
+    var q=cerca.value.trim();
+    if(q.length<2){avviso('Scrivi almeno 2 lettere',true);annunciaRicerca('Scrivi almeno 2 lettere per cercare un cliente');return;}
     api('/clienti',{q:q,business:bsel.value,limite:8}).then(function(d){
       esiti.textContent='';
-      if(!d.clienti.length)esiti.appendChild(E('div',{class:'mut',text:'Nessun cliente trovato nell’attività scelta'}));
+      if(!d.clienti.length){esiti.appendChild(E('div',{class:'mut',text:'Nessun cliente trovato nell’attività scelta'}));annunciaRicerca('Nessun cliente trovato nell’attività scelta');return;}
       d.clienti.forEach(function(c){esiti.appendChild(btn(c.nome+(c.azienda?' · '+c.azienda:''),function(){scegliCliente(c);},'sm'));});
+      annunciaRicerca(d.clienti.length===1?'1 cliente trovato':d.clienti.length+' clienti trovati');
     }).catch(fallita);
-  });
+  }
+  cerca.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();cercaCliente();}});
   var corpo=E('div',{class:'campi'},[
     campo('Attività',bsel),campo('Priorità',sel('nt-prio',['normale','urgente','alta','bassa'].map(function(x){return [x,PR[x]];}),'normale')),
     campo('Oggetto',inp('nt-ogg','','text',{maxlength:'300'}),'l'),campo('Descrizione',E('textarea',{id:'nt-txt',maxlength:'8000'}),'l'),
-    campo('Cliente',E('div',{class:'col'},[cerca,esiti,clienteNome]),'l'),
+    E('div',{class:'f l'},[E('label',{for:'nt-cerca',text:'Cliente'}),E('div',{class:'row'},[E('div',{class:'sp'},cerca),btn('Cerca',cercaCliente,'sm','cerca')]),aiuto,annuncio,esiti,clienteNome]),
     campo('Piano SLA',psel),campo('Assegna a',sel('nt-ass',assegnatariOpz(),'','Nessuno')),
     E('label',{class:'ck l'},[E('input',{type:'checkbox',id:'nt-bozza'}),'Salva come bozza (lo SLA parte quando lo apri)'])
   ]);
@@ -344,7 +357,8 @@ function disegnaAreaTicket(t,conv){
   prop.appendChild(E('section',null,[E('h3',{text:'Dettagli'}),kv([
     ['Riferimento',t.ref],['Dove vive','nella lista Ticket di ClickUp'],
     ['Aperto',data(t.aperto_il)],['Risolto',data(t.risolto_il)],
-    ['Scadenze',t.scadenze_scritte?'giorno scritto in ClickUp, ora calcolata dal servizio':'calcolate adesso (non ancora scritte in ClickUp)']
+    ['Scadenze',t.scadenze_scritte?'scritte in ClickUp con data e ora':'calcolate adesso dalla creazione (si scrivono in ClickUp alla prima modifica)'],
+    t.inizio_approssimato?['Inizio dello SLA','stimato dalla creazione: se il ticket era una bozza aperta in ClickUp, l’apertura vera potrebbe essere più tardi']:null
   ])]));
   ws.appendChild(conv2);ws.appendChild(prop);
   var th=$('.thread',ws);if(th)th.scrollTop=th.scrollHeight;conv2.scrollTop=conv2.scrollHeight;

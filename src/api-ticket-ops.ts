@@ -10,7 +10,7 @@ import { ErroreRichiesta, periodo } from './api-crm.js';
 import type { ContestoScrittura, } from './clienti-scrittura.js';
 import { nonDisponibile } from './crm-ops.js';
 import { PRIORITA, STATI_TICKET } from './ticket.js';
-import type { ModificaTicket, ServizioTicket } from './ticket-clickup.js';
+import { BULK_MAX, type ModificaTicket, type ServizioTicket } from './ticket-clickup.js';
 
 const idTask = { type: 'string', pattern: '^[A-Za-z0-9_-]{1,40}$' };
 const nullable = (schema: Record<string, unknown>) => ({ anyOf: [schema, { type: 'null' }] });
@@ -37,7 +37,7 @@ const corpoCrea = obj({
     minuti_telefono: proprieta.minuti_telefono,
     pacchetto_id: proprieta.pacchetto_id,
 });
-const corpoBulk = obj({ refs: { type: 'array', maxItems: 50, items: idTask }, stato: proprieta.stato, priorita: proprieta.priorita, assegnato_a: proprieta.assegnato_a });
+const corpoBulk = obj({ refs: { type: 'array', maxItems: BULK_MAX, items: idTask }, stato: proprieta.stato, priorita: proprieta.priorita, assegnato_a: proprieta.assegnato_a });
 const QUERY_KPI = { type: 'object', additionalProperties: false, properties: { business: { type: 'string', maxLength: 200 }, da: { type: 'string', maxLength: 40 }, a: { type: 'string', maxLength: 40 }, giorni: { type: 'string', maxLength: 6 } } };
 const QUERY_PACCHETTI = { type: 'object', additionalProperties: false, properties: { cliente: { type: 'string', maxLength: 40 }, attivi: { type: 'string', maxLength: 5 } } };
 
@@ -51,8 +51,8 @@ export function registraTicketOps(app: FastifyInstance, deps: DepsOperativo, gua
   /** Chi scrive, per il registro operazioni: solo il sub (mai nome o email, #76), i ruoli e la rete. */
   const contesto = (req: FastifyRequest): ContestoScrittura => ({ sub: ctx(req).s.sub, ruoli: ctx(req).s.ruoli.join(','), rete: req.ip });
 
-  // Menu dei moduli (assegnatari = membri del workspace ClickUp, attività dell'ambito).
-  app.get(`${P}/ticket-opzioni`, { preHandler: lettura }, async (req) => servizio().opzioni(ctx(req).ambito));
+  // Menu dei moduli (assegnatari = membri del workspace ClickUp con la loro email, solo per chi può assegnare; attività dell'ambito).
+  app.get(`${P}/ticket-opzioni`, { preHandler: lettura }, async (req) => servizio().opzioni(ctx(req).ambito, ctx(req).p.ticketScrive));
 
   // KPI per assegnatario (periodo da `da`/`a` o ultimi `giorni`).
   app.get<{ Querystring: Record<string, string | undefined> }>(`${P}/kpi/assegnatari`, { preHandler: lettura, schema: { querystring: QUERY_KPI } }, async (req) => {
@@ -82,11 +82,15 @@ export function registraTicketOps(app: FastifyInstance, deps: DepsOperativo, gua
     const s = servizio();
     const { refs, ...mod } = req.body;
     if (!Array.isArray(refs) || refs.length === 0) throw new ErroreRichiesta('serve almeno un ticket');
+    if (Object.keys(mod).length === 0) throw new ErroreRichiesta('nessuna modifica richiesta');
     return s.bulk(ctx(req).ambito, contesto(req), refs, mod);
   });
   app.patch<{ Params: { ref: string }; Body: ModificaTicket }>(`${P}/ticket/:ref`, { preHandler: scrittura, schema: { body: corpoModifica } }, async (req) => {
     consenti(ctx(req).p.ticketScrive, 'modificare i ticket');
-    return servizio().modifica(ctx(req).ambito, contesto(req), req.params.ref, req.body);
+    const s = servizio();
+    // Una modifica senza campi è un errore di richiesta e non legge ClickUp.
+    if (Object.keys(req.body ?? {}).length === 0) throw new ErroreRichiesta('nessuna modifica richiesta');
+    return s.modifica(ctx(req).ambito, contesto(req), req.params.ref, req.body);
   });
   // Le risposte sono commenti interni della task (#126, prima versione: nessuna email al cliente): `interno` si accetta per compatibilità e vale sempre vero.
   app.post<{ Params: { ref: string }; Body: { testo: string; interno?: boolean } }>(

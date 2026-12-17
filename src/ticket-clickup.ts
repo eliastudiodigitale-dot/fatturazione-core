@@ -5,9 +5,12 @@
 // Modello (lista "Ticket" nella cartella Assistenza dello spazio P.Iva, campi trovati per nome, #86):
 // - stato = stato ClickUp (bozza, aperto, in lavorazione, in attesa cliente, risolto, chiuso); priorità = priorità nativa; assegnatario = assegnatario nativo (membro del workspace);
 // - Business (menu) = attività (id dello spazio, #73): un ticket senza Business, con voce non traducibile o col campo non affidabile lo vede solo l'owner (fail closed, #4, #90);
-// - piano-sla (menu 48h, 3d, 5d, 7d), scad-risposta e scad-risoluzione (date SENZA ora: ci scrive il solo giorno, #138), minuti-telefono (numero),
+// - piano-sla (menu 48h, 3d, 5d, 7d), scad-risposta e scad-risoluzione (date CON ora, #145), minuti-telefono (numero),
 //   cliente-rif (relazione a CLIENTI), pacchetto-rif (relazione a "Pacchetti ore");
-// - le scadenze precise e i ritardi li calcola il servizio dall'ora di creazione nativa e dal piano (src/ticket.ts, `slaTicket`); una bozza non ha SLA e non conta (#140);
+// - le scadenze le calcola il servizio dal piano e le scrive con data e ora all'apertura effettiva del ticket (creazione come aperto, o passaggio da bozza ad aperto dal portale);
+//   la scadenza scritta in ClickUp è la fonte e non si ricalcola con le regole nuove (#48): si ricalcola solo se cambiano piano o priorità, o all'apertura di una bozza.
+//   Un ticket aperto senza scadenze scritte (creato o aperto in ClickUp) le calcola dalla creazione nativa e le scrive alla prima modifica, mai in lettura (`inizio_approssimato`
+//   segnala che l'apertura vera non è nota). I ritardi li calcola il servizio (src/ticket.ts, `slaTicket`); una bozza non ha SLA e non conta (#140, #145);
 // - la conversazione è fatta di commenti interni della task (#126, prima versione: nessuna email al cliente);
 // - pacchetti ore: saldo = ore-acquistate x 60 meno i minuti-telefono dei ticket collegati, calcolato al volo dalla cache (#126, #141).
 // Un campo mancante, doppio o di tipo diverso dal previsto non si legge né si scrive (fail closed, #4): chi scrive riceve 422 `campo_non_scrivibile`.
@@ -25,14 +28,15 @@ import type { ContestoScrittura } from './clienti-scrittura.js';
 import { ErroreCrm, nonDisponibile } from './crm-ops.js';
 import { businessEffettivi, type Ambito } from './sql.js';
 import {
-  NOME_STATO_CLICKUP, PIANO_NESSUNO, PRIORITA, STATI_APERTI, STATI_CHIUSI, STATI_TICKET, ErroreTicket, pianiAmmessi, prioritaAClickUp, prioritaDaClickUp, saldoPacchetto, scadenze, slaTicket, soloGiorno, statoDaClickUp,
+  NOME_STATO_CLICKUP, PIANO_NESSUNO, PRIORITA, STATI_APERTI, STATI_CHIUSI, STATI_TICKET, ErroreTicket, pianiAmmessi, prioritaAClickUp, prioritaDaClickUp, saldoPacchetto, scadenze, slaTicket, inizioSla, statoDaClickUp,
   type EsitoSla, type Priorita, type SaldoPacchetto, type StatoTicket,
 } from './ticket.js';
 
 const OGGETTO_MAX = 300;
 const TESTO_MAX = 8000;
 const MINUTI_MAX = 100_000;
-const BULK_MAX = 50;
+/** Massimo di ticket per richiesta in blocco (uno alla volta su ClickUp, entro il limite di richieste); la UI lo dichiara. */
+export const BULK_MAX = 20;
 const PAGINA_MAX = 200;
 const RIGHE_OGGI = 5;
 const SETTE_GIORNI_MS = 7 * 86_400_000;
@@ -67,8 +71,10 @@ export interface TicketVista {
   sla_risposta_scaduta: boolean;
   sla_risoluzione_scaduta: boolean;
   sla_a_rischio: boolean;
-  /** Vero se i giorni delle scadenze sono già scritti in ClickUp (altrimenti sono calcolati adesso con le regole correnti). */
+  /** Vero se le scadenze sono già scritte in ClickUp con data e ora (altrimenti sono calcolate adesso dalla creazione con le regole correnti). */
   scadenze_scritte: boolean;
+  /** Vero se le scadenze calcolate partono dalla creazione nativa ma l'apertura vera potrebbe essere stata più tardi (bozza aperta da ClickUp, #145). */
+  inizio_approssimato: boolean;
   piano_non_valido: boolean;
   minuti_telefono: number | null;
   pacchetto_id: string | null;
@@ -165,7 +171,8 @@ export interface ServizioTicket {
   conteggiViste(ambito: Ambito, chi: string, business?: string[]): Promise<Record<string, number>>;
   dettaglio(ambito: Ambito, ref: string): Promise<TicketVista & { cliente: { clickup_task_id: string; nome: string | null; email: string | null } | null; pacchetti_cliente: PacchettoVista[]; pacchetto: PacchettoVista | null; eventi: never[]; vecchio: boolean }>;
   conversazione(ambito: Ambito, ref: string): Promise<{ messaggi: { id: string; autore: string; testo: string; quando: string | null; interno: true; da: 'staff' }[] }>;
-  opzioni(ambito: Ambito): Promise<{ assegnatari: { valore: string; nome: string }[]; business: string[] }>;
+  /** `conAssegnatari`: solo chi può assegnare (ticketScrive) riceve l'elenco dei membri con le email; gli altri un elenco vuoto. */
+  opzioni(ambito: Ambito, conAssegnatari: boolean): Promise<{ assegnatari: { valore: string; nome: string }[]; business: string[] }>;
   crea(ambito: Ambito, c: ContestoScrittura, d: NuovoTicket): Promise<{ ref: string; avvisi: string[] }>;
   modifica(ambito: Ambito, c: ContestoScrittura, ref: string, m: ModificaTicket): Promise<{ modificati: string[] }>;
   commenta(ambito: Ambito, c: ContestoScrittura, ref: string, testo: string): Promise<{ id: string }>;
@@ -323,6 +330,7 @@ export function creaServizioTicket(deps: DepsTicket): ServizioTicket {
       {
         business: business ?? '',
         creata,
+        modificata: t.modificata ?? null,
         priorita,
         stato,
         piano,
@@ -362,6 +370,7 @@ export function creaServizioTicket(deps: DepsTicket): ServizioTicket {
         sla_risoluzione_scaduta: sla.risoluzioneScaduta,
         sla_a_rischio: sla.aRischio,
         scadenze_scritte: sla.scadenzeScritte,
+        inizio_approssimato: sla.inizioApprossimato,
         piano_non_valido: sla.pianoNonValido,
         minuti_telefono: minuti,
         pacchetto_id: pacchetto?.id ?? null,
@@ -569,9 +578,14 @@ export function creaServizioTicket(deps: DepsTicket): ServizioTicket {
     return [...m].map(([voce, n]) => ({ voce, n })).sort((a, b) => b.n - a.n || a.voce.localeCompare(b.voce));
   };
 
+  /** Una modifica senza nessun campo non legge né scrive ClickUp: 400. */
+  const modificaVuota = (m: ModificaTicket) => Object.values(m).every((v) => v === undefined);
+  const nessunaModifica = () => new ErroreCrm(400, 'nessuna modifica richiesta');
+
   const modifica = async (ambito: Ambito, c: ContestoScrittura, ref: string, m: ModificaTicket): Promise<{ modificati: string[] }> => {
       if (!attivo) spento();
       const p = portale!;
+      if (modificaVuota(m)) throw nessunaModifica();
       const minuti = controllaMinuti(m.minuti_telefono);
       if (m.oggetto !== undefined && (!m.oggetto.trim() || m.oggetto.length > OGGETTO_MAX)) throw new ErroreCrm(400, 'oggetto non valido');
       if (m.stato !== undefined && !STATI_TICKET.includes(m.stato)) throw new ErroreCrm(400, 'stato non valido');
@@ -612,16 +626,36 @@ export function creaServizioTicket(deps: DepsTicket): ServizioTicket {
             }
           }
         }
-        // Scadenze: si riscrivono quando cambiano piano o priorità, quando una bozza viene aperta, o se un ticket aperto non le ha ancora.
+        // Scadenze (#145): la scritta in ClickUp è la fonte. Si riscrivono solo quando cambiano piano o priorità (dall'inizio dello SLA di prima), quando una bozza viene aperta
+        // (dall'ora di apertura) o, per un ticket aperto che non le ha ancora, dalla creazione nativa (alla prima modifica, mai in lettura). Un valore identico non si riscrive.
         const pianoCambia = m.piano_sla !== undefined && pianoNuovo !== r.v.piano_sla;
         const apreBozza = r.v.stato === 'bozza' && nuovoStato !== 'bozza';
-        const mancano = nuovoStato !== 'bozza' && !STATI_CHIUSI.includes(nuovoStato) && !r.v.scadenze_scritte;
-        const ricalcola = nuovoStato !== 'bozza' && !STATI_CHIUSI.includes(nuovoStato) && Boolean(business) && (pianoCambia || apreBozza || mancano || (m.priorita !== undefined && m.priorita !== r.v.priorita));
-        let scritte: { r: Date | null; s: Date | null } | undefined;
-        if (ricalcola) {
-          const sc = scadenzeDa(cx, business!, t.creata ?? cx.adesso, nuovaPriorita, nuovoStato, pianoNuovo);
-          scritte = { r: sc.primaRisposta, s: sc.risoluzione };
-          campoScrivibile(cx, ['scadRisposta', 'scadRisoluzione']);
+        const prioritaCambia = m.priorita !== undefined && m.priorita !== r.v.priorita;
+        const pendente = nuovoStato !== 'bozza' && !STATI_CHIUSI.includes(nuovoStato) && Boolean(business);
+        const scritta = { r: ids.scadRisposta ? dataDaCampo(t.campi[ids.scadRisposta]) : null, s: ids.scadRisoluzione ? dataDaCampo(t.campi[ids.scadRisoluzione]) : null };
+        const esplicita = pendente && (pianoCambia || apreBozza || prioritaCambia);
+        const soloMancanti = pendente && !esplicita && (!scritta.r || !scritta.s);
+        const daScrivere: { chiave: 'scadRisposta' | 'scadRisoluzione'; quando: Date | null }[] = [];
+        if (esplicita || soloMancanti) {
+          const inizio = apreBozza
+            ? cx.adesso
+            : esplicita
+              ? inizioSla(cx.sla, { business: business!, creata: t.creata ?? cx.adesso, priorita: r.v.priorita, piano: r.v.piano_sla, scritteRisposta: scritta.r, scritteRisoluzione: scritta.s }, cx.adesso)
+              : (t.creata ?? cx.adesso);
+          const sc = scadenzeDa(cx, business!, inizio, nuovaPriorita, nuovoStato, pianoNuovo);
+          for (const [chiave, quando, attuale] of [['scadRisposta', sc.primaRisposta, scritta.r], ['scadRisoluzione', sc.risoluzione, scritta.s]] as const) {
+            if (soloMancanti && attuale) continue; // un ticket già scritto non si tocca
+            if (quando ? attuale?.getTime() === quando.getTime() : !attuale) continue; // identico, o vuoto che resta vuoto: nessuna richiesta
+            daScrivere.push({ chiave, quando });
+          }
+          if (daScrivere.length) {
+            if (esplicita) campoScrivibile(cx, daScrivere.map((x) => x.chiave));
+            else if (daScrivere.some((x) => !ids[x.chiave])) {
+              // Scrittura di comodo: se un campo scad-* non è configurato bene, la modifica richiesta (stato, assegnatario...) non deve fallire.
+              for (const x of daScrivere) if (!ids[x.chiave]) avvisa('campo_non_scrivibile', { campo: x.chiave, motivo: cx.campi.scartati.find((y) => y.campo === x.chiave)?.motivo ?? 'mancante' });
+              daScrivere.length = 0;
+            }
+          }
         }
         if (pianoCambia) campoScrivibile(cx, ['piano']);
         if (minuti !== undefined) campoScrivibile(cx, ['minuti']);
@@ -643,15 +677,12 @@ export function creaServizioTicket(deps: DepsTicket): ServizioTicket {
           await scrivi('piano', () => p.impostaCampo(ref, listaTicket!, ids.piano!, pianoNuovo ? opzionePiano(cx, pianoNuovo) : null));
           modificati.push('piano');
         }
-        if (scritte) {
-          let scrittoQualcosa = false;
-          for (const [campo, quando] of [[ids.scadRisposta!, scritte.r], [ids.scadRisoluzione!, scritte.s]] as const) {
-            // Un campo già vuoto che deve restare vuoto non si tocca (una richiesta in meno).
-            if (!quando && !t.campi[campo]) continue;
-            await scrivi('scadenza', () => p.impostaCampo(ref, listaTicket!, campo, quando ? soloGiorno(quando) : null, undefined, quando ? { time: false } : undefined));
-            scrittoQualcosa = true;
+        if (daScrivere.length) {
+          for (const { chiave, quando } of daScrivere) {
+            // Data e ora precise (#145), senza `time: false`.
+            await scrivi('scadenza', () => p.impostaCampo(ref, listaTicket!, ids[chiave]!, quando ? quando.getTime() : null, undefined, quando ? { time: true } : undefined));
           }
-          if (scrittoQualcosa) modificati.push('scadenze');
+          modificati.push('scadenze');
         }
         if (minuti !== undefined) {
           await scrivi('minuti', () => p.impostaCampo(ref, listaTicket!, ids.minuti!, minuti));
@@ -756,11 +787,12 @@ export function creaServizioTicket(deps: DepsTicket): ServizioTicket {
       });
     },
 
-    async opzioni(ambito) {
+    async opzioni(ambito, conAssegnatari) {
       if (!attivo) return { assegnatari: [], business: [] };
       const p = portale!;
       return proteggi(async () => {
-        const [membri, attive] = await Promise.all([p.membri().catch(() => [] as MembroClickUp[]), businessAttivi(pool)]);
+        // I membri del workspace (con le email) servono solo a chi può assegnare: agli altri non si legge nemmeno l'elenco.
+        const [membri, attive] = await Promise.all([conAssegnatari ? p.membri().catch(() => [] as MembroClickUp[]) : Promise.resolve([] as MembroClickUp[]), businessAttivi(pool)]);
         const eff = businessEffettivi(ambito);
         return {
           assegnatari: membri.map((m) => ({ valore: m.email || m.nome, nome: m.nome || m.email })).filter((m) => m.valore),
@@ -796,9 +828,10 @@ export function creaServizioTicket(deps: DepsTicket): ServizioTicket {
           campoScrivibile(cx, ['piano']);
           campi.push({ id: cx.campi.ids.piano!, value: opzionePiano(cx, piano) });
         }
+        // Creato come aperto: lo SLA parte adesso e le scadenze si scrivono con data e ora (#145). Una bozza non ne ha: le avrà quando il portale la apre.
         if (sc.primaRisposta || sc.risoluzione) campoScrivibile(cx, ['scadRisposta', 'scadRisoluzione']);
-        if (sc.primaRisposta) campi.push({ id: cx.campi.ids.scadRisposta!, value: soloGiorno(sc.primaRisposta), value_options: { time: false } });
-        if (sc.risoluzione) campi.push({ id: cx.campi.ids.scadRisoluzione!, value: soloGiorno(sc.risoluzione), value_options: { time: false } });
+        if (sc.primaRisposta) campi.push({ id: cx.campi.ids.scadRisposta!, value: sc.primaRisposta.getTime(), value_options: { time: true } });
+        if (sc.risoluzione) campi.push({ id: cx.campi.ids.scadRisoluzione!, value: sc.risoluzione.getTime(), value_options: { time: true } });
         if (minuti !== null && minuti !== undefined) {
           campoScrivibile(cx, ['minuti']);
           campi.push({ id: cx.campi.ids.minuti!, value: minuti });
@@ -867,6 +900,7 @@ export function creaServizioTicket(deps: DepsTicket): ServizioTicket {
       if (!attivo) spento();
       const uniche = [...new Set(refs)];
       if (!uniche.length || uniche.length > BULK_MAX) throw new ErroreCrm(400, `da 1 a ${BULK_MAX} ticket per volta`);
+      if (modificaVuota(m)) throw nessunaModifica();
       const risultati: { ref: string; ok: boolean; errore?: string }[] = [];
       // Uno alla volta: una raffica parallela supererebbe il limite di richieste di ClickUp (#29).
       for (const ref of uniche) {
