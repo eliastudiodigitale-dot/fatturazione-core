@@ -86,7 +86,8 @@ export class ErroreTicket extends Error {
 /** Entro quanto una scadenza è "a rischio" (la UI mostra "SLA a rischio (4 h)"). */
 export const SOGLIA_RISCHIO_MS = 4 * 3600_000;
 
-const giornoRomaDi = (d: Date): string => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+/** Giorno di Roma (AAAA-MM-GG) dell'istante dato. */
+export const giornoRomaDi = (d: Date): string => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
 /** Mezzanotte di Roma del giorno AAAA-MM-GG, come istante (come si scrivono i campi data di ClickUp senza ora). */
 export function mezzanotteDi(giorno: string): Date {
   const [y, m, d] = giorno.split('-').map(Number) as [number, number, number];

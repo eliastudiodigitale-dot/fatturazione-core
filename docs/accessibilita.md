@@ -4,7 +4,7 @@ Rapporto breve della verifica fatta il 2026-12-03/04. Riguarda solo l'interfacci
 
 ## Come è stato verificato
 - Banco di prova fuori dal repo (nessuna dipendenza aggiunta): playwright-core con Brave in modalità headless contro `npm run locale` su una copia con porte libere. Controlli scritti a mano nella pagina: contrasto calcolato sui colori reali (anche in sovrapposizione di sfondi), nomi accessibili, dimensione degli obiettivi con l'eccezione di spaziatura di WCAG 2.5.8, scorrimento del Tab con controllo dell'anello del fuoco e del fuoco coperto, overflow a 320 px e a 640 px (200% di zoom su 1280), prove di tastiera su menu, finestre, palette, toast, tabelle e trattative.
-- Pagine e viste controllate, tema chiaro e scuro: Oggi, i sei pannelli di espansione (fatturato, coda, ticket, andamento, stati, clienti), Ticket, CRM (clienti, trattative, da fare, duplicati), Fatturazione, Report, Impostazioni (SLA, risposte rapide, personalizza).
+- Pagine e viste controllate, tema chiaro e scuro: Oggi, i sei pannelli di espansione (fatturato, coda, ticket, andamento, stati, clienti), Ticket, CRM (clienti, pipeline, da fare, duplicati), Fatturazione, Report, Impostazioni (SLA, risposte rapide, personalizza).
 - Non è stato usato un lettore di schermo vero (VoiceOver, NVDA): i ruoli e le regioni live sono verificati sul DOM, non sull'annuncio sentito. Vedi i limiti.
 - Test automatici nel repo: blocco "accessibilità (P9)" in `tests/dashboard.test.ts`. Controllano sul sorgente le regole (contrasti calcolati dai token CSS dei due temi e del tema automatico con sistema scuro (`@media prefers-color-scheme:dark`), dimensioni degli obiettivi, ruoli, aria-*, titolo per rotta). Non provano il comportamento nel browser.
 
@@ -18,7 +18,7 @@ Rapporto breve della verifica fatta il 2026-12-03/04. Riguarda solo l'interfacci
 - **Messaggi**: il toast con `hidden` non veniva letto. Ora due regioni sempre presenti (`#annuncio` status, `#allarme` alert); il toast resta mentre il mouse o il fuoco sono sopra (WCAG 2.2.1); l'errore di pagina è `role=alert`; l'avviso con Annulla dice "Premi Z per annullare".
 - **Caricamento**: aria-busy sulla pagina, testo "Caricamento in corso" per i lettori, scheletri nascosti.
 - **Righe cliccabili solo col mouse** (WCAG 2.1.1): elenchi di clienti e fatture, ticket, schede cliente, duplicati e tabella "Per attività" ora hanno un pulsante o un link nella riga, raggiungibile con Tab. Le intestazioni ordinabili dei clienti erano celle cliccabili: ora pulsanti con `aria-sort`.
-- **Trascinamento** (WCAG 2.5.7): le trattative si spostavano solo trascinando. Ogni carta ha ora un menu "Sposta in…".
+- **Trascinamento** (WCAG 2.5.7): i lead della pipeline si spostavano solo trascinando. Ogni carta ha ora un menu "Sposta in…" con gli stati letti da ClickUp.
 - **Scorciatoie a un tasto** (WCAG 2.1.4): ora si spengono in Impostazioni > Personalizza (preferenza di questo browser); Esc e Cmd/Ctrl+K restano. Nella coda di Oggi le frecce su e giù funzionano come j e k con il fuoco dentro l'elenco.
 - **Nomi accessibili**: pulsanti solo icona con nome esplicito (prima il nome dell'icona, per esempio "chiudi"), avatar decorativi accanto al nome (immagine col nome solo se da soli), pallino dell'attività decorativo (il nome è sempre scritto accanto), campi del ticket e della lista "Da fare" con etichetta, `h1` nascosto nella pagina Ticket, `aria-current` sulla voce di menu e nelle briciole, fuoco conservato quando il menu laterale si ridisegna (cambio pagina e badge ogni minuto).
 - **Tabelle**: caption e `scope` ovunque (c'erano solo nei pannelli di espansione), `scope=row` e `col` nelle tabelle dei dati dei grafici.
@@ -30,11 +30,11 @@ Rapporto breve della verifica fatta il 2026-12-03/04. Riguarda solo l'interfacci
 - **Avviso con Annulla e scorciatoie spente** (WCAG 2.1.4, 2.2.1): senza scorciatoie il pulsante non mostra `Z`, non ha `aria-keyshortcuts` né "(z)" nel titolo; l'annuncio dice "Annulla è disponibile." invece di "Premi Z per annullare." e l'avviso resta il doppio (12 s invece di 6).
 - **Popover**: `aria-haspopup` e ruolo dipendono dal contenuto: `menu` solo se ci sono voci `menuitem`, altrimenti `dialog` (per esempio il popover "Aggiornato alle"). Se la barra laterale si ridisegna con un popover aperto sul selettore delle attività o sulla scheda utente, il popover resta agganciato al pulsante nuovo (aria-expanded e ritorno del fuoco restano corretti).
 - **Selettore attività**: il nome accessibile è "Attività: Tutte le attività" (prima "Attività: tutte").
-- **Avatar**: accanto a un nome sono decorativi (`aria-hidden`); restano immagini col nome solo quando sono da soli (assegnatario nella riga del ticket e della trattativa).
+- **Avatar**: accanto a un nome sono decorativi (`aria-hidden`); restano immagini col nome solo quando sono da soli (assegnatario nella riga del ticket e del lead).
 
 ## Esiti
 - Controlli statici sulle 17 viste nei due temi: nessun contrasto sotto soglia, nessun controllo senza nome, nessun obiettivo sotto 24 px senza spaziatura sufficiente, nessun overflow a 320 e 640 px, titolo, lingua, `main`, un `h1` per vista.
-- Prove di tastiera: tutte superate (salto al contenuto, menu, modale, palette, toast, titolo, fuoco nel menu laterale, ticket, cliente, trattative).
+- Prove di tastiera: tutte superate (salto al contenuto, menu, modale, palette, toast, titolo, fuoco nel menu laterale, ticket, cliente, pipeline).
 - Screenshot con prefisso `p9-` (1280×800 e 1440×900, chiaro e scuro, più 320 px) nella cartella di lavoro dello scratchpad, non nel repo.
 
 ## Limiti noti e punti aperti

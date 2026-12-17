@@ -67,8 +67,6 @@ var S={me:null,opz:null,utenti:[],piani:{per_business:{},predefiniti:{},business
 var ST={bozza:'Bozza',aperto:'Da prendere',in_lavorazione:'In lavorazione',in_attesa_cliente:'In attesa cliente',risolto:'Risolto',chiuso:'Chiuso'};
 var STT={bozza:'',aperto:'blu',in_lavorazione:'blu',in_attesa_cliente:'ambra',risolto:'verde',chiuso:''};
 var PR={urgente:'Urgente',alta:'Alta',normale:'Normale',bassa:'Bassa'};
-var FASI={nuova:'Nuova',contattato:'Contattato',proposta:'Proposta',trattativa:'Trattativa',vinta:'Vinta',persa:'Persa'};
-var TIPI={chiamata:'Chiamata',email:'Email',riunione:'Riunione',promemoria:'Promemoria'};
 var DOCST={riservato:'Riservato',creato:'Creato',inviato_sdi:'Inviato SDI',consegnato:'Consegnato',annullato:'Annullato'};
 var APERTI='aperto,in_lavorazione,in_attesa_cliente';
 function puo(n){return Boolean(S.me&&S.me.permessi&&S.me.permessi[n]);}
@@ -427,7 +425,7 @@ var VOCI=[
   {sec:'Lavoro'},
   {id:'oggi',nome:'Oggi',ic:'oggi'},
   {id:'ticket',nome:'Ticket',ic:'ticket',badge:'ticket'},
-  {id:'crm',nome:'CRM',ic:'crm',sub:[['clienti','Clienti'],['trattative','Trattative'],['dafare','Da fare','attivita'],['duplicati','Duplicati']]},
+  {id:'crm',nome:'CRM',ic:'crm',sub:[['clienti','Clienti'],['trattative','Pipeline'],['dafare','Da fare','attivita'],['duplicati','Duplicati']]},
   {id:'fatture',nome:'Fatturazione',ic:'fatture',perm:'fatture'},
   {id:'proforme',nome:'Proforme da approvare',ic:'documento',perm:'proforme',badge:'proforme'},
   {sec:'Gestione'},
@@ -436,7 +434,7 @@ var VOCI=[
   {id:'impostazioni',nome:'Impostazioni',ic:'impostazioni',vai:'impostazioni/'}
 ];
 var NOMI_SEZ={oggi:'Oggi',ticket:'Ticket',crm:'CRM',fatture:'Fatturazione',proforme:'Proforme da approvare',report:'Report',avvisi:'Avvisi',impostazioni:'Impostazioni'};
-var SOTTO_NOMI={clienti:'Clienti',trattative:'Trattative',dafare:'Da fare',duplicati:'Duplicati',sla:'SLA',risposte:'Risposte rapide',variabili:'Variabili',fatturazione:'Fatturazione',business:'Business',utenti:'Utenti',registro:'Registro attività',personalizza:'Personalizza',ticket:'Ticket',clienti2:'Clienti',fatturato:'Fatturato'};
+var SOTTO_NOMI={clienti:'Clienti',trattative:'Pipeline',lead:'Lead',dafare:'Da fare',duplicati:'Duplicati',sla:'SLA',risposte:'Risposte rapide',variabili:'Variabili',fatturazione:'Fatturazione',business:'Business',utenti:'Utenti',registro:'Registro attività',personalizza:'Personalizza',ticket:'Ticket',clienti2:'Clienti',fatturato:'Fatturato'};
 var ULTIMO_TITOLO='';
 /** Titolo della pagina per la rotta corrente: dal particolare al generale, per esempio "Clienti · CRM · Gestione" (WCAG 2.4.2). */
 function titoloRotta(){
@@ -519,7 +517,7 @@ function aggiornaBadge(){
   var opz={senzaLogin:Boolean(S.oggiVivo)};
   function ko(e){if(e&&e.status===401&&S.oggiVivo)segnaScaduta(e);}
   var p=[api('/ticket-viste',{business:bz()},opz).then(function(c){S.badge.ticket=c.da_prendere||0;}).catch(ko),
-    api('/attivita',{assegnato:io(),scadute:'true',limite:1,business:bz()},opz).then(function(c){S.badge.attivita=c.totale||0;}).catch(ko)];
+    api('/crm/da-fare',{mie:'true',solo_conteggio:'true',business:bz()},opz).then(function(c){S.badge.attivita=c.n_scaduti||0;}).catch(ko)];
   if(puo('avvisi'))p.push(av_conteggio(opz)); // campanella e badge della voce Avvisi (solo owner)
   if(puo('proforme'))p.push(pf_conteggio(opz)); // badge della voce Proforme da approvare (solo owner)
   return Promise.all(p).then(menu);
@@ -528,8 +526,7 @@ function menuNuovo(ancora){
   var v=[];
   if(puo('ticketScrive'))v.push({testo:'Nuovo ticket',icona:'ticket',fn:function(){nuovoTicket();}});
   if(puo('crmAnagrafica'))v.push({testo:'Nuovo cliente',icona:'azienda',fn:function(){nuovoCliente();}});
-  if(puo('crmAnagrafica'))v.push({testo:'Nuova trattativa',icona:'trattativa',fn:function(){modaleTrattativa(null);}});
-  if(puo('crmScrive'))v.push({testo:'Nuova attività',icona:'attivita',fn:function(){nuovaAttivita();}});
+  if(puo('crmAnagrafica'))v.push({testo:'Nuovo lead',icona:'trattativa',fn:function(){nuovoLead();}});
   if(!v.length)return;
   popover(ancora,vociMenu(v),{destra:true});
 }
@@ -562,9 +559,8 @@ function paletta(){
     var c=[];
     if(puo('ticketScrive'))c.push(['Azioni','Nuovo ticket','piu',function(){nuovoTicket();}]);
     if(puo('crmAnagrafica'))c.push(['Azioni','Nuovo cliente','piu',function(){nuovoCliente();}]);
-    if(puo('crmAnagrafica'))c.push(['Azioni','Nuova trattativa','piu',function(){modaleTrattativa(null);}]);
-    if(puo('crmScrive'))c.push(['Azioni','Nuova attività','piu',function(){nuovaAttivita();}]);
-    [['Oggi','oggi','oggi'],['Ticket','ticket','ticket'],['Clienti','crm','crm/clienti'],['Trattative','trattativa','crm/trattative'],['Da fare','attivita','crm/dafare'],['Duplicati','unisci','crm/duplicati']].forEach(function(x){c.push(['Vai a',x[0],x[1],function(){vai(x[2]);}]);});
+    if(puo('crmAnagrafica'))c.push(['Azioni','Nuovo lead','piu',function(){nuovoLead();}]);
+    [['Oggi','oggi','oggi'],['Ticket','ticket','ticket'],['Clienti','crm','crm/clienti'],['Pipeline','trattativa','crm/trattative'],['Da fare','attivita','crm/dafare'],['Duplicati','unisci','crm/duplicati']].forEach(function(x){c.push(['Vai a',x[0],x[1],function(){vai(x[2]);}]);});
     if(puo('fatture'))c.push(['Vai a','Fatturazione','fatture',function(){vai('fatture');}]);
     if(puo('proforme'))c.push(['Vai a','Proforme da approvare','documento',function(){vai('proforme');}]);
     c.push(['Vai a','Report','report',function(){vai('report');}]);

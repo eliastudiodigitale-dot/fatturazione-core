@@ -181,13 +181,13 @@ describe('CRM e ticket: liste vuote e scritture 501 finché non sono su ClickUp 
     const get = async (url: string) => (await app.inject({ method: 'GET', url: `${P}${url}`, headers: OWNER })).json();
     expect(await get('/ticket')).toEqual({ totale: 0, ticket: [] });
     expect(await get('/clienti')).toEqual({ totale: 0, clienti: [] });
-    expect(await get('/attivita')).toEqual({ totale: 0, attivita: [] });
     expect(await get('/clienti-duplicati')).toEqual({ duplicati: [] });
     expect(await get('/viste?sezione=ticket')).toEqual({ viste: [] });
     expect(await get('/kpi/assegnatari')).toEqual({ assegnatari: [] });
-    const opp = await get('/opportunita');
-    expect(opp.opportunita).toEqual([]);
-    expect(opp.per_fase.map((f: { fase: string }) => f.fase)).toEqual(['nuova', 'contattato', 'proposta', 'trattativa', 'vinta', 'persa']);
+    // La pipeline dei lead (CRM, #134) è spenta senza ClickUp: elenchi vuoti con la forma nuova, senza fasi fisse.
+    expect(await get('/crm/pipeline')).toEqual({ pipeline: [], assegnatari: [], attivo: false });
+    expect((await get('/crm/lead')).lead).toEqual([]);
+    expect((await get('/crm/da-fare')).n_scaduti).toBe(0);
     expect(await get('/ticket-viste')).toEqual({ aperti: 0, da_prendere: 0, non_assegnati: 0, miei: 0, in_attesa: 0, sla_scaduti: 0, sla_a_rischio: 0, risolti_7g: 0 });
     await app.close();
   });
@@ -198,8 +198,8 @@ describe('CRM e ticket: liste vuote e scritture 501 finché non sono su ClickUp 
     const casi: [string, string][] = [
       ['GET', '/clienti/c1/scheda'], ['GET', '/ticket/heyciar%7Ch1/conversazione'], ['GET', '/ticket/heyciar%7Ch1'],
       ['POST', '/clienti'], ['PATCH', '/clienti/c1'], ['PUT', '/clienti/c1/piano-sla'], ['POST', '/clienti/c1/contatti'], ['PATCH', '/contatti/1'], ['DELETE', '/contatti/1'],
-      ['POST', '/clienti/c1/note'], ['PATCH', '/note/1'], ['DELETE', '/note/1'], ['POST', '/attivita'], ['PATCH', '/attivita/1'], ['DELETE', '/attivita/1'],
-      ['POST', '/opportunita'], ['PATCH', '/opportunita/1'], ['POST', '/viste'], ['DELETE', '/viste/1'],
+      ['POST', '/clienti/c1/note'], ['PATCH', '/note/1'], ['DELETE', '/note/1'],
+      ['POST', '/crm/lead'], ['PATCH', '/crm/lead/l1'], ['POST', '/crm/lead/l1/note'], ['POST', '/crm/lead/l1/converti'], ['POST', '/crm/lead/l1/email'], ['POST', '/clienti/c1/email'],
       ['POST', '/ticket'], ['PATCH', '/ticket/heyciar%7Ch1'], ['POST', '/ticket/heyciar%7Ch1/messaggi'], ['POST', '/ticket/bulk'],
     ];
     for (const [method, url] of casi) {
@@ -227,12 +227,11 @@ describe('CRM e ticket: controlli di ruolo prima del 501 (S3-A)', () => {
   const TICKET: Chi[] = ['owner', 'assistenza'];
   const rotte: [method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', url: string, ammessi: Chi[]][] = [
     ['POST', '/clienti', ANAGRAFICA], ['PATCH', '/clienti/c1', ANAGRAFICA], ['PUT', '/clienti/c1/piano-sla', ANAGRAFICA],
-    ['POST', '/opportunita', ANAGRAFICA], ['PATCH', '/opportunita/1', ANAGRAFICA],
+    ['POST', '/crm/lead', ANAGRAFICA], ['PATCH', '/crm/lead/l1', ANAGRAFICA], ['POST', '/crm/lead/l1/converti', ANAGRAFICA],
+    ['POST', '/crm/lead/l1/email', ANAGRAFICA], ['POST', '/clienti/c1/email', ANAGRAFICA], ['POST', '/crm/lead/l1/note', CRM_SCRIVE],
     ['POST', '/clienti/c1/contatti', CRM_SCRIVE], ['PATCH', '/contatti/1', CRM_SCRIVE], ['DELETE', '/contatti/1', CRM_SCRIVE],
     ['POST', '/clienti/c1/note', CRM_SCRIVE], ['PATCH', '/note/1', CRM_SCRIVE], ['DELETE', '/note/1', CRM_SCRIVE],
-    ['POST', '/attivita', CRM_SCRIVE], ['PATCH', '/attivita/1', CRM_SCRIVE], ['DELETE', '/attivita/1', CRM_SCRIVE],
     ['POST', '/ticket', TICKET], ['PATCH', '/ticket/heyciar%7Ch1', TICKET], ['POST', '/ticket/heyciar%7Ch1/messaggi', TICKET], ['POST', '/ticket/bulk', TICKET],
-    ['POST', '/viste', TUTTI], ['DELETE', '/viste/1', TUTTI],
   ];
 
   it('ogni scrittura: il ruolo ammesso riceve 501, quello non ammesso 403', async () => {
@@ -264,7 +263,7 @@ describe('CRM e ticket: controlli di ruolo prima del 501 (S3-A)', () => {
   it('le letture richiedono solo la sessione: tutti i ruoli vedono CRM e ticket (anche se non possono scrivere)', async () => {
     const { app } = await portale();
     const get = (url: string, h: Record<string, string>) => app.inject({ method: 'GET', url: `${P}${url}`, headers: h });
-    for (const url of ['/clienti', '/clienti-duplicati', '/attivita', '/opportunita', '/ticket', '/kpi/assegnatari']) {
+    for (const url of ['/clienti', '/clienti-duplicati', '/crm/pipeline', '/crm/lead', '/crm/da-fare', '/crm/statistiche', '/viste?sezione=clienti', '/ticket', '/kpi/assegnatari']) {
       expect([url, (await get(url, {})).statusCode]).toEqual([url, 401]);
       for (const h of [OWN, AMM, ASS]) expect([url, (await get(url, h)).statusCode]).toEqual([url, 200]);
     }

@@ -187,11 +187,8 @@ function codaOggi(D){
   lista(D.sla_scaduti,'tk:scaduti',tk(0));
   lista(D.sla_a_rischio,'tk:rischio',tk(1));
   lista(D.ticket_da_prendere,'tk:prendere',tk(2));
-  lista(D.attivita,'att:oggi',function(x){
-    return {k:'A'+x.id,tipo:'attivita',id:x.id,scadenzaIso:x.scadenza||null,cliente_task_id:x.cliente_task_id||'',grav:x.scaduta?0:1,quando:x.scadenza?new Date(x.scadenza).getTime():null,icona:'attivita',titolo:x.titolo,cliente:x.cliente_nome||'',scad:x.scadenza?(x.scaduta?'scaduta ':'scade ')+fa(x.scadenza):'',scadTono:x.scaduta?'rosso':'',business:x.business,voceFissa:x.scaduta?'att:scadute':'att:oggi',vai:function(){if(x.cliente_task_id)vai('crm/clienti/'+enc(x.cliente_task_id));else vai('crm/dafare');}};
-  });
   lista(D.trattative_ferme,'att:ferme',function(o){
-    return {k:'O'+o.id,tipo:'trattativa',assegnato:o.assegnato_a||'',cliente_task_id:o.cliente_task_id||'',grav:1,quando:null,icona:'trattativa',titolo:o.titolo,cliente:o.cliente_nome||o.prospect||'',scad:(FASI[o.fase]||'')+' · ferma',scadTono:'',business:o.business,vai:function(){vai('crm/trattative');}};
+    return {k:'O'+o.id,tipo:'trattativa',assegnato:o.assegnato_a||'',cliente_task_id:o.cliente_task_id||'',grav:1,quando:null,icona:'trattativa',titolo:o.titolo,cliente:o.cliente_nome||o.prospect||'',scad:(o.stato||o.fase||'')+' · ferma',scadTono:'',business:o.business,vai:function(){vai('crm/trattative');}};
   });
   if(F){
     lista(F.riservati_vecchi,'fat:bloccati',doc(0,'documento',function(d){return 'riservato '+fa(d.data_riserva);}));
@@ -219,12 +216,6 @@ function azioniRiga(r){
       fai:function(){return chiama('PATCH','/ticket/'+enc(r.ref),{assegnato_a:io()});},
       annulla:function(prima){return chiama('PATCH','/ticket/'+enc(r.ref),{assegnato_a:prima.assegnato});}});
     a.push({id:'apri',testo:'Apri ticket',breve:'Apri',icona:'ticket',apri:r.vai});
-    cliente();
-  }else if(r.tipo==='attivita'){
-    if(cr){
-      a.push({id:'fatta',testo:'Segna fatta',breve:'Fatta',icona:'fatto',tasto:'x',msg:'Attività segnata come fatta',effetto:tutte,fai:function(){return chiama('PATCH','/attivita/'+r.id,{completata:true});},annulla:function(){return chiama('PATCH','/attivita/'+r.id,{completata:false});}});
-      a.push({id:'rimanda',testo:'Rimanda a domani',breve:'Rimanda',icona:'calendario',msg:'Attività rimandata a domani',effetto:tutte,fai:function(){return chiama('PATCH','/attivita/'+r.id,{scadenza:fineDomaniRoma()});},annulla:function(){return chiama('PATCH','/attivita/'+r.id,{scadenza:r.scadenzaIso});}});
-    }
     cliente();
   }else if(r.tipo==='trattativa'){
     a.push({id:'apri',testo:'Apri trattativa',breve:'Apri',icona:'trattativa',apri:r.vai});
@@ -791,8 +782,9 @@ function oggiAggiornaPezzi(r,cambi){
   var lc2=$('.cd-l',grid);if(lc2&&lcs)lc2.scrollTop=lcs;
   if(window.scrollY!==sy)window.scrollTo(0,sy);
   if(q.tessere){
-    var D=r.da_risolvere,tk=D.ticket_da_prendere.n,at=D.attivita.scadute,lato=$('#lato');
-    if(S.badge.ticket!==tk||S.badge.attivita!==at){S.badge.ticket=tk;S.badge.attivita=at;if(!(lato&&lato.contains(document.activeElement)))menu();}
+    var D=r.da_risolvere,tk=D.ticket_da_prendere.n,lato=$('#lato');
+    // Il numero di Da fare (promemoria dei lead) lo aggiorna solo aggiornaBadge da /crm/da-fare: da qui non va sovrascritto.
+    if(S.badge.ticket!==tk){S.badge.ticket=tk;if(!(lato&&lato.contains(document.activeElement)))menu();}
   }
 }
 /** Popover dell'indicatore: stato dei dati della pagina e "Aggiorna ora" (nessuna sincronizzazione da mostrare: i dati non sono copiati nel DB, #59). */
@@ -923,7 +915,7 @@ function oggi(){
       if(n>=1&&n<=gruppi.length){impostaFiltro(gruppi[n-1].id);return;}
       if(S.oggi.q.tasto)S.oggi.q.tasto(ev);
     };
-    S.badge.ticket=D.ticket_da_prendere.n;S.badge.attivita=D.attivita.scadute;menu();
+    S.badge.ticket=D.ticket_da_prendere.n;menu();
     // pagina montata: da qui la barra dell'indirizzo apre e chiude solo il pannello (carica(true)); un link #/oggi/w/... aperto da zero lo apre subito
     S.oggiVivo=true;
     pollPianifica();

@@ -8,7 +8,7 @@ import { creaApp, opzioniLogger, type DepsApp } from '../src/app.js';
 import { creaEventi, type Elaboratore } from '../src/eventi.js';
 import type { Notificatore } from '../src/notifiche.js';
 import type { ClienteEmail } from '../src/email-brevo.js';
-import { ErroreClickUp, leggiChiave, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type MembroClickUp, type ModificaTask, type NuovaTask, type Priorita, type TaskCrm, type TaskDettaglio, type TaskInfo } from '../src/clickup.js';
+import { ErroreClickUp, leggiChiave, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type MembroClickUp, type ModificaTask, type NuovaTask, type Priorita, type StatoLista, type TaskCrm, type TaskDettaglio, type TaskInfo } from '../src/clickup.js';
 import type { StripeApi } from '../src/stripe.js';
 import { creaStratoPortale } from '../src/clickup-cache.js';
 import { transitoProcesso } from '../src/transito.js';
@@ -227,6 +227,21 @@ export class ClickUpFinto implements ClickUpApi {
     this.campiListaChiamate++;
     return (listId !== undefined ? this.campiPerLista.get(listId) : undefined) ?? this.opzioni;
   }
+  /** Stati di una lista (id lista -> stati, in ordine di colonna): servono alle pipeline del CRM. Le liste senza voce non hanno stati. */
+  statiPerLista = new Map<string, StatoLista[]>();
+  statiListaChiamate = 0;
+  async statiLista(listId: string): Promise<StatoLista[]> {
+    this.check();
+    this.statiListaChiamate++;
+    if (this.rifiutaLista.has(listId)) throw new ErroreClickUp(400, 'lista non valida');
+    return this.statiPerLista.get(listId) ?? [];
+  }
+  /** Tipo di uno stato come lo darebbe ClickUp: dalla lista se la conosce, altrimenti `risolto` e `chiuso` sono chiusi (ticket). */
+  private tipoStato(listId: string | undefined, nome: string): string {
+    const noto = listId !== undefined ? this.statiPerLista.get(listId)?.find((x) => x.nome === nome) : undefined;
+    if (noto) return noto.tipo;
+    return ['risolto', 'chiuso'].includes(nome) ? 'closed' : 'open';
+  }
   /** Nomi degli spazi ClickUp (id -> nome); uno spazio non presente risponde 404. */
   nomiSpazio = new Map<string, string>([['901510121735', 'reti'], ['90158195857', 'visual'], ['1201170000006998', 'heyciar']]);
   async nomeSpazio(spazioId: string): Promise<string> {
@@ -260,7 +275,7 @@ export class ClickUpFinto implements ClickUpApi {
       .map(([id, v]): TaskCrm => ({
         id,
         nome: v.t!.nome,
-        stato: { nome: v.t!.stato ?? 'to do', tipo: 'open' },
+        stato: { nome: v.t!.stato ?? this.statiPerLista.get(listId)?.[0]?.nome ?? 'to do', tipo: this.tipoStato(listId, v.t!.stato ?? this.statiPerLista.get(listId)?.[0]?.nome ?? 'to do') },
         priorita: v.t!.priorita ?? null,
         creata: v.creata ?? new Date(),
         modificata: new Date(),
@@ -352,7 +367,8 @@ export class ClickUpFinto implements ClickUpApi {
     this.fallisci('aggiorna', { taskId });
     this.aggiornamenti.push({ taskId, mod });
     // Il nuovo nome, stato, priorità o assegnatari si rileggono, come farebbe ClickUp.
-    const nuovo: Partial<TaskCrm> = { ...(mod.nome !== undefined ? { nome: mod.nome } : {}), ...(mod.stato !== undefined ? { stato: { nome: mod.stato, tipo: ['risolto', 'chiuso'].includes(mod.stato) ? 'closed' : 'open' } } : {}), ...(mod.priorita !== undefined ? { priorita: mod.priorita } : {}), modificata: new Date() };
+    const listaDi = this.task.get(taskId)?.lista ?? [...this.crm].find(([, v]) => v.some((x) => x.id === taskId))?.[0];
+    const nuovo: Partial<TaskCrm> = { ...(mod.nome !== undefined ? { nome: mod.nome } : {}), ...(mod.stato !== undefined ? { stato: { nome: mod.stato, tipo: this.tipoStato(listaDi, mod.stato) } } : {}), ...(mod.priorita !== undefined ? { priorita: mod.priorita } : {}), modificata: new Date() };
     const conAssegnati = (x: TaskCrm): Partial<TaskCrm> => {
       if (!mod.assegnatari) return {};
       const ids = [...(x.assegnatiId ?? []).filter((i) => !mod.assegnatari!.togli.includes(i)), ...mod.assegnatari.aggiungi];

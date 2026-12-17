@@ -67,7 +67,7 @@ const CAMPI_CLIENTE_TUTTI: ChiaveRisposta[] = ['business', 'azienda', 'partita_i
 
 /** Lucchetti in RAM per chiave (valore normalizzato di P.IVA o email): chi arriva mentre un'altra richiesta sta creando lo stesso cliente aspetta e poi vede il doppione. */
 const occupate = new Map<string, Promise<void>>();
-async function conLucchetti<T>(chiavi: string[], f: () => Promise<T>): Promise<T> {
+export async function conLucchetti<T>(chiavi: string[], f: () => Promise<T>): Promise<T> {
   const ordinate = [...new Set(chiavi)].sort();
   const rilascia: (() => void)[] = [];
   try {

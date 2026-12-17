@@ -1,4 +1,4 @@
-// API operative del portale (#46): impostazioni SLA, risposte rapide, home, ricerca, fatturazione. Sezioni CRM e ticket: src/api-crm-ops.ts e
+// API operative del portale (#46): impostazioni SLA, risposte rapide, home, ricerca, fatturazione. Sezioni CRM e ticket: src/api-crm-ops.ts, src/api-crm-pipeline.ts e
 // src/api-ticket-ops.ts (vuote o 501 `non_disponibile` finché non sono su ClickUp, S3, #72).
 // Stanno sotto /dashboard/api, dietro la sessione Keycloak. Ogni scrittura controlla permessi del ruolo, ambito delle attività e CSRF.
 import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
@@ -17,6 +17,7 @@ import { registraFatture } from './api-fatture.js';
 import { registraFatturaSdi } from './api-fattura-sdi.js';
 import { registraCrmOps } from './api-crm-ops.js';
 import { registraTicketOps } from './api-ticket-ops.js';
+import { registraCrmPipeline } from './api-crm-pipeline.js';
 import { inCsv, nonDisponibile, utentiAssegnabili } from './crm-ops.js';
 import { cruscotto, ticketPerHome } from './cruscotto.js';
 import { creaClientiDocumenti, type ClientiDocumenti } from './clienti-documenti.js';
@@ -34,6 +35,9 @@ import type { ArchivioTransito } from './transito.js';
 import type { ClienteEmail } from './email-brevo.js';
 import type { PortaleClickUp } from './clickup-cache.js';
 import type { ServizioTicket } from './ticket-clickup.js';
+import type { ServizioPipeline } from './crm-pipeline.js';
+import type { ServizioEmailCrm } from './crm-email.js';
+import type { ClientiDuplicati } from './clienti-duplicati.js';
 import { ErroreSla, impostazioniSla, salvaImpostazioniSla, type ImpostazioniSla, type SlaStore } from './sla.js';
 
 // Helper condivisi con i file api-*.ts delle sezioni (definiti in api-comune.ts, stesso comportamento di sempre).
@@ -58,6 +62,10 @@ export interface DepsOperativo {
   clientiScrittura?: ClientiScrittura;
   /** Ticketing in ClickUp (S3-E, #126). Senza, le rotte dei ticket restano vuote o 501 come prima. */
   ticket?: ServizioTicket;
+  /** CRM dei lead in ClickUp (pipeline, promemoria, conversione), email singola e duplicati dei clienti (#134, #143, #144). Senza, le rotte restano vuote o 501 come prima. */
+  pipeline?: ServizioPipeline;
+  emailCrm?: ServizioEmailCrm;
+  duplicati?: ClientiDuplicati;
   /** Variabili attive (#91): lo store condiviso col resto del servizio, come sono state caricate all'avvio, il riavvio automatico e la verifica delle integrazioni. Senza (prove) il portale funziona come prima. */
   configStore?: ConfigStore;
   statoVariabili?: StatoVariabili;
@@ -319,6 +327,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
   registraFatture(app, d, guardie);
   registraFatturaSdi(app, d, guardie);
   registraCrmOps(app, d, guardie);
+  registraCrmPipeline(app, d, guardie);
   registraTicketOps(app, d, guardie);
 
 }
