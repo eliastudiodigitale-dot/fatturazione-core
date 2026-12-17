@@ -34,6 +34,7 @@ import type { Notificatore } from './notifiche.js';
 import { giornoValido, oggiRoma, registraPagamento, traduciErrorePagamenti } from './pagamenti.js';
 import { STATO_PF_INVIATA, numeroDocumento, type Richiedente } from './proforma-approvazione.js';
 import { vero } from './proforme-da-approvare.js';
+import { T_DATA, T_FLAG, T_IMPORTO, T_NUMERO, campoTipoDoc, trova, type Tipi, type Trovato } from './clickup-campi.js';
 import { fatturaDiProforma } from './sql.js';
 
 /** Stati della task in ClickUp (#111.1): li imposta il servizio (o, da ClickUp, l'automazione al clic). Il confronto ignora maiuscole e punteggiatura. */
@@ -91,28 +92,7 @@ const cent = (n: number): number => Math.round(n * 100);
 
 // ---------------------------------------------------------------- campi per nome
 
-export type Tipi = readonly string[];
-export interface Trovato {
-  id?: string;
-  /** mancante: nessun campo con quel nome; ambiguo: più campi con lo stesso nome; tipo: trovato ma di un tipo non adatto. */
-  problema?: 'mancante' | 'ambiguo' | 'tipo';
-}
-
-/** Il campo di una lista: l'id già configurato (variabile CLICKUP_CAMPO_*) vale di più, altrimenti il nome (senza maiuscole né punteggiatura, #86). Nel dubbio non se ne sceglie uno. */
-export function trova(campi: CampoLista[], nomi: string[], tipi: Tipi, configurato?: string): Trovato {
-  if (configurato) return { id: configurato };
-  const cercati = nomi.map(norm);
-  const t = campi.filter((c) => cercati.includes(norm(c.name)));
-  if (t.length === 0) return { problema: 'mancante' };
-  if (t.length > 1) return { problema: 'ambiguo' };
-  const c = t[0]!;
-  return tipi.includes(c.type) ? { id: c.id } : { problema: 'tipo' };
-}
-
-export const T_FLAG: Tipi = ['checkbox'];
-const T_DATA: Tipi = ['date'];
-const T_NUMERO: Tipi = ['number', 'currency', 'short_text', 'text'];
-const T_IMPORTO: Tipi = ['currency', 'number'];
+export { T_DATA, T_FLAG, T_IMPORTO, T_NUMERO, campoTipoDoc, trova, type Tipi, type Trovato } from './clickup-campi.js';
 
 export interface CampiFattura {
   flag: Trovato;
@@ -452,6 +432,9 @@ export async function segnaInviataSdi(deps: DepsFattura, proformaRef: string, ch
     const mancanti = inutilizzabili(c, ['flag', 'numero', 'totale', 'data']);
     if (mancanti.length) throw ko(422, 'campi_fattura_mancanti', `Nella lista "proforme e fatture" mancano i campi ${mancanti.join(', ')} (o sono doppi o di tipo diverso): controlla i campi in ClickUp. Nessun numero consumato.`, { mancanti });
     controllaImporti(p, task, c);
+    // tipo-doc = "fattura" sulla task (#132): se il campo manca o non ha la voce non si blocca, si avvisa soltanto (il numero conta più del campo).
+    const tipoDoc = campoTipoDoc(campiLista, 'fattura');
+    if (!tipoDoc) deps.notif.anomalia('documento_tipo_doc_non_scritto', { task: task.id, documento: 'fattura', azione: 'aggiungere alla lista "proforme e fatture" il campo tipo-doc con le voci proforma, fattura e nota-credito' });
 
     const esistente = altra; // la fattura di questa proforma, se è già nata
     const nrNellaTask = testoCampo(task, c.numero.id);
@@ -530,6 +513,7 @@ export async function segnaInviataSdi(deps: DepsFattura, proformaRef: string, ch
       if (tFattura === undefined || cent(tFattura) !== cent(totale)) await scrivi(c.totale.id!, totale);
       if (dataNellaTask !== giorno) await scrivi(c.data.id!, mezzanotteRoma(giorno).getTime());
       if (!vero(testoCampo(task, c.flag.id))) await scrivi(c.flag.id!, true);
+      if (tipoDoc && norm(testoCampo(task, tipoDoc.id)) !== norm('fattura')) await scrivi(tipoDoc.id, tipoDoc.valore);
       const chiaveF = chiaveDocumento('fattura', doc.anno, doc.numero);
       const attuale = testoCampo(task, cu.campi.chiave);
       if (!contieneChiave(attuale, chiaveF)) await scrivi(cu.campi.chiave, `${attuale} ${chiaveF}`.trim());

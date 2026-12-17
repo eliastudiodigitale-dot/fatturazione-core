@@ -238,6 +238,24 @@ describe('permessi e guardie', () => {
 });
 
 describe('Approva', () => {
+  it('scrive tipo-doc = proforma (#132) se il campo c\'è; se manca approva lo stesso con un avviso', async () => {
+    const finto = scenario();
+    finto.campiPerLista.set(DOC, [...CAMPI_DOC(), campo('campo-tipo-doc', 'tipo-doc', 'drop_down', ['proforma', 'fattura', 'nota-credito'])]);
+    const m = await monta({ clickup: finto });
+    const r = await approva(m);
+    expect(r.statusCode, r.body).toBe(200);
+    expect(finto.task.get(r.json().task_id)!.t!.campi.find((c) => c.id === 'campo-tipo-doc')?.value).toBe('o-proforma');
+    expect(m.notif.lista.map((a) => a.codice)).not.toContain('documento_tipo_doc_non_scritto');
+    await m.app.close();
+    await svuota();
+    const senza = await monta();
+    const r2 = await approva(senza);
+    expect(r2.statusCode, r2.body).toBe(200);
+    expect(senza.finto.task.get(r2.json().task_id)!.t!.campi.some((c) => c.id === 'campo-tipo-doc')).toBe(false);
+    expect(senza.notif.lista.map((a) => a.codice)).toContain('documento_tipo_doc_non_scritto');
+    await senza.app.close();
+  });
+
   it('riserva il numero, genera il PDF, crea la task con le relazioni, imposta pf-creata e toglie la casella per ultima; stato 1/anno', async () => {
     const m = await monta();
     const r = await approva(m);

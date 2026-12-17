@@ -41,7 +41,7 @@ export const messaggioProforme = (d: Record<string, string | number | boolean | 
 };
 
 /** contatore: il testo dice "contatore 2026|fattura = 5 < massimo trovato 9" (src/blocco.ts): anno, tipo e massimo vanno al riallineamento. */
-const RIALLINEA = /contatore (20\d{2})\|(fattura|proforma) = \d{1,7} < massimo trovato (\d{1,6})(?!\d)/;
+const RIALLINEA = /contatore (20\d{2})\|(fattura|proforma|nota_credito) = \d{1,7} < massimo trovato (\d{1,6})(?!\d)/;
 const riallineaDa = (testo: string): string | undefined => {
   const m = RIALLINEA.exec(testo);
   return m ? DA_REPO(`scripts/rilascio/riallinea.sh ${m[1]} ${m[2]} ${m[3]}`) : undefined;
@@ -149,6 +149,9 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
   fattura_scanner_bloccata: { gravita: 'errore', titolo: 'Fattura: una task con la casella fattura vera non ha ricevuto il numero (il codice dice perché: importo diverso, numero già scritto, data fuori ordine, campi mancanti, proforma non trovata); nessun numero consumato' },
   fatture_scanner_campi_non_affidabili: { gravita: 'errore', titolo: 'Fatture: la lista "proforme e fatture" non ha i campi fattura e nr-fattura (o sono doppi o di tipo diverso): lo scanner non legge la lista' },
   fattura_migrazione_007_mancante: { gravita: 'errore', titolo: 'Migrazione 007 mancante: le fatture non ricevono il numero dal servizio (nessun numero consumato)' },
+  documento_tipo_doc_non_scritto: { gravita: 'normale', titolo: 'ClickUp: la lista "proforme e fatture" non ha il campo tipo-doc (o la voce proforma / fattura): la task è stata creata o aggiornata senza' },
+  nota_credito_migrazione_010_mancante: { gravita: 'errore', titolo: 'Migrazione 010 mancante: le note di credito non si possono emettere (nessun numero consumato); applicarla col Job (docs/migrazione-010.md)' },
+  nota_credito_bloccata: { gravita: 'errore', titolo: 'Nota di credito non emessa: nella lista "proforme e fatture" mancano o sono doppi alcuni campi (tipo-doc, nr-nota, t-nota, d-nota, nota-fatt, cliente-rif) o la voce nota-credito di tipo-doc; nessun numero consumato' },
   fattura_pagata_senza_data_incasso: { gravita: 'errore', titolo: 'Fattura: la task è segnata pagata ma la data di incasso è vuota, quindi nel DB la fattura non risulta pagata: da registrare dal portale' },
   clickup_task_doppie: { gravita: 'errore', titolo: 'ClickUp: più task con la stessa chiave documento' },
   clickup_documento_rifiutato: { gravita: 'errore', titolo: 'ClickUp ha rifiutato la task del documento: lista o campi da controllare' },

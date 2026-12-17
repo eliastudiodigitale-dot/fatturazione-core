@@ -15,6 +15,7 @@ import { registraProforme } from './api-proforme.js';
 import { businessAttivi } from './business.js';
 import { registraFatture } from './api-fatture.js';
 import { registraFatturaSdi } from './api-fattura-sdi.js';
+import { registraNotaCredito } from './api-nota-credito.js';
 import { registraCrmOps } from './api-crm-ops.js';
 import { registraTicketOps } from './api-ticket-ops.js';
 import { registraCrmPipeline } from './api-crm-pipeline.js';
@@ -326,6 +327,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
   registraProforme(app, d, guardie);
   registraFatture(app, d, guardie);
   registraFatturaSdi(app, d, guardie);
+  registraNotaCredito(app, d, guardie);
   registraCrmOps(app, d, guardie);
   registraCrmPipeline(app, d, guardie);
   registraTicketOps(app, d, guardie);

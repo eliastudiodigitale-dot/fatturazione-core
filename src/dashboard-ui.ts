@@ -18,6 +18,7 @@ import { IMP_FATTURAZIONE } from './ui/imp-fatturazione.js';
 import { AVVISI } from './ui/avvisi.js';
 import { PROFORME } from './ui/proforme.js';
 import { FATTURA_SDI } from './ui/fattura-sdi.js';
+import { NOTA_CREDITO } from './ui/nota-credito.js';
 
 const AVVIO = String.raw`
 /**
@@ -73,7 +74,7 @@ function avvia(){
 avvia();
 `;
 
-const SCRIPT = ["'use strict';", NUCLEO, GRAFICI, WIDGET, OGGI, VISTE_ESPANSE, TICKET, CRM, FATTURE, FAT_PAGAMENTI, IMPOSTAZIONI, IMP_VARIABILI, IMP_BUSINESS, IMP_FATTURAZIONE, AVVISI, PROFORME, FATTURA_SDI, AVVIO].join('\n');
+const SCRIPT = ["'use strict';", NUCLEO, GRAFICI, WIDGET, OGGI, VISTE_ESPANSE, TICKET, CRM, FATTURE, FAT_PAGAMENTI, IMPOSTAZIONI, IMP_VARIABILI, IMP_BUSINESS, IMP_FATTURAZIONE, AVVISI, PROFORME, FATTURA_SDI, NOTA_CREDITO, AVVIO].join('\n');
 
 /** Pagina completa; `nonce` è quello della Content-Security-Policy di questa risposta. */
 export function paginaDashboard(nonce: string): string {

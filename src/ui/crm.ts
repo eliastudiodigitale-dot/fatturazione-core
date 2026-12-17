@@ -301,7 +301,7 @@ function crm_disegna(c){
     if(c.documenti_stato==='non_disponibile')dc.appendChild(E('div',{class:'mut',role:'status',text:'Documenti non disponibili: ClickUp non risponde o il collegamento ai clienti non è leggibile.'}));
     else if(!c.documenti.length)dc.appendChild(vuoto('Nessun documento','','documento'));
     else{
-      c.documenti.forEach(function(d){dc.appendChild(E('div',{class:'li',tasto:'link',on:{click:function(){vai('fatture/'+enc(d.ref));}}},[E('div',{class:'tt'},[E('b',{text:(d.tipo==='fattura'?'Fattura ':'Proforma ')+d.numero+'/'+d.anno}),E('span',{text:giorno(d.data_riserva)+' · '+d.stato})]),E('span',{class:'nb num',text:euro2(Number(d.totale))})]));});
+      c.documenti.forEach(function(d){dc.appendChild(E('div',{class:'li',tasto:'link',on:{click:function(){vai('fatture/'+enc(d.ref));}}},[E('div',{class:'tt'},[E('b',{text:(d.tipo==='fattura'?'Fattura ':d.tipo==='nota_credito'?'Nota di credito ':'Proforma ')+d.numero+'/'+d.anno}),E('span',{text:giorno(d.data_riserva)+' · '+d.stato})]),E('span',{class:'nb num',text:euro2(Number(d.totale))})]));});
       if(c.documenti_totale>c.documenti.length)dc.appendChild(E('div',{class:'mut',text:'Altri '+num(c.documenti_totale-c.documenti.length)+' documenti: li trovi in Fatturazione.'}));
     }
     dx.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h'},['Documenti',c.documenti_stato==='ok'?E('span',{class:'mut',text:String(c.documenti_totale)}):null]),dc]));

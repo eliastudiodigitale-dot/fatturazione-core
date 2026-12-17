@@ -182,7 +182,7 @@ function codaOggi(D){
   }
   function tk(grav){return function(t){return rigaTicket(t,grav);};}
   function doc(grav,icona,quale){return function(d){
-    return {k:'D'+d.ref,tipo:'documento',ref:d.ref,grav:grav,quando:new Date(d.data_riserva).getTime(),icona:icona,titolo:(d.tipo==='fattura'?'Fattura ':'Proforma ')+d.numero+'/'+d.anno,cliente:d.cliente_nome||'',scad:quale(d),scadTono:'',business:d.business,vai:function(){vai('fatture/'+enc(d.ref));}};
+    return {k:'D'+d.ref,tipo:'documento',ref:d.ref,grav:grav,quando:new Date(d.data_riserva).getTime(),icona:icona,titolo:(d.tipo==='fattura'?'Fattura ':d.tipo==='nota_credito'?'Nota di credito ':'Proforma ')+d.numero+'/'+d.anno,cliente:d.cliente_nome||'',scad:quale(d),scadTono:'',business:d.business,vai:function(){vai('fatture/'+enc(d.ref));}};
   };}
   lista(D.sla_scaduti,'tk:scaduti',tk(0));
   lista(D.sla_a_rischio,'tk:rischio',tk(1));
@@ -192,7 +192,7 @@ function codaOggi(D){
   });
   if(F){
     lista(F.riservati_vecchi,'fat:bloccati',doc(0,'documento',function(d){return 'riservato '+fa(d.data_riserva);}));
-    lista(F.buchi_numerazione,'fat:mancanti',function(x){return {k:'B'+x.tipo+x.anno+'-'+x.numero,tipo:'info',come:{titolo:'Numero mancante',testo:COME_BUCO},grav:0,quando:null,icona:'attenzione',titolo:(x.tipo==='fattura'?'Fattura ':'Proforma ')+x.anno+', numero '+x.numero+' mancante',cliente:'',scad:'numerazione',scadTono:'rosso',business:'',vai:function(){vaiFatture({tipo:x.tipo,anno:String(x.anno)});}};});
+    lista(F.buchi_numerazione,'fat:mancanti',function(x){return {k:'B'+x.tipo+x.anno+'-'+x.numero,tipo:'info',come:{titolo:'Numero mancante',testo:COME_BUCO},grav:0,quando:null,icona:'attenzione',titolo:(x.tipo==='fattura'?'Fattura ':x.tipo==='nota_credito'?'Nota di credito ':'Proforma ')+x.anno+', numero '+x.numero+' mancante',cliente:'',scad:'numerazione',scadTono:'rosso',business:'',vai:function(){vaiFatture({tipo:x.tipo,anno:String(x.anno)});}};});
     lista(F.eventi_non_elaborati,'fat:eventi',function(x){return {k:'E'+x.fonte+x.evento_id,tipo:'info',come:{titolo:'Evento non elaborato',testo:COME_EVENTO},grav:1,quando:new Date(x.ricevuto_il).getTime(),icona:'attenzione',titolo:'Evento '+x.fonte+' non elaborato',cliente:'',scad:'ricevuto '+fa(x.ricevuto_il),scadTono:'',business:'',vai:null};});
     lista(F.da_fatturare,'fat:fatturare',doc(1,'documento',function(d){return 'emessa '+fa(d.data_riserva);}));
     lista(F.pagamenti_scaduti,'pag:scadute',doc(0,'euro',function(d){return 'scaduta · '+d.fonte+' · '+giorno(d.data_riserva);}));

@@ -42,7 +42,7 @@ function fat_tagPagamento(stato){
   var p=FAT_PAGST[stato];
   return p?tag(p[0],p[1]):null;
 }
-function fat_nomeDoc(d){return (d.tipo==='fattura'?'Fattura ':'Proforma ')+d.numero+'/'+d.anno;}
+function fat_nomeDoc(d){return (d.tipo==='fattura'?'Fattura ':d.tipo==='nota_credito'?'Nota di credito ':'Proforma ')+d.numero+'/'+d.anno;}
 function fat_errore(e){
   var c=e&&e.dati&&e.dati.codice;
   if(c&&FAT_ERRORI[c])return FAT_ERRORI[c];

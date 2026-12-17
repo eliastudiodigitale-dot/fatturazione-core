@@ -1,4 +1,4 @@
-import type { CampiClickUp, Tipo } from './config.js';
+import type { CampiClickUp, Tipo, TipoLista } from './config.js';
 
 export interface NumeroDoc {
   tipo: Tipo;
@@ -207,7 +207,7 @@ export function chiaveDocumento(tipo: Tipo, anno: number, numero: number): strin
   return `${tipo}|${anno}|${numero}`;
 }
 export function leggiChiave(s: string): NumeroDoc | undefined {
-  const m = /^(fattura|proforma)\|(\d{4})\|(\d+)$/.exec(s);
+  const m = /^(fattura|proforma|nota_credito)\|(\d{4})\|(\d+)$/.exec(s);
   if (!m) return undefined;
   return { tipo: m[1] as Tipo, anno: Number(m[2]), numero: Number(m[3]) };
 }
@@ -221,7 +221,7 @@ export function contieneChiave(campo: string | null, chiave: string): boolean {
 }
 
 /** Elenco senza ripetizioni delle liste da leggere (fatture e proforme possono stare nella stessa lista). */
-export function listeUniche(listId: Record<Tipo, string>): string[] {
+export function listeUniche(listId: Record<TipoLista, string>): string[] {
   return [...new Set([listId.fattura, listId.proforma])];
 }
 

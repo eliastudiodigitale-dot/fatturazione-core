@@ -36,10 +36,12 @@ function fatture(){
     // Azioni della pagina: array estendibile. U-F2 vi aggiunge "Nuova fattura / proforma" (con puo('fattureScrive')) prima di pagina().
     var azioniPagina=[btn('Esporta',function(){var p=parametriFatture();delete p.ordine;scarica('/export/documenti',p);},'','scarica')];
     var pg=pagina('Fatturazione',azioniPagina,'la numerazione la assegna il servizio');
-    var annoTot=mesi.filter(function(x){return x.tipo==='fattura';}).reduce(function(s,x){return s+Number(x.totale);},0);
+    // Fatturato netto: fatture meno note di credito (il totale di una nota è positivo, #124).
+    var annoTot=mesi.filter(function(x){return x.tipo==='fattura';}).reduce(function(s,x){return s+Number(x.totale);},0)-mesi.filter(function(x){return x.tipo==='nota_credito';}).reduce(function(s,x){return s+Number(x.totale);},0);
     var nFatt=mesi.filter(function(x){return x.tipo==='fattura';}).reduce(function(s,x){return s+x.n;},0);
+    var nNote=mesi.filter(function(x){return x.tipo==='nota_credito';}).reduce(function(s,x){return s+x.n;},0);
     pg.appendChild(E('div',{class:'kpis'},[
-      kpiCard({titolo:'Fatturato '+(f.anno||''),icona:'euro',tono:'grn',valore:euro(annoTot),sotto:nFatt+' fatture non annullate'}),
+      kpiCard({titolo:'Fatturato '+(f.anno||''),icona:'euro',tono:'grn',valore:euro(annoTot),sotto:nFatt+' fatture non annullate'+(nNote?', meno '+nNote+(nNote===1?' nota di credito':' note di credito'):'')}),
       kpiCard({titolo:'Documenti selezionati',icona:'documento',tono:'acc',valoreNum:d.totale,sotto:'con i filtri attuali'}),
       kpiCard({titolo:'Importo selezionato',icona:'trattativa',valore:euro2(d.somma),sotto:'annullati esclusi, prima del bollo'})
     ]));
@@ -54,7 +56,7 @@ function fatture(){
     var corpo=E('tbody');
     f.righe.forEach(function(x){
       corpo.appendChild(E('tr',{class:'cl'+(x.stato==='annullato'?' ann':''),on:{click:function(){dettaglioDocumento(x.ref);}}},[
-        E('td',{class:'nb'},E('b',null,E('button',{type:'button',class:'rl',text:(x.tipo==='fattura'?'Fattura ':'Proforma ')+x.numero+'/'+x.anno,on:{click:function(ev){ev.stopPropagation();dettaglioDocumento(x.ref);}}}))),E('td',null,fat_cellaCliente(x,d.clienti_stato)),E('td',{class:'mut',text:giorno(x.data_riserva)}),
+        E('td',{class:'nb'},E('b',null,E('button',{type:'button',class:'rl',text:(x.tipo==='fattura'?'Fattura ':x.tipo==='nota_credito'?'Nota di credito ':'Proforma ')+x.numero+'/'+x.anno,on:{click:function(ev){ev.stopPropagation();dettaglioDocumento(x.ref);}}}))),E('td',null,fat_cellaCliente(x,d.clienti_stato)),E('td',{class:'mut',text:giorno(x.data_riserva)}),
         E('td',{text:x.business||''}),E('td',null,tag(x.fonte)),E('td',null,E('span',{class:'dot '+(x.stato==='annullato'?'rosso':x.stato==='consegnato'?'verde':x.stato==='inviato_sdi'?'blu':''),text:DOCST[x.stato]||x.stato})),
         E('td',{class:'nb'},fat_cellaPagamento(x)),
         E('td',{class:'n num',text:euro2(Number(x.totale))})
@@ -63,7 +65,7 @@ function fatture(){
     var tab=E('table',{class:'tbl'},[E('caption',{class:'sr',text:'Documenti emessi'}),E('thead',null,E('tr',null,['Documento','Cliente','Data','Attività','Origine','Stato','Pagamento'].map(function(h){return E('th',{scope:'col',text:h});}).concat([E('th',{scope:'col',class:'n',text:'Importo'})]))),corpo]);
     var pn=E('div',{class:'card sp0'},[
       E('div',{class:'fbar'},[q,qc,
-        fchip('Tipo',[['fattura','Fatture'],['proforma','Proforme']],f.tipo,function(v){f.tipo=v;rifai();}),
+        fchip('Tipo',[['fattura','Fatture'],['proforma','Proforme'],['nota_credito','Note di credito']],f.tipo,function(v){f.tipo=v;rifai();}),
         fchip('Stato',Object.keys(DOCST).map(function(k){return [k,DOCST[k]];}),f.stato,function(v){f.stato=v;rifai();}),
         fchip('Pagamento',FAT_PAGAMENTO_OPZ,f.pagamento,function(v){f.pagamento=v;rifai();}),
         fchip('Origine',[['stripe','Stripe'],['gocardless','GoCardless'],['clickup','ClickUp'],['dashboard','Portale'],['n8n','n8n']],f.fonte,function(v){f.fonte=v;rifai();}),
@@ -106,6 +108,11 @@ function fat_cellaPagamento(x){
   var d=x.stato_pagamento==='pagata'?(x.data_pagamento?'il '+fat_giorno(x.data_pagamento):''):(x.scadenza?'scade il '+fat_giorno(x.scadenza):'');
   return E('span',{class:'cm'},E('span',null,[t,d?E('span',{class:'s',text:d}):null]));
 }
+/** Riga "Nota di credito" del dettaglio di una fattura che l'ha già: il link apre il dettaglio della nota. */
+function nc_collegata(nc){
+  if(!nc)return null;
+  return ['Nota di credito',E('a',{href:'#/fatture/'+enc(nc.ref),text:'Nota di credito '+nc.numero+'/'+nc.anno,on:{click:function(ev){ev.preventDefault();dettaglioDocumento(nc.ref);}}})];
+}
 /** Riga "Fattura" del dettaglio di una proforma già convertita: il link apre il dettaglio di quella fattura. */
 function fat_collegata(fc){
   if(!fc)return null;
@@ -117,12 +124,13 @@ function dettaglioDocumento(ref){
     var corpo=E('div',{class:'col'},[
       E('div',{class:'row w'},[E('span',{class:'dot '+(d.stato==='annullato'?'rosso':'verde'),text:DOCST[d.stato]||d.stato}),fat_tagPagamento(d.stato_pagamento),tag(d.business||'-','blu'),tag(d.fonte)]),
       kv([['Riferimento',d.ref],['Data',data(d.data_riserva)],['Totale (prima del bollo)',euro2(Number(d.totale))],
-        fat_collegata(d.fattura_collegata),d.note_annullo?['Annullo',sdi_annulloTesto(d.note_annullo)]:null]),
+        fat_collegata(d.fattura_collegata),nc_collegata(d.nota_credito_collegata),d.note_annullo?['Annullo',sdi_annulloTesto(d.note_annullo)]:null]),
       fat_cliente(d),
       fat_blocco(d),
       sdi_blocco(d),
       sdi_copiaBlocco(d),
       sdi_annullo(d),
+      nc_blocco(d),
       E('div',null,[E('div',{class:'cap',text:'Storico stati'}),d.storico.length?d.storico.map(function(s){return E('div',{class:'mut',text:data(s.quando)+' · '+(s.da_stato||'—')+' → '+s.a_stato});}):'Nessun passaggio.'])
     ]);
     drawer(fat_nomeDoc(d),corpo);

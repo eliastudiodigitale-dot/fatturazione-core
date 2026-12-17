@@ -45,6 +45,12 @@ export function vistaLeggera(d: Pick<Documento, 'ref' | 'numero' | 'anno' | 'tip
 /** Ref della fattura nata dalla conversione di una proforma dal portale (#31): dipende solo dall'id della proforma, quindi non ne nascono due. ':' non è ammesso negli id scelti dal client. */
 export const refConversione = (idProforma: string) => `dashboard|conv:${idProforma}|fattura`;
 
+/**
+ * Ref della nota di credito di una fattura (#115, #124, #132): dipende solo dall'id della fattura, quindi non ne nascono due e il legame non sta nel DB (#74).
+ * Una ref già usata dà 409 `nota_gia_emessa`. ':' non è ammesso negli id scelti dal client: nessuna collisione con le ref del portale.
+ */
+export const refNotaCredito = (idFattura: string | number) => `dashboard|nc:${idFattura}|nota_credito`;
+
 /** Il totale non si può calcolare dalle righe: non si emette (fail closed, #4). */
 export class ErroreTotale extends Error {}
 

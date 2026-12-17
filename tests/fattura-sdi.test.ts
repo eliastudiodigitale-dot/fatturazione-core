@@ -52,6 +52,8 @@ const AMM_ALTRA = cookie(['amministrazione'], ['901510121735'], 'amm2');
 const ASS = cookie(['assistenza'], [VISUAL], 'ass');
 
 const campo = (id: string, name: string, type: string): CampoLista => ({ id, name, type, options: [] });
+// tipo-doc (#132): menu con le voci dei tre documenti, come in ClickUp.
+const campoTipoDoc = (): CampoLista => ({ id: 'campo-tipo-doc', name: 'tipo-doc', type: 'drop_down', options: [{ id: 'v-pf', name: 'proforma' }, { id: 'v-ft', name: 'fattura' }, { id: 'v-nc', name: 'nota-credito' }] });
 const CAMPI_DOC = (o: { senzaDataFattura?: boolean; doppioNumero?: boolean } = {}): CampoLista[] => [
   campo('campo-chiave', 'Chiave documento', 'short_text'),
   campo('campo-nr-f', 'nr-fattura', 'number'),
@@ -60,6 +62,7 @@ const CAMPI_DOC = (o: { senzaDataFattura?: boolean; doppioNumero?: boolean } = {
   campo('campo-tot-p', 't-proforma', 'currency'),
   campo('campo-pagata', 'pagata', 'checkbox'),
   campo('campo-incasso', 'd-incasso', 'date'),
+  campoTipoDoc(),
   ...(o.senzaDataFattura ? [] : [campo('d-fatt', 'd-fattura', 'date')]),
   ...(o.doppioNumero ? [campo('campo-nr-f2', 'nr-fattura', 'number')] : []),
 ];
@@ -285,8 +288,9 @@ describe('Segna inviata SDI', () => {
     expect(f).toHaveLength(1);
     expect(f[0]).toMatchObject({ numero: 1, stato: 'inviato_sdi', clickup_task_id: taskId, totale: '970.00', ref: refConversione(proforma.id) });
     expect(await contatoreFattura()).toBe(1);
-    // ClickUp: t-fattura, d-fattura, casella, chiave con proforma e fattura, nr-fattura per ultimo; stato completato.
-    expect(scritture(finto, taskId).map((x) => x.campoId)).toEqual(['campo-tot-f', 'd-fatt', 'campo-flag-f', 'campo-chiave', 'campo-nr-f']);
+    // ClickUp: t-fattura, d-fattura, casella, tipo-doc = fattura (#132), chiave con proforma e fattura, nr-fattura per ultimo; stato completato.
+    expect(scritture(finto, taskId).map((x) => x.campoId)).toEqual(['campo-tot-f', 'd-fatt', 'campo-flag-f', 'campo-tipo-doc', 'campo-chiave', 'campo-nr-f']);
+    expect(campoFinale(finto, taskId, 'campo-tipo-doc')).toBe('v-ft');
     expect(campoFinale(finto, taskId, 'campo-tot-f')).toBe(970);
     expect(campoFinale(finto, taskId, 'campo-flag-f')).toBe(true);
     expect(campoFinale(finto, taskId, 'campo-nr-f')).toBe(1);
@@ -299,6 +303,20 @@ describe('Segna inviata SDI', () => {
     expect(JSON.stringify(lista.json())).toContain(`"fattura_collegata"`);
     expect((await admin.query(`SELECT azione FROM audit_log WHERE azione = 'fattura.numero_assegnato'`)).rows).toHaveLength(1);
     await m.app.close();
+  });
+
+  it('senza il campo tipo-doc (o la voce fattura) la fattura si emette lo stesso, con un avviso e senza scrivere tipo-doc (#132)', async () => {
+    for (const campiDoc of [CAMPI_DOC().filter((c) => c.name !== 'tipo-doc'), CAMPI_DOC().map((c) => (c.name === 'tipo-doc' ? { ...c, options: [{ id: 'v-pf', name: 'proforma' }] } : c))]) {
+      await svuota();
+      const { finto, ref, taskId } = await prepara({ campiDoc });
+      const m = await monta({ finto });
+      const r = await sdi(m, ref);
+      expect(r.statusCode, r.body).toBe(200);
+      expect(scritture(finto, taskId).map((x) => x.campoId)).toEqual(['campo-tot-f', 'd-fatt', 'campo-flag-f', 'campo-chiave', 'campo-nr-f']);
+      expect(m.notif.lista.map((x) => x.codice)).toContain('documento_tipo_doc_non_scritto');
+      expect((await fatture())[0]).toMatchObject({ numero: 1, stato: 'inviato_sdi' });
+      await m.app.close();
+    }
   });
 
   it('clic ripetuto: stesso numero, nessuna scrittura; dieci clic insieme: una sola fattura', async () => {

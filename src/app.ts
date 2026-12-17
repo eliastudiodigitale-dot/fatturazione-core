@@ -240,7 +240,7 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
           properties: {
             stato: { type: 'string', enum: ['riservato', 'creato', 'inviato_sdi', 'consegnato', 'annullato'] },
             da: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}' , maxLength: 40 },
-            tipo: { type: 'string', enum: ['fattura', 'proforma'] },
+            tipo: { type: 'string', enum: ['fattura', 'proforma', 'nota_credito'] },
             anno: { type: 'string', pattern: '^\\d{4}$' },
             limite: { type: 'string', pattern: '^\\d{1,4}$' },
           },
