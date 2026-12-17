@@ -42,7 +42,7 @@ function carica(soloHash){
   aggiornaTitolo(true);
   var f=oggi;
   if(R.sez==='ticket')f=ticketPagina;
-  else if(R.sez==='crm')f=R.id?function(){return schedaCliente(R.id);}:R.sub==='trattative'?trattative:R.sub==='dafare'?dafare:R.sub==='duplicati'?duplicati:clienti;
+  else if(R.sez==='crm')f=R.sub==='lead'&&R.id?function(){return schedaLead(R.id);}:R.id?function(){return schedaCliente(R.id);}:R.sub==='trattative'?pipeline:R.sub==='dafare'?dafare:R.sub==='duplicati'?duplicati:clienti;
   else if(R.sez==='fatture')f=puo('fatture')?fatture:oggi;
   else if(R.sez==='report')f=report;
   else if(R.sez==='avvisi')f=avvisiPagina;

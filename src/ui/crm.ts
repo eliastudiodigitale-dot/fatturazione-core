@@ -1,5 +1,5 @@
 // Sezione CRM: elenco clienti e scheda cliente a tre colonne (informazioni | referenti e note | documenti e progetti), letti e scritti su ClickUp (S3-B, S3-C);
-// trattative a colonne trascinabili, attività raggruppate per scadenza, duplicati (ancora senza dati). Modello: i CRM professionali (HubSpot, Pipedrive).
+// pipeline dei lead a colonne trascinabili (stati letti da ClickUp), scheda lead, promemoria "Da fare", conversione in cliente, email singola, duplicati. Modello: i CRM professionali (HubSpot, Pipedrive).
 export const CRM = String.raw`
 function chipToggle(testo,attivo,onChange){
   var b=E('button',{type:'button',class:'fchip'+(attivo?' on':''),role:'switch','aria-checked':attivo?'true':'false',on:{click:function(){onChange(!attivo);}}},[attivo?I('fatto','s'):null,testo]);
@@ -280,7 +280,7 @@ function crm_disegna(c){
   var colonne=E('div',{class:'rec'});pg.appendChild(colonne);
 
   // sinistra: dati del cliente
-  colonne.appendChild(E('div',{class:'card'},[E('div',{class:'h'},['Informazioni',E('span',{class:'sp'}),puo('crmAnagrafica')?E('button',{type:'button',class:'btn sm',id:'crm-modifica',on:{click:function(){crm_modificaCliente(c);}}},[I('modifica','s'),'Modifica']):null]),E('div',{class:'b',id:'info-c'},kv(crm_righeInfo(c,ha)))]));
+  colonne.appendChild(E('div',{class:'card'},[E('div',{class:'h'},['Informazioni',E('span',{class:'sp'}),puo('crmAnagrafica')&&c.email?E('button',{type:'button',class:'btn sm',on:{click:function(){modaleEmail('cliente',c.clickup_task_id,c.nome,c.email);}}},[I('email','s'),'Invia email']):null,puo('crmAnagrafica')?E('button',{type:'button',class:'btn sm',id:'crm-modifica',on:{click:function(){crm_modificaCliente(c);}}},[I('modifica','s'),'Modifica']):null]),E('div',{class:'b',id:'info-c'},kv(crm_righeInfo(c,ha)))]));
 
   // centro: referenti e note interne
   var centro=E('div',{class:'col'});colonne.appendChild(centro);
@@ -309,114 +309,357 @@ function crm_disegna(c){
   if(ha('progetti')&&c.progetti.length)dx.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h'},['Progetti collegati',E('span',{class:'mut',text:String(c.progetti.length)})]),E('div',{class:'b'},c.progetti.map(function(p){return E('div',{class:'li'},E('div',{class:'tt'},E('b',{text:p.nome||'Progetto senza nome'})));}))]));
   S.tasti=null;
 }
-/** Nuova attività generica (dalla barra in alto o da Da fare). */
-function nuovaAttivita(){
-  var bus=S.me.business||S.opz.business||[];
-  modale('Nuova attività',E('div',{class:'campi'},[campo('Cosa fare',inp('n-tit','','text',{maxlength:'300'}),'l'),campo('Tipo',sel('n-tipo',Object.keys(TIPI).map(function(k){return [k,TIPI[k]];}),'promemoria')),campo('Entro',inp('n-scad','','datetime-local')),campo('Assegnata a',sel('n-ass',utentiOpz(),io())),campo('Attività',sel('n-bus',bus.map(function(x){return [x,x];}),S.business||bus[0]||''))]),[{testo:'Annulla'},{testo:'Crea',pri:true,fn:function(){
-    var b={titolo:val('n-tit'),tipo:val('n-tipo'),business:val('n-bus')};if(!b.titolo||!b.business){avviso('Servono testo e attività',true);return;}
-    if(val('n-scad'))b.scadenza=new Date(val('n-scad')).toISOString();if(val('n-ass'))b.assegnato_a=val('n-ass');
-    chiama('POST','/attivita',b).then(function(){chiudiModale();avviso('Attività creata');aggiornaBadge();carica();}).catch(fallita);
-  }}]);
+// ---------------------------------------------------------------- pipeline dei lead (Lead-Outreach e pre-CLIENTI-B2B, #134, #143, #144)
+// Colonne = stati letti da ClickUp (/crm/pipeline); nessuna fase scritta nel portale. Il lead vive in ClickUp: qui si legge e si scrive.
+var CRM_PIPE_NOMI={outreach:'Lead-Outreach',b2b:'Pre-clienti B2B'};
+/** Giorno di Roma di oggi (AAAA-MM-GG) spostato di n giorni. */
+function crm_giornoPiu(n){
+  var oggi=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Rome',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()).split('-').map(Number);
+  return new Date(Date.UTC(oggi[0],oggi[1]-1,oggi[2]+n)).toISOString().slice(0,10);
 }
-
-// ---------------------------------------------------------------- trattative
-var FASI_APERTE=['nuova','contattato','proposta','trattativa'];
-function modaleTrattativa(c){
-  var bus=c&&c.businesses.length?c.businesses:(S.me.business||S.opz.business||[]);
-  var corpo=E('div',{class:'campi'},[
-    campo('Titolo',inp('no-tit','','text',{maxlength:'300'}),'l'),campo('Attività',sel('no-bus',bus.map(function(x){return [x,x];}),S.business||bus[0])),
-    c?null:campo('Prospect (se non è ancora cliente)',inp('no-pro','')),campo('Valore stimato (€)',inp('no-val','','number',{min:'0',step:'1'})),
-    campo('Chiusura prevista',inp('no-data','','date')),campo('Fase',sel('no-fase',FASI_APERTE.map(function(k){return [k,FASI[k]];}),'nuova')),campo('Responsabile',sel('no-ass',utentiOpz(),io()))
-  ]);
-  modale('Nuova trattativa'+(c?' per '+c.nome:''),corpo,[{testo:'Annulla'},{testo:'Crea',pri:true,fn:function(){
-    var b={titolo:val('no-tit'),business:val('no-bus'),fase:val('no-fase')};if(!b.titolo||!b.business){avviso('Servono titolo e attività',true);return;}
-    if(c)b.cliente=c.clickup_task_id;else if(val('no-pro'))b.prospect=val('no-pro');else{avviso('Indica un prospect',true);return;}
-    if(val('no-val'))b.valore=Number(val('no-val'));if(val('no-data'))b.chiusura_prevista=val('no-data');if(val('no-ass'))b.assegnato_a=val('no-ass');
-    chiama('POST','/opportunita',b).then(function(){chiudiModale();avviso('Trattativa creata');carica();}).catch(fallita);
-  }}]);
+function crm_giornoIt(g){return g?g.slice(8,10)+'/'+g.slice(5,7)+'/'+g.slice(0,4):'-';}
+/** Colore del segno dello stato: aperto neutro, vinto verde, perso ambra, chiuso grigio. */
+function crm_tonoStato(c){return c==='vinto'?'verde':c==='perso'?'ambra':c==='aperto'?'blu':'';}
+/** ClickUp non risponde o il CRM non e' acceso: messaggio chiaro, mai una pagina rotta. */
+function crm_errorePipeline(titolo,e){
+  if(e&&(e.status===502||e.status===503)){crm_guasto(titolo,e);return true;}
+  return false;
 }
-function spostaTrattativa(id,fase){
-  function vai2(extra){chiama('PATCH','/opportunita/'+id,Object.assign({fase:fase},extra||{})).then(function(){avviso('Trattativa spostata in "'+FASI[fase]+'"');carica();}).catch(function(e){fallita(e);carica();});}
-  if(fase==='persa')modale('Motivo della perdita',E('div',null,campo('Perché è stata persa? (facoltativo)',inp('no-mot','','text',{maxlength:'300'}))),[{testo:'Annulla',fn:function(){chiudiModale();carica();}},{testo:'Segna come persa',pri:true,fn:function(){var m=val('no-mot');chiudiModale();vai2(m?{motivo_perdita:m}:null);}}]);
-  else vai2();
+/** Messaggio di un errore del server con l'eventuale link alla scheda esistente (solo all'owner il server manda l'id). */
+function crm_messaggioErrore(e){
+  var msg=e&&e.message?e.message:'Non è stato possibile completare l’operazione';
+  if(e&&e.dati&&e.dati.id&&e.dati.codice==='cliente_gia_presente')return {testo:msg+'. ',link:'#/crm/clienti/'+enc(e.dati.id),linkTesto:'Apri la scheda esistente'};
+  return {testo:msg};
 }
-function trattative(){
-  var o=S.o,mie=o.mie===true;
-  return api('/opportunita',{business:bz(),assegnato:mie?io():undefined,q:o.q,aperte:o.chiuse?'':'true'}).then(function(d){
-    var tot=d.per_fase.filter(function(f){return FASI_APERTE.indexOf(f.fase)>=0;});
-    var totale=tot.reduce(function(s,f){return s+(f.valore||0);},0),nAperte=tot.reduce(function(s,f){return s+f.n;},0);
-    var pg=pagina('Trattative',[puo('crmAnagrafica')?btn('Nuova trattativa',function(){modaleTrattativa(null);},'pri','piu'):null],nAperte+' aperte'+(S.me.soldi?' · '+euro(totale)+' in corso':''));
-    var q=E('input',{type:'search',id:'o-q',value:o.q||'',placeholder:'Cerca trattative','aria-label':'Cerca trattative'});
-    q.addEventListener('keydown',function(e){if(e.key==='Enter'){o.q=q.value.trim();carica();}});
-    pg.appendChild(E('div',{class:'row w',},[q,chipToggle('Solo le mie',mie,function(v){o.mie=v;carica();}),chipToggle('Mostra vinte e perse',o.chiuse,function(v){o.chiuse=v;carica();})]));
-    var fasi=o.chiuse?Object.keys(FASI):FASI_APERTE;
-    var kb=E('div',{class:'kb'});pg.appendChild(E('div',{class:'b',},kb));
-    fasi.forEach(function(f){
-      var righe=d.opportunita.filter(function(x){return x.fase===f;}),riep=d.per_fase.filter(function(x){return x.fase===f;})[0];
-      var col=E('div',{class:'kc','data-fase':f},[E('h3',null,[E('span',{class:'t'},[FASI[f],E('span',{class:'nn',text:righe.length})]),E('span',{class:'num',text:riep&&riep.valore!=null?euro(riep.valore):''})])]);
-      col.addEventListener('dragover',function(e){if(puo('crmAnagrafica')){e.preventDefault();col.classList.add('over');}});
-      col.addEventListener('dragleave',function(){col.classList.remove('over');});
-      col.addEventListener('drop',function(e){e.preventDefault();col.classList.remove('over');var id=e.dataTransfer&&e.dataTransfer.getData('text/plain');if(id&&puo('crmAnagrafica')){var orig=d.opportunita.filter(function(x){return String(x.id)===id;})[0];if(orig&&orig.fase!==f)spostaTrattativa(id,f);}});
-      righe.forEach(function(x){
-        var giorni=Math.floor((Date.now()-new Date(x.aggiornato_il).getTime())/864e5);
-        var ferma=giorni>=14&&FASI_APERTE.indexOf(x.fase)>=0;
-        var card=E('div',{class:'kd',draggable:puo('crmAnagrafica')?'true':null,'data-id':x.id},[
-          E('div',{class:'row'},[E('b',{text:x.titolo}),E('span',{class:'sp'}),av(x.assegnato_a,null,true),
-            // alternativa al trascinamento (WCAG 2.5.7): menu "Sposta in..." con le fasi
-            puo('crmAnagrafica')?E('button',{type:'button','data-pop':'1',class:'btn ghost ic sm',title:'Sposta la trattativa','aria-label':'Sposta la trattativa: '+x.titolo,'aria-haspopup':'menu',on:{click:function(ev){
-              popover(ev.currentTarget,vociMenu([{titolo:'Sposta in'}].concat(Object.keys(FASI).map(function(k){return {testo:FASI[k],on:x.fase===k,fn:function(){if(x.fase!==k)spostaTrattativa(x.id,k);}};}))),{destra:true});
-            }}},I('altro','s')):null]),
-          E('div',{class:'mut'},[x.cliente_task_id?E('a',{href:'#/crm/clienti/'+enc(x.cliente_task_id),text:x.cliente_nome||'cliente'}):(x.cliente_nome||'Prospect'),' · '+x.business]),
-          E('div',{class:'row w'},[x.valore!=null?E('span',{class:'v',text:euro(x.valore)}):null,E('span',{class:'sp'}),ferma?tag('ferma da '+giorni+' g','ambra'):null,x.chiusura_prevista?E('span',{class:'mut',text:giorno(x.chiusura_prevista)}):null])
-        ]);
-        card.addEventListener('dragstart',function(e){e.dataTransfer.setData('text/plain',String(x.id));e.dataTransfer.effectAllowed='move';card.classList.add('dragging');});
-        card.addEventListener('dragend',function(){card.classList.remove('dragging');});
-        col.appendChild(card);
-      });
-      if(!righe.length)col.appendChild(E('div',{class:'mut tc',text:'Nessuna trattativa'}));
-      kb.appendChild(col);
-    });
+function crm_mostra(el,e){
+  var m=crm_messaggioErrore(e);el.textContent='';el.appendChild(T(m.testo));
+  if(m.link)el.appendChild(E('a',{href:m.link,text:m.linkTesto}));
+}
+function spostaLead(id,stato,info){
+  var p=info&&info.stati?info.stati.filter(function(s){return s.nome===stato;})[0]:null;
+  chiama('PATCH','/crm/lead/'+enc(id),{stato:stato}).then(function(){
+    avviso('Lead spostato in "'+stato+'"'+(p&&p.categoria==='vinto'?'. Per creare anche la scheda cliente usa "Converti in cliente".':''));carica();
+  }).catch(function(e){fallita(e);carica();});
+}
+function pipeline(){
+  var o=S.o;if(!o.pipe)o.pipe='outreach';if(!o.vista)o.vista='kanban';
+  var filtri={pipeline:o.pipe,business:bz(),q:o.q||undefined,mie:o.mie?'true':undefined,chiusi:o.chiusi?'true':undefined,limite:500};
+  return Promise.all([api('/crm/pipeline'),api('/viste',{sezione:'trattative'}).catch(function(){return {viste:[]};}),api('/crm/lead',filtri),api('/crm/statistiche',{pipeline:o.pipe,business:bz()})]).then(function(r){
+    var info=r[0],d=r[2],st=r[3];S.viste=r[1].viste;
+    var pg=pagina('Pipeline',[puo('crmAnagrafica')?btn('Nuovo lead',function(){modaleLead(info);},'pri','piu'):null],'lead e pre-clienti, letti da ClickUp');
+    if(!info.attivo||!info.pipeline.length){pg.appendChild(E('div',{class:'card'},vuoto('CRM non disponibile','Servono ClickUp e le liste Lead-Outreach e pre-CLIENTI-B2B.','crm')));S.tasti=null;return;}
+    var pi=info.pipeline.filter(function(x){return x.chiave===o.pipe;})[0]||info.pipeline[0];
+    var sp=st.pipeline.filter(function(x){return x.chiave===pi.chiave;})[0];
+    // scelta della pipeline (due liste separate) e vista
+    var scelta=E('div',{class:'row w',role:'group','aria-label':'Pipeline'},info.pipeline.map(function(x){
+      var on=x.chiave===pi.chiave;
+      return E('button',{type:'button',class:'fchip'+(on?' on':''),'aria-pressed':on?'true':'false',on:{click:function(){o.pipe=x.chiave;o.stato='';carica();}}},[on?I('fatto','s'):null,x.nome]);
+    }));
+    var q=E('input',{type:'search',id:'o-q',value:o.q||'',placeholder:'Cerca per nome','aria-label':'Cerca lead per nome'});
+    q.addEventListener('keydown',function(e){if(e.key==='Enter'){var t=q.value.trim();if(t!==''&&t.length<2){avviso('Scrivi almeno 2 caratteri',true);return;}o.q=t;carica();}});
+    pg.appendChild(E('div',{class:'row w'},[scelta,q,chipToggle('Solo i miei',Boolean(o.mie),function(v){o.mie=v;carica();}),chipToggle('Mostra conclusi',Boolean(o.chiusi),function(v){o.chiusi=v;carica();}),E('span',{class:'sp'}),
+      btn('Kanban',function(){o.vista='kanban';carica();},o.vista==='kanban'?'sm pri':'sm','kanban'),btn('Elenco',function(){o.vista='elenco';carica();},o.vista==='elenco'?'sm pri':'sm','filtri'),barraViste('trattative',o,carica)]));
+    // numeri della pipeline: aperti, vinti, persi, tasso di conversione
+    if(sp){
+      var kp=function(t,v,s){return E('div',{class:'li'},[E('div',{class:'tt'},[E('b',{text:v}),E('span',{text:t})]),s?E('span',{class:'mut',text:s}):null]);};
+      var soldi=pi.funzioni.valore;
+      pg.appendChild(E('div',{class:'card sp0'},E('div',{class:'row w'},[
+        kp('aperti',num(sp.aperti.n),soldi&&sp.aperti.valore!=null?euro(sp.aperti.valore):''),
+        kp('acquisiti',num(sp.vinti.n),soldi&&sp.vinti.valore!=null?euro(sp.vinti.valore):''),
+        kp('persi',num(sp.persi.n),''),
+        kp('tasso di conversione',sp.tasso_conversione==null?'-':String(sp.tasso_conversione).replace('.',',')+'%','acquisiti su acquisiti più persi')
+      ])));
+    }
+    if(d.vecchio)pg.appendChild(E('p',{class:'mut',role:'status',text:'ClickUp non risponde: si vedono dati di qualche minuto fa.'}));
+    if(d.totale>d.lead.length)pg.appendChild(E('p',{class:'mut',role:'status',text:'Si vedono i primi '+num(d.lead.length)+' lead su '+num(d.totale)+': usa la ricerca o i filtri per restringere.'}));
+    var righe=d.lead.filter(function(x){return x.pipeline===pi.chiave;});
+    var conteggio={};d.per_stato.forEach(function(x){if(x.pipeline===pi.chiave)conteggio[x.stato]=x;});
+    if(o.vista==='elenco')crm_elencoLead(pg,pi,righe);
+    else crm_kanban(pg,pi,righe,conteggio,info);
     S.tasti=null;
+  }).catch(function(e){
+    if(e&&e.status===400&&S.o.q){var m=e.message;S.o.q='';avviso(m,true);return pipeline();}
+    if(crm_errorePipeline('Pipeline',e))return;
+    throw e;
   });
 }
+function crm_cartaLead(x,pi,info){
+  var card=E('div',{class:'kd',draggable:puo('crmAnagrafica')?'true':null,'data-id':x.id},[
+    E('div',{class:'row'},[E('b',null,E('a',{href:'#/crm/lead/'+enc(x.id),text:x.nome})),E('span',{class:'sp'}),x.assegnato_a?av(x.assegnato_a,null,true):null,
+      // alternativa al trascinamento (WCAG 2.5.7): menu "Sposta in..." con gli stati letti da ClickUp
+      puo('crmAnagrafica')?E('button',{type:'button','data-pop':'1',class:'btn ghost ic sm',title:'Sposta il lead','aria-label':'Sposta il lead: '+x.nome,'aria-haspopup':'menu',on:{click:function(ev){
+        popover(ev.currentTarget,vociMenu([{titolo:'Sposta in'}].concat(pi.stati.map(function(s){return {testo:s.nome,on:x.stato===s.nome,fn:function(){if(x.stato!==s.nome)spostaLead(x.id,s.nome,pi);}};}))),{destra:true});
+      }}},I('altro','s')):null]),
+    E('div',{class:'mut'},x.business_nome||'Senza attività'),
+    E('div',{class:'row w'},[x.valore!=null?E('span',{class:'v',text:euro(x.valore)}):null,E('span',{class:'sp'}),x.followup_scaduto?tag('scaduto '+crm_giornoIt(x.followup),'rosso'):(x.followup?tag(crm_giornoIt(x.followup),x.followup_oggi?'ambra':''):null)])
+  ]);
+  card.addEventListener('dragstart',function(e){e.dataTransfer.setData('text/plain',String(x.id));e.dataTransfer.effectAllowed='move';card.classList.add('dragging');});
+  card.addEventListener('dragend',function(){card.classList.remove('dragging');});
+  return card;
+}
+function crm_kanban(pg,pi,righe,conteggio,info){
+  var stati=pi.stati.filter(function(s){return S.o.chiusi||s.categoria==='aperto';});
+  // lead in uno stato che la lista non ha piu': compaiono in coda, mai persi
+  var noti={};pi.stati.forEach(function(s){noti[s.nome]=1;});
+  var orfani=[];righe.forEach(function(x){if(!noti[x.stato]&&orfani.indexOf(x.stato)<0)orfani.push(x.stato);});
+  var kb=E('div',{class:'kb',role:'list','aria-label':'Colonne della pipeline'});pg.appendChild(E('div',{class:'b'},kb));
+  stati.map(function(s){return s.nome;}).concat(orfani).forEach(function(nome){
+    var dello=righe.filter(function(x){return x.stato===nome;}),riep=conteggio[nome];
+    var col=E('div',{class:'kc',role:'listitem','data-stato':nome},[E('h3',null,[E('span',{class:'t'},[nome,E('span',{class:'nn',text:riep?riep.n:dello.length})]),E('span',{class:'num',text:riep&&riep.valore!=null&&riep.valore>0?euro(riep.valore):''})])]);
+    col.addEventListener('dragover',function(e){if(puo('crmAnagrafica')){e.preventDefault();col.classList.add('over');}});
+    col.addEventListener('dragleave',function(){col.classList.remove('over');});
+    col.addEventListener('drop',function(e){e.preventDefault();col.classList.remove('over');var id=e.dataTransfer&&e.dataTransfer.getData('text/plain');if(id&&puo('crmAnagrafica')){var orig=righe.filter(function(x){return x.id===id;})[0];if(orig&&orig.stato!==nome)spostaLead(id,nome,pi);}});
+    dello.forEach(function(x){col.appendChild(crm_cartaLead(x,pi,info));});
+    if(!dello.length)col.appendChild(E('div',{class:'mut tc',text:'Nessun lead'}));
+    kb.appendChild(col);
+  });
+}
+function crm_elencoLead(pg,pi,righe){
+  var corpo=E('tbody');
+  righe.forEach(function(x){
+    corpo.appendChild(E('tr',{class:'cl',on:{click:function(){vai('crm/lead/'+enc(x.id));}}},[
+      E('td',null,E('b',null,E('a',{class:'rl',href:'#/crm/lead/'+enc(x.id),text:x.nome,on:{click:function(ev){ev.stopPropagation();}}}))),
+      E('td',null,tag(x.stato,crm_tonoStato(x.categoria))),
+      E('td',null,crm_v(x.business_nome)),
+      pi.funzioni.valore?E('td',{class:'num'},x.valore!=null?euro(x.valore):crm_v(null)):null,
+      pi.funzioni.followup?E('td',null,x.followup?tag(crm_giornoIt(x.followup),x.followup_scaduto?'rosso':x.followup_oggi?'ambra':''):crm_v(null)):null,
+      E('td',null,crm_v(x.assegnato_a))
+    ]));
+  });
+  var tab=E('table',{class:'tbl'},[E('caption',{class:'sr',text:'Lead della pipeline'}),E('thead',null,E('tr',null,[E('th',{scope:'col',text:'Lead'}),E('th',{scope:'col',text:'Stato'}),E('th',{scope:'col',text:'Attività'}),pi.funzioni.valore?E('th',{scope:'col',text:'Valore'}):null,pi.funzioni.followup?E('th',{scope:'col',text:'Promemoria'}):null,E('th',{scope:'col',text:'Assegnato a'})])),corpo]);
+  var pn=E('div',{class:'card sp0'},[E('div',{class:'scroll'},tab)]);
+  if(!righe.length)pn.appendChild(vuoto(S.o.q?'Nessun lead con questa ricerca':'Nessun lead da mostrare','','crm'));
+  pg.appendChild(pn);
+}
+/** Apre il modulo di un lead nuovo da qualunque pagina (menu Nuovo, palette comandi). */
+function nuovoLead(){
+  api('/crm/pipeline').then(function(i){
+    if(!i.attivo||!i.pipeline.length){avviso('CRM non disponibile: servono ClickUp e le liste dei lead',true);return;}
+    modaleLead(i);
+  },function(e){
+    if(e&&(e.status===502||e.status===503)){avviso('ClickUp non risponde: riprova tra poco.',true);return;}
+    fallita(e);
+  });
+}
+/** Nuovo lead: nome, attivita' (obbligatoria), stato iniziale, assegnatario; valore e promemoria se la lista ha i campi. */
+function modaleLead(info){
+  var o=S.o,pi=info.pipeline.filter(function(x){return x.chiave===(o.pipe||'outreach');})[0]||info.pipeline[0];
+  if(!pi)return;
+  if(!pi.business.length){avviso('Nessuna attività disponibile per creare un lead',true);return;}
+  var pre=S.business&&pi.business.some(function(x){return x.id===S.business;})?S.business:(pi.business.length===1?pi.business[0].id:'');
+  var err=E('p',{id:'ld-err',role:'alert',class:'crm-err'});
+  var campi=E('div',{class:'campi'},[
+    campo('Nome (obbligatorio)',inp('ld-nome','','text',{maxlength:'300','aria-required':'true','aria-describedby':'ld-err'}),'l'),
+    campo('Attività (obbligatoria)',sel('ld-bus',pi.business.map(function(x){return [x.id,x.nome];}),pre,pre?null:'Scegli…')),
+    campo('Stato',sel('ld-stato',pi.stati.filter(function(s){return s.categoria==='aperto';}).map(function(s){return [s.nome,s.nome];}),pi.stati.length?pi.stati[0].nome:'')),
+    pi.funzioni.valore?campo('Valore stimato (€)',inp('ld-val','','number',{min:'0',step:'0.01'})):null,
+    pi.funzioni.followup?campo('Promemoria',inp('ld-fu','','date')):null,
+    campo('Assegnato a',sel('ld-ass',(info.assegnatari||[]).map(function(x){return [x.valore,x.nome];}),'','Nessuno'))
+  ]);
+  modale('Nuovo lead in '+pi.nome,E('div',null,[campi,err]),[{testo:'Annulla'},{testo:'Crea',pri:true,fn:function(){
+    var b={pipeline:pi.chiave,nome:val('ld-nome'),business:val('ld-bus'),stato:val('ld-stato')};
+    if(!b.nome||!b.business){err.textContent='Servono il nome e l’attività.';return;}
+    if(pi.funzioni.valore&&val('ld-val'))b.valore=Number(val('ld-val'));
+    if(pi.funzioni.followup&&val('ld-fu'))b.followup=val('ld-fu');
+    if(val('ld-ass'))b.assegnato_a=val('ld-ass');
+    var bt=$('#modale .btn.pri');if(bt){bt.disabled=true;bt.textContent='Creazione…';}
+    chiama('POST','/crm/lead',b).then(function(r){chiudiModale();avviso('Lead creato');vai('crm/lead/'+enc(r.id));}).catch(function(e){
+      if(bt){bt.disabled=false;bt.textContent='Crea';}
+      if(e&&e.dati&&e.dati.rifai_login){fallita(e);return;}
+      crm_mostra(err,e);
+    });
+  }}]);
+}
 
-// ---------------------------------------------------------------- da fare
+// ---------------------------------------------------------------- scheda del lead
+function schedaLead(id){
+  return Promise.all([api('/crm/lead/'+enc(id)),api('/crm/lead/'+enc(id)+'/note'),api('/crm/pipeline')]).then(function(r){
+    S.ld={id:id,dati:r[0],note:r[1].note,info:r[2]};
+    crm_disegnaLead();
+  },function(e){
+    if(e&&e.status===404){
+      var pg=pagina('Lead non trovato',[btn('Torna alla pipeline',function(){vai('crm/trattative');},'sm','indietro')]);
+      pg.appendChild(E('div',{class:'card'},vuoto('Lead non trovato','Non esiste, oppure non è tra i lead della tua attività.','crm')));
+      S.tasti=null;return;
+    }
+    if(crm_errorePipeline('Lead',e))return;
+    throw e;
+  });
+}
+function crm_valoreCampo(c){
+  if(c.valore==null||c.valore==='')return crm_v(null);
+  if(c.tipo==='date')return T(crm_giornoIt(String(c.valore)));
+  if(c.tipo==='currency'||c.tipo==='number')return T(c.tipo==='currency'?euro(c.valore):num(c.valore));
+  if(c.tipo==='checkbox')return T(c.valore?'Sì':'No');
+  // Il link solo per http e https: un valore storico come javascript: o data: resta testo semplice.
+  if(c.tipo==='url'){var u=String(c.valore);return /^https?:\/\//i.test(u)?E('a',{href:u,target:'_blank',rel:'noopener noreferrer',text:u}):T(u);}
+  return T(String(c.valore));
+}
+function crm_disegnaLead(){
+  var L=S.ld,d=L.dati,pi=L.info.pipeline.filter(function(x){return x.chiave===d.pipeline;})[0];
+  var v=$('#vista');v.textContent='';v.removeAttribute('aria-busy');
+  var pg=E('div',{class:'pg'});v.appendChild(pg);
+  var azioni=[];
+  if(puo('crmAnagrafica')&&d.convertibile)azioni.push(btn('Converti in cliente',function(){convertiLead(d,pi);},'pri','utente'));
+  if(puo('crmAnagrafica')&&d.contatto.email)azioni.push(btn('Invia email',function(){modaleEmail('lead',d.id,d.nome,d.contatto.email);},'sm','email'));
+  if(puo('crmAnagrafica'))azioni.push(E('button',{type:'button',class:'btn sm',id:'crm-modifica',on:{click:function(){modificaLead(d,pi);}}},[I('modifica','s'),'Modifica']));
+  pg.appendChild(E('div',{class:'hero'},[
+    E('button',{class:'btn ghost ic',type:'button','aria-label':'Torna alla pipeline',on:{click:function(){vai('crm/trattative');}}},I('indietro')),
+    av(d.nome,'xl'),
+    E('div',null,[E('h1',{text:d.nome}),E('div',{class:'row w'},[tag(d.stato,crm_tonoStato(d.categoria)),E('span',{class:'mut',text:pi?pi.nome:''}),d.business_nome?E('span',{class:'tag blu'},[d.business?puntoBiz(d.business):null,d.business_nome]):null])]),
+    E('span',{class:'sp'}),E('div',{class:'row w'},azioni)
+  ]));
+  if(d.vecchio)pg.appendChild(E('p',{class:'mut',role:'status',text:'ClickUp non risponde: si vedono dati di qualche minuto fa.'}));
+  var colonne=E('div',{class:'rec'});pg.appendChild(colonne);
+
+  // sinistra: stato, assegnato, promemoria e campi della lista
+  var righe=[];
+  if(puo('crmAnagrafica')&&pi){
+    var s=sel('ld-s',pi.stati.map(function(x){return [x.nome,x.nome];}),d.stato);
+    s.addEventListener('change',function(){spostaLead(d.id,s.value,pi);});
+    righe.push(['Stato',s]);
+  }else righe.push(['Stato',T(d.stato)]);
+  if(puo('crmAnagrafica')&&pi){
+    var a=sel('ld-a',(L.info.assegnatari||[]).map(function(x){return [x.valore,x.nome];}),d.assegnato_a||'','Nessuno');
+    a.addEventListener('change',function(){chiama('PATCH','/crm/lead/'+enc(d.id),{assegnato_a:a.value||null}).then(function(){avviso('Assegnazione aggiornata');carica();}).catch(function(e){fallita(e);carica();});});
+    righe.push(['Assegnato a',a]);
+  }else righe.push(['Assegnato a',crm_v(d.assegnato_a)]);
+  if(pi&&pi.funzioni.valore)righe.push(['Valore',d.valore!=null?T(euro(d.valore)):crm_v(null)]);
+  if(pi&&pi.funzioni.followup){
+    if(puo('crmScrive')){
+      var fu=inp('ld-fu',d.followup||'','date',{'aria-label':'Promemoria'});
+      var salva=btn('Salva',function(){chiama('PATCH','/crm/lead/'+enc(d.id),{followup:fu.value||null}).then(function(){avviso('Promemoria aggiornato');aggiornaBadge();carica();}).catch(function(e){fallita(e);carica();});},'sm');
+      righe.push(['Promemoria',E('span',{class:'row'},[fu,salva])]);
+    }else righe.push(['Promemoria',d.followup?T(crm_giornoIt(d.followup)):crm_v(null)]);
+  }
+  d.campi.filter(function(c){return !c.ruolo||c.ruolo==='email'||c.ruolo==='telefono';}).forEach(function(c){righe.push([c.nome,crm_valoreCampo(c)]);});
+  colonne.appendChild(E('div',{class:'card'},[E('div',{class:'h',text:'Informazioni'}),E('div',{class:'b',id:'info-l'},kv(righe))]));
+
+  // destra: note come commenti della task
+  var note=E('div',{class:'b'});
+  if(!L.note.length)note.appendChild(vuoto('Nessuna nota',puo('crmScrive')?'Scrivi qui sotto la prima.':'Nessuna nota su questo lead.','nota'));
+  L.note.forEach(function(n){note.appendChild(E('div',{class:'li'},[av(n.autore||'?'),E('div',{class:'tt'},[E('b',{text:n.autore||'ClickUp'}),E('span',{text:n.quando?data(n.quando):''}),E('div',{class:'nota-c',text:n.testo})])]));});
+  var scheda=[E('div',{class:'h'},['Note',E('span',{class:'mut',text:String(L.note.length)})]),note];
+  if(puo('crmScrive')){
+    var ta=E('textarea',{id:'ld-nota',rows:'3',maxlength:'4000','aria-label':'Nuova nota'});
+    scheda.push(E('div',{class:'b'},[ta,E('div',{class:'row'},[E('span',{class:'sp'}),btn('Aggiungi nota',function(){
+      var t=ta.value.trim();if(!t){avviso('Scrivi la nota',true);return;}
+      chiama('POST','/crm/lead/'+enc(d.id)+'/note',{testo:t}).then(function(){avviso('Nota aggiunta');carica();}).catch(fallita);
+    },'sm pri','piu')])]));
+  }
+  colonne.appendChild(E('div',{class:'card sp0'},scheda));
+  S.tasti=null;
+}
+/** Modifica: nome e tutti i campi della lista, ognuno col controllo del suo tipo (menu con le voci di ClickUp). Si inviano solo i campi cambiati. */
+function modificaLead(d,pi){
+  var err=E('p',{id:'ld-err',role:'alert',class:'crm-err'});
+  var campi=E('div',{class:'campi'},[campo('Nome',inp('lm-nome',d.nome,'text',{maxlength:'300','aria-describedby':'ld-err'}),'l')]);
+  d.campi.forEach(function(c,i){
+    var id='lm-'+i,ctrl;
+    if(c.tipo==='drop_down')ctrl=sel(id,(c.opzioni||[]).map(function(o){return [o.id,o.nome];}),c.opzione_id||'','Nessuno');
+    else if(c.tipo==='text')ctrl=E('textarea',{id:id,rows:'4',maxlength:'4000',text:c.valore==null?'':String(c.valore)});
+    else if(c.tipo==='checkbox')ctrl=E('input',{type:'checkbox',id:id,checked:c.valore===true});
+    else ctrl=inp(id,c.valore==null?'':c.valore,c.tipo==='date'?'date':(c.tipo==='number'||c.tipo==='currency')?'number':c.tipo==='email'?'email':c.tipo==='url'?'url':'text',(c.tipo==='number'||c.tipo==='currency')?{step:'0.01',min:'0'}:{maxlength:'500'});
+    ctrl.setAttribute('aria-describedby','ld-err');
+    campi.appendChild(campo(c.nome,ctrl,c.tipo==='text'?'l':''));
+  });
+  modale('Modifica lead',E('div',null,[campi,err]),[{testo:'Annulla'},{testo:'Salva',pri:true,fn:function(){
+    var b={},cp={};
+    var nome=val('lm-nome');if(nome&&nome!==d.nome)b.nome=nome;
+    d.campi.forEach(function(c,i){
+      var e=$('#lm-'+i);if(!e)return;
+      var nuovo,vecchio;
+      if(c.tipo==='checkbox'){nuovo=e.checked;vecchio=c.valore===true;if(nuovo!==vecchio)cp[c.id]=nuovo;return;}
+      var t=e.value.trim();
+      if(c.tipo==='drop_down'){vecchio=c.opzione_id||'';if(t!==vecchio)cp[c.id]=t===''?null:t;return;}
+      if(c.tipo==='number'||c.tipo==='currency'){vecchio=c.valore==null?'':String(c.valore);if(t!==vecchio)cp[c.id]=t===''?null:Number(t);return;}
+      vecchio=c.valore==null?'':String(c.valore);
+      if(t!==vecchio)cp[c.id]=t===''?null:t;
+    });
+    if(Object.keys(cp).length)b.campi=cp;
+    if(!Object.keys(b).length){chiudiModale();return;}
+    var bt=$('#modale .btn.pri');if(bt){bt.disabled=true;bt.textContent='Salvataggio…';}
+    chiama('PATCH','/crm/lead/'+enc(d.id),b).then(function(){chiudiModale();avviso('Lead aggiornato');carica();}).catch(function(e){
+      if(bt){bt.disabled=false;bt.textContent='Salva';}
+      if(e&&e.dati&&e.dati.rifai_login){fallita(e);return;}
+      crm_mostra(err,e);
+    });
+  }}]);
+}
+/** Converti in cliente (#144): copia, non sposta. Crea la scheda in CLIENTI (controllo doppioni) e porta il lead nello stato di acquisizione con un commento. */
+function convertiLead(d,pi){
+  var err=E('p',{id:'cv-err',role:'alert',class:'crm-err'});
+  var corpo=E('div',null,[
+    E('p',{text:'Si crea la scheda cliente copiando nome, azienda, email e telefono del lead. Il lead resta in questa pipeline, nello stato "'+(pi&&pi.stato_acquisizione?pi.stato_acquisizione:'acquisito')+'", con un commento di conversione.'}),
+    d.business?null:campo('Attività del cliente (il lead non ne ha una)',sel('cv-bus',(pi?pi.business:[]).map(function(x){return [x.id,x.nome];}),'','Scegli…')),
+    err
+  ]);
+  modale('Converti in cliente',corpo,[{testo:'Annulla'},{testo:'Converti',pri:true,fn:function(){
+    var b={};if(!d.business){b.business=val('cv-bus');if(!b.business){err.textContent='Scegli l’attività del cliente.';return;}}
+    var bt=$('#modale .btn.pri');if(bt){bt.disabled=true;bt.textContent='Conversione…';}
+    chiama('POST','/crm/lead/'+enc(d.id)+'/converti',b).then(function(r){
+      chiudiModale();
+      avviso('Cliente creato'+(r.scartati&&r.scartati.length?'. Non copiati (dato non valido): '+r.scartati.join(', '):''));
+      vai('crm/clienti/'+enc(r.cliente_task_id));
+    }).catch(function(e){
+      if(bt){bt.disabled=false;bt.textContent='Converti';}
+      if(e&&e.dati&&e.dati.rifai_login){fallita(e);return;}
+      crm_mostra(err,e);
+    });
+  }}]);
+}
+/** Email singola a un lead o a un cliente (Brevo transazionale): il testo non si salva, resta solo l'invio; in ClickUp un commento senza dati. */
+function modaleEmail(tipo,id,nome,indirizzo){
+  var err=E('p',{id:'em-err',role:'alert',class:'crm-err'});
+  var corpo=E('div',null,[
+    E('p',{class:'mut',text:'Da inviare a '+(indirizzo||'l’indirizzo della scheda')+' con copia nascosta all’amministrazione. Il testo non viene salvato nel portale.'}),
+    E('div',{class:'campi'},[campo('Oggetto',inp('em-ogg','','text',{maxlength:'200','aria-describedby':'em-err'}),'l'),campo('Messaggio',E('textarea',{id:'em-txt',rows:'8',maxlength:'8000','aria-describedby':'em-err'}),'l')]),
+    err
+  ]);
+  modale('Email a '+nome,corpo,[{testo:'Annulla'},{testo:'Invia',pri:true,fn:function(){
+    var b={oggetto:val('em-ogg'),testo:val('em-txt')};
+    if(!b.oggetto||!b.testo){err.textContent='Servono oggetto e messaggio.';return;}
+    var bt=$('#modale .btn.pri');if(bt){bt.disabled=true;bt.textContent='Invio…';}
+    chiama('POST',(tipo==='lead'?'/crm/lead/':'/clienti/')+enc(id)+'/email',b).then(function(r){
+      chiudiModale();avviso(r.commento_scritto===false?'Email inviata. Il commento in ClickUp non si è scritto.':'Email inviata');
+      if(tipo==='lead')carica();
+    }).catch(function(e){
+      // Esito incerto: il pulsante resta spento, per non far partire due volte la stessa email senza averlo deciso.
+      if(bt){bt.disabled=Boolean(e&&e.dati&&e.dati.esito_incerto);bt.textContent='Invia';}
+      if(e&&e.dati&&e.dati.rifai_login){fallita(e);return;}
+      crm_mostra(err,e);
+    });
+  }}]);
+}
+
+// ---------------------------------------------------------------- da fare (promemoria dei lead)
 function dafare(){
   var a=S.a,mie=a.solo_mie!==false;
-  return api('/attivita',{business:bz(),stato:a.stato==='completate'?'completate':'aperte',assegnato:mie?io():undefined,limite:200}).then(function(d){
-    var pg=pagina('Da fare',[puo('crmScrive')?btn('Nuova attività',nuovaAttivita,'pri','piu'):null],'le attività e i promemoria '+(mie?'assegnati a te':'di tutti'));
-    var nuova=inp('d-tit','','text',{maxlength:'300',placeholder:'Aggiungi un’attività e premi Invio','aria-label':'Nuova attività'});
-    var quando=inp('d-quando','','datetime-local',{'aria-label':'Scadenza della nuova attività'});
-    var aggiungi=function(){
-      var t=nuova.value.trim();if(!t)return;
-      var bus=S.business||(S.me.business&&S.me.business[0])||(S.opz.business||[])[0];
-      if(!bus){avviso('Nessuna attività disponibile',true);return;}
-      var b={titolo:t,tipo:'promemoria',business:bus,assegnato_a:io()};if(quando.value)b.scadenza=new Date(quando.value).toISOString();
-      chiama('POST','/attivita',b).then(function(){avviso('Attività aggiunta');aggiornaBadge();carica();}).catch(fallita);
-    };
-    nuova.addEventListener('keydown',function(e){if(e.key==='Enter')aggiungi();});
-    pg.appendChild(E('div',{class:'row w'},[puo('crmScrive')?[E('div',{class:'sp'},nuova),quando,btn('Aggiungi',aggiungi,'pri')]:E('span',{class:'sp'}),chipToggle('Solo le mie',mie,function(v){a.solo_mie=v;carica();}),chipToggle('Mostra le completate',a.stato==='completate',function(v){a.stato=v?'completate':'aperte';carica();})]));
-    pg.appendChild(E('div',{class:'hid'}));
-    var inizio=new Date();inizio.setHours(0,0,0,0);var fineOggi=new Date(inizio.getTime()+864e5),fra7=new Date(inizio.getTime()+8*864e5);
-    var gruppi=[['Scadute',function(x){return x.scaduta&&new Date(x.scadenza)<inizio;},'rosso'],['Oggi',function(x){return x.scadenza&&new Date(x.scadenza)>=inizio&&new Date(x.scadenza)<fineOggi;}],['Prossimi 7 giorni',function(x){return x.scadenza&&new Date(x.scadenza)>=fineOggi&&new Date(x.scadenza)<fra7;}],['Più avanti',function(x){return x.scadenza&&new Date(x.scadenza)>=fra7;}],['Senza scadenza',function(x){return !x.scadenza;}]];
-    if(a.stato==='completate')gruppi=[['Completate',function(){return true;}]];
-    var usati={},mostrate=0,lista=E('div',{class:'col'});
-    gruppi.forEach(function(g){
-      var righe=d.attivita.filter(function(x){return !usati[x.id]&&g[1](x);});righe.forEach(function(x){usati[x.id]=1;});
-      if(!righe.length)return;mostrate+=righe.length;
-      lista.appendChild(E('div',{class:'gr '+(g[2]||'')},[E('h3',null,[E('span',{class:'cap',text:g[0]}),E('span',{class:'nn',text:righe.length})]),E('div',{class:'card sp0'},E('div',{class:'b'},righe.map(function(x){
+  return Promise.all([api('/crm/da-fare',{business:bz(),mie:mie?'true':undefined}),api('/crm/pipeline')]).then(function(r){
+    var d=r[0],info=r[1];
+    var pg=pagina('Da fare',null,'promemoria dei lead '+(mie?'assegnati a te':'di tutti'));
+    pg.appendChild(E('div',{class:'row w'},[chipToggle('Solo i miei',mie,function(v){a.solo_mie=v;carica();})]));
+    if(d.vecchio)pg.appendChild(E('p',{class:'mut',role:'status',text:'ClickUp non risponde: si vedono dati di qualche minuto fa.'}));
+    var lista=E('div',{class:'col'}),mostrate=0;
+    [['Scaduti',d.scaduti,'rosso'],['Oggi',d.oggi,''],['Prossimi 7 giorni',d.prossimi,'']].forEach(function(g){
+      if(!g[1].length)return;mostrate+=g[1].length;
+      lista.appendChild(E('div',{class:'gr '+g[2]},[E('h3',null,[E('span',{class:'cap',text:g[0]}),E('span',{class:'nn',text:g[1].length})]),E('div',{class:'card sp0'},E('div',{class:'b'},g[1].map(function(x){
         return E('div',{class:'li'},[
-          puo('crmScrive')?E('input',{type:'checkbox',checked:Boolean(x.completata_il),'aria-label':'Fatta',on:{change:function(e){chiama('PATCH','/attivita/'+x.id,{completata:e.target.checked}).then(function(){aggiornaBadge();carica();}).catch(fallita);}}}):null,
-          E('div',{class:'tt'},[E('b',{text:x.titolo}),E('span',{text:[TIPI[x.tipo]||x.tipo,x.assegnato_a].filter(Boolean).join(' · ')})]),
-          x.cliente_task_id?E('a',{href:'#/crm/clienti/'+enc(x.cliente_task_id),text:x.cliente_nome||'cliente'}):null,
-          x.scadenza?tag(data(x.scadenza),x.scaduta?'rosso':''):null
+          E('div',{class:'tt'},[E('b',null,E('a',{href:'#/crm/lead/'+enc(x.id),text:x.nome})),E('span',{text:[CRM_PIPE_NOMI[x.pipeline]||x.pipeline,x.stato,x.assegnato_a].filter(Boolean).join(' · ')})]),
+          tag(crm_giornoIt(x.followup),x.followup_scaduto?'rosso':x.followup_oggi?'ambra':''),
+          puo('crmScrive')?E('span',{class:'row'},[
+            btn('Rimanda a domani',function(){chiama('PATCH','/crm/lead/'+enc(x.id),{followup:crm_giornoPiu(1)}).then(function(){avviso('Promemoria rimandato a domani');aggiornaBadge();carica();}).catch(function(e){fallita(e);carica();});},'sm','calendario'),
+            btn('Fatto',function(){chiama('PATCH','/crm/lead/'+enc(x.id),{followup:null}).then(function(){avviso('Promemoria tolto');aggiornaBadge();carica();}).catch(function(e){fallita(e);carica();});},'sm','fatto')
+          ]):null
         ]);
       })))]));
     });
-    if(!mostrate)lista.appendChild(E('div',{class:'card'},vuoto(a.stato==='completate'?'Nessuna attività completata':'Niente da fare','Le attività si creano qui sopra o dalla scheda di un cliente.','attivita')));
+    if(!mostrate)lista.appendChild(E('div',{class:'card'},vuoto('Niente da fare','I promemoria dei lead (data di follow-up) compaiono qui quando scadono.','attivita')));
     pg.appendChild(lista);
+    var senza=info.pipeline.filter(function(x){return !x.funzioni.followup;}).map(function(x){return x.nome;});
+    if(senza.length)pg.appendChild(E('p',{class:'mut',text:'Nelle pipeline senza il campo data_followup ('+senza.join(', ')+') i promemoria non sono attivi.'}));
     S.tasti=null;
-  });
+  }).catch(function(e){if(crm_errorePipeline('Da fare',e))return;throw e;});
 }
 function duplicati(){
   return api('/clienti-duplicati').then(function(d){

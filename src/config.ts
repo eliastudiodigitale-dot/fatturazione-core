@@ -35,6 +35,8 @@ export interface Config {
   crm?: CrmConfig;
   /** Ticketing in ClickUp: presente solo con ClickUp configurato (default sulle liste reali, CLICKUP_LIST_ID_TICKET e CLICKUP_LIST_ID_PACCHETTI). */
   ticketing?: TicketingConfig;
+  /** Pipeline CRM in ClickUp (#143, #144): le due liste dei lead, presente solo con ClickUp configurato (default sulle liste reali). */
+  pipelineCrm?: PipelineCrmConfig;
   /** Flusso proforme (#62, #64, #68, #103), pezzo P1: ricerca ogni 5 minuti dei progetti con la casella "proforma" vera. Spento di default. */
   proforme: ProformeConfig;
   /** Flusso fattura (#111.1): scanner delle task con la casella fattura vera, spento di default. */
@@ -85,6 +87,16 @@ export interface TicketingConfig {
   listaTicket: string;
   listaPacchetti: string;
 }
+/**
+ * Liste CRM dei lead (#143): "Lead-Outreach" e "pre-CLIENTI-B2B" nella cartella CRM dello spazio P.Iva. Due pipeline separate; stati e campi si leggono da ClickUp
+ * per nome (#86). Gli id hanno il default delle liste reali e si possono cambiare dalle Variabili se Elia ricrea le liste.
+ */
+export interface PipelineCrmConfig {
+  listaOutreach: string;
+  listaPreclienti: string;
+}
+export const LISTA_LEAD_OUTREACH_DEFAULT = '901524333690';
+export const LISTA_PRECLIENTI_B2B_DEFAULT = '901524245091';
 export const LISTA_TICKET_DEFAULT = '1201170000010237';
 export const LISTA_PACCHETTI_DEFAULT = '1201170000010238';
 export interface CampiClienti {
@@ -362,6 +374,11 @@ export function caricaConfig(env: Env = process.env): Config {
     cfg.ticketing = { listaTicket: opt(env, 'CLICKUP_LIST_ID_TICKET') ?? LISTA_TICKET_DEFAULT, listaPacchetti: opt(env, 'CLICKUP_LIST_ID_PACCHETTI') ?? LISTA_PACCHETTI_DEFAULT };
   }
 
+  // Pipeline CRM (#143): stesse liste del workspace reale per default, sovrascrivibili dalle Variabili; senza ClickUp resta spenta.
+  if (cfg.clickup) {
+    cfg.pipelineCrm = { listaOutreach: opt(env, 'CLICKUP_LIST_ID_LEAD_OUTREACH') ?? LISTA_LEAD_OUTREACH_DEFAULT, listaPreclienti: opt(env, 'CLICKUP_LIST_ID_PRECLIENTI_B2B') ?? LISTA_PRECLIENTI_B2B_DEFAULT };
+  }
+
   // Dashboard: tutte le variabili o nessuna. I segreti arrivano solo dall'ambiente e non vengono mai mostrati.
   const varDash = ['KEYCLOAK_ISSUER', 'KEYCLOAK_CLIENT_ID', 'KEYCLOAK_CLIENT_SECRET', 'DASHBOARD_SESSION_SECRET', 'DASHBOARD_URL_BASE'];
   const presenti = varDash.filter((k) => opt(env, k)).length;
@@ -443,6 +460,7 @@ export function riassuntoConfig(c: Config): Record<string, unknown> {
     stripeLivemode: c.stripe?.livemode ?? null,
     crm: c.crm ? { clienti: Boolean(c.crm.clientiListId) } : false,
     ticketing: Boolean(c.ticketing),
+    pipelineCrm: Boolean(c.pipelineCrm),
     dashboard: Boolean(c.dashboard),
     cifratura: Boolean(c.cifratura),
     clickup: Boolean(c.clickup),

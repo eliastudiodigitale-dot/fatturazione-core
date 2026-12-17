@@ -126,6 +126,15 @@ export interface FiltroCampo {
 
 export type Priorita = 'interattiva' | 'background';
 
+/** Stato di una lista ClickUp (colonna del kanban): il tipo dice se è aperto, di lavoro, concluso (`done`) o chiuso (`closed`). */
+export interface StatoLista {
+  nome: string;
+  tipo: string;
+  /** Posizione nella lista (orderindex di ClickUp): decide l'ordine delle colonne. */
+  ordine: number;
+  colore: string | null;
+}
+
 export interface CampoLista {
   id: string;
   name: string;
@@ -141,6 +150,8 @@ export interface ClickUpApi {
   elencaTask(listId: string, filtri?: FiltriTask): Promise<TaskInfo[]>;
   /** Campi della lista con le opzioni dei menu a tendina (per scrivere AREA e metodo di pagamento per nome). */
   campiLista(listId: string): Promise<CampoLista[]>;
+  /** Stati della lista nell'ordine di ClickUp (per le colonne della pipeline CRM): struttura, nessun dato personale. Cache di 3 minuti. */
+  statiLista(listId: string): Promise<StatoLista[]>;
   /** Nome dello spazio ClickUp (l'attività è identificata dall'id dello spazio, #73; il nome si legge da qui). Cache di 3 minuti. */
   nomeSpazio(spazioId: string): Promise<string>;
   /** Task di una lista CRM, anche chiuse e archiviate. Con `modificateDopo` solo quelle cambiate da quella data. */
@@ -636,6 +647,7 @@ export function creaClickUp(o: {
   // Campi delle liste e nomi degli spazi: solo memoria, TTL di 3 minuti come la cache del portale (#65); dopo, si rileggono.
   const oraCache = o.oraCache ?? Date.now;
   const cacheCampi = new Map<string, { v: CampoLista[]; fino: number }>();
+  const cacheStati = new Map<string, { v: StatoLista[]; fino: number }>();
   const cacheSpazi = new Map<string, { v: string; fino: number }>();
   let cacheMembri: { v: MembroClickUp[]; fino: number } | undefined;
   const corsie = {} as Record<Priorita, ClickUpApi>;
@@ -730,6 +742,17 @@ export function creaClickUp(o: {
         const campi = r.fields.map((x) => ({ id: x.id, name: x.name, type: x.type, options: (x.type_config?.options ?? []).map((op) => ({ id: op.id, name: op.name })) }));
         cacheCampi.set(listId, { v: campi, fino: oraCache() + TTL_CAMPI_MS });
         return campi;
+      },
+      async statiLista(listId) {
+        const c = cacheStati.get(listId);
+        if (c && c.fino > oraCache()) return c.v;
+        const r = (await rich('GET', `/list/${encodeURIComponent(listId)}`)) as { statuses?: { status?: string; type?: string; orderindex?: number | string; color?: string | null }[] };
+        const stati = (r.statuses ?? [])
+          .filter((x) => typeof x.status === 'string' && x.status !== '')
+          .map((x, i) => ({ nome: x.status!, tipo: x.type ?? 'custom', ordine: Number.isFinite(Number(x.orderindex)) ? Number(x.orderindex) : i, colore: typeof x.color === 'string' && x.color !== '' ? x.color : null }))
+          .sort((a, b) => a.ordine - b.ordine);
+        cacheStati.set(listId, { v: stati, fino: oraCache() + TTL_CAMPI_MS });
+        return stati;
       },
       async nomeSpazio(spazioId) {
         const c = cacheSpazi.get(spazioId);

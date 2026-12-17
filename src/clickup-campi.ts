@@ -244,3 +244,21 @@ export async function scopriCampiLista<K extends string>(api: Pick<ClickUpApi, '
   }
   return out;
 }
+
+// ------------------------------------------------------------------ pipeline CRM (#143, #144): campi delle liste Lead-Outreach e pre-CLIENTI-B2B, trovati per nome
+
+/**
+ * Campi con un significato per il servizio, nelle due liste dei lead (gli altri campi si mostrano e si modificano in modo generico, per tipo, da `campiLista`).
+ * Nomi reali letti da Elia nella struttura del 2026-12-16 (docs/clickup/struttura-2026-12-16.md): `value` e `data_followup` li ha aggiunti o li aggiunge Elia;
+ * se mancano o sono ambigui la funzione che li usa si spegne (fail closed, #4), il resto della pipeline funziona.
+ */
+export type ChiaveCampoLead = 'business' | 'valore' | 'followup' | 'email' | 'telefono' | 'cellulare' | 'azienda';
+export const CAMPI_LEAD_ATTESI: Record<ChiaveCampoLead, AttesoCampo> = {
+  business: { nomi: ['Business'], tipi: ['drop_down'] },
+  valore: { nomi: ['value'], tipi: ['currency', 'number'] },
+  followup: { nomi: ['data_followup'], tipi: ['date'] },
+  email: { nomi: ['email-precliente'], tipi: ['email'] },
+  telefono: { nomi: ['Tel'], tipi: ['phone'] },
+  cellulare: { nomi: ['cellulare'], tipi: ['phone'] },
+  azienda: { nomi: ['Azienda'], tipi: ['short_text', 'text'] },
+};

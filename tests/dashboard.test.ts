@@ -1227,8 +1227,8 @@ describe('accessibilità (P9, WCAG 2.2 AA)', () => {
     expect(S).toContain('av(x.assegnato_a,null,true)');
     expect(S).toContain("'aria-label':'Attività: '+(S.business||'Tutte le attività')");
     expect(blocco('puntoBiz')).toContain("'aria-hidden':'true'");
-    expect(S).toContain("'aria-label':'Nuova attività'");
-    expect(S).toContain("'aria-label':'Scadenza della nuova attività'");
+    expect(S).toContain("'aria-label':'Nuova nota'");
+    expect(S).toContain("'aria-label':'Promemoria'");
     expect(S).toContain("'aria-label':'Commento interno'");
     expect(blocco('kv')).toContain("c.setAttribute('aria-labelledby',id)");
     expect(S).toContain("E('h1',{class:'sr',text:'Ticket'})");
@@ -1246,8 +1246,8 @@ describe('accessibilità (P9, WCAG 2.2 AA)', () => {
     expect(S).toContain("E('caption',{class:'sr',text:'Clienti in anagrafica'})");
     expect(S).toContain("E('caption',{class:'sr',text:'Documenti emessi'})");
     // WCAG 2.5.7: alternativa al trascinamento delle trattative
-    expect(S).toContain("'aria-label':'Sposta la trattativa: '+x.titolo");
-    expect(S).toContain('spostaTrattativa(x.id,k)');
+    expect(S).toContain("'aria-label':'Sposta il lead: '+x.nome");
+    expect(S).toContain('spostaLead(x.id,s.nome,pi)');
     // coda di Oggi (role=grid): frecce su e giu oltre a j e k, solo con il fuoco dentro l'elenco
     expect(S).toContain("var freccia=(k==='ArrowDown'||k==='ArrowUp')&&ev.target&&lista.contains(ev.target)");
     // ogni intestazione di tabella ha scope; nessun th senza scope, tranne quelli costruiti con scope dinamico

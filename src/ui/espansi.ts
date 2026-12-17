@@ -133,7 +133,7 @@ ESPANSI.fatturato={titolo:'Fatturato',report:'report/fatturato',disponibile:func
 
 // ---------------------------------------------------------------- Da fare adesso: tabella completa per gruppo e voce, filtri, selezione e azioni di massa
 /**
- * Porta nella coda anche le righe oltre le prime cinque che /oggi manda per ogni voce, dagli endpoint esistenti (50 per voce): /ticket, /attivita, /opportunita, /documenti.
+ * Porta nella coda anche le righe oltre le prime cinque che /oggi manda per ogni voce, dagli endpoint esistenti (50 per voce): /ticket e /documenti (le attività e le trattative ferme non hanno più un elenco: i promemoria dei lead stanno in CRM > Da fare).
  * Numeri doppi, urgenze mancanti, eventi in sospeso e proforme da fatturare non hanno un elenco equivalente (il server esclude le proforme già convertite in fattura, /documenti no): restano le righe di /oggi e "Apri vista". Una volta sola per pagina (Q.esteso); un errore lascia le righe che ci sono.
  */
 function estendiCoda(Q,D){
@@ -144,11 +144,6 @@ function estendiCoda(Q,D){
   if(manca(D.sla_scaduti))lav.push(api('/ticket',{business:b,scaduti:'true',ordine:'scadenza',limite:50}).then(function(r){sost(D2,'sla_scaduti',r.ticket);}));
   if(manca(D.sla_a_rischio))lav.push(api('/ticket',{business:b,a_rischio:'true',ordine:'scadenza',limite:50}).then(function(r){sost(D2,'sla_a_rischio',r.ticket);}));
   if(manca(D.ticket_da_prendere))lav.push(api('/ticket',{business:b,stato:'aperto',non_assegnati:'true',ordine:'scadenza',limite:50}).then(function(r){sost(D2,'ticket_da_prendere',r.ticket);}));
-  if(manca(D.attivita))lav.push(api('/attivita',{business:b,assegnato:io(),stato:'aperte',limite:50}).then(function(r){
-    var fine=Date.parse(fineDomaniRoma())-864e5; // fine di oggi
-    sost(D2,'attivita',r.attivita.filter(function(x){return x.scaduta||(x.scadenza&&Date.parse(x.scadenza)<fine);}));
-  }));
-  if(manca(D.trattative_ferme))lav.push(api('/opportunita',{business:b,ferme_giorni:String(D.trattative_ferme.giorni)}).then(function(r){sost(D2,'trattative_ferme',r.opportunita.slice(0,50));}));
   if(F2){
     if(manca(F.riservati_vecchi))lav.push(api('/documenti',{business:b,stato:'riservato',ordine:'vecchi',limite:50}).then(function(r){
       var lim=Date.now()-F.riservati_vecchi.ore*36e5;

@@ -1,7 +1,8 @@
-// API del portale: sezione CRM (clienti, contatti, note, attività, trattative, viste salvate). Registrata da registraOperativo (src/dashboard-api.ts).
+// API del portale: sezione CRM (clienti, contatti). Registrata da registraOperativo (src/dashboard-api.ts).
 // Il CRM non ha tabelle nel DB (#59, #74): vive solo in ClickUp. Clienti e scheda cliente si leggono da ClickUp (S3-B, #89: src/clienti-crm.ts); clienti e
-// referenti si creano e si modificano, i referenti si archiviano (S3-C: src/clienti-scrittura.ts). Il resto ha liste vuote e le scritture rispondono 501
-// `non_disponibile` (src/crm-ops.ts), con la stessa autenticazione e lo stesso CSRF di sempre, così il portale non si rompe.
+// referenti si creano e si modificano, i referenti si archiviano (S3-C: src/clienti-scrittura.ts). Pipeline dei lead, promemoria, statistiche, conversione,
+// email, duplicati e viste salvate sono in src/api-crm-pipeline.ts. Il resto (note del cliente e piano di assistenza) risponde 501 `non_disponibile`
+// (src/crm-ops.ts), con la stessa autenticazione e lo stesso CSRF di sempre: le note interne del cliente sono un campo di testo (#65), si scrivono da Modifica.
 // Ogni scrittura controlla prima il ruolo (403, come in tutte le altre rotte con consenti e ctx): clienti = crmAnagrafica (owner, amministrazione),
 // referenti = crmScrive (anche assistenza, con l'ambito del cliente). Le letture richiedono la sessione: tutti i ruoli del portale vedono il CRM (src/dashboard-auth.ts).
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -12,7 +13,6 @@ import type { ContestoScrittura, DatiCliente, DatiReferente } from './clienti-sc
 import { LUNGHEZZE } from './clienti-validazione.js';
 import { nonDisponibile } from './crm-ops.js';
 
-const FASI = ['nuova', 'contattato', 'proposta', 'trattativa', 'vinta', 'persa'] as const;
 const MINUTI_ACCESSO_RECENTE = 15;
 
 // Corpi delle scritture: ogni campo è facoltativo (il nome e, per un cliente nuovo, l'attività li chiede il servizio); un campo vuoto svuota il valore in modifica.
@@ -40,12 +40,6 @@ const corpoReferente = obj({
 export function registraCrmOps(app: FastifyInstance, deps: DepsOperativo, guardie: Guardie): void {
   const P = '/dashboard/api';
   const { lettura, scrittura } = guardie;
-
-  // Liste: vuote, con la forma di sempre.
-  app.get(`${P}/clienti-duplicati`, { preHandler: lettura }, async () => ({ duplicati: [] }));
-  app.get(`${P}/attivita`, { preHandler: lettura }, async () => ({ totale: 0, attivita: [] }));
-  app.get(`${P}/opportunita`, { preHandler: lettura }, async () => ({ opportunita: [], per_fase: FASI.map((fase) => ({ fase, n: 0, valore: null })) }));
-  app.get(`${P}/viste`, { preHandler: lettura }, async () => ({ viste: [] }));
 
   // Scheda cliente (S3-B, sola lettura da ClickUp, con l'ambito della sessione): CRM spento = 501 come prima; fuori ambito o inesistente = 404.
   app.get<{ Params: { id: string } }>(`${P}/clienti/:id/scheda`, { preHandler: lettura }, async (req) => {
@@ -91,20 +85,13 @@ export function registraCrmOps(app: FastifyInstance, deps: DepsOperativo, guardi
     return servizio().archiviaReferente(ctx(req).ambito, contesto(req), req.params.id);
   });
 
-  // Scritture non ancora ricostruite: prima il ruolo (403), poi 501. /viste (viste salvate) resta con la sola sessione e il CSRF.
+  // Scritture non ricostruite: prima il ruolo (403), poi 501.
   type Scrittura = [method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', url: string, permesso: keyof Permessi | null, cosa: string];
   const scritture: Scrittura[] = [
     ['PUT', '/clienti/:id/piano-sla', 'crmAnagrafica', 'cambiare il piano di assistenza'],
     ['POST', '/clienti/:id/note', 'crmScrive', 'scrivere note'],
     ['PATCH', '/note/:id', 'crmScrive', 'modificare le note'],
     ['DELETE', '/note/:id', 'crmScrive', 'modificare le note'],
-    ['POST', '/attivita', 'crmScrive', 'creare attività'],
-    ['PATCH', '/attivita/:id', 'crmScrive', 'modificare le attività'],
-    ['DELETE', '/attivita/:id', 'crmScrive', 'modificare le attività'],
-    ['POST', '/opportunita', 'crmAnagrafica', 'creare trattative'],
-    ['PATCH', '/opportunita/:id', 'crmAnagrafica', 'modificare le trattative'],
-    ['POST', '/viste', null, ''],
-    ['DELETE', '/viste/:id', null, ''],
   ];
   for (const [method, url, permesso, cosa] of scritture) {
     app.route({
