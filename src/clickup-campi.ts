@@ -262,3 +262,43 @@ export const CAMPI_LEAD_ATTESI: Record<ChiaveCampoLead, AttesoCampo> = {
   cellulare: { nomi: ['cellulare'], tipi: ['phone'] },
   azienda: { nomi: ['Azienda'], tipi: ['short_text', 'text'] },
 };
+
+
+// ------------------------------------------------------------------ campi dei documenti trovati per nome (#86), condivisi da fatture, proforme e note di credito
+
+export type Tipi = readonly string[];
+export interface Trovato {
+  id?: string;
+  /** mancante: nessun campo con quel nome; ambiguo: più campi con lo stesso nome; tipo: trovato ma di un tipo non adatto. */
+  problema?: 'mancante' | 'ambiguo' | 'tipo';
+}
+
+/** Il campo di una lista: l'id già configurato (variabile CLICKUP_CAMPO_*) vale di più, altrimenti il nome (senza maiuscole né punteggiatura, #86). Nel dubbio non se ne sceglie uno. */
+export function trova(campi: CampoLista[], nomi: string[], tipi: Tipi, configurato?: string): Trovato {
+  if (configurato) return { id: configurato };
+  const cercati = nomi.map(norm);
+  const t = campi.filter((c) => cercati.includes(norm(c.name)));
+  if (t.length === 0) return { problema: 'mancante' };
+  if (t.length > 1) return { problema: 'ambiguo' };
+  const c = t[0]!;
+  return tipi.includes(c.type) ? { id: c.id } : { problema: 'tipo' };
+}
+
+export const T_FLAG: Tipi = ['checkbox'];
+export const T_DATA: Tipi = ['date'];
+export const T_NUMERO: Tipi = ['number', 'currency', 'short_text', 'text'];
+export const T_IMPORTO: Tipi = ['currency', 'number'];
+
+
+/**
+ * Il campo tipo-doc (#132, #142) per scrivere "proforma" o "fattura" sulle task nuove: l'id e il valore (per un menu, l'id della voce con quel nome). `undefined` se il campo
+ * manca, è doppio, di un tipo che non va o se il menu non ha la voce: chi lo usa NON si blocca, avvisa soltanto.
+ */
+export function campoTipoDoc(campi: CampoLista[], tipo: 'proforma' | 'fattura'): { id: string; valore: string } | undefined {
+  const t = trova(campi, ['tipo-doc'], ['drop_down', 'short_text', 'text']);
+  if (!t.id) return undefined;
+  const campo = campi.find((x) => x.id === t.id);
+  if (!campo || campo.type !== 'drop_down') return { id: t.id, valore: tipo };
+  const voce = campo.options.find((o) => norm(o.name) === norm(tipo))?.id;
+  return voce ? { id: t.id, valore: voce } : undefined;
+}

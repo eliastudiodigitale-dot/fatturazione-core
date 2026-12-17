@@ -38,6 +38,7 @@ const corpoDocumento = obj(
     // Id scelto dal client (es. un UUID generato all'apertura del modulo): lo stesso id dà lo stesso ref e quindi lo stesso numero (#18).
     // Niente ':' né '.': ':' è riservato ai ref delle conversioni.
     id_richiesta: { type: 'string', pattern: '^[A-Za-z0-9_-]{8,100}$' },
+    // Niente nota_credito: ha la sua rotta (POST /documenti/:ref/nota-credito, src/api-nota-credito.ts), perché non si emette mai senza una fattura da stornare (#132).
     tipo: { type: 'string', enum: ['fattura', 'proforma'] },
     business: businessSchema,
     cliente: schemaCliente,

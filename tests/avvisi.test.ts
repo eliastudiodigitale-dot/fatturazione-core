@@ -338,9 +338,9 @@ describe('catalogo', () => {
           expect(args[0]).toMatch(/^0(0[3-9]|[1-9][0-9])_[a-z0-9_]+\.sql$/); // lo stesso controllo che fa lo script
         }
         if (m![3] === 'riallinea.sh') {
-          // gli stessi controlli di scripts/rilascio/riallinea.sh: anno 20xx, tipo fattura|proforma, numero fino a 6 cifre
+          // gli stessi controlli di scripts/rilascio/riallinea.sh: anno 20xx, tipo fattura|proforma|nota_credito, numero fino a 6 cifre
           expect(args[0]).toMatch(/^20[0-9]{2}$/);
-          expect(args[1]).toMatch(/^(fattura|proforma)$/);
+          expect(args[1]).toMatch(/^(fattura|proforma|nota_credito)$/);
           expect(args[2]).toMatch(/^[0-9]{1,6}$/);
         }
         if (['verifica.sh', 'correggi-config.sh', 'log-backup.sh'].includes(m![3]!)) expect(args).toEqual([]);
@@ -361,6 +361,7 @@ describe('catalogo', () => {
   it('contatore: il massimo e\' di al piu\' 6 cifre (come riallinea.sh); con 7 cifre il comando compilato non c\'e\' e resta verifica.sh', () => {
     const s = soluzioneDi('contatore', 'contatore 2026|fattura = 5 < massimo trovato 999999');
     expect(s?.comando).toBe(`cd ${REPO} && scripts/rilascio/riallinea.sh 2026 fattura 999999`);
+    expect(soluzioneDi('contatore', 'contatore 2026|nota_credito = 1 < massimo trovato 4')?.comando).toBe(`cd ${REPO} && scripts/rilascio/riallinea.sh 2026 nota_credito 4`);
     const lungo = soluzioneDi('contatore', 'contatore 2026|fattura = 5 < massimo trovato 1234567');
     expect(lungo?.comando).toBe(`cd ${REPO} && scripts/rilascio/verifica.sh`);
   });

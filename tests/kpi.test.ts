@@ -55,8 +55,8 @@ describe('KPI fatturato e clienti', () => {
     expect(f.fatturato).toBe(350); // 150 heyciar + 200 serrandasu
     expect(f.media_fattura).toBe(175);
     expect(f.per_business).toEqual([
-      { business: '900000000001', fatture: 1, fatturato: 200, proforme: 0, proforme_importo: 0 },
-      { business: '1201170000006998', fatture: 1, fatturato: 150, proforme: 1, proforme_importo: 70 },
+      { business: '900000000001', fatture: 1, fatturato: 200, fatturato_lordo: 200, note_credito: 0, note_credito_importo: 0, proforme: 0, proforme_importo: 0 },
+      { business: '1201170000006998', fatture: 1, fatturato: 150, fatturato_lordo: 150, note_credito: 0, note_credito_importo: 0, proforme: 1, proforme_importo: 70 },
     ]);
     expect(f.top_clienti).toEqual([]); // il cliente non è nel DB (#84): i primi clienti tornano con S3
     // stato di pagamento (A-F1): nessuna fattura pagata, due da incassare, nessuna scaduta (nessuna scadenza impostata)

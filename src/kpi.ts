@@ -1,6 +1,6 @@
 import type { Interrogabile } from './db.js';
 import { NON_PAGATA, SCADUTA } from './pagamenti.js';
-import { Condizioni, TOT_DOC, businessEffettivi, type Ambito } from './sql.js';
+import { Condizioni, IN_FATTURATO, TOT_DOC, TOT_FIRMATO, businessEffettivi, type Ambito } from './sql.js';
 
 // CRM e ticket non sono nel DB (#59, #74): i KPI di ticket e clienti tornano a zero (stessa forma di prima) finché non saranno letti
 // da ClickUp (S3, #72). Restano calcolati dal DB solo i KPI dei documenti (fatturato, pagamenti). I clienti attivi e i primi clienti per fatturato non si
@@ -98,15 +98,30 @@ export async function kpiFatturato(pool: Interrogabile, ambito: Ambito, f: Filtr
   const per = await pool.query(
     `SELECT COALESCE(d.business, '(senza attività)') AS business,
             count(*) FILTER (WHERE d.tipo = 'fattura')::int AS fatture,
-            COALESCE(sum(${TOT_DOC}) FILTER (WHERE d.tipo = 'fattura'), 0) AS fatturato,
+            COALESCE(sum(${TOT_FIRMATO}) FILTER (WHERE ${IN_FATTURATO}), 0) AS fatturato,
+            COALESCE(sum(${TOT_DOC}) FILTER (WHERE d.tipo = 'fattura'), 0) AS fatturato_lordo,
+            count(*) FILTER (WHERE d.tipo = 'nota_credito' AND d.stato <> 'annullato')::int AS note_credito,
+            COALESCE(sum(${TOT_DOC}) FILTER (WHERE d.tipo = 'nota_credito' AND d.stato <> 'annullato'), 0) AS note_credito_importo,
             count(*) FILTER (WHERE d.tipo = 'proforma')::int AS proforme,
             COALESCE(sum(${TOT_DOC}) FILTER (WHERE d.tipo = 'proforma'), 0) AS proforme_importo
        FROM documenti d ${c.where} GROUP BY 1 ORDER BY 3 DESC`,
     c.params,
   );
-  const per_business = per.rows.map((x) => ({ business: x.business as string, fatture: num(x.fatture), fatturato: euro(x.fatturato), proforme: num(x.proforme), proforme_importo: euro(x.proforme_importo) }));
+  // `fatturato` è netto: fatture meno note di credito (#124). Le note emesse nel periodo si sottraggono anche se la fattura è di un periodo prima.
+  const per_business = per.rows.map((x) => ({
+    business: x.business as string,
+    fatture: num(x.fatture),
+    fatturato: euro(x.fatturato),
+    fatturato_lordo: euro(x.fatturato_lordo),
+    note_credito: num(x.note_credito),
+    note_credito_importo: euro(x.note_credito_importo),
+    proforme: num(x.proforme),
+    proforme_importo: euro(x.proforme_importo),
+  }));
   const fatture = per_business.reduce((s, x) => s + x.fatture, 0);
   const fatturato = Math.round(per_business.reduce((s, x) => s + x.fatturato, 0) * 100) / 100;
+  const fatturato_lordo = Math.round(per_business.reduce((s, x) => s + x.fatturato_lordo, 0) * 100) / 100;
+  const note_credito = { n: per_business.reduce((s, x) => s + x.note_credito, 0), importo: Math.round(per_business.reduce((s, x) => s + x.note_credito_importo, 0) * 100) / 100 };
   // Stato di pagamento delle fatture emesse nel periodo (A-F1): pagate = con data di pagamento; da incassare = non pagate (comprese le scadute); scadute = non pagate con scadenza passata.
   const pag = await pool.query(
     `SELECT count(*) FILTER (WHERE d.tipo = 'fattura' AND d.data_pagamento IS NOT NULL)::int AS pagate_n,
@@ -127,7 +142,10 @@ export async function kpiFatturato(pool: Interrogabile, ambito: Ambito, f: Filtr
   return {
     fatture,
     fatturato,
-    media_fattura: fatture ? Math.round((fatturato / fatture) * 100) / 100 : null,
+    fatturato_lordo,
+    note_credito,
+    // La media è sul lordo: una nota di credito non è una fattura in meno.
+    media_fattura: fatture ? Math.round((fatturato_lordo / fatture) * 100) / 100 : null,
     per_business,
     pagamenti,
     // Primi clienti per fatturato: nel DB non c'è il cliente (#84), tornano con S3.
@@ -169,8 +187,8 @@ export async function serie(pool: Interrogabile, ambito: Ambito, f: FiltroKpi, g
   const raggruppa = (col: string) => `to_char(date_trunc('${u}', ${col} AT TIME ZONE 'Europe/Rome'), 'YYYY-MM-DD')`;
   if (ambito.soldi) {
     const d = perDocumenti(ambito, f);
-    d.c.fissa(`d.tipo = 'fattura' AND d.data_riserva >= ${d.da} AND d.data_riserva < ${d.a}`);
-    const fat = await pool.query(`SELECT ${raggruppa('d.data_riserva')} AS p, sum(${TOT_DOC}) AS n FROM documenti d ${d.c.where} GROUP BY 1`, d.c.params);
+    d.c.fissa(`${IN_FATTURATO} AND d.data_riserva >= ${d.da} AND d.data_riserva < ${d.a}`);
+    const fat = await pool.query(`SELECT ${raggruppa('d.data_riserva')} AS p, sum(${TOT_FIRMATO}) AS n FROM documenti d ${d.c.where} GROUP BY 1`, d.c.params);
     for (const x of fat.rows) if (punti.has(x.p)) punti.get(x.p)!.fatturato = euro(x.n);
   }
   return [...punti.values()];

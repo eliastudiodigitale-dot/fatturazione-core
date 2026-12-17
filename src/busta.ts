@@ -70,6 +70,7 @@ export const schemaBusta = {
   properties: {
     fonte: { type: 'string', enum: ['clickup', 'dashboard'] },
     ref: testo(200),
+    // Niente nota_credito: si emette solo dal portale (src/nota-credito.ts), con una sola nota per fattura e l'importo della fattura (#132). La busta non la ammette.
     tipo: { type: 'string', enum: ['fattura', 'proforma'] },
     // Id dello spazio ClickUp dell'attività (#66, #73), es. 901510121735. La fonte n8n/clickup manda ancora l'alias vecchio (es. reti.gazzolaelia.it):
     // per quella fonte l'attività non si controlla sul DB (lo aggiornerà Elia); per le altre fonti sì (businessAttivo, business.ts).

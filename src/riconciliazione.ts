@@ -107,6 +107,12 @@ export async function riconcilia(deps: DepsRiconciliazione): Promise<Rapporto> {
         // Documenti con lista propria (dati_fonte.clickup.list_id_documenti) non sono nelle liste di default: si salta il confronto.
         const listaPropria = Boolean((d.payload.dati_fonte as { clickup?: { list_id_documenti?: string } } | undefined)?.clickup?.list_id_documenti);
         if (listaPropria) continue;
+        // Nota di credito (#124): la task ha campi e relazioni che scrive solo src/nota-credito.ts, quindi qui non si allinea né si rigenera niente (un clic
+        // successivo su "Emetti nota di credito" riprende col numero riservato). Una nota 'creato' senza task in ClickUp è un'anomalia da guardare.
+        if (d.tipo === 'nota_credito') {
+          if (d.stato === 'creato' && ids.length === 0) R.errori.push(`nota di credito senza task in ClickUp: ${k}`);
+          continue;
+        }
         if (d.stato === 'riservato' && ids.length === 1) {
           // Task creata ma conferma persa
           await cambiaStato(pool, d.ref, 'creato', { clickupTaskId: ids[0], dettaglio: { riconciliazione: true } });

@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import type { Config, Tipo } from './config.js';
+import type { Tipo, TipoLista } from './config.js';
 import { listeUniche, type ClickUpApi } from './clickup.js';
 
 /**
@@ -32,7 +32,7 @@ export class Blocco {
  */
 export async function controlloContatori(
   pool: pg.Pool,
-  clickup?: { api: ClickUpApi; listId: Record<Tipo, string> },
+  clickup?: { api: ClickUpApi; listId: Record<TipoLista, string> },
 ): Promise<string[]> {
   const problemi: string[] = [];
   const cont = new Map<string, number>();

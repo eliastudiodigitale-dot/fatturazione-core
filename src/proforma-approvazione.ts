@@ -23,7 +23,7 @@ import { mezzanotteRoma } from './api-crm.js';
 import { ErroreClickUp, chiaveDocumento, type CampoLista, type NuovaTask, type TaskDettaglio } from './clickup.js';
 import { ErroreClickUpNonDisponibile, clickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
 import { businessDiAttivita, norm } from './business-clickup.js';
-import { TIPI_RELAZIONE } from './clickup-campi.js';
+import { TIPI_RELAZIONE, campoTipoDoc } from './clickup-campi.js';
 import type { Config, ListaProgetti } from './config.js';
 import { ErroreCrm } from './crm-ops.js';
 import { inTransazione, type Interrogabile } from './db.js';
@@ -187,7 +187,7 @@ export function scopriRelazioni(campiDoc: CampoLista[], campiProgetti: CampoList
 const giornoRoma = (d: Date): string => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
 
 /** Task del documento come la creava il flusso n8n: nome `F-<progetto>-<anno>`, numero, totale, data (mezzanotte di Roma), ragione sociale, chiave, Business. Le relazioni si scrivono dopo. */
-export function taskDocumento(d: Documento, progettoNome: string, ragioneSociale: string, campi: CampiDocumento, business?: ScelteBusiness): NuovaTask {
+export function taskDocumento(d: Documento, progettoNome: string, ragioneSociale: string, campi: CampiDocumento, business?: ScelteBusiness, tipoDoc?: { id: string; valore: string }): NuovaTask {
   const out: NuovaTask['campi'] = [{ id: campi.chiave, value: chiaveDocumento('proforma', d.anno, d.numero) }];
   const metti = (id: string | undefined, value: string | number | boolean | undefined, data = false) => {
     if (id && value !== undefined && value !== '') out.push(data ? { id, value, value_options: { time: false } } : { id, value });
@@ -199,6 +199,7 @@ export function taskDocumento(d: Documento, progettoNome: string, ragioneSociale
   metti(campi.data, mezzanotteRoma(giornoRoma(new Date(d.data_riserva))).getTime(), true);
   metti(campi.ragione, ragioneSociale);
   if (business) metti(business.campoId, business.opzioneId);
+  if (tipoDoc) metti(tipoDoc.id, tipoDoc.valore); // tipo-doc = "proforma" (#132), solo se il campo c'è
   return { nome: `F-${progettoNome.trim() || 'Proforma'}-${d.anno}`, descrizione: '', campi: out };
 }
 
@@ -368,6 +369,10 @@ export async function approvaProforma(deps: DepsApprovazione, taskId: string, ch
     const b = await businessDiAttivita(portale, campiDoc, p.lista.attivita);
     if (!b.ok) deps.notif.anomalia(b.motivo === 'campo_mancante' ? 'clickup_campo_business_mancante' : 'clickup_business_voce_mancante', { attivita: p.lista.attivita, azione: 'aggiungere il campo o la voce Business alla lista dei documenti' });
 
+    // tipo-doc = "proforma" sulle task nuove (#132): se il campo manca o non ha la voce non si blocca, si avvisa soltanto.
+    const tipoDoc = campoTipoDoc(campiDoc, 'proforma');
+    if (!tipoDoc) deps.notif.anomalia('documento_tipo_doc_non_scritto', { task: taskId, documento: 'proforma', azione: 'aggiungere alla lista "proforme e fatture" il campo tipo-doc con le voci proforma, fattura e nota-credito' });
+
     const nuovo = !d;
     if (!d) d = await riserva(deps, chi, p, taskId, ref, versione, dati, totale, rel);
     const numero = numeroDocumento(d);
@@ -387,7 +392,7 @@ export async function approvaProforma(deps: DepsApprovazione, taskId: string, ch
         }
         docId = trovate[0];
       }
-      docId ??= await portale.crea(cu.listId.proforma, taskDocumento(d, p.progetto.nome, dati.cliente.ragioneSociale, rel.documento, b.ok ? { campoId: b.campoId, opzioneId: b.opzioneId } : undefined));
+      docId ??= await portale.crea(cu.listId.proforma, taskDocumento(d, p.progetto.nome, dati.cliente.ragioneSociale, rel.documento, b.ok ? { campoId: b.campoId, opzioneId: b.opzioneId } : undefined, tipoDoc));
 
       // Relazioni (aggiungere due volte lo stesso collegamento non fa danni).
       await portale.collegaRelazione(docId, cu.listId.proforma, rel.documento.progettoRif!, taskId);

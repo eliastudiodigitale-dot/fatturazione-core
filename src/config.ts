@@ -1,6 +1,9 @@
 // Configurazione solo da variabili d'ambiente. I valori dei segreti non vengono mai loggati.
 
-export type Tipo = 'fattura' | 'proforma';
+export type Tipo = 'fattura' | 'proforma' | 'nota_credito';
+/** I tipi che hanno una lista ClickUp propria nella configurazione: la nota di credito sta nella stessa lista delle fatture (#124, #132). */
+export type TipoLista = 'fattura' | 'proforma';
+export const tipoLista = (tipo: Tipo): TipoLista => (tipo === 'nota_credito' ? 'fattura' : tipo);
 export type PgSsl = 'disable' | 'require' | 'verify-full';
 export type GcTrigger = 'confirmed' | 'paid_out';
 
@@ -13,7 +16,7 @@ export interface Config {
   avvioSenzaClickup: boolean;
   pg: { host: string; port: number; database: string; user: string; password: string; ssl: PgSsl; caFile?: string };
   tokens: { n8n: string; dashboard: string; owner: string };
-  pagamentiTipo?: Tipo;
+  pagamentiTipo?: TipoLista;
   stripe?: { webhookSecret: string; apiKey: string; livemode: boolean; businessPredefinito?: string; businessPerAccount: Record<string, string>; chiaveOrganizzazione: boolean };
   gocardless?: { webhookSecret: string; apiToken: string; trigger: GcTrigger; apiUrl: string; businessPredefinito?: string };
   telegram?: { token: string; chatId: string };
@@ -25,7 +28,7 @@ export interface Config {
     rpm: number;
     /** Raffica massima di richieste (secchiello di gettoni); la capacità effettiva la limita `capacitaRaffica`; il tetto di `rpm` richieste in ogni 60 s lo dà la finestra mobile. */
     raffica: number;
-    listId: Record<Tipo, string>;
+    listId: Record<TipoLista, string>;
     campi: CampiClickUp;
     /** Cache in memoria dei dati letti da ClickUp per il portale (#59). Solo memoria: mai su disco. */
     cache: { ttlMs: number; maxVecchioMs: number; maxElementi: number; ricaricaCompletaMs: number };

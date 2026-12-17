@@ -11,7 +11,7 @@ import { ErroreClickUpNonDisponibile } from './clickup-cache.js';
 import { guasto } from './clienti-documenti.js';
 import type { KpiTicketClickUp, RigheHome, ServizioTicket } from './ticket-clickup.js';
 import { NON_PAGATA, SCADUTA } from './pagamenti.js';
-import { Condizioni, TOT_DOC, businessEffettivi, fatturaDiProforma, type Ambito } from './sql.js';
+import { Condizioni, IN_FATTURATO, TOT_DOC, TOT_FIRMATO, businessEffettivi, fatturaDiProforma, type Ambito } from './sql.js';
 
 export const GIORNI_TRATTATIVE_FERME = 14;
 export const GIORNI_PROFORMA_DA_FATTURARE = 30;
@@ -225,10 +225,10 @@ async function fatturato(pool: Interrogabile, b: string[] | null, adesso: Date, 
   const { anno, mese } = annoMeseRoma(adesso);
   const c = new Condizioni();
   if (b !== null) c.aggiungi('d.business = ANY(?)', b);
-  c.fissa(`d.tipo = 'fattura' AND d.stato <> 'annullato'`);
+  c.fissa(IN_FATTURATO); // fatture meno note di credito (#124): la nota ha il totale positivo e qui si sottrae
   c.fissa(`d.data_riserva >= make_timestamptz(${c.parametro(anno - anniConfronto)}::int, 1, 1, 0, 0, 0, 'Europe/Rome')`);
   const r = await pool.query<{ a: number; m: number; t: string }>(
-    `SELECT extract(year FROM d.data_riserva AT TIME ZONE 'Europe/Rome')::int AS a, extract(month FROM d.data_riserva AT TIME ZONE 'Europe/Rome')::int AS m, sum(${TOT_DOC}) AS t
+    `SELECT extract(year FROM d.data_riserva AT TIME ZONE 'Europe/Rome')::int AS a, extract(month FROM d.data_riserva AT TIME ZONE 'Europe/Rome')::int AS m, sum(${TOT_FIRMATO}) AS t
        FROM documenti d ${c.where} GROUP BY 1, 2`,
     c.params,
   );
@@ -245,12 +245,12 @@ async function fatturato(pool: Interrogabile, b: string[] | null, adesso: Date, 
   // totale dell'anno fino a oggi e stesso periodo dell'anno prima
   const t = new Condizioni();
   if (b !== null) t.aggiungi('d.business = ANY(?)', b);
-  t.fissa(`d.tipo = 'fattura' AND d.stato <> 'annullato'`);
+  t.fissa(IN_FATTURATO);
   const ora = t.parametro(adesso.toISOString());
   const inizio = t.parametro(anno);
   const tt = await pool.query<{ cur: string; prec: string }>(
-    `SELECT COALESCE(sum(${TOT_DOC}) FILTER (WHERE d.data_riserva >= make_timestamptz(${inizio}::int, 1, 1, 0, 0, 0, 'Europe/Rome') AND d.data_riserva < ${ora}::timestamptz), 0) AS cur,
-            COALESCE(sum(${TOT_DOC}) FILTER (WHERE d.data_riserva >= make_timestamptz(${inizio}::int - 1, 1, 1, 0, 0, 0, 'Europe/Rome')
+    `SELECT COALESCE(sum(${TOT_FIRMATO}) FILTER (WHERE d.data_riserva >= make_timestamptz(${inizio}::int, 1, 1, 0, 0, 0, 'Europe/Rome') AND d.data_riserva < ${ora}::timestamptz), 0) AS cur,
+            COALESCE(sum(${TOT_FIRMATO}) FILTER (WHERE d.data_riserva >= make_timestamptz(${inizio}::int - 1, 1, 1, 0, 0, 0, 'Europe/Rome')
                                                AND d.data_riserva < ((${ora}::timestamptz AT TIME ZONE 'Europe/Rome') - interval '1 year') AT TIME ZONE 'Europe/Rome'), 0) AS prec
        FROM documenti d ${t.where}`,
     t.params,

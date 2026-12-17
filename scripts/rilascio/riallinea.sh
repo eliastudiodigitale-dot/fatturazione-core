@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 ANNO="${1:-}"; TIPO="${2:-}"; MAX="${3:-}"
 [[ "$ANNO" =~ ^20[0-9]{2}$ ]] || { echo "anno non valido"; exit 1; }
-[[ "$TIPO" =~ ^(fattura|proforma)$ ]] || { echo "tipo: fattura o proforma"; exit 1; }
+[[ "$TIPO" =~ ^(fattura|proforma|nota_credito)$ ]] || { echo "tipo: fattura, proforma o nota_credito"; exit 1; }
 [[ "$MAX" =~ ^[0-9]{1,6}$ ]] || { echo "numero non valido"; exit 1; }
 printf 'Il prossimo %s del %s avrà numero %s. Confermi? (scrivi SI) ' "$TIPO" "$ANNO" "$((MAX + 1))"; read -r R
 [ "$R" = "SI" ] || { echo "annullato"; exit 1; }

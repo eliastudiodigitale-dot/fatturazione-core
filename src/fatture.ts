@@ -4,7 +4,7 @@ import type { Tipo } from './config.js';
 import { ErroreCrm, nonDisponibile } from './crm-ops.js';
 import type { ClientiDocumenti, SchedaCliente, StatoClienti } from './clienti-documenti.js';
 import { COLONNE_PAGAMENTO, STATO_PAGAMENTO, type StatoPagamento } from './pagamenti.js';
-import { TOT_DOC, Condizioni, businessEffettivi, fatturaDiProforma, limiteOffset, perIlike, type Ambito } from './sql.js';
+import { TOT_DOC, TOT_FIRMATO, NOTA_DI_FATTURA, Condizioni, businessEffettivi, fatturaDiProforma, limiteOffset, perIlike, type Ambito } from './sql.js';
 
 export interface FiltroDocumenti {
   tipo?: string[];
@@ -97,14 +97,14 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
   const r = await pool.query(
     `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.data_riserva, d.clickup_task_id, ${COLONNE_PAGAMENTO},
             ${esporta ? 'NULL::jsonb' : FATTURA_COLLEGATA} AS fattura_collegata, ${TOT_DOC} AS totale, count(*) OVER()::int AS n_totale,
-            COALESCE(sum(${TOT_DOC}) FILTER (WHERE d.stato <> 'annullato') OVER(), 0) AS somma_totale
+            COALESCE(sum(${TOT_FIRMATO}) FILTER (WHERE d.stato <> 'annullato') OVER(), 0) AS somma_totale
        FROM documenti d ${cond.where} ORDER BY ${ORDINI[f.ordine ?? 'recenti']} LIMIT ${cond.parametro(limite)} OFFSET ${cond.parametro(offset)}`,
     cond.params,
   );
   const righe = r.rows as (Record<string, unknown> & { n_totale: number; somma_totale: string; clickup_task_id: string | null })[];
   const base = {
     totale: righe[0]?.n_totale ?? 0,
-    // Somma dei documenti non annullati che corrispondono ai filtri (su tutta la selezione, non solo sulla pagina).
+    // Somma dei documenti non annullati che corrispondono ai filtri (su tutta la selezione, non solo sulla pagina); le note di credito si sottraggono (#124).
     somma: Number(righe[0]?.somma_totale ?? 0),
   };
   const pulite = righe.map(({ n_totale: _n, somma_totale: _s, ...resto }) => resto);
@@ -128,7 +128,7 @@ export async function dettaglioDocumento(pool: Interrogabile, ambito: Ambito, re
   const b = businessEffettivi(ambito);
   if (b !== null) cond.aggiungi('d.business = ANY(?)', b);
   const r = await pool.query(
-    `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.data_riserva, d.clickup_task_id, d.note_annullo, ${COLONNE_PAGAMENTO}, ${FATTURA_COLLEGATA} AS fattura_collegata, ${TOT_DOC} AS totale FROM documenti d ${cond.where}`,
+    `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.data_riserva, d.clickup_task_id, d.note_annullo, ${COLONNE_PAGAMENTO}, ${FATTURA_COLLEGATA} AS fattura_collegata, ${NOTA_DI_FATTURA} AS nota_credito_collegata, ${TOT_DOC} AS totale FROM documenti d ${cond.where}`,
     cond.params,
   );
   const d = r.rows[0] as Record<string, unknown> | undefined;

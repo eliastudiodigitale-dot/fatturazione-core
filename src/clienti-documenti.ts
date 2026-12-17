@@ -2,7 +2,7 @@
 // I dati si leggono da ClickUp con lo strato del portale (corsia interattiva, cache in RAM di 3 minuti, #65, #87) e non entrano mai nel DB,
 // su disco o nei log (#59, #74): qui si registrano solo codici e nomi di campi, mai valori. Il worker non usa questo modulo.
 // Collegamento: il documento (task di "proforme e fatture") ha un campo relazione verso la scheda cliente (cliente-rif, #42, #80).
-import type { Config, Tipo } from './config.js';
+import { tipoLista, type Config, type Tipo } from './config.js';
 import { ErroreClickUp, ErroreCodaClickUpPiena, listeUniche, type RelazioneCampo, type TaskCrm } from './clickup.js';
 import { clickUpNonDisponibile, ErroreClickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
 import { campiAffidabili as sceltiAffidabili, scopriCampiCliente, scopriCampoClienteDocumenti, type ChiaveCampoCliente } from './clickup-campi.js';
@@ -140,7 +140,7 @@ export function creaClientiDocumenti(deps: DepsClientiDocumenti): ClientiDocumen
       if (!portale || !cfg.clickup || !cfg.crm?.clientiListId) return { stato: 'non_disponibile', scheda: null };
       try {
         const doc = (await portale.task(taskDocumentoId)).valore;
-        const campo = await campoCliente(portale, doc.lista ?? cfg.clickup.listId[tipo]);
+        const campo = await campoCliente(portale, doc.lista ?? cfg.clickup.listId[tipoLista(tipo)]);
         if (!campo) return { stato: 'non_disponibile', scheda: null };
         const rel = doc.relazioni[campo];
         if (!rel || rel.length !== 1) return { stato: 'ok', scheda: null };

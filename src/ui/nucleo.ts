@@ -579,7 +579,7 @@ function paletta(){
     function voce(icona,testo,sub,fn){var el=E('button',{type:'button',class:'pop-i',role:'option',id:'palette-v'+voci.length,tabindex:'-1','aria-selected':'false',on:{click:function(){esegui(fn);},mousemove:function(){ix=voci.indexOf(el);evid();}}},[I(icona,'s'),E('span',null,testo),sub?E('span',{class:'hint',text:sub}):null]);rs.appendChild(el);voci.push(el);}
     if(ultimi.ticket.length){intestazione('Ticket');ultimi.ticket.forEach(function(x){voce('ticket',x.oggetto,x.cliente_nome||x.business,function(){S.t.vista='tutti';vai('ticket/'+enc(x.ref));});});}
     if(ultimi.clienti.length){intestazione('Clienti');ultimi.clienti.forEach(function(x){voce('azienda',x.nome,x.email||x.partita_iva||'',function(){vai('crm/clienti/'+enc(x.clickup_task_id));});});}
-    if(ultimi.documenti.length){intestazione('Documenti');ultimi.documenti.forEach(function(x){voce('documento',(x.tipo==='fattura'?'Fattura ':'Proforma ')+x.numero+'/'+x.anno,x.cliente_nome||'',function(){vai('fatture/'+enc(x.ref));});});}
+    if(ultimi.documenti.length){intestazione('Documenti');ultimi.documenti.forEach(function(x){voce('documento',(x.tipo==='fattura'?'Fattura ':x.tipo==='nota_credito'?'Nota di credito ':'Proforma ')+x.numero+'/'+x.anno,x.cliente_nome||'',function(){vai('fatture/'+enc(x.ref));});});}
     Object.keys(gruppi).forEach(function(g){intestazione(g);gruppi[g].forEach(function(c){voce(c[2],c[1],'',c[3]);});});
     if(!voci.length)rs.appendChild(vuoto('Nessun risultato','Prova con il nome di un cliente, un oggetto o un numero di documento.','cerca'));
     esito.textContent=voci.length?voci.length+(voci.length===1?' risultato':' risultati'):'Nessun risultato';

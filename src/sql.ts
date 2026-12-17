@@ -74,3 +74,18 @@ export function fatturaDiProforma(p: string, f: string): string {
 }
 /** Importo di un documento (alias d): colonna `totale` (migrazione 007), somma delle righe calcolata dal servizio all'emissione, prima del bollo. */
 export const TOT_DOC = `d.totale`;
+/**
+ * Importo con il segno del tipo (alias d): il totale di una nota di credito è sempre positivo (#124) e qui si sottrae. Solo per il fatturato (fatture meno note,
+ * KPI e cruscotto) e per la somma di una selezione mista di documenti.
+ */
+export const TOT_FIRMATO = `(CASE WHEN d.tipo = 'nota_credito' THEN -d.totale ELSE d.totale END)`;
+/** Documenti che contano nel fatturato (alias d): fatture e note di credito non annullate. Le proforme non sono fatturato. */
+export const IN_FATTURATO = `(d.tipo IN ('fattura', 'nota_credito') AND d.stato <> 'annullato')`;
+/**
+ * La nota di credito di una fattura (alias d), come {ref, numero, anno, stato}, altrimenti null. Il legame non è nel DB (#74): è il ref della nota, che dipende solo
+ * dall'id della fattura (refNotaCredito in documenti.ts), quindi non c'è mai più di una nota per fattura.
+ */
+export const NOTA_DI_FATTURA = `(SELECT jsonb_build_object('ref', n.ref, 'numero', n.numero, 'anno', n.anno, 'stato', n.stato) FROM documenti n
+   WHERE d.tipo = 'fattura' AND n.ref = 'dashboard|nc:' || d.id::text || '|nota_credito')`;
+/** Fattura con la sua nota di credito (alias d): non è più da incassare, anche se non è stata pagata. */
+export const CON_NOTA = `EXISTS (SELECT 1 FROM documenti n WHERE n.ref = 'dashboard|nc:' || d.id::text || '|nota_credito')`;

@@ -1,6 +1,6 @@
 import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
-import type { Config, CrmConfig, Tipo } from './config.js';
+import { tipoLista, type Config, type CrmConfig, type Tipo } from './config.js';
 import { LOCK_CLICKUP } from './db.js';
 import { provaLockDocumento } from './lock-documento.js';
 import { businessDiAttivita, erroreDefinitivo, opzionePerNome } from './business-clickup.js';
@@ -47,7 +47,7 @@ export async function conLockClickUp<T>(pool: pg.Pool, fn: () => Promise<T>): Pr
 
 function listaPer(d: Documento, cfg: DepsWorker['cfg']): string {
   const daFonte = (d.payload.dati_fonte as { clickup?: { list_id_documenti?: string } } | undefined)?.clickup?.list_id_documenti;
-  return daFonte ?? cfg.listId[d.tipo];
+  return daFonte ?? cfg.listId[tipoLista(d.tipo)];
 }
 
 function euro(n: number) {
@@ -73,7 +73,7 @@ export interface OpzioniTask {
 }
 
 export function taskDaDocumento(d: Documento, cfg: DepsWorker['cfg'], o: OpzioniTask = {}): NuovaTask {
-  const etichetta: Record<Tipo, string> = { fattura: 'Fattura', proforma: 'Proforma' };
+  const etichetta: Record<Tipo, string> = { fattura: 'Fattura', proforma: 'Proforma', nota_credito: 'Nota di credito' };
   const dati = o.dati;
   const campiLista = o.campiLista ?? [];
   // Il totale è quello del DB (colonna `totale`, #74); le righe, se ci sono, solo in descrizione.
@@ -113,7 +113,9 @@ export function taskDaDocumento(d: Documento, cfg: DepsWorker['cfg'], o: Opzioni
   if (o.business) metti(o.business.campoId, o.business.opzioneId);
   if (c.metodo && METODO_PER_FONTE[d.fonte]) metti(c.metodo, opzionePerNome(campiLista.find((x) => x.id === c.metodo), METODO_PER_FONTE[d.fonte]!));
   // Stesso nome che usa il flusso n8n di Elia ("F-<progetto>-<anno>") quando il progetto è noto.
-  const nome = dati?.nomeProgetto ? `F-${dati.nomeProgetto}-${d.anno}` : `${etichetta[d.tipo]} ${d.numero}/${d.anno}${nomeCliente ? ` - ${nomeCliente}` : ''}`;
+  // La nota di credito (task minima, mai dal giro del worker: la crea src/nota-credito.ts) ha il nome "NC-<numero>-<anno>" (#132).
+  const nome =
+    d.tipo === 'nota_credito' ? `NC-${d.numero}-${d.anno}` : dati?.nomeProgetto ? `F-${dati.nomeProgetto}-${d.anno}` : `${etichetta[d.tipo]} ${d.numero}/${d.anno}${nomeCliente ? ` - ${nomeCliente}` : ''}`;
   return { nome, descrizione: descrizione.join('\n'), campi };
 }
 
@@ -263,13 +265,15 @@ export async function assicuraTask(deps: DepsWorker, d: Documento): Promise<stri
 }
 
 /**
- * Un giro del worker: fotografia dei documenti 'riservato' con data_riserva precedente all'avvio del giro.
+ * Un giro del worker: fotografia dei documenti 'riservato' con data_riserva precedente all'avvio del giro. Le note di credito sono escluse: la loro task ha campi
+ * e relazioni che conosce solo src/nota-credito.ts (campi per nome, nota-fatt, cliente-rif), quindi se un'emissione resta a metà si riprende da lì, con lo stesso numero.
  * Se ClickUp fallisce ci si ferma: i documenti restano 'riservato' e il giro dopo li riprende con lo stesso numero.
  */
 export async function giroWorker(deps: DepsWorker, fonti: string[], attesaClickupMin = 0): Promise<{ creati: number } | 'occupato'> {
   return conLockClickUp(deps.pool, async () => {
     const r = await deps.pool.query<Documento>(
       `SELECT * FROM documenti WHERE stato = 'riservato' AND data_riserva < now() AND fonte = ANY($1)
+         AND tipo <> 'nota_credito'
          AND (fonte <> 'clickup' OR data_riserva < now() - make_interval(mins => $2))
        ORDER BY anno, tipo, numero`,
       [fonti, attesaClickupMin],
