@@ -6,7 +6,7 @@ import { ErroreClickUp, type CampoLista, type RelazioneCampo } from '../src/clic
 import { LISTA_PACCHETTI_DEFAULT, LISTA_TICKET_DEFAULT } from '../src/config.js';
 import { catalogoVariabili } from '../src/config-store.js';
 import { leggiSla } from '../src/sla.js';
-import { saldoPacchetto, slaTicket, soloGiorno, statoDaClickUp } from '../src/ticket.js';
+import { inizioSla, saldoPacchetto, slaTicket, statoDaClickUp } from '../src/ticket.js';
 import { ClickUpFinto, admin, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
 
 const pool = poolApp();
@@ -86,7 +86,7 @@ const stato = (nome: string, tipo: 'open' | 'done' | 'closed' = 'open') => ({ no
  * Ticket (tutti nella lista T). SLA di partenza: 24 ore la prima risposta e 72 ore la risoluzione, heyciar 48/72 con i piani 48h/3d/5d/7d.
  * t1 reti aperto da 1 ora (giorni scritti uguali al calcolo), t2 reti in lavorazione da 30 ore, t3 reti aperto da 30 ore (risposta scaduta),
  * t4 reti aperto da 21 ore (a rischio), t5 heyciar bozza vecchia di 100 ore, t6 senza Business, t7 visual aperto assegnato a 502, t8 reti risolto,
- * t9 heyciar piano 48h aperto da 10 ore, t10 reti aperto da 1 ora con il giorno di risposta scritto due giorni fa (scadenza congelata, #48).
+ * t9 heyciar piano 48h aperto da 10 ore, t10 reti aperto da 1 ora con la scadenza di risposta scritta due giorni fa (la scritta è la fonte, #48, #145).
  */
 function scenario(): { finto: ClickUpFinto; creata: Record<string, Date> } {
   const finto = new ClickUpFinto();
@@ -109,7 +109,7 @@ function scenario(): { finto: ClickUpFinto; creata: Record<string, Date> } {
       ...(o.ass ? { assegnatiId: o.ass, assegnati: o.ass.map((i) => (i === '502' ? 'assistente' : 'elia')) } : {}),
     });
   };
-  const giorno = (ms: number) => String(soloGiorno(new Date(ms)));
+  const giorno = (ms: number) => String(ms);
   tk('t1', 'Il modem del cliente non si accende', {
     ore: 1,
     campi: { 't-sr': giorno(ORA - 1 * H + 24 * H), 't-sd': giorno(ORA - 1 * H + 72 * H), 't-min': '90' },
@@ -147,7 +147,7 @@ type H = Record<string, string>;
 type Ticket = {
   ref: string; oggetto: string; stato: string; priorita: string; business: string | null; piano_sla: string | null; cliente_task_id: string | null; cliente_nome: string | null;
   assegnato_a: string | null; scade_prima_risposta: string | null; scade_risoluzione: string | null; sla_attivo: boolean; sla_risposta_scaduta: boolean; sla_risoluzione_scaduta: boolean;
-  sla_a_rischio: boolean; scadenze_scritte: boolean; preso_in_carico: boolean; minuti_telefono: number | null; pacchetto_id: string | null;
+  sla_a_rischio: boolean; scadenze_scritte: boolean; inizio_approssimato: boolean; preso_in_carico: boolean; minuti_telefono: number | null; pacchetto_id: string | null;
 };
 const elenco = async (a: App, query = '', h: H = OWNER) => {
   const r = await a.inject({ method: 'GET', url: `/dashboard/api/ticket${query}`, headers: h });
@@ -257,11 +257,12 @@ describe('elenco e viste: ambito per attività (#90)', () => {
 });
 
 describe('SLA calcolato dal servizio dall\'ora di creazione (#138, #140, #48)', () => {
-  it('giorno scritto uguale al calcolo: vale l\'istante preciso; senza giorno scritto si calcola ora', async () => {
+  it('scadenza scritta con data e ora: è la fonte; senza scadenza scritta si calcola dalla creazione, senza scrivere in lettura', async () => {
     const { finto, creata } = scenario();
     const { app: a } = await app({ clickup: finto });
     const t1 = (await ottieni(a, '/ticket/t1')).corpo as unknown as Ticket;
     expect(t1.scadenze_scritte).toBe(true);
+    expect(t1.inizio_approssimato).toBe(false);
     expect(t1.scade_prima_risposta).toBe(new Date(creata.t1!.getTime() + 24 * H).toISOString());
     expect(t1.scade_risoluzione).toBe(new Date(creata.t1!.getTime() + 72 * H).toISOString());
     expect(t1.sla_attivo).toBe(true);
@@ -269,6 +270,26 @@ describe('SLA calcolato dal servizio dall\'ora di creazione (#138, #140, #48)', 
     const t3 = (await ottieni(a, '/ticket/t3')).corpo as unknown as Ticket;
     expect(t3.scadenze_scritte).toBe(false);
     expect(t3.scade_prima_risposta).toBe(new Date(creata.t3!.getTime() + 24 * H).toISOString());
+    // Né le letture né l'elenco scrivono qualcosa su ClickUp.
+    await elenco(a);
+    await ottieni(a, '/ticket-viste');
+    expect(finto.campiImpostati).toEqual([]);
+    expect(finto.aggiornamenti).toEqual([]);
+  });
+
+  it('inizio approssimato: scadenze calcolate dalla creazione su un ticket modificato molto dopo (bozza aperta da ClickUp)', async () => {
+    const { finto } = scenario();
+    finto.aggiungiCrm(T, { id: 'ta', nome: 'Aperto da ClickUp', stato: stato('aperto'), campi: { 't-biz': 'reti' }, creata: new Date(ORA - 30 * H), modificata: new Date(ORA - 2 * H) });
+    finto.aggiungiCrm(T, { id: 'tb', nome: 'Aperto subito', stato: stato('aperto'), campi: { 't-biz': 'reti' }, creata: new Date(ORA - 30 * H), modificata: new Date(ORA - 30 * H + 60_000) });
+    finto.aggiungiCrm(T, { id: 'tc', nome: 'Già scritto', stato: stato('aperto'), campi: { 't-biz': 'reti', 't-sr': String(ORA + H), 't-sd': String(ORA + 5 * H) }, creata: new Date(ORA - 30 * H), modificata: new Date(ORA - 2 * H) });
+    const { app: a } = await app({ clickup: finto });
+    const t = async (r: string) => (await ottieni(a, `/ticket/${r}`)).corpo as unknown as Ticket;
+    expect(await t('ta')).toMatchObject({ inizio_approssimato: true, scadenze_scritte: false });
+    expect(await t('tb')).toMatchObject({ inizio_approssimato: false });
+    // Con le scadenze scritte l'inizio non conta più: la scritta è la fonte.
+    const tc = await t('tc');
+    expect(tc).toMatchObject({ inizio_approssimato: false, scadenze_scritte: true, scade_prima_risposta: new Date(ORA + H).toISOString() });
+    expect(finto.campiImpostati).toEqual([]);
   });
 
   it('scaduto, a rischio, preso in carico', async () => {
@@ -293,19 +314,20 @@ describe('SLA calcolato dal servizio dall\'ora di creazione (#138, #140, #48)', 
     expect(refs(await elenco(a, '?scaduti=true'))).not.toContain('t5');
   });
 
-  it('il piano del ticket vince sulle regole dell\'attività; il giorno scritto non si ricalcola con le regole nuove (#48)', async () => {
+  it('il piano del ticket vince sulle regole dell\'attività; la scadenza scritta non si ricalcola (#48, #145)', async () => {
     const { finto, creata } = scenario();
     const { app: a } = await app({ clickup: finto });
     const t9 = (await ottieni(a, '/ticket/t9')).corpo as unknown as Ticket;
     // Piano 48h di heyciar: prima risposta 24 ore, risoluzione 48 ore dalla creazione.
     expect(t9.scade_prima_risposta).toBe(new Date(creata.t9!.getTime() + 24 * H).toISOString());
     expect(t9.scade_risoluzione).toBe(new Date(creata.t9!.getTime() + 48 * H).toISOString());
-    // t10: il giorno di risposta scritto è di due giorni fa e non coincide con quello calcolato: vale la fine di quel giorno, il ticket è scaduto.
+    // t10: la scadenza di risposta scritta è di due giorni fa e non coincide con quella che darebbero le regole: vale l'istante scritto, il ticket è scaduto.
     const t10 = (await ottieni(a, '/ticket/t10')).corpo as unknown as Ticket;
     expect(t10.sla_risposta_scaduta).toBe(true);
-    expect(Date.parse(t10.scade_prima_risposta!)).toBeLessThan(ORA);
-    expect(Date.parse(t10.scade_prima_risposta!)).toBeGreaterThan(ORA - 3 * GG);
+    expect(t10.scade_prima_risposta).toBe(new Date(ORA - 2 * GG).toISOString());
     expect(t10.scade_prima_risposta).not.toBe(new Date(creata.t10!.getTime() + 24 * H).toISOString());
+    // La risoluzione non è scritta: si calcola dalla creazione.
+    expect(t10.scade_risoluzione).toBe(new Date(creata.t10!.getTime() + 72 * H).toISOString());
   });
 
   it('piano non valido per l\'attività: nessuna scadenza calcolata, segnalato', async () => {
@@ -317,10 +339,10 @@ describe('SLA calcolato dal servizio dall\'ora di creazione (#138, #140, #48)', 
 });
 
 describe('creazione', () => {
-  it('scrive attività, priorità, assegnatario, minuti e i soli giorni delle scadenze; cliente e pacchetto come relazioni', async () => {
+  it('scrive attività, priorità, assegnatario, minuti e le scadenze con data e ora; cliente e pacchetto come relazioni', async () => {
     const { finto } = scenario();
     const { app: a } = await app({ clickup: finto });
-    const prima = soloGiorno(new Date(Date.now() + 12 * H));
+    const prima = Date.now();
     const r = await scrivi(a, 'POST', '/ticket', { business: RETI, oggetto: 'Nuovo guasto', testo: 'Dettagli del guasto', priorita: 'alta', cliente_task_id: 'c-reti1', assegnato_a: 'ass-reti@example.org', minuti_telefono: 15, pacchetto_id: 'pk1' }, ASS_RETI);
     expect(r.stato).toBe(201);
     expect(r.corpo.avvisi).toEqual([]);
@@ -330,11 +352,13 @@ describe('creazione', () => {
     const campi = Object.fromEntries(task.t!.campi.map((c) => [c.id, c]));
     expect(campi['t-biz']!.value).toBe('o-reti');
     expect(campi['t-min']!.value).toBe(15);
-    // Priorità alta = metà del tempo (12 ore): giorno della scadenza, senza ora (value_options time false).
-    const dopo = soloGiorno(new Date(Date.now() + 12 * H));
-    expect([prima, dopo]).toContain(campi['t-sr']!.value);
-    expect(campi['t-sr']).toMatchObject({ value_options: { time: false } });
-    expect(campi['t-sd']).toMatchObject({ value_options: { time: false } });
+    // Priorità alta = metà del tempo (12 ore la risposta, 36 la risoluzione): istante preciso dall'apertura, con l'ora (mai time false, #145).
+    const dopo = Date.now();
+    const tra = (v: unknown, ore: number) => typeof v === 'number' && v >= prima + ore * H && v <= dopo + ore * H;
+    expect(tra(campi['t-sr']!.value, 12)).toBe(true);
+    expect(tra(campi['t-sd']!.value, 36)).toBe(true);
+    expect(campi['t-sr']!.value_options).toEqual({ time: true });
+    expect(campi['t-sd']!.value_options).toEqual({ time: true });
     expect(finto.collegamenti.filter((c) => c.taskId === r.corpo.ref)).toEqual([
       { taskId: r.corpo.ref, campoId: 't-cli', target: 'c-reti1' },
       { taskId: r.corpo.ref, campoId: 't-pk', target: 'pk1' },
@@ -353,12 +377,16 @@ describe('creazione', () => {
     const tb = finto.task.get(b.corpo.ref as string)!.t!;
     expect(tb.stato).toBe('bozza');
     expect(tb.campi.map((c) => c.id).sort()).toEqual(['t-biz', 't-piano']);
+    const prima = Date.now();
     const p = await scrivi(a, 'POST', '/ticket', { business: HEY, oggetto: 'Con piano', piano_sla: '3d' });
+    const dopo = Date.now();
     const tp = Object.fromEntries(finto.task.get(p.corpo.ref as string)!.t!.campi.map((c) => [c.id, c.value]));
     expect(tp['t-piano']).toBe('o-3d');
-    // Piano 3d di heyciar: prima risposta dopo 36 ore, risoluzione dopo 72 (si scrive solo il giorno).
-    expect([soloGiorno(new Date(Date.now() + 36 * H)), soloGiorno(new Date(Date.now() - 36 * H + 72 * H))]).toContain(tp['t-sr']);
-    expect([soloGiorno(new Date(Date.now() + 72 * H)), soloGiorno(new Date(Date.now() + 71 * H))]).toContain(tp['t-sd']);
+    // Piano 3d di heyciar: prima risposta dopo 36 ore, risoluzione dopo 72, con data e ora.
+    expect(tp['t-sr']).toBeGreaterThanOrEqual(prima + 36 * H);
+    expect(tp['t-sr']).toBeLessThanOrEqual(dopo + 36 * H);
+    expect(tp['t-sd']).toBeGreaterThanOrEqual(prima + 72 * H);
+    expect(tp['t-sd']).toBeLessThanOrEqual(dopo + 72 * H);
   });
 
   it('controlli: attività, cliente, pacchetto, piano, assegnatario', async () => {
@@ -429,7 +457,7 @@ describe('creazione', () => {
 });
 
 describe('modifica', () => {
-  it('stato: scrive lo stato e, sul ticket aperto senza giorni, solo i giorni delle scadenze', async () => {
+  it('stato: scrive lo stato e, sul ticket aperto senza scadenze scritte, le scadenze con data e ora dalla creazione', async () => {
     const { finto, creata } = scenario();
     const { app: a } = await app({ clickup: finto });
     const r = await scrivi(a, 'PATCH', '/ticket/t3', { stato: 'in_lavorazione' }, ASS_RETI);
@@ -437,24 +465,31 @@ describe('modifica', () => {
     expect(r.corpo.modificati).toEqual(['stato', 'scadenze']);
     expect(finto.aggiornamenti).toEqual([{ taskId: 't3', mod: { stato: 'in lavorazione' } }]);
     expect(ids(finto, 't3')).toEqual([
-      { taskId: 't3', campoId: 't-sr', valore: soloGiorno(new Date(creata.t3!.getTime() + 24 * H)) },
-      { taskId: 't3', campoId: 't-sd', valore: soloGiorno(new Date(creata.t3!.getTime() + 72 * H)) },
+      { taskId: 't3', campoId: 't-sr', valore: creata.t3!.getTime() + 24 * H },
+      { taskId: 't3', campoId: 't-sd', valore: creata.t3!.getTime() + 72 * H },
     ]);
-    expect(finto.opzioniCampi.filter((o) => o.taskId === 't3').map((o) => o.opzioni)).toEqual([{ time: false }, { time: false }]);
+    expect(finto.opzioniCampi.filter((o) => o.taskId === 't3').map((o) => o.opzioni)).toEqual([{ time: true }, { time: true }]);
     // Riletto: preso in carico, la risposta non è più scaduta.
     expect((await ottieni(a, '/ticket/t3')).corpo).toMatchObject({ stato: 'in_lavorazione', preso_in_carico: true, sla_risposta_scaduta: false, scadenze_scritte: true });
     expect((await audit()).map((x) => [x.azione, x.oggetto, x.business, x.dettagli])).toEqual([['ticket.modifica', 't3', RETI, { campi: ['stato', 'scadenze'], stato: 'in_lavorazione' }]]);
   });
 
-  it('una bozza aperta riceve le scadenze dalla creazione e dal piano dell\'attività', async () => {
-    const { finto, creata } = scenario();
+  it('una bozza aperta dal portale riceve le scadenze dall\'ora di apertura (non dalla creazione) e dal piano dell\'attività', async () => {
+    const { finto } = scenario();
     const { app: a } = await app({ clickup: finto });
+    const prima = Date.now();
     expect((await scrivi(a, 'PATCH', '/ticket/t5', { stato: 'aperto' })).corpo.modificati).toEqual(['stato', 'scadenze']);
-    // heyciar: 48 ore e 72 ore dalla creazione del ticket.
-    expect(ids(finto, 't5')).toEqual([
-      { taskId: 't5', campoId: 't-sr', valore: soloGiorno(new Date(creata.t5!.getTime() + 48 * H)) },
-      { taskId: 't5', campoId: 't-sd', valore: soloGiorno(new Date(creata.t5!.getTime() + 72 * H)) },
-    ]);
+    const dopo = Date.now();
+    // heyciar: 48 ore e 72 ore dall'apertura; t5 è stata creata 100 ore fa e lo SLA non è già consumato.
+    const [sr, sd] = ids(finto, 't5');
+    expect([sr!.campoId, sd!.campoId]).toEqual(['t-sr', 't-sd']);
+    expect(sr!.valore).toBeGreaterThanOrEqual(prima + 48 * H);
+    expect(sr!.valore).toBeLessThanOrEqual(dopo + 48 * H);
+    expect(sd!.valore).toBeGreaterThanOrEqual(prima + 72 * H);
+    expect(sd!.valore).toBeLessThanOrEqual(dopo + 72 * H);
+    expect(finto.opzioniCampi.filter((o) => o.taskId === 't5').map((o) => o.opzioni)).toEqual([{ time: true }, { time: true }]);
+    const aperto = (await ottieni(a, '/ticket/t5')).corpo as unknown as Ticket;
+    expect(aperto).toMatchObject({ stato: 'aperto', sla_attivo: true, sla_risposta_scaduta: false, scadenze_scritte: true, inizio_approssimato: false });
     // Bozza -> bozza non scrive nulla; risolvere non scrive scadenze.
     expect((await scrivi(a, 'PATCH', '/ticket/t3', { stato: 'risolto' })).corpo.modificati).toEqual(['stato']);
   });
@@ -465,23 +500,69 @@ describe('modifica', () => {
     expect((await scrivi(a, 'PATCH', '/ticket/t9', { piano_sla: '5d' })).corpo.modificati).toEqual(['piano', 'scadenze']);
     expect(ids(finto, 't9')).toEqual([
       { taskId: 't9', campoId: 't-piano', valore: 'o-5d' },
-      { taskId: 't9', campoId: 't-sr', valore: soloGiorno(new Date(creata.t9!.getTime() + 60 * H)) },
-      { taskId: 't9', campoId: 't-sd', valore: soloGiorno(new Date(creata.t9!.getTime() + 120 * H)) },
+      { taskId: 't9', campoId: 't-sr', valore: creata.t9!.getTime() + 60 * H },
+      { taskId: 't9', campoId: 't-sd', valore: creata.t9!.getTime() + 120 * H },
     ]);
     expect((await ottieni(a, '/ticket/t9')).corpo).toMatchObject({ piano_sla: '5d', scade_prima_risposta: new Date(creata.t9!.getTime() + 60 * H).toISOString() });
     finto.campiImpostati.length = 0;
     expect((await scrivi(a, 'PATCH', '/ticket/t9', { piano_sla: 'standard' })).corpo.modificati).toEqual(['piano', 'scadenze']);
     expect(ids(finto, 't9')[0]).toEqual({ taskId: 't9', campoId: 't-piano', valore: null });
+    // Il ricalcolo parte dall'inizio dello SLA ricavato dalle scadenze scritte (qui la creazione): 48 e 72 ore standard di heyciar.
+    expect(ids(finto, 't9').slice(1)).toEqual([
+      { taskId: 't9', campoId: 't-sr', valore: creata.t9!.getTime() + 48 * H },
+      { taskId: 't9', campoId: 't-sd', valore: creata.t9!.getTime() + 72 * H },
+    ]);
     // Priorità urgente su t1 (6 ore dalla creazione): giorni riscritti, priorità nativa 1.
     finto.campiImpostati.length = 0;
     expect((await scrivi(a, 'PATCH', '/ticket/t1', { priorita: 'urgente' })).corpo.modificati).toEqual(['priorita', 'scadenze']);
     expect(finto.aggiornamenti.at(-1)).toEqual({ taskId: 't1', mod: { priorita: 1 } });
-    expect(ids(finto, 't1')[0]).toEqual({ taskId: 't1', campoId: 't-sr', valore: soloGiorno(new Date(creata.t1!.getTime() + 6 * H)) });
+    expect(ids(finto, 't1')[0]).toEqual({ taskId: 't1', campoId: 't-sr', valore: creata.t1!.getTime() + 6 * H });
     // Piano non ammesso (reti non ha piani, "nessuno" non è per ticket): 422 e nessuna scrittura.
     const n = finto.aggiornamenti.length;
     const m = finto.campiImpostati.length;
     for (const piano of ['48h', 'nessuno']) expect((await scrivi(a, 'PATCH', '/ticket/t4', { piano_sla: piano })).corpo.codice).toBe('piano_sconosciuto');
     expect([finto.aggiornamenti.length, finto.campiImpostati.length]).toEqual([n, m]);
+  });
+
+  it('modifica vuota (PATCH o bulk): 400 senza leggere né scrivere su ClickUp', async () => {
+    const { finto } = scenario();
+    const { app: a } = await app({ clickup: finto });
+    const chiamate = finto.chiamate;
+    const r1 = await scrivi(a, 'PATCH', '/ticket/t1', {});
+    const r2 = await scrivi(a, 'POST', '/ticket/bulk', { refs: ['t1', 't3'] });
+    expect([r1.stato, r2.stato]).toEqual([400, 400]);
+    expect(finto.chiamate).toBe(chiamate);
+    expect(finto.aggiornamenti).toEqual([]);
+    expect(await audit()).toEqual([]);
+    // Chi non può scrivere riceve 403 prima del 400.
+    expect((await scrivi(a, 'PATCH', '/ticket/t1', {}, AMM_RETI)).stato).toBe(403);
+  });
+
+  it('una scadenza identica a quella già scritta non si riscrive (#145)', async () => {
+    const { finto } = scenario();
+    // Piano 48h di heyciar: 24 e 48 ore dalla creazione, già scritte.
+    finto.aggiungiCrm(T, { id: 'tw', nome: 'Piano scritto', stato: stato('aperto'), campi: { 't-biz': 'heyciar', 't-piano': '48h', 't-sr': String(ORA - 5 * H + 24 * H), 't-sd': String(ORA - 5 * H + 48 * H) }, creata: new Date(ORA - 5 * H), modificata: new Date(ORA - 5 * H) });
+    const { app: a } = await app({ clickup: finto });
+    // La priorità non cambia i termini di un piano a pagamento: nessuna richiesta sui campi data.
+    const r = await scrivi(a, 'PATCH', '/ticket/tw', { priorita: 'urgente' });
+    expect(r.corpo.modificati).toEqual(['priorita']);
+    expect(finto.campiImpostati).toEqual([]);
+    // Il piano a cui il ticket è già (48h) non è una modifica.
+    expect((await scrivi(a, 'PATCH', '/ticket/tw', { piano_sla: '48h' })).corpo.modificati).toEqual([]);
+    expect(finto.campiImpostati).toEqual([]);
+  });
+
+  it('scadenze non scrivibili: una modifica qualsiasi riesce comunque (con avviso), un cambio di priorità o piano no', async () => {
+    const { finto } = scenario();
+    finto.campiPerLista.set(T, CAMPI_TICKET().filter((c) => c.name !== 'scad-risposta'));
+    const { app: a } = await app({ clickup: finto });
+    const r = await scrivi(a, 'PATCH', '/ticket/t3', { assegnato_a: 'ass-reti@example.org' });
+    expect([r.stato, r.corpo.modificati]).toEqual([200, ['assegnatario']]);
+    expect(finto.campiImpostati).toEqual([]);
+    const n = finto.aggiornamenti.length;
+    const p = await scrivi(a, 'PATCH', '/ticket/t4', { priorita: 'urgente' });
+    expect([p.stato, p.corpo.codice]).toEqual([422, 'campo_non_scrivibile']);
+    expect(finto.aggiornamenti.length).toBe(n);
   });
 
   it('assegnatario per email o nome utente, e rimozione', async () => {
@@ -558,7 +639,10 @@ describe('modifica', () => {
     expect(r.corpo.risultati.map((x: { ref: string; ok: boolean }) => [x.ref, x.ok])).toEqual([['t4', true], ['t7', false], ['t3', true]]);
     expect(finto.aggiornamenti.map((x) => x.taskId)).toEqual(['t4', 't3']);
     expect((await scrivi(a, 'POST', '/ticket/bulk', { refs: [] })).stato).toBe(400);
-    expect((await scrivi(a, 'POST', '/ticket/bulk', { refs: Array.from({ length: 51 }, (_, i) => `x${i}`), stato: 'chiuso' })).stato).toBe(400);
+    // Il limite è 20 ticket per volta: 21 sono rifiutati subito, 20 sono ammessi (qui sconosciuti: ognuno fallisce da solo).
+    expect((await scrivi(a, 'POST', '/ticket/bulk', { refs: Array.from({ length: 21 }, (_, i) => `x${i}`), stato: 'chiuso' })).stato).toBe(400);
+    const venti = await scrivi(a, 'POST', '/ticket/bulk', { refs: Array.from({ length: 20 }, (_, i) => `x${i}`), stato: 'chiuso' });
+    expect([venti.stato, venti.corpo.risultati.length, venti.corpo.risultati.every((x: { ok: boolean }) => !x.ok)]).toEqual([200, 20, true]);
     expect((await scrivi(a, 'POST', '/ticket/bulk', { refs: ['t4'], stato: 'chiuso' }, AMM_RETI)).stato).toBe(403);
   });
 });
@@ -767,6 +851,12 @@ describe('home, KPI, esportazione, opzioni', () => {
     expect(o.assegnatari).toEqual([{ valore: 'owner@example.org', nome: 'elia' }, { valore: 'ass-reti@example.org', nome: 'assistente' }]);
     expect(o.business).toEqual([RETI]);
     expect((await ottieni(a, '/ticket-opzioni')).corpo.business).toEqual(expect.arrayContaining([RETI, VISUAL, HEY]));
+    // Chi non può assegnare (amministrazione) non riceve l'elenco dei membri né le loro email; il server non legge nemmeno i membri.
+    const chiamate = finto.chiamate;
+    const amm = await ottieni(a, '/ticket-opzioni', AMM_RETI);
+    expect(amm.corpo).toEqual({ assegnatari: [], business: [RETI] });
+    expect(amm.testo).not.toContain('example.org');
+    expect(finto.chiamate).toBe(chiamate);
   });
 });
 
@@ -830,30 +920,50 @@ describe('regole pure: SLA, saldo, stati', () => {
     expect(saldoPacchetto(1, [45.5, 30])).toMatchObject({ minuti_usati: 75.5, minuti_residui: -15.5, esaurito: true });
   });
 
-  it('soloGiorno è la mezzanotte di Roma (anche con l\'ora legale)', () => {
-    expect(new Date(soloGiorno(new Date('2026-12-16T23:30:00Z'))).toISOString()).toBe('2026-12-16T23:00:00.000Z');
-    expect(new Date(soloGiorno(new Date('2026-07-16T12:00:00Z'))).toISOString()).toBe('2026-07-15T22:00:00.000Z');
-  });
-
-  it('le regole cambiate dopo non ricalcolano i ticket già aperti (#48)', async () => {
+  it('le regole cambiate dopo non ricalcolano i ticket già aperti: la scadenza scritta è la fonte (#48, #145)', async () => {
     const t0 = new Date('2026-11-03T10:00:00Z');
     const base = { business: '901510121735', creata: t0, priorita: 'normale' as const, stato: 'aperto' as const, piano: null, scritteRisposta: null as Date | null, scritteRisoluzione: null as Date | null };
     const regole = await leggiSla(admin);
     const adesso = new Date('2026-11-03T12:00:00Z');
     const v1 = slaTicket(regole, base, adesso);
     expect(v1.scadePrimaRisposta!.toISOString()).toBe('2026-11-04T10:00:00.000Z');
-    // Giorni scritti all'apertura con le regole di allora.
-    const scritti = { ...base, scritteRisposta: new Date(soloGiorno(v1.scadePrimaRisposta!)), scritteRisoluzione: new Date(soloGiorno(v1.scadeRisoluzione!)) };
-    // Regole nuove, molto più corte: il ticket scritto resta com'era (istante preciso solo se il giorno coincide, altrimenti fine giorno).
+    // Scadenze scritte all'apertura con le regole di allora (data e ora).
+    const scritti = { ...base, scritteRisposta: v1.scadePrimaRisposta, scritteRisoluzione: v1.scadeRisoluzione };
+    // Regole nuove, molto più corte: il ticket scritto resta com'era, istante preciso.
     await admin.query(`UPDATE sla_business SET prima_risposta_ore = 1, risoluzione_ore = 2 WHERE business = '*'`);
     const nuove = await leggiSla(admin);
     const congelato = slaTicket(nuove, scritti, adesso);
-    expect(congelato.scadePrimaRisposta!.getTime()).toBeGreaterThanOrEqual(new Date('2026-11-04T10:00:00Z').getTime());
-    expect(congelato.rispostaScaduta).toBe(false);
-    // Un ticket senza giorni scritti usa le regole nuove.
+    expect(congelato.scadePrimaRisposta!.toISOString()).toBe('2026-11-04T10:00:00.000Z');
+    expect(congelato.scadeRisoluzione!.toISOString()).toBe(v1.scadeRisoluzione!.toISOString());
+    expect(congelato).toMatchObject({ rispostaScaduta: false, scadenzeScritte: true, inizioApprossimato: false });
+    // Un ticket senza scadenze scritte usa le regole nuove, dalla creazione.
     const senza = slaTicket(nuove, base, new Date('2026-11-03T12:00:00Z'));
     expect(senza.scadePrimaRisposta!.toISOString()).toBe('2026-11-03T11:00:00.000Z');
     expect(senza.rispostaScaduta).toBe(true);
+    // Solo una delle due scritta: l'altra si calcola dalla creazione.
+    const meta = slaTicket(nuove, { ...base, scritteRisposta: v1.scadePrimaRisposta }, adesso);
+    expect([meta.scadePrimaRisposta!.toISOString(), meta.scadeRisoluzione!.toISOString()]).toEqual(['2026-11-04T10:00:00.000Z', '2026-11-03T12:00:00.000Z']);
+  });
+
+  it('inizioSla: ricava l\'inizio dalle scadenze scritte e piano o priorità di prima; fuori da creazione e adesso vale la creazione', async () => {
+    const regole = await leggiSla(admin);
+    const creata = new Date('2026-11-01T08:00:00Z');
+    const adesso = new Date('2026-11-03T08:00:00Z');
+    const t = { business: '901510121735', creata, priorita: 'normale' as const, piano: null, scritteRisposta: null as Date | null, scritteRisoluzione: null as Date | null };
+    // Aperta da bozza il 2 novembre alle 10 con le regole di partenza (24 e 72 ore).
+    const aperta = new Date('2026-11-02T10:00:00Z');
+    const scritte = { ...t, scritteRisposta: new Date(aperta.getTime() + 24 * H), scritteRisoluzione: new Date(aperta.getTime() + 72 * H) };
+    expect(inizioSla(regole, scritte, adesso).toISOString()).toBe(aperta.toISOString());
+    // Priorità di prima: urgente (un quarto del tempo).
+    const urgente = { ...t, priorita: 'urgente' as const, scritteRisposta: new Date(aperta.getTime() + 6 * H), scritteRisoluzione: new Date(aperta.getTime() + 18 * H) };
+    expect(inizioSla(regole, urgente, adesso).toISOString()).toBe(aperta.toISOString());
+    // Senza scadenze scritte: la creazione.
+    expect(inizioSla(regole, t, adesso).toISOString()).toBe(creata.toISOString());
+    // Un inizio ricavato prima della creazione o nel futuro non è credibile: la creazione.
+    expect(inizioSla(regole, { ...t, scritteRisposta: new Date(creata.getTime() + H), scritteRisoluzione: new Date(creata.getTime() + H) }, adesso).toISOString()).toBe(creata.toISOString());
+    expect(inizioSla(regole, { ...t, scritteRisoluzione: new Date(adesso.getTime() + 100 * H) }, adesso).toISOString()).toBe(creata.toISOString());
+    // Piano sconosciuto per l'attività: la creazione, senza errore.
+    expect(inizioSla(regole, { ...scritte, piano: '48h' }, adesso).toISOString()).toBe(creata.toISOString());
   });
 
   it('bozza, risolto e chiuso non hanno scadenze pendenti; preso in carico = stato diverso da aperto', async () => {

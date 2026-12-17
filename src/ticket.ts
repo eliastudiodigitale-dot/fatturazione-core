@@ -81,33 +81,34 @@ export class ErroreTicket extends Error {
   }
 }
 
-// ------------------------------------------------------------------ SLA di un ticket letto da ClickUp (#138)
+// ------------------------------------------------------------------ SLA di un ticket letto da ClickUp (#138, #145)
 
 /** Entro quanto una scadenza è "a rischio" (la UI mostra "SLA a rischio (4 h)"). */
 export const SOGLIA_RISCHIO_MS = 4 * 3600_000;
+/** Se un ticket senza scadenze scritte è stato modificato in ClickUp più di così dopo la creazione, può essere una bozza aperta più tardi: l'inizio dello SLA è approssimato. */
+export const SOGLIA_INIZIO_APPROSSIMATO_MS = 5 * 60_000;
 
 /** Giorno di Roma (AAAA-MM-GG) dell'istante dato. */
 export const giornoRomaDi = (d: Date): string => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
-/** Mezzanotte di Roma del giorno AAAA-MM-GG, come istante (come si scrivono i campi data di ClickUp senza ora). */
+/** Mezzanotte di Roma del giorno AAAA-MM-GG, come istante (come si scrivono i campi data di ClickUp senza ora: promemoria del CRM). */
 export function mezzanotteDi(giorno: string): Date {
   const [y, m, d] = giorno.split('-').map(Number) as [number, number, number];
   const utc = Date.UTC(y, m - 1, d);
   const ora = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Rome', hour: '2-digit', hourCycle: 'h23' }).format(new Date(utc)));
   return new Date(utc - ora * 3600_000);
 }
-/** Valore da scrivere in un campo data senza ora: la mezzanotte di Roma del giorno dell'istante dato. */
-export const soloGiorno = (d: Date): number => mezzanotteDi(giornoRomaDi(d)).getTime();
-/** Ultimo istante del giorno di Roma dell'istante dato. */
-const fineGiorno = (d: Date): Date => new Date(mezzanotteDi(giornoRomaDi(new Date(mezzanotteDi(giornoRomaDi(d)).getTime() + 36 * 3600_000))).getTime() - 1);
 
 export interface IngressoSla {
   business: string;
+  /** Creazione nativa del ticket: inizio di ripiego dello SLA quando le scadenze non sono ancora scritte in ClickUp. */
   creata: Date;
+  /** Ultima modifica nativa del ticket (serve solo a segnalare un inizio approssimato). */
+  modificata?: Date | null;
   priorita: Priorita;
   stato: StatoTicket;
   /** Nome del piano scelto sul ticket, o null (vale il piano predefinito dell'attività o lo SLA standard). */
   piano: string | null;
-  /** Giorni scritti nei campi data di ClickUp (senza ora), se ci sono. */
+  /** Scadenze con data e ora scritte nei campi di ClickUp (#145), se ci sono: sono la fonte della scadenza. */
   scritteRisposta: Date | null;
   scritteRisoluzione: Date | null;
 }
@@ -117,8 +118,13 @@ export interface EsitoSla {
   piano: string | null;
   scadePrimaRisposta: Date | null;
   scadeRisoluzione: Date | null;
-  /** Vero se i giorni sono già scritti in ClickUp (altrimenti la scadenza è calcolata adesso con le regole correnti). */
+  /** Vero se almeno una scadenza è già scritta in ClickUp (altrimenti è calcolata adesso dall'ora di creazione con le regole correnti). */
   scadenzeScritte: boolean;
+  /**
+   * Vero se una scadenza è calcolata dalla creazione nativa e il ticket è stato modificato molto dopo la creazione: potrebbe essere una bozza aperta da ClickUp
+   * (nel portale l'apertura scrive subito le scadenze), per la quale l'ora di apertura vera non è nota (#145).
+   */
+  inizioApprossimato: boolean;
   /** Il piano scritto sul ticket non esiste tra i piani dell'attività: nessuna scadenza calcolata. */
   pianoNonValido: boolean;
   /** Il ticket è stato preso in carico (stato diverso da "aperto"): la prima risposta è considerata data (nella prima versione le risposte sono commenti interni, #126). */
@@ -130,12 +136,12 @@ export interface EsitoSla {
 }
 
 /**
- * SLA di un ticket (#138, #140, #48). Le scadenze precise si calcolano dall'ora di creazione del ticket e dal piano: i campi di ClickUp hanno solo il giorno.
- * Il giorno scritto in ClickUp è il valore "congelato" all'apertura: se coincide con quello calcolato ora si usa l'istante preciso, altrimenti (regole cambiate dopo,
- * o giorno modificato a mano) vale la fine di quel giorno, così le regole nuove non ricalcolano i ticket già aperti (#48). Bozza, risolto e chiuso: nessuna scadenza pendente.
+ * SLA di un ticket (#138, #140, #145, #48). La scadenza scritta in ClickUp (data e ora) è la fonte: le regole cambiate dopo non ricalcolano i ticket già aperti.
+ * Una scadenza non ancora scritta si calcola dall'ora di creazione nativa con le regole correnti (il servizio la scrive alla prima modifica del ticket).
+ * Bozza, risolto e chiuso: nessuna scadenza pendente.
  */
 export function slaTicket(sla: SlaConfig, t: IngressoSla, adesso: Date): EsitoSla {
-  const base: EsitoSla = { attivo: false, piano: t.piano, scadePrimaRisposta: null, scadeRisoluzione: null, scadenzeScritte: false, pianoNonValido: false, presoInCarico: t.stato !== 'aperto' && t.stato !== 'bozza', rispostaScaduta: false, risoluzioneScaduta: false, scaduto: false, aRischio: false };
+  const base: EsitoSla = { attivo: false, piano: t.piano, scadePrimaRisposta: null, scadeRisoluzione: null, scadenzeScritte: false, inizioApprossimato: false, pianoNonValido: false, presoInCarico: t.stato !== 'aperto' && t.stato !== 'bozza', rispostaScaduta: false, risoluzioneScaduta: false, scaduto: false, aRischio: false };
   if (t.stato === 'bozza') return base;
   let calc: { primaRisposta: Date | null; risoluzione: Date | null; piano: string | null } | undefined;
   try {
@@ -144,16 +150,16 @@ export function slaTicket(sla: SlaConfig, t: IngressoSla, adesso: Date): EsitoSl
     if (!(e instanceof ErroreTicket)) throw e;
     base.pianoNonValido = true;
   }
-  const scegli = (calcolata: Date | null | undefined, scritta: Date | null): Date | null => {
-    if (!scritta) return calcolata ?? null;
-    return calcolata && giornoRomaDi(calcolata) === giornoRomaDi(scritta) ? calcolata : fineGiorno(scritta);
-  };
+  const risposta = t.scritteRisposta ?? calc?.primaRisposta ?? null;
+  const risoluzione = t.scritteRisoluzione ?? calc?.risoluzione ?? null;
+  const calcolata = (!t.scritteRisposta && calc?.primaRisposta != null) || (!t.scritteRisoluzione && calc?.risoluzione != null);
   const esito: EsitoSla = {
     ...base,
     piano: calc?.piano ?? t.piano,
-    scadePrimaRisposta: scegli(calc?.primaRisposta, t.scritteRisposta),
-    scadeRisoluzione: scegli(calc?.risoluzione, t.scritteRisoluzione),
+    scadePrimaRisposta: risposta,
+    scadeRisoluzione: risoluzione,
     scadenzeScritte: Boolean(t.scritteRisposta || t.scritteRisoluzione),
+    inizioApprossimato: calcolata && t.modificata != null && t.modificata.getTime() - t.creata.getTime() > SOGLIA_INIZIO_APPROSSIMATO_MS,
   };
   if (STATI_CHIUSI.includes(t.stato)) return esito;
   const ora = adesso.getTime();
@@ -169,6 +175,30 @@ export function slaTicket(sla: SlaConfig, t: IngressoSla, adesso: Date): EsitoSl
     scaduto,
     aRischio: !scaduto && prossima !== null && prossima.getTime() - ora <= SOGLIA_RISCHIO_MS,
   };
+}
+
+/**
+ * Inizio dello SLA di un ticket già aperto con le scadenze scritte, per ricalcolarle quando cambiano piano o priorità (#145): scadenza scritta meno la durata che
+ * piano e priorità di prima davano. Se le regole sono cambiate nel frattempo l'inizio è approssimato; il risultato resta comunque tra la creazione e adesso.
+ * Senza scadenze scritte (o se la durata non si ricava) vale la creazione nativa.
+ */
+export function inizioSla(
+  sla: SlaConfig,
+  t: { business: string; creata: Date; priorita: Priorita; piano: string | null; scritteRisposta: Date | null; scritteRisoluzione: Date | null },
+  adesso: Date,
+): Date {
+  let durate: { primaRisposta: Date | null; risoluzione: Date | null } | undefined;
+  try {
+    durate = scadenze(sla, t.business, t.priorita, new Date(0), t.piano);
+  } catch (e) {
+    if (!(e instanceof ErroreTicket)) throw e;
+  }
+  const candidati: number[] = [];
+  if (durate?.risoluzione && t.scritteRisoluzione) candidati.push(t.scritteRisoluzione.getTime() - durate.risoluzione.getTime());
+  if (durate?.primaRisposta && t.scritteRisposta) candidati.push(t.scritteRisposta.getTime() - durate.primaRisposta.getTime());
+  const inizio = candidati[0];
+  if (inizio === undefined || inizio < t.creata.getTime() || inizio > adesso.getTime()) return t.creata;
+  return new Date(inizio);
 }
 
 // ------------------------------------------------------------------ pacchetti ore (#126, #141)
