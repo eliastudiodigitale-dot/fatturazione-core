@@ -7,8 +7,12 @@
 //  - un accesso locale su http://127.0.0.1:4380/dashboard che inserisce da solo la sessione del ruolo scelto, senza Keycloak.
 //    Ascolta solo su 127.0.0.1 ed è solo per prove: in produzione il login è Keycloak.
 //
-// Uso:  npx tsx scripts/locale/portale-locale.ts [owner|amministrazione|assistenza]
+// Uso:  npx tsx scripts/locale/portale-locale.ts [--clickup-vero] [owner|amministrazione|assistenza]
 // Prima serve il DB:  bash scripts/locale/avvia-db.sh
+//
+// Con --clickup-vero (#148, `npm run locale:clickup`, docs/locale-clickup.md): il portale legge il ClickUp VERO, SOLO in lettura. Il token si chiede qui
+// con prompt nascosto (non si scrive su disco né si stampa). Le scritture sono bloccate in due punti: nel proxy (lista bianca,
+// scripts/locale/sola-lettura.ts) e nel client ClickUp (`soloLettura`, 403 `locale_sola_lettura`). Nessuno scanner né lavoro periodico; Brevo e Gotenberg finti.
 import http from 'node:http';
 import pg from 'pg';
 import { caricaConfig } from '../../src/config.js';
@@ -16,8 +20,31 @@ import { creaPool } from '../../src/db.js';
 import { firma } from '../../src/dashboard-auth.js';
 import { costruisci } from '../../tests/helpers.js';
 import { ENV_TEST } from '../../tests/setup/env.js';
+import { creaClickUp } from '../../src/clickup.js';
+import { creaClienteEmailFinto } from '../../src/email-brevo.js';
+import { decidiRichiesta, envClickUpVero } from './sola-lettura.js';
+import { leggiNascosto } from './chiedi-chiave-nascosta.js';
 
-const RUOLO = (process.argv[2] ?? 'owner') as 'owner' | 'amministrazione' | 'assistenza';
+const args = process.argv.slice(2);
+const CLICKUP_VERO = args.includes('--clickup-vero');
+const RUOLO = (args.find((a) => !a.startsWith('--')) ?? 'owner') as 'owner' | 'amministrazione' | 'assistenza';
+// Il token ClickUp vero: chiesto qui, con prompt nascosto sul terminale, dopo l'avvio del DB (lo fa clickup-vero.sh): così non entra nell'ambiente di npm, npx o tsx.
+// Eccezione dichiarata: se CLICKUP_API_TOKEN è già esportato nel terminale lo si usa (e lo si toglie subito dall'ambiente del processo). Mai stampato, mai su disco, mai nei log.
+let tokenClickUp = '';
+if (CLICKUP_VERO) {
+  tokenClickUp = (process.env.CLICKUP_API_TOKEN ?? '').trim();
+  delete process.env.CLICKUP_API_TOKEN;
+  if (!tokenClickUp) {
+    tokenClickUp = (await leggiNascosto('Token ClickUp (non si vede mentre scrivi, non viene salvato): ', process.stdin, process.stderr).catch((e: Error) => {
+      console.error(e.message === 'senza_terminale' ? 'Serve un terminale per inserire il token ClickUp nascosto: lancia `npm run locale:clickup` da un terminale.' : 'Annullato.');
+      process.exit(1);
+    })).trim();
+  }
+  if (!tokenClickUp) {
+    console.error('Token vuoto: esco.');
+    process.exit(1);
+  }
+}
 if (!['owner', 'amministrazione', 'assistenza'].includes(RUOLO)) throw new Error('ruolo: owner, amministrazione o assistenza');
 // Porte insolite apposta: 8080 e 8081 sono spesso occupate da altri server di sviluppo (es. Expo/Metro).
 const PORTA_APP = 4381;
@@ -32,7 +59,7 @@ const HEYCIAR = '1201170000006998';
 
 // ------------------------------------------------------------------ configurazione di prova (non sono segreti)
 const cfg = caricaConfig({
-  ...ENV_TEST,
+  ...(CLICKUP_VERO ? envClickUpVero(ENV_TEST, tokenClickUp) : ENV_TEST),
   PG_HOST: '127.0.0.1',
   PG_PORT: String(PG_PORTA),
   APP_PG_PASS: 'app_locale',
@@ -122,12 +149,31 @@ async function datiCruscotto() {
 // ------------------------------------------------------------------ avvio
 const seminato = await datiDiEsempio();
 const seminatoHome = await datiCruscotto();
-const { app } = await costruisci({ pool, cfg, logger: { level: 'info' } });
+// ClickUp vero in sola lettura (#148): stesso client della produzione (quota 40/min, raffica 8) con `soloLettura`; Brevo e Gotenberg finti, nessun lavoro periodico.
+const clickupVero =
+  CLICKUP_VERO && cfg.clickup
+    ? creaClickUp({ token: cfg.clickup.token, apiUrl: cfg.clickup.apiUrl, rpm: cfg.clickup.rpm, raffica: cfg.clickup.raffica, campi: cfg.clickup.campi, soloLettura: true })
+    : undefined;
+if (CLICKUP_VERO && !clickupVero) throw new Error('configurazione ClickUp non caricata');
+const pdfFinto: typeof fetch = async () => new Response(Buffer.from('%PDF-1.4\n% pdf finto del portale locale\n'), { status: 200, headers: { 'content-type': 'application/pdf' } });
+const { app } = await costruisci({
+  pool,
+  cfg,
+  logger: { level: 'info' },
+  ...(clickupVero ? { clickup: clickupVero, dashboard: { gotenbergFetch: pdfFinto, email: creaClienteEmailFinto() } } : {}),
+});
 await app.listen({ host: '127.0.0.1', port: PORTA_APP });
 
 const business = RUOLO === 'owner' ? null : RUOLO === 'assistenza' ? [HEYCIAR, RETI] : [HEYCIAR, RETI, VISUAL];
 const sessione = () => `dash_sess=${firma({ sub: RUOLO, nome: `Demo ${RUOLO}`, email: `${RUOLO}@locale`, ruoli: [RUOLO], business, exp: Math.floor(Date.now() / 1000) + 8 * 3600 }, SEGRETO)}`;
 const proxy = http.createServer((req, res) => {
+  // Con ClickUp vero: lista bianca delle sole richieste non di lettura che non toccano ClickUp né i numeri; tutto il resto 403 prima di arrivare al servizio.
+  if (CLICKUP_VERO && !decidiRichiesta(req.method, req.url).ammessa) {
+    req.resume();
+    res.writeHead(403, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ errore: 'locale_sola_lettura' }));
+    return;
+  }
   const r = http.request({ host: '127.0.0.1', port: PORTA_APP, path: req.url, method: req.method, headers: { ...req.headers, cookie: sessione(), host: `127.0.0.1:${PORTA_APP}`, ...(req.headers.origin ? { origin: URL_PORTALE } : {}) } }, (u) => {
     res.writeHead(u.statusCode ?? 502, u.headers);
     u.pipe(res);
@@ -145,6 +191,7 @@ proxy.on('error', (e: NodeJS.ErrnoException) => {
 proxy.listen(PORTA_PORTALE, '127.0.0.1', () => {
   console.log('\n──────────────────────────────────────────────');
   console.log(` Portale locale pronto: ${URL_PORTALE}/dashboard`);
+  if (CLICKUP_VERO) console.log(' ClickUp VERO in SOLA LETTURA: ogni scrittura è bloccata (403 locale_sola_lettura); nessuno scanner; Brevo e Gotenberg finti; Fatturazione, Oggi e Report sui dati demo.');
   console.log(` Ruolo: ${RUOLO}${business ? ` (attività: ${business.join(', ')})` : ' (tutte le attività)'}`);
   console.log(seminato ? ' Dati di esempio inseriti nel DB locale (prima volta).' : ' DB locale già popolato: dati di prima conservati.');
   if (seminatoHome) console.log(' Aggiunti i dati di prova per la home (fatture di tre anni, proforme da fatturare, buco di numerazione...).');
