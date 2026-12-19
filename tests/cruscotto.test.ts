@@ -313,7 +313,7 @@ describe('rotta /dashboard/api/oggi', () => {
     DASHBOARD_URL_BASE: URL_BASE,
   };
   const cookie = (ruoli: string[], business: string[] | null = null) => ({
-    cookie: `dash_sess=${firma({ sub: 'u1', nome: 'Utente', email: CHI, ruoli, business, exp: Math.floor(Date.now() / 1000) + 3600 } as never, SEGRETO)}`,
+    cookie: `__Host-dash_sess=${firma({ sub: 'u1', nome: 'Utente', email: CHI, ruoli, business, exp: Math.floor(Date.now() / 1000) + 3600 } as never, SEGRETO)}`,
   });
 
   it('senza sessione 401; con sessione risponde nell\'ambito del ruolo', async () => {

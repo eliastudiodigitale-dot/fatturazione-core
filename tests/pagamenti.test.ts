@@ -34,7 +34,7 @@ const adesso = () => Math.floor(Date.now() / 1000);
 const sessione = (ruoli: Ruolo[], o: { sub?: string; business?: string[] | null; authTime?: number | null } = {}) => {
   const s: Record<string, unknown> = { sub: o.sub ?? `u-${ruoli[0]}`, nome: `Utente ${ruoli[0]}`, email: `${ruoli[0]}@example.org`, ruoli, business: o.business ?? null, exp: adesso() + 3600 };
   if (o.authTime !== null) s.auth_time = o.authTime ?? adesso() - 60;
-  return { cookie: `dash_sess=${firma(s as never, SEGRETO)}` };
+  return { cookie: `__Host-dash_sess=${firma(s as never, SEGRETO)}` };
 };
 const scrive = { 'x-richiesta': 'portale', origin: URL_BASE };
 const OWNER = { ...sessione(['owner']), ...scrive };

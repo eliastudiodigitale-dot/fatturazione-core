@@ -1,0 +1,74 @@
+# Permessi RIDOTTI per l'utente `elia` sul VPS (#157.7). NON applicato: lo applica Elia con `sudo k3s kubectl apply -f` (guida: docs/sicurezza/rbac-elia.md).
+#
+# Idea: `kubectl` senza sudo (kubeconfig personale di elia) diventa in SOLA LETTURA e senza Secret, log né exec. Tutto il resto (leggere un Secret, applicare un manifesto,
+# lanciare un Job di migrazione, leggere i log, entrare in un pod) si fa con `sudo k3s kubectl`, che usa il kubeconfig di root (/etc/rancher/k3s/k3s.yaml, 0600).
+# Accettato da Elia in #157.7: migrazioni e log richiedono sudo.
+#
+# Cosa NON c'è, di proposito:
+#   - le risorse di tipo Secret (nessun verbo)           : i Secret si leggono solo con sudo;
+#   - i sottoinsiemi log, exec, attach e portforward dei pod : possono far uscire dati e variabili d'ambiente dei pod;
+#   - create/update/patch/delete su qualunque risorsa    : chi può creare un pod, un Job o modificare un Deployment può montarsi un Secret e leggerlo;
+#   - token dei service account, ruoli e binding         : niente escalation.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: elia-lettura
+  namespace: platform
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: elia-lettura
+  namespace: platform
+rules:
+  - apiGroups: [""]
+    resources: [pods, services, endpoints, configmaps, events, persistentvolumeclaims]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [jobs, cronjobs]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies, ingresses]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: elia-lettura
+  namespace: platform
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: elia-lettura
+subjects:
+  - kind: ServiceAccount
+    name: elia-lettura
+    namespace: platform
+---
+# Solo per leggere il namespace `platform` (etichette Pod Security, `kubectl get ns platform --show-labels`). Nessun altro namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: elia-lettura-namespace-platform
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    resourceNames: [platform]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: elia-lettura-namespace-platform
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: elia-lettura-namespace-platform
+subjects:
+  - kind: ServiceAccount
+    name: elia-lettura
+    namespace: platform

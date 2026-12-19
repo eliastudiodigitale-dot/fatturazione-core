@@ -443,7 +443,7 @@ const ENV_DASH = {
 type Ruolo = 'owner' | 'amministrazione' | 'assistenza';
 const cookie = (ruoli: Ruolo[], sub = 'sub-owner-1') => {
   const adesso = Math.floor(Date.now() / 1000);
-  return { cookie: `dash_sess=${firma({ sub, nome: 'Elia Prova', email: 'elia@example.org', ruoli, business: ruoli.includes('owner') ? null : ['1201170000006998'], exp: adesso + 3600, auth_time: adesso - 30 }, SEGRETO_SESSIONE)}` };
+  return { cookie: `__Host-dash_sess=${firma({ sub, nome: 'Elia Prova', email: 'elia@example.org', ruoli, business: ruoli.includes('owner') ? null : ['1201170000006998'], exp: adesso + 3600, auth_time: adesso - 30 }, SEGRETO_SESSIONE)}` };
 };
 const OWNER = cookie(['owner']);
 const scrive = { 'x-richiesta': 'portale', origin: URL_BASE };

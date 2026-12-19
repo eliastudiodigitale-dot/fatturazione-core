@@ -59,7 +59,7 @@ const claims = (nonce: string, extra: Record<string, unknown> = {}) => ({
 type Ruolo = 'owner' | 'amministrazione' | 'assistenza';
 /** Cookie di sessione: `eta` = secondi dall'ultimo OTP (auth_time); null = nessun auth_time. */
 const cookie = (ruoli: Ruolo[], eta: number | null, sub = 'sub-owner-1') =>
-  `dash_sess=${firma({ sub, nome: 'Elia Prova', email: 'elia@example.org', ruoli, business: ruoli.includes('owner') ? null : ['1201170000006998'], exp: adesso() + 3600, ...(eta === null ? {} : { auth_time: adesso() - eta }) }, SEGRETO)}`;
+  `__Host-dash_sess=${firma({ sub, nome: 'Elia Prova', email: 'elia@example.org', ruoli, business: ruoli.includes('owner') ? null : ['1201170000006998'], exp: adesso() + 3600, ...(eta === null ? {} : { auth_time: adesso() - eta }) }, SEGRETO)}`;
 const scrive = (c: string) => ({ cookie: c, 'x-richiesta': 'portale', origin: URL_BASE });
 const soloValore = (setCookie: string) => setCookie.split(';')[0]!;
 function cookieDa(res: { headers: Record<string, unknown> }, nome: string): string | undefined {
@@ -209,7 +209,7 @@ describe('ogni rotta /dashboard/api chiede l’OTP (acceso per default)', () => 
     const t0 = Date.now();
     let ms = t0;
     const { app } = await portale({ ora: () => ms });
-    const h = { cookie: `dash_sess=${firma({ sub: 'sub-owner-1', nome: 'Elia Prova', email: null, ruoli: ['owner'], business: null, exp: Math.floor(t0 / 1000) + 3600, auth_time: Math.floor(t0 / 1000) }, SEGRETO)}` };
+    const h = { cookie: `__Host-dash_sess=${firma({ sub: 'sub-owner-1', nome: 'Elia Prova', email: null, ruoli: ['owner'], business: null, exp: Math.floor(t0 / 1000) + 3600, auth_time: Math.floor(t0 / 1000) }, SEGRETO)}` };
     for (const [aggiunti, atteso] of [[0, 200], [299, 200], [300, 200], [301, 401], [3600, 401]] as const) {
       ms = t0 + aggiunti * 1000;
       const r = await app.inject({ method: 'GET', url: '/dashboard/api/ticket', headers: h });
@@ -253,13 +253,13 @@ describe('riautenticazione per l’OTP (prompt=login, max_age=0)', () => {
     const dest = new URL(String(login.headers.location));
     const nonce = dest.searchParams.get('nonce')!;
     kc.stato.risposta = () => ({ id_token: jwt(claimsExtra(nonce)) });
-    const cookieLogin = soloValore(cookieDa(login, 'dash_oidc')!);
+    const cookieLogin = soloValore(cookieDa(login, '__Host-dash_oidc')!);
     const cb = await app.inject({
       method: 'GET',
       url: `/dashboard/callback?code=codice1&state=${encodeURIComponent(dest.searchParams.get('state')!)}`,
       headers: { cookie: [cookieLogin, ...(sessione ? [sessione] : [])].join('; ') },
     });
-    const sess = cookieDa(cb, 'dash_sess');
+    const sess = cookieDa(cb, '__Host-dash_sess');
     return { login, dest, cb, sessione: sess ? soloValore(sess) : undefined, cookieLogin };
   }
 
@@ -359,7 +359,7 @@ describe('riautenticazione per l’OTP (prompt=login, max_age=0)', () => {
     await app.close();
     const log = righe.join('\n');
     expect(log).toContain('"otp_rifatto":true');
-    for (const vietato of ['elia@example.org', 'Elia Prova', 'segreto-keycloak-di-prova', 'dash_sess', 'id_token']) expect(log, vietato).not.toContain(vietato);
+    for (const vietato of ['elia@example.org', 'Elia Prova', 'segreto-keycloak-di-prova', '__Host-dash_sess', 'id_token']) expect(log, vietato).not.toContain(vietato);
   });
 });
 

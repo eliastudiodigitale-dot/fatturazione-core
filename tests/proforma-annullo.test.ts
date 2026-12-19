@@ -38,7 +38,7 @@ const ENV = {
 const adesso = () => Math.floor(Date.now() / 1000);
 /** Cookie di sessione firmato. `authTime`: undefined = login di 30 secondi fa; null = nessun auth_time; un numero = quell'istante. */
 const cookie = (ruoli: ('owner' | 'amministrazione' | 'assistenza')[], business: string[] | null, sub: string, authTime?: number | null) => ({
-  cookie: `dash_sess=${firma({ sub, nome: sub, email: `${sub}@example.org`, ruoli, business, exp: adesso() + 3600, ...(authTime === null ? {} : { auth_time: authTime ?? adesso() - 30 }) }, SEGRETO)}`,
+  cookie: `__Host-dash_sess=${firma({ sub, nome: sub, email: `${sub}@example.org`, ruoli, business, exp: adesso() + 3600, ...(authTime === null ? {} : { auth_time: authTime ?? adesso() - 30 }) }, SEGRETO)}`,
   'x-richiesta': 'portale',
   origin: URL_BASE,
 });

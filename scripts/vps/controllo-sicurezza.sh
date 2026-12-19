@@ -292,7 +292,7 @@ sub "CronJob"
 k -n platform get cronjob -o wide | cut -c1-260
 sub "il token Telegram compare nella riga di comando dei CronJob? (#157.6; solo sì/no, mai il testo)"
 for cj in $(k -n platform get cronjob -o name 2>/dev/null | grep -E '^cronjob'); do
-  n=$(k -n platform get "$cj" -o jsonpath='{range .spec.jobTemplate.spec.template.spec.containers[*]}{.command}{.args}{"\n"}{end}' 2>/dev/null | grep -ciE 'api\.telegram\.org/bot|TELEGRAM_BOT_TOKEN')
+  n=$(k -n platform get "$cj" -o jsonpath='{range .spec.jobTemplate.spec.template.spec.containers[*]}{.command}{.args}{"\n"}{end}' 2>/dev/null | grep -ciE '\$\{?TELEGRAM_BOT_TOKEN|bot[0-9]{6,}:')
   echo "$cj: riferimenti al token nella riga di comando = $n (>0: da portare fuori, misura 6)"
 done
 sub "ultimi Job del backup offsite"

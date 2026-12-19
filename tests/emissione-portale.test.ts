@@ -31,7 +31,7 @@ const ENV_DASH = {
 type Ruolo = 'owner' | 'amministrazione' | 'assistenza';
 // L'annullo chiede l'OTP negli ultimi 5 minuti (#112, #122): le sessioni di prova hanno l'accesso di mezzo minuto fa, salvo dove si prova il contrario.
 const cookie = (ruoli: Ruolo[], business: string[] | null = null, sub = 'u1', authTime: number = Math.floor(Date.now() / 1000) - 30) => ({
-  cookie: `dash_sess=${firma({ sub, nome: `Utente ${sub}`, email: `${sub}@example.org`, ruoli, business, exp: Math.floor(Date.now() / 1000) + 3600, auth_time: authTime }, SEGRETO)}`,
+  cookie: `__Host-dash_sess=${firma({ sub, nome: `Utente ${sub}`, email: `${sub}@example.org`, ruoli, business, exp: Math.floor(Date.now() / 1000) + 3600, auth_time: authTime }, SEGRETO)}`,
 });
 const scrive = { 'x-richiesta': 'portale', origin: URL_BASE };
 const OWNER = { ...cookie(['owner'], null, 'owner'), ...scrive };

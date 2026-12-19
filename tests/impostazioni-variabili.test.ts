@@ -36,7 +36,7 @@ const cookie = (ruoli: Ruolo[], o: { accesso?: number | null; business?: string[
   const adesso = Math.floor(Date.now() / 1000);
   const accesso = o.accesso === undefined ? 30 : o.accesso;
   return {
-    cookie: `dash_sess=${firma(
+    cookie: `__Host-dash_sess=${firma(
       { sub: o.sub ?? 'sub-owner-1', nome: o.nome ?? 'Elia Prova', email: o.email ?? 'elia@example.org', ruoli, business: o.business ?? (ruoli.includes('owner') ? null : ['1201170000006998']), exp: adesso + 3600, ...(accesso === null ? {} : { auth_time: adesso - accesso }) },
       SEGRETO_SESSIONE,
     )}`,

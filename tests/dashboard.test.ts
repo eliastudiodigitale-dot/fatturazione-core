@@ -86,9 +86,9 @@ function cookieDa(res: { headers: Record<string, unknown> }, nome: string): stri
 }
 const soloValore = (setCookie: string) => setCookie.split(';')[0]!;
 
-async function costruisciDash(ora?: () => number, extra: { accessi?: EventoAccesso[]; logger?: unknown; clickup?: ClickUpApi } = {}) {
+async function costruisciDash(ora?: () => number, extra: { accessi?: EventoAccesso[]; logger?: unknown; clickup?: ClickUpApi; env?: Record<string, string> } = {}) {
   const kc = keycloakFinto();
-  const cfg = cfgTest(ENV_DASH);
+  const cfg = cfgTest({ ...ENV_DASH, ...extra.env });
   // Il notificatore di prova viene sostituito (variabile, non letterale: costruisci non lo dichiara) per registrare gli avvisi sugli accessi.
   const dashboard = { fetchFn: kc.fetchFn, ora, ...(extra.accessi ? { notif: { anomalia() {}, accesso: (e: EventoAccesso) => void extra.accessi!.push(e) } } : {}) };
   const t = await costruisci({ pool, cfg, dashboard, logger: extra.logger, clickup: extra.clickup });
@@ -97,15 +97,16 @@ async function costruisciDash(ora?: () => number, extra: { accessi?: EventoAcces
 type App = Awaited<ReturnType<typeof costruisciDash>>['app'];
 
 /** Esegue tutto il giro di login e restituisce il cookie di sessione (o la risposta del callback se fallisce). */
-async function accedi(app: App, kc: ReturnType<typeof keycloakFinto>, claims: (nonce: string) => Record<string, unknown>, o: { chiave?: KeyObject; alg?: string; state?: string } = {}) {
+async function accedi(app: App, kc: ReturnType<typeof keycloakFinto>, claims: (nonce: string) => Record<string, unknown>, o: { chiave?: KeyObject; alg?: string; state?: string; http?: boolean } = {}) {
+  const pre = o.http ? '' : '__Host-';
   const login = await app.inject({ method: 'GET', url: '/dashboard/login' });
   expect(login.statusCode).toBe(302);
   const dest = new URL(String(login.headers.location));
   const nonce = dest.searchParams.get('nonce')!;
   kc.stato.risposta = () => ({ id_token: jwt(claims(nonce), { chiave: o.chiave, alg: o.alg }) });
-  const cookieLogin = soloValore(cookieDa(login, 'dash_oidc')!);
+  const cookieLogin = soloValore(cookieDa(login, `${pre}dash_oidc`)!);
   const cb = await app.inject({ method: 'GET', url: `/dashboard/callback?code=codice1&state=${encodeURIComponent(o.state ?? dest.searchParams.get('state')!)}`, headers: { cookie: cookieLogin } });
-  const sess = cookieDa(cb, 'dash_sess');
+  const sess = cookieDa(cb, `${pre}dash_sess`);
   return { login, dest, cb, sessione: sess ? soloValore(sess) : undefined, cookieSessioneCompleto: sess };
 }
 
@@ -142,11 +143,12 @@ describe('accesso', () => {
     expect(Object.fromEntries(u.searchParams)).toMatchObject({ response_type: 'code', client_id: CLIENT_ID, redirect_uri: `${URL_BASE}/dashboard/callback`, code_challenge_method: 'S256', scope: 'openid profile email' });
     expect(u.searchParams.get('state')!.length).toBeGreaterThan(10);
     expect(u.searchParams.get('nonce')!.length).toBeGreaterThan(10);
-    const c = cookieDa(r, 'dash_oidc')!;
+    const c = cookieDa(r, '__Host-dash_oidc')!;
     expect(c).toMatch(/HttpOnly/);
     expect(c).toMatch(/Secure/);
     expect(c).toMatch(/SameSite=Lax/);
-    expect(c).toMatch(/Path=\/dashboard/);
+    expect(c).toMatch(/Path=\/;/); // __Host-: Path=/ e niente Domain
+    expect(c).not.toMatch(/Domain=/);
     // il verifier PKCE non è nell'URL
     expect(String(r.headers.location)).not.toContain('code_verifier');
     // MFA richiesta a Keycloak (#54.5)
@@ -377,7 +379,7 @@ describe('sessione', () => {
     // promozione a owner senza ricalcolare la firma
     const falso = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(corpo, 'base64url').toString()), ruoli: ['owner'], business: null })).toString('base64url');
     for (const v of [`${falso}.${firma}`, `${corpo}.${firma.slice(0, -2)}xx`, corpo, `${corpo}.${firma}.extra`, 'abc'])
-      expect((await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: { cookie: `dash_sess=${v}` } })).statusCode).toBe(401);
+      expect((await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: { cookie: `__Host-dash_sess=${v}` } })).statusCode).toBe(401);
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: { cookie: a.sessione! } })).statusCode).toBe(200);
     await app.close();
   });
@@ -401,7 +403,7 @@ describe('sessione', () => {
     const r = await app.inject({ method: 'POST', url: '/dashboard/logout', headers: { cookie: a.sessione! } });
     expect(r.statusCode).toBe(302);
     expect(String(r.headers.location)).toContain(`${ISSUER}/protocol/openid-connect/logout`);
-    expect(cookieDa(r, 'dash_sess')).toMatch(/Max-Age=0/);
+    expect(cookieDa(r, '__Host-dash_sess')).toMatch(/Max-Age=0/);
     await app.close();
   });
 
@@ -410,6 +412,145 @@ describe('sessione', () => {
     const a = await accedi(app, kc, (n) => claimsBase({}, n));
     const tutto = JSON.stringify([a.cb.headers, a.cb.body, a.cookieSessioneCompleto, a.login.headers]);
     for (const segreto of [CLIENT_SECRET, ENV_DASH.DASHBOARD_SESSION_SECRET, 'id_token']) expect(tutto).not.toContain(segreto);
+    await app.close();
+  });
+});
+
+describe('browser: intestazioni, cookie e uscita (#158)', () => {
+  const LOCALE = { DASHBOARD_URL_BASE: 'http://127.0.0.1:4380' };
+
+  it('/dashboard: CSP con object-src none senza indebolimenti, e le intestazioni di protezione del browser', async () => {
+    const { app, kc } = await costruisciDash();
+    const a = await accedi(app, kc, (n) => claimsBase({}, n));
+    const r = await app.inject({ method: 'GET', url: '/dashboard', headers: { cookie: a.sessione! } });
+    const csp = String(r.headers['content-security-policy']);
+    for (const d of ["default-src 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'", "connect-src 'self'", 'img-src data:', 'font-src data:']) expect(csp, d).toContain(d);
+    expect(csp).toMatch(/script-src 'nonce-[^']+';/);
+    expect(csp).toMatch(/style-src 'nonce-[^']+';/);
+    for (const vietato of ['unsafe-inline', 'unsafe-eval', '*', 'http:', 'https:']) expect(csp, vietato).not.toContain(vietato);
+    expect(r.headers['x-frame-options']).toBe('DENY');
+    expect(r.headers['referrer-policy']).toBe('no-referrer');
+    expect(r.headers['x-content-type-options']).toBe('nosniff');
+    // HSTS: un anno con i sottodomini, senza preload (il preload coinvolge tutto gazzolaelia.it: lo decide Elia)
+    expect(r.headers['strict-transport-security']).toBe('max-age=31536000; includeSubDomains');
+    expect(r.headers['cross-origin-opener-policy']).toBe('same-origin');
+    expect(r.headers['cross-origin-resource-policy']).toBe('same-origin');
+    const pp = String(r.headers['permissions-policy']);
+    for (const f of ['camera', 'microphone', 'geolocation', 'payment', 'usb']) expect(pp, f).toContain(`${f}=()`);
+    expect(pp).not.toMatch(/=\*|self/);
+    await app.close();
+  });
+
+  it('Cache-Control: no-store su pagina, API (anche 401, 400, 404) e login', async () => {
+    const { app, kc } = await costruisciDash();
+    const a = await accedi(app, kc, (n) => claimsBase({}, n));
+    const h = { cookie: a.sessione! };
+    const risposte = [
+      await app.inject({ method: 'GET', url: '/dashboard', headers: h }),
+      await app.inject({ method: 'GET', url: '/dashboard', }), // 302 al login
+      await app.inject({ method: 'GET', url: '/dashboard/login' }),
+      await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: h }),
+      await app.inject({ method: 'GET', url: '/dashboard/api/me' }), // 401
+      await app.inject({ method: 'GET', url: '/dashboard/api/filtri', headers: h }),
+      await app.inject({ method: 'GET', url: '/dashboard/api/kpi/panoramica?da=non-una-data', headers: h }), // errore di validazione
+      await app.inject({ method: 'GET', url: '/dashboard/api/non-esiste', headers: h }), // 404
+      await app.inject({ method: 'POST', url: '/dashboard/logout', headers: h }),
+    ];
+    expect(risposte.map((r) => r.statusCode)).toContain(401);
+    expect(risposte.map((r) => r.statusCode)).toContain(404);
+    for (const r of risposte) {
+      expect(r.headers['cache-control'], `${r.statusCode}`).toBe('no-store');
+      expect(r.headers['strict-transport-security']).toBeDefined();
+    }
+    await app.close();
+  });
+
+  it('uscita: Clear-Site-Data (cache, storage; mai cookies) e redirect a Keycloak intatto', async () => {
+    const { app, kc } = await costruisciDash();
+    const a = await accedi(app, kc, (n) => claimsBase({}, n));
+    const r = await app.inject({ method: 'POST', url: '/dashboard/logout', headers: { cookie: a.sessione! } });
+    expect(r.statusCode).toBe(302);
+    expect(r.headers['clear-site-data']).toBe('"cache", "storage"');
+    expect(String(r.headers.location)).toContain(`${ISSUER}/protocol/openid-connect/logout`);
+    const c = cookieDa(r, '__Host-dash_sess')!;
+    expect(c).toMatch(/Max-Age=0/);
+    expect(c).toMatch(/Secure/);
+    await app.close();
+  });
+
+  it('sessione scaduta o assente su una rotta API: 401 con Clear-Site-Data; una risposta normale non lo ha', async () => {
+    const { app, kc } = await costruisciDash();
+    const a = await accedi(app, kc, (n) => claimsBase({}, n));
+    const no = await app.inject({ method: 'GET', url: '/dashboard/api/me' });
+    expect(no.statusCode).toBe(401);
+    expect(no.headers['clear-site-data']).toBe('"cache", "storage"');
+    const si = await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: { cookie: a.sessione! } });
+    expect(si.statusCode).toBe(200);
+    expect(si.headers['clear-site-data']).toBeUndefined();
+    await app.close();
+  });
+
+  it('cookie con https: __Host-, Path=/, Secure, HttpOnly, SameSite=Lax, senza Domain, sia di login sia di sessione', async () => {
+    const { app, kc } = await costruisciDash();
+    const a = await accedi(app, kc, (n) => claimsBase({}, n));
+    const login = cookieDa(a.login, '__Host-dash_oidc')!;
+    const sess = a.cookieSessioneCompleto!;
+    for (const c of [login, sess]) {
+      expect(c).toMatch(/^__Host-/);
+      expect(c).toMatch(/; Path=\/;/);
+      expect(c).toMatch(/; Secure/);
+      expect(c).toMatch(/; HttpOnly/);
+      expect(c).toMatch(/; SameSite=Lax/);
+      expect(c).not.toMatch(/Domain=/i);
+    }
+    // il cookie di login si cancella con gli stessi attributi
+    expect(cookieDa(a.cb, '__Host-dash_oidc')).toMatch(/^__Host-dash_oidc=; Path=\/;.*Max-Age=0.*Secure/);
+    // il nome vecchio (senza prefisso) non apre più la sessione
+    const valore = a.sessione!.split('=')[1]!;
+    expect((await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: { cookie: `dash_sess=${valore}` } })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: { cookie: a.sessione! } })).statusCode).toBe(200);
+    await app.close();
+  });
+
+  it('cookie con http (prova locale): nomi semplici, Path=/dashboard, senza Secure', async () => {
+    const { app, kc } = await costruisciDash(undefined, { env: LOCALE });
+    const a = await accedi(app, kc, (n) => claimsBase({}, n), { http: true });
+    const login = cookieDa(a.login, 'dash_oidc')!;
+    const c = a.cookieSessioneCompleto!;
+    for (const x of [login, c]) {
+      expect(x).toMatch(/; Path=\/dashboard;/);
+      expect(x).toMatch(/; HttpOnly/);
+      expect(x).toMatch(/; SameSite=Lax/);
+      expect(x).not.toMatch(/Secure/);
+      expect(x).not.toMatch(/__Host-/);
+    }
+    const r = await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: { cookie: soloValore(c) } });
+    expect(r.statusCode).toBe(200);
+    // anche qui un cookie col prefisso non vale
+    expect((await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: { cookie: `__Host-${soloValore(c)}` } })).statusCode).toBe(401);
+    await app.close();
+  });
+
+  it('ogni login emette un nuovo identificativo di sessione (niente session fixation), anche nello stesso secondo', async () => {
+    const t = Date.now();
+    const { app, kc } = await costruisciDash(() => t);
+    const a1 = await accedi(app, kc, (n) => claimsBase({}, n));
+    const a2 = await accedi(app, kc, (n) => claimsBase({}, n));
+    const dati = (v: string) => JSON.parse(Buffer.from(v.split('=')[1]!.split('.')[0]!, 'base64url').toString()) as { sid?: string; sub: string };
+    const s1 = dati(a1.sessione!);
+    const s2 = dati(a2.sessione!);
+    expect(s1.sub).toBe(s2.sub);
+    expect(s1.sid).toMatch(/^[A-Za-z0-9_-]{20,}$/);
+    expect(s2.sid).toMatch(/^[A-Za-z0-9_-]{20,}$/);
+    expect(s1.sid).not.toBe(s2.sid);
+    expect(a1.sessione).not.toBe(a2.sessione);
+    // un cookie di sessione già presente nel browser non viene riusato dal login: la nuova sessione è un altro valore
+    const login = await app.inject({ method: 'GET', url: '/dashboard/login', headers: { cookie: a1.sessione! } });
+    const nonce = new URL(String(login.headers.location)).searchParams.get('nonce')!;
+    kc.stato.risposta = () => ({ id_token: jwt(claimsBase({}, nonce)) });
+    const cb = await app.inject({ method: 'GET', url: `/dashboard/callback?code=c&state=${encodeURIComponent(new URL(String(login.headers.location)).searchParams.get('state')!)}`, headers: { cookie: `${soloValore(cookieDa(login, '__Host-dash_oidc')!)}; ${a1.sessione!}` } });
+    expect(cookieDa(cb, '__Host-dash_sess')).toBeDefined();
+    expect(soloValore(cookieDa(cb, '__Host-dash_sess')!)).not.toBe(a1.sessione);
     await app.close();
   });
 });
@@ -581,7 +722,7 @@ describe('guasti di Keycloak e log degli errori (#54.5)', () => {
     for (let i = 0; i < 6; i++) {
       const login = await app.inject({ method: 'GET', url: '/dashboard/login' });
       const state = new URL(String(login.headers.location)).searchParams.get('state')!;
-      const cb = await app.inject({ method: 'GET', url: `/dashboard/callback?code=c&state=${encodeURIComponent(state)}`, headers: { cookie: soloValore(cookieDa(login, 'dash_oidc')!) } });
+      const cb = await app.inject({ method: 'GET', url: `/dashboard/callback?code=c&state=${encodeURIComponent(state)}`, headers: { cookie: soloValore(cookieDa(login, '__Host-dash_oidc')!) } });
       expect(cb.statusCode).toBe(502);
     }
     const l = righe.map((r) => JSON.parse(r) as Record<string, unknown>).filter((x) => x.esito === 'errore');
@@ -599,8 +740,8 @@ describe('guasti di Keycloak e log degli errori (#54.5)', () => {
       kc.stato.risposta = () => corpo;
       const login = await app.inject({ method: 'GET', url: '/dashboard/login' });
       const state = new URL(String(login.headers.location)).searchParams.get('state')!;
-      const cb = await app.inject({ method: 'GET', url: `/dashboard/callback?code=c&state=${encodeURIComponent(state)}`, headers: { cookie: soloValore(cookieDa(login, 'dash_oidc')!) } });
-      return { stato: cb.statusCode, sessione: cookieDa(cb, 'dash_sess') };
+      const cb = await app.inject({ method: 'GET', url: `/dashboard/callback?code=c&state=${encodeURIComponent(state)}`, headers: { cookie: soloValore(cookieDa(login, '__Host-dash_oidc')!) } });
+      return { stato: cb.statusCode, sessione: cookieDa(cb, '__Host-dash_sess') };
     };
     // 6 guasti (più dei 5 che bloccano): 401 con invalid_client, 401 senza corpo utile, 400 con invalid_client
     for (const [codice, corpo] of [[401, { error: 'invalid_client' }], [401, {}], [400, { error: 'invalid_client' }]] as const) {
@@ -630,7 +771,7 @@ describe('guasti di Keycloak e log degli errori (#54.5)', () => {
     const dest = new URL(String(login.headers.location));
     const state = dest.searchParams.get('state')!;
     kc.stato.risposta = () => ({ id_token: jwt(claimsBase({}, dest.searchParams.get('nonce')!)) });
-    const cb = await app.inject({ method: 'GET', url: `/dashboard/callback?code=CODICE-SEGRETO-1&state=${encodeURIComponent(state)}&session_state=SESS-9&iss=x`, headers: { cookie: soloValore(cookieDa(login, 'dash_oidc')!) } });
+    const cb = await app.inject({ method: 'GET', url: `/dashboard/callback?code=CODICE-SEGRETO-1&state=${encodeURIComponent(state)}&session_state=SESS-9&iss=x`, headers: { cookie: soloValore(cookieDa(login, '__Host-dash_oidc')!) } });
     expect(cb.statusCode).toBe(302);
     // anche un callback rifiutato (state sbagliato) passa dal log della richiesta
     await app.inject({ method: 'GET', url: '/dashboard/callback?code=CODICE-SEGRETO-2&state=STATE-SBAGLIATO' });

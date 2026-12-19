@@ -97,6 +97,9 @@ export const opzioniLogger = {
   },
 };
 
+/** Funzioni del browser che il portale non usa: tutte spente (#158). */
+export const PERMISSIONS_POLICY = ['accelerometer', 'camera', 'display-capture', 'geolocation', 'gyroscope', 'hid', 'magnetometer', 'microphone', 'midi', 'payment', 'serial', 'usb'].map((f) => `${f}=()`).join(', ');
+
 const STATI_API: Stato[] = ['creato', 'inviato_sdi', 'consegnato'];
 
 export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
@@ -118,6 +121,10 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
     reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('Cache-Control', 'no-store');
+    // Browser (#158): niente sensori né pagamenti, nessuna finestra condivisa con altri siti, risorse caricabili solo da questo sito.
+    reply.header('Permissions-Policy', PERMISSIONS_POLICY);
+    reply.header('Cross-Origin-Opener-Policy', 'same-origin');
+    reply.header('Cross-Origin-Resource-Policy', 'same-origin');
   });
 
   app.setErrorHandler((err: Error & { statusCode?: number; validation?: unknown; code?: string }, req, reply) => {

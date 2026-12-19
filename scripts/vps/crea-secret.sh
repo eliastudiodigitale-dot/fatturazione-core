@@ -8,6 +8,8 @@
 #
 # api:     fatturazione-api-secrets  (token delle chiamate + chiavi Stripe/GoCardless/ClickUp/Telegram)
 # offsite: fatturazione-offsite-secrets (Backblaze B2 + password di cifratura)
+# offsite-telegram: fatturazione-offsite-telegram (solo TELEGRAM_BOT_TOKEN per l'avviso del CronJob offsite, #157.6). Il CronJob lo monta come file 0400 e lo passa a curl
+#            dallo standard input: il token non compare mai negli argomenti di un processo. Secret separato da fatturazione-api-secrets, che dopo la 0.2.0 si svuota (#157.2).
 # cifratura: fatturazione-cifratura (CHIAVE PRINCIPALE di cifratura, #157.3/#157.4: il servizio la legge da un file montato 0400, non da variabili).
 #            Genera da solo una chiave casuale da 32 byte (kid 1) senza mai mostrarla. Rifiuta di sovrascrivere un Secret già esistente:
 #            perdere o cambiare la chiave rende illeggibili i segreti salvati dal portale. Poi: scripts/vps/chiave-riserva.sh esporta (dal Mac).
@@ -25,8 +27,9 @@ TIPO="${1:-}"
 case "$TIPO" in
   api) NOME=fatturazione-api-secrets ;;
   offsite) NOME=fatturazione-offsite-secrets ;;
+  offsite-telegram) NOME=fatturazione-offsite-telegram ;;
   cifratura|cifratura-nuova-chiave|cifratura-togli-chiave) NOME=fatturazione-cifratura ;;
-  *) echo "uso: crea-secret.sh api|offsite|cifratura|cifratura-nuova-chiave|cifratura-togli-chiave <kid da togliere> <kid attivo del file>"; exit 1 ;;
+  *) echo "uso: crea-secret.sh api|offsite|offsite-telegram|cifratura|cifratura-nuova-chiave|cifratura-togli-chiave <kid da togliere> <kid attivo del file>"; exit 1 ;;
 esac
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -154,6 +157,10 @@ if [ "$TIPO" = api ]; then
     chiedi CLICKUP_TOKEN "ClickUp > token personale (pk_...)"
   fi
   chiedi TELEGRAM_BOT_TOKEN "Telegram > token dato da @BotFather"
+elif [ "$TIPO" = offsite-telegram ]; then
+  echo "Token del bot Telegram per l'avviso del backup offsite. Il token è obbligatorio: se non lo vuoi, non creare il Secret (l'avviso resta spento)."
+  chiedi TELEGRAM_BOT_TOKEN "Telegram > token dato da @BotFather (lo stesso del servizio, o un bot a parte)"
+  [ -s "$F" ] || { echo "token vuoto: nessun Secret creato"; exit 1; }
 else
   chiedi B2_ACCOUNT_ID "Backblaze > Application Key > keyID"
   chiedi B2_APP_KEY "Backblaze > Application Key > applicationKey"

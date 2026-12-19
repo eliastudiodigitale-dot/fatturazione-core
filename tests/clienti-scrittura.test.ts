@@ -39,7 +39,7 @@ const ENV_DASH = {
 type Ruolo = 'owner' | 'amministrazione' | 'assistenza';
 /** `accesso`: secondi fa dell'ultima autenticazione (undefined = sessione senza auth_time, cioè accesso non recente). */
 const cookie = (ruoli: Ruolo[], business: string[] | null, sub: string, accesso?: number) => ({
-  cookie: `dash_sess=${firma({ sub, nome: sub, email: `${sub}@example.org`, ruoli, business, exp: Math.floor(Date.now() / 1000) + 3600, ...(accesso === undefined ? {} : { auth_time: Math.floor(Date.now() / 1000) - accesso }) }, SEGRETO)}`,
+  cookie: `__Host-dash_sess=${firma({ sub, nome: sub, email: `${sub}@example.org`, ruoli, business, exp: Math.floor(Date.now() / 1000) + 3600, ...(accesso === undefined ? {} : { auth_time: Math.floor(Date.now() / 1000) - accesso }) }, SEGRETO)}`,
 });
 const OWNER = cookie(['owner'], null, 'owner');
 const OWNER_RECENTE = cookie(['owner'], null, 'owner', 30);

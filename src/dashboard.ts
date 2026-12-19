@@ -17,7 +17,7 @@ import { creaServizioPipeline } from './crm-pipeline.js';
 import { creaServizioEmailCrm } from './crm-email.js';
 import { creaClientiDuplicati } from './clienti-duplicati.js';
 import { creaClientiDocumenti } from './clienti-documenti.js';
-import { DURATA_SESSIONE_S, ambitoDiSessione, permessiDiSessione, apri, creaOidc, ErroreLogin, ErroreServizioLogin, firma, impostaCookie, leggiCookie, nuovoTentativo, richiediOtpRecente, statoOtp, uguali, type Oidc, type Sessione } from './dashboard-auth.js';
+import { COOKIE_LOGIN, COOKIE_SESSIONE, DURATA_SESSIONE_S, ambitoDiSessione, permessiDiSessione, apri, creaOidc, ErroreLogin, ErroreServizioLogin, firma, impostaCookie, leggiCookie, nuovoTentativo, richiediOtpRecente, statoOtp, uguali, type Oidc, type Sessione } from './dashboard-auth.js';
 import { paginaDashboard } from './dashboard-ui.js';
 
 export interface DepsDashboard {
@@ -58,9 +58,6 @@ declare module 'fastify' {
   }
 }
 
-const COOKIE_SESSIONE = 'dash_sess';
-const COOKIE_LOGIN = 'dash_oidc';
-
 /**
  * Rotte del portale che NON chiedono l'OTP recente (#112), per percorso della rotta. Serve la sola sessione. Ogni altra rotta con sessione lo chiede: una rotta nuova
  * è protetta senza fare nulla (si sbaglia in modo sicuro).
@@ -73,6 +70,9 @@ export const ROTTE_SENZA_OTP: ReadonlySet<string> = new Set([
   '/dashboard/api/avvisi/conteggio',
   '/dashboard/api/impostazioni/variabili/servizio',
 ]);
+
+/** Valore di Clear-Site-Data a uscita o sessione scaduta (#158). Senza "cookies": cancellerebbe i cookie di tutto gazzolaelia.it (anche la sessione Keycloak su auth.) e romperebbe logout SSO e login in altre schede; il cookie di sessione si azzera con Max-Age=0. */
+export const CLEAR_SITE_DATA = '"cache", "storage"';
 
 const pagina = (titolo: string, corpo: string) =>
   `<!doctype html><html lang="it"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${titolo}</title>` +
@@ -94,11 +94,12 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
   const limiteCallback = creaRateLimit(10, ora);
   const bloccoCallback = creaBloccoRifiuti({ max: 5, finestraMs: 10 * 60_000, bloccoMs: 15 * 60_000, ora });
 
-  const sessioneDa = (req: FastifyRequest) => apri<Sessione>(leggiCookie(req.headers.cookie, COOKIE_SESSIONE), cfg.sessionSecret, ora());
+  const sessioneDa = (req: FastifyRequest) => apri<Sessione>(leggiCookie(req.headers.cookie, COOKIE_SESSIONE, sicuro), cfg.sessionSecret, ora());
 
   const richiediSessione = async (req: FastifyRequest, reply: FastifyReply) => {
     const s = sessioneDa(req);
-    if (!s) return reply.code(401).send({ errore: 'sessione scaduta o assente' });
+    // Sessione scaduta o assente: il browser butta cache, cookie e dati locali del portale (punto unico per tutte le rotte con sessione).
+    if (!s) return reply.code(401).header('Clear-Site-Data', CLEAR_SITE_DATA).send({ errore: 'sessione scaduta o assente' });
     if (!limite(s.sub)) return reply.code(429).send({ errore: 'troppe richieste' });
     req.sessione = s;
   };
@@ -122,7 +123,7 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
     const nonce = randomBytes(16).toString('base64');
     reply.header('Content-Type', 'text/html; charset=utf-8');
     // Script e stile inline ammessi solo con il nonce di questa risposta; il browser può chiamare solo questo stesso host.
-    reply.header('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-src 'self'; img-src data:; font-src data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`);
+    reply.header('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-src 'self'; img-src data:; font-src data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`);
     reply.header('X-Frame-Options', 'DENY');
     reply.header('Referrer-Policy', 'no-referrer');
     return paginaDashboard(nonce);
@@ -159,7 +160,7 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
       return reply.code(codice).type('text/html').header('Set-Cookie', impostaCookie(COOKIE_LOGIN, '', { maxAgeS: 0, sicuro })).send(pagina('Accesso negato', `<p>${msg}</p><p><a href="/dashboard/login">Riprova</a></p>`));
     };
     if (req.query.error) return negato(403, 'Accesso non concesso.', 'errore_da_keycloak');
-    const tentativo = apri<{ s: string; n: string; v: string; exp: number; r?: number }>(leggiCookie(req.headers.cookie, COOKIE_LOGIN), cfg.sessionSecret, ora());
+    const tentativo = apri<{ s: string; n: string; v: string; exp: number; r?: number }>(leggiCookie(req.headers.cookie, COOKIE_LOGIN, sicuro), cfg.sessionSecret, ora());
     const { code, state } = req.query;
     if (!tentativo || !code || !state || !uguali(state, tentativo.s)) return negato(400, 'Richiesta di accesso non valida o scaduta.', 'richiesta_non_valida');
     const riautentica = tentativo.r === 1;
@@ -193,6 +194,8 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
 
   app.post('/dashboard/logout', async (req, reply) => {
     req.log.info({ evento: 'logout', sub: sessioneDa(req)?.sub ?? null }, 'logout dashboard');
+    // Clear-Site-Data: il browser butta cache, cookie e dati locali del portale prima di andare a Keycloak (il 302 lo porta comunque al logout).
+    reply.header('Clear-Site-Data', CLEAR_SITE_DATA);
     reply.header('Set-Cookie', impostaCookie(COOKIE_SESSIONE, '', { maxAgeS: 0, sicuro }));
     const url = await oidc.urlLogout().catch(() => undefined);
     return reply.redirect(url ?? '/dashboard/login');

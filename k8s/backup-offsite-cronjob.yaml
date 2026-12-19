@@ -2,7 +2,15 @@
 # Gira dopo il backup notturno (03:40) e copia i dump delle ultime 48 ore, cifrati con rclone crypt
 # (nomi e contenuti). Il bucket deve avere Object Lock con retention 30 giorni: neanche chi ruba la chiave può cancellarli.
 # La chiave B2 deve avere solo listFiles/readFiles/writeFiles sul bucket (niente deleteFiles).
-# Se fallisce, avvisa su Telegram (stessi TELEGRAM_* del servizio), poi il Job risulta fallito.
+# Se fallisce, avvisa su Telegram, poi il Job risulta fallito.
+# Telegram (#157.6): il token NON compare mai negli argomenti di un processo (visibili con `ps` e in /proc/<pid>/cmdline). Due contenitori nello stesso pod:
+#   - `offsite` (rclone) fa la copia e scrive l'esito (ok/ko) in un volume condiviso: non ha il token;
+#   - `avviso` (curl) aspetta l'esito e, se non è "ok", manda l'avviso. Legge il token da un FILE (volume Secret 0400, un solo elemento) e lo passa a curl
+#     dallo standard input con `-K -` (printf è un comando interno della shell, nessun processo con il token in riga di comando).
+#     Perché non wget: la wget di busybox dell'immagine rclone vuole l'URL (e quindi il token) negli argomenti e non sa leggerlo da file né da stdin.
+# Il Secret del token è `fatturazione-offsite-telegram` (lo crea Elia: scripts/vps/crea-secret.sh offsite-telegram): separato da fatturazione-api-secrets
+# perché le chiavi di quel Secret si tolgono dopo la 0.2.0 (#157.2). Senza il Secret (optional) l'avviso non parte e la copia funziona lo stesso.
+# ORDINE al rilascio: PRIMA `scripts/vps/crea-secret.sh offsite-telegram`, POI `kubectl apply -f k8s/backup-offsite-cronjob.yaml` (docs/deploy.manifest.md lo aggiorna il pezzo del rilascio).
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -17,6 +25,7 @@ spec:
   jobTemplate:
     spec:
       backoffLimit: 1
+      activeDeadlineSeconds: 7200
       template:
         spec:
           restartPolicy: Never
@@ -48,19 +57,12 @@ spec:
                   valueFrom: {secretKeyRef: {name: fatturazione-offsite-secrets, key: CRYPT_PASSWORD}}
                 - name: CRYPT_SALT
                   valueFrom: {secretKeyRef: {name: fatturazione-offsite-secrets, key: CRYPT_SALT}}
-                - name: TELEGRAM_BOT_TOKEN
-                  valueFrom: {secretKeyRef: {name: fatturazione-api-secrets, key: TELEGRAM_BOT_TOKEN, optional: true}}
-                - name: TELEGRAM_CHAT_ID
-                  valueFrom: {configMapKeyRef: {name: fatturazione-core-config, key: TELEGRAM_CHAT_ID, optional: true}}
               command: ["/bin/sh", "-c"]
               args:
                 - |
                   set -eu
-                  avvisa() {
-                    [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] || return 0
-                    wget -q -O /dev/null --post-data "chat_id=${TELEGRAM_CHAT_ID}&text=$1" "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" || true
-                  }
-                  trap 'avvisa "fatturazione-core: copia backup fuori VPS FALLITA"' EXIT
+                  # Esito per il contenitore `avviso`: "ko" a ogni uscita prima della fine, "ok" solo alla fine.
+                  trap 'echo ko > /esito/esito' EXIT
                   export RCLONE_CONFIG_CIFRATO_TYPE=crypt
                   export RCLONE_CONFIG_CIFRATO_REMOTE="b2:${B2_BUCKET}/fatturazione"
                   export RCLONE_CONFIG_CIFRATO_PASSWORD="$(printf '%s' "$CRYPT_PASSWORD" | rclone obscure -)"
@@ -70,13 +72,50 @@ spec:
                   rclone copy /backup cifrato: --include 'fatturazione-*.dump' --max-age 48h --immutable --no-traverse -v
                   # cryptcheck: confronta il contenuto (impronta calcolata sul file cifrato), non solo nomi e dimensioni
                   rclone cryptcheck /backup cifrato: --include 'fatturazione-*.dump' --max-age 48h --one-way
+                  echo ok > /esito/esito
                   trap - EXIT
                   echo "copia offsite completata: $N dump"
               volumeMounts:
                 - {name: backup, mountPath: /backup, readOnly: true}
                 - {name: tmp, mountPath: /tmp}
+                - {name: esito, mountPath: /esito}
+            - name: avviso
+              # Immagine ufficiale di curl, versione e impronta fissate (aggiornare insieme, mai latest). [DA VERIFICARE da Elia: impronta contro Docker Hub]
+              image: curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: ["ALL"]}
+              env:
+                - name: TELEGRAM_CHAT_ID
+                  valueFrom: {configMapKeyRef: {name: fatturazione-core-config, key: TELEGRAM_CHAT_ID, optional: true}}
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -eu
+                  # Aspetta l'esito della copia (al massimo un'ora). Se non arriva, vale come fallita.
+                  T=0
+                  while [ ! -s /esito/esito ] && [ "$T" -lt 3600 ]; do sleep 5; T=$((T + 5)); done
+                  [ "$(cat /esito/esito 2>/dev/null || true)" = ok ] && exit 0
+                  [ -s /telegram/TELEGRAM_BOT_TOKEN ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] || { echo "avviso Telegram non configurato"; exit 0; }
+                  # Il token passa solo da printf (comando interno della shell) e dallo standard input di curl: mai in una riga di comando. L'errore di curl non si mostra
+                  # (potrebbe riportare l'indirizzo, che contiene il token).
+                  printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$(cat /telegram/TELEGRAM_BOT_TOKEN)" \
+                    | curl -s -m 20 -o /dev/null -K - --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text=fatturazione-core: copia backup fuori VPS FALLITA" 2>/dev/null || true
+              volumeMounts:
+                - {name: esito, mountPath: /esito, readOnly: true}
+                - {name: telegram, mountPath: /telegram, readOnly: true}
           volumes:
             - name: backup
               persistentVolumeClaim: {claimName: fatturazione-backup, readOnly: true}
             - name: tmp
               emptyDir: {}
+            - name: esito
+              emptyDir: {sizeLimit: 1Mi}
+            - name: telegram
+              secret:
+                secretName: fatturazione-offsite-telegram
+                optional: true
+                defaultMode: 256   # 0400 in ottale; con fsGroup 999 il kubelet lo rende leggibile al gruppo del pod (0440), a nessun altro
+                items:
+                  - {key: TELEGRAM_BOT_TOKEN, path: TELEGRAM_BOT_TOKEN}

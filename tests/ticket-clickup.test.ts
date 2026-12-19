@@ -43,7 +43,7 @@ const ENV_DASH = {
 };
 type Ruolo = 'owner' | 'amministrazione' | 'assistenza';
 const cookie = (ruoli: Ruolo[], business: string[] | null, sub: string, extra: Record<string, unknown> = {}) => ({
-  cookie: `dash_sess=${firma({ sub, nome: sub, email: `${sub}@example.org`, ruoli, business, exp: Math.floor(Date.now() / 1000) + 3600, ...extra }, SEGRETO)}`,
+  cookie: `__Host-dash_sess=${firma({ sub, nome: sub, email: `${sub}@example.org`, ruoli, business, exp: Math.floor(Date.now() / 1000) + 3600, ...extra }, SEGRETO)}`,
 });
 const OWNER = cookie(['owner'], null, 'owner');
 const ASS_RETI = cookie(['assistenza'], [RETI], 'ass-reti');

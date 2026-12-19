@@ -20,6 +20,8 @@ export interface Sessione {
   acr?: string;
   amr?: string[];
   auth_time?: number;
+  /** Identificativo casuale della sessione, nuovo a ogni login (e a ogni OTP rifatto): un cookie di sessione non sopravvive a un nuovo accesso (niente session fixation). */
+  sid?: string;
 }
 
 export const DURATA_SESSIONE_S = 8 * 3600;
@@ -93,7 +95,21 @@ export function apri<T extends { exp: number }>(valore: string | undefined, segr
   }
 }
 
-export function leggiCookie(intestazione: string | undefined, nome: string): string | undefined {
+/** Nomi di base dei cookie del portale. Il nome vero lo dà `nomeCookie` (con https ha il prefisso `__Host-`). */
+export const COOKIE_SESSIONE = 'dash_sess';
+export const COOKIE_LOGIN = 'dash_oidc';
+
+/**
+ * Nome del cookie. Con https (produzione) ha il prefisso `__Host-`: il browser lo accetta solo con Secure, Path=/ e senza Domain, e lo rifiuta se lo imposta
+ * un altro sottodominio (nessun "cookie tossing" da gazzolaelia.it). Con http (solo la prova locale su 127.0.0.1) resta il nome semplice: `__Host-` non
+ * funziona senza Secure.
+ */
+export function nomeCookie(base: string, sicuro: boolean): string {
+  return sicuro ? `__Host-${base}` : base;
+}
+
+export function leggiCookie(intestazione: string | undefined, base: string, sicuro: boolean): string | undefined {
+  const nome = nomeCookie(base, sicuro);
   for (const parte of (intestazione ?? '').split(';')) {
     const i = parte.indexOf('=');
     if (i > 0 && parte.slice(0, i).trim() === nome) return parte.slice(i + 1).trim();
@@ -101,8 +117,12 @@ export function leggiCookie(intestazione: string | undefined, nome: string): str
   return undefined;
 }
 
-export function impostaCookie(nome: string, valore: string, o: { maxAgeS: number; sicuro: boolean }): string {
-  return `${nome}=${valore}; Path=/dashboard; HttpOnly; SameSite=Lax; Max-Age=${o.maxAgeS}${o.sicuro ? '; Secure' : ''}`;
+/**
+ * Riga Set-Cookie. Un'unica funzione per nome e attributi: con https `__Host-<base>`, Path=/, Secure, niente Domain; con http `<base>` e Path=/dashboard.
+ * Sempre HttpOnly e SameSite=Lax (Lax serve al ritorno da Keycloak, che è una navigazione GET).
+ */
+export function impostaCookie(base: string, valore: string, o: { maxAgeS: number; sicuro: boolean }): string {
+  return `${nomeCookie(base, o.sicuro)}=${valore}; Path=${o.sicuro ? '/' : '/dashboard'}; HttpOnly; SameSite=Lax; Max-Age=${o.maxAgeS}${o.sicuro ? '; Secure' : ''}`;
 }
 
 /** Cosa può vedere una sessione: owner tutto; amministrazione vede importi, assistenza no; gli altri solo le proprie attività. */
@@ -314,6 +334,7 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
       acr: String(claims.acr),
       amr,
       auth_time: authTime,
+      sid: randomBytes(16).toString('base64url'),
     };
   }
 

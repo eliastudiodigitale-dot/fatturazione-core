@@ -37,7 +37,7 @@ const BASE_ENV = {
 const BREVO = { BREVO_API_KEY: 'chiave-brevo-di-prova', EMAIL_MITTENTE: 'fatture@studio-prova.example', EMAIL_BCC_AMMINISTRAZIONE: 'amministrazione@studio-prova.example' };
 const adesso = () => Math.floor(Date.now() / 1000);
 const cookie = (ruoli: ('owner' | 'amministrazione' | 'assistenza')[], business: string[] | null, sub: string, authTime?: number) => ({
-  cookie: `dash_sess=${firma({ sub, nome: sub, email: `${sub}@example.org`, ruoli, business, exp: adesso() + 3600, auth_time: authTime ?? adesso() - 30 }, SEGRETO)}`,
+  cookie: `__Host-dash_sess=${firma({ sub, nome: sub, email: `${sub}@example.org`, ruoli, business, exp: adesso() + 3600, auth_time: authTime ?? adesso() - 30 }, SEGRETO)}`,
   'x-richiesta': 'portale',
   origin: URL_BASE,
 });

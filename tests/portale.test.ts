@@ -29,7 +29,7 @@ const ENV_DASH = {
 const senzaSlaPerHeyciar = () => admin.query(`UPDATE sla_business SET piano_predefinito = 'nessuno' WHERE business = '1201170000006998'`);
 type Ruolo = 'owner' | 'amministrazione' | 'assistenza';
 const cookie = (ruoli: Ruolo[], business: string[] | null = null, sub = 'u1') => ({
-  cookie: `dash_sess=${firma({ sub, nome: `Utente ${sub}`, email: `${sub}@example.org`, ruoli, business, exp: Math.floor(Date.now() / 1000) + 3600 }, SEGRETO)}`,
+  cookie: `__Host-dash_sess=${firma({ sub, nome: `Utente ${sub}`, email: `${sub}@example.org`, ruoli, business, exp: Math.floor(Date.now() / 1000) + 3600 }, SEGRETO)}`,
 });
 const OWNER = cookie(['owner'], null, 'owner');
 const scrive = { 'x-richiesta': 'portale', origin: URL_BASE };

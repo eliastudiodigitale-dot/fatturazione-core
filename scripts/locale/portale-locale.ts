@@ -17,7 +17,7 @@ import http from 'node:http';
 import pg from 'pg';
 import { caricaConfig } from '../../src/config.js';
 import { creaPool } from '../../src/db.js';
-import { firma } from '../../src/dashboard-auth.js';
+import { COOKIE_SESSIONE, firma, nomeCookie } from '../../src/dashboard-auth.js';
 import { costruisci } from '../../tests/helpers.js';
 import { ENV_TEST } from '../../tests/setup/env.js';
 import { creaClickUp } from '../../src/clickup.js';
@@ -165,7 +165,8 @@ const { app } = await costruisci({
 await app.listen({ host: '127.0.0.1', port: PORTA_APP });
 
 const business = RUOLO === 'owner' ? null : RUOLO === 'assistenza' ? [HEYCIAR, RETI] : [HEYCIAR, RETI, VISUAL];
-const sessione = () => `dash_sess=${firma({ sub: RUOLO, nome: `Demo ${RUOLO}`, email: `${RUOLO}@locale`, ruoli: [RUOLO], business, exp: Math.floor(Date.now() / 1000) + 8 * 3600 }, SEGRETO)}`;
+// Il portale locale è in http (127.0.0.1): nome semplice del cookie; lo stesso codice del servizio sceglie il nome giusto (con https `__Host-`).
+const sessione = () => `${nomeCookie(COOKIE_SESSIONE, URL_PORTALE.startsWith('https://'))}=${firma({ sub: RUOLO, nome: `Demo ${RUOLO}`, email: `${RUOLO}@locale`, ruoli: [RUOLO], business, exp: Math.floor(Date.now() / 1000) + 8 * 3600 }, SEGRETO)}`;
 const proxy = http.createServer((req, res) => {
   // Con ClickUp vero: lista bianca delle sole richieste non di lettura che non toccano ClickUp né i numeri; tutto il resto 403 prima di arrivare al servizio.
   if (CLICKUP_VERO && !decidiRichiesta(req.method, req.url).ammessa) {

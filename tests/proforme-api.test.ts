@@ -28,7 +28,7 @@ const ENV = {
   PROFORME_LISTE: `${VISUAL}=${LISTA}`,
 };
 const cookie = (ruoli: ('owner' | 'amministrazione' | 'assistenza')[], business: string[] | null, sub: string) => ({
-  cookie: `dash_sess=${firma({ sub, nome: sub, email: `${sub}@example.org`, ruoli, business, exp: Math.floor(Date.now() / 1000) + 3600 }, SEGRETO)}`,
+  cookie: `__Host-dash_sess=${firma({ sub, nome: sub, email: `${sub}@example.org`, ruoli, business, exp: Math.floor(Date.now() / 1000) + 3600 }, SEGRETO)}`,
 });
 const OWNER = cookie(['owner'], null, 'owner');
 const AMM = cookie(['amministrazione'], [VISUAL], 'amm');
