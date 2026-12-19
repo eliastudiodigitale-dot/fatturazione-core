@@ -9,6 +9,8 @@ import { ErroreKpi, controllaPeriodo, distribuzioni, kpiClienti, kpiFatturato, k
 import { AMBITO_TOTALE, type Ambito } from './sql.js';
 import { PRIORITA, STATI_TICKET, type Priorita, type StatoTicket } from './ticket.js';
 import type { FiltroTicket, ServizioTicket } from './ticket-clickup.js';
+import type { ClickUpApi } from './clickup.js';
+import { nomiVisibiliAttivita } from './business-clickup.js';
 
 /** Errore di una richiesta con parametri sbagliati: diventa un 400 con il messaggio. */
 export class ErroreRichiesta extends Error {}
@@ -113,7 +115,7 @@ export function filtroTicket(q: Query, chi: string): FiltroTicket {
 // ------------------------------------------------------------------ opzioni dei filtri
 
 /** Valori per riempire i menu dei filtri (solo attività dell'ambito). Le attività vengono dai documenti; il resto è vuoto finché CRM e ticket non sono su ClickUp (S3, #72). */
-export async function opzioniFiltri(pool: Interrogabile, ambito: Ambito) {
+export async function opzioniFiltri(pool: Interrogabile, ambito: Ambito, clickup?: Pick<ClickUpApi, 'nomeSpazio'>) {
   const b = ambito.business;
   const bu = await pool.query(
     `SELECT DISTINCT x AS v FROM (
@@ -122,7 +124,11 @@ export async function opzioniFiltri(pool: Interrogabile, ambito: Ambito) {
     [b],
   );
   const v = (r: { rows: { v: string }[] }) => r.rows.map((x) => x.v);
-  return { business: v(bu), fonti: [], assegnati: [], categorie: [], stati_cliente: [], stati_ticket: STATI_TICKET, priorita: PRIORITA, colori_business: await coloriBusiness(pool, b) };
+  const business = v(bu);
+  const colori = await coloriBusiness(pool, b);
+  // Nomi visibili delle attività (id dello spazio -> nome letto da ClickUp, #73, #159): ripiego all'id, mai un errore. Archiviate comprese (hanno un colore).
+  const nomi_business = await nomiVisibiliAttivita(clickup, [...business, ...Object.keys(colori)]);
+  return { business, fonti: [], assegnati: [], categorie: [], stati_cliente: [], stati_ticket: STATI_TICKET, priorita: PRIORITA, colori_business: colori, nomi_business };
 }
 
 /** Colore scelto in Impostazioni > Business, per le attività dell'ambito (archiviate comprese); solo i colori impostati. Senza tabella (006 non applicata): mappa vuota. */
@@ -144,7 +150,7 @@ async function coloriBusiness(pool: Interrogabile, b: string[] | null): Promise<
 /** Rotte di sola lettura: stesse risposte per i token (ambito totale) e per la dashboard (ambito della sessione). */
 export function registraLetture(
   app: FastifyInstance,
-  d: { pool: Interrogabile; /** Ticket letti da ClickUp (solo il portale, come i clienti). */ ticket?: ServizioTicket; /** Identità di chi chiede (email o nome utente), per "assegnati a me". */ identitaDi?: (req: FastifyRequest) => string; /** Clienti letti da ClickUp (solo il portale; le rotte a token non lo ricevono: n8n non tratta dati dei clienti, #62). */ clienti?: ClientiCrm },
+  d: { pool: Interrogabile; /** Ticket letti da ClickUp (solo il portale, come i clienti). */ ticket?: ServizioTicket; /** Identità di chi chiede (email o nome utente), per "assegnati a me". */ identitaDi?: (req: FastifyRequest) => string; /** Clienti letti da ClickUp (solo il portale; le rotte a token non lo ricevono: n8n non tratta dati dei clienti, #62). */ clienti?: ClientiCrm; /** Strato ClickUp del portale, solo per i nomi delle attività in /filtri (ripiego sugli id se manca o non risponde). */ clickup?: Pick<ClickUpApi, 'nomeSpazio'> },
   prefisso: string,
   preHandler: preHandlerAsyncHookHandler[],
   ambitoDi: (req: FastifyRequest) => Ambito,
@@ -202,7 +208,7 @@ export function registraLetture(
     return { clienti: await kpiClienti(pool, a, f), fatturato: await kpiFatturato(pool, a, f) };
   });
 
-  app.get(`${prefisso}/filtri`, opz, async (req) => opzioniFiltri(pool, ambitoDi(req)));
+  app.get(`${prefisso}/filtri`, opz, async (req) => opzioniFiltri(pool, ambitoDi(req), d.clickup));
 }
 
 export { AMBITO_TOTALE, ErroreKpi };

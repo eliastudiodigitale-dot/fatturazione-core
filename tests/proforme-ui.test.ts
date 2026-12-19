@@ -134,6 +134,7 @@ function monta(o: { permessi?: Record<string, boolean>; risposta?: unknown; stat
     euro2: (v: number) => ef.format(v),
     giorno: (iso: string) => iso,
     puntoBiz: (n: string | null) => (n ? new Nodo('i') : null),
+    nomeBiz: (id: string) => id,
     pagina: (titolo: string) => {
       radice = new Nodo('div');
       radice.appendChild(new Nodo('h1')).textContent = titolo;

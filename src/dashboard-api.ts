@@ -35,6 +35,7 @@ import { aggiornaRisposta, cerca, conteggiViste, creaRisposta, eliminaRisposta, 
 import type { ArchivioTransito } from './transito.js';
 import type { ClienteEmail } from './email-brevo.js';
 import type { PortaleClickUp } from './clickup-cache.js';
+import { nomiVisibiliAttivita } from './business-clickup.js';
 import type { ServizioTicket } from './ticket-clickup.js';
 import type { ServizioPipeline } from './crm-pipeline.js';
 import type { ServizioEmailCrm } from './crm-email.js';
@@ -150,10 +151,13 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
     // Ognuno vede solo le attività del suo ambito (l'owner tutte).
     const { ambito } = ctx(req);
     const visibile = (b: string) => ambito.business === null || ambito.business.includes(b);
+    const business = (await attivitaConfigurate()).filter(visibile);
     return {
       per_business: Object.fromEntries(Object.keys(sla.business).filter(visibile).map((b) => [b, pianiAmmessi(sla, b)])),
       predefiniti: Object.fromEntries(Object.entries(sla.business).filter(([b, v]) => v.pianoPredefinito && visibile(b)).map(([b, v]) => [b, v.pianoPredefinito])),
-      business: (await attivitaConfigurate()).filter(visibile),
+      business,
+      // Nomi visibili (id dello spazio -> nome letto da ClickUp, #73, #159); ripiego all'id, mai un errore.
+      nomi_business: await nomiVisibiliAttivita(d.clickup, [...business, ...Object.keys(sla.business).filter(visibile)]),
     };
   });
 

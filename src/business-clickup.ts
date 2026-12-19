@@ -85,3 +85,39 @@ export async function traduttoreVoci(api: Pick<ClickUpApi, 'nomeSpazio'>, attivi
 export async function attivitaDiVoce(api: Pick<ClickUpApi, 'nomeSpazio'>, voce: string, attivita: string[]): Promise<string | undefined> {
   return (await traduttoreVoci(api, attivita))(voce);
 }
+
+/** Attesa massima per leggere i nomi delle attività: oltre, si ripiega sugli id (il portale non aspetta ClickUp per i nomi). */
+const ATTESA_NOMI_MS = 4000;
+
+/**
+ * Nome visibile di ogni attività (id dello spazio ClickUp -> nome dello spazio, #73, #159), per il testo del portale. Una lettura per attività (cache di 3 minuti in `nomeSpazio`, #65).
+ * Mai un errore: senza ClickUp (locale), con ClickUp giù, con lo spazio non trovato o troppo lento il valore è l'id stesso (ripiego); gli id non numerici (alias vecchi) restano come sono.
+ * I nomi degli spazi non sono dati personali (#59).
+ */
+export async function nomiVisibiliAttivita(api: Pick<ClickUpApi, 'nomeSpazio'> | undefined, ids: Iterable<string>): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  const unici = [...new Set(ids)].filter((x) => typeof x === 'string' && x !== '');
+  for (const id of unici) out[id] = id;
+  if (!api) return out;
+  let timer: NodeJS.Timeout | undefined;
+  const scaduto = new Promise<'scaduto'>((ok) => {
+    timer = setTimeout(() => ok('scaduto'), ATTESA_NOMI_MS);
+    timer.unref?.();
+  });
+  const letture = Promise.all(
+    unici
+      .filter((id) => /^\d+$/.test(id))
+      .map(async (id) => {
+        try {
+          const nome = (await api.nomeSpazio(id)).trim();
+          if (nome) out[id] = nome;
+        } catch {
+          /* ripiego all'id: mai bloccare il portale per un nome */
+        }
+      }),
+  );
+  const esito = await Promise.race([letture.then(() => 'ok' as const), scaduto]);
+  clearTimeout(timer);
+  // Se è scaduto il tempo, le letture ancora in corso scrivono in `out` solo dopo: lavoriamo su una copia.
+  return esito === 'ok' ? out : { ...out };
+}

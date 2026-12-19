@@ -278,7 +278,7 @@ function sdi_approvate(){
       E('td',{class:'nb'},E('b',{text:x.numero+'/'+x.anno})),
       E('td',{class:'mut',text:giorno(x.data_riserva)}),
       E('td',null,x.cliente?T(x.cliente):E('span',{class:'mut',text:'non letto da ClickUp'})),
-      E('td',{text:x.business||''}),
+      E('td',{text:nomeBiz(x.business)}),
       E('td',{class:'n num',text:euro2(Number(x.totale))}),
       E('td',null,E('div',{class:'row w'},sdi_pulsanti(x).concat([E('button',{type:'button',class:'btn sm','aria-label':'Apri la proforma '+x.numero+'/'+x.anno,on:{click:function(){dettaglioDocumento(x.ref);}},text:'Apri'})])))
     ]);

@@ -666,7 +666,7 @@ function duplicati(){
     var pg=pagina('Possibili duplicati',null,'schede con la stessa partita IVA o la stessa email: si uniscono a mano in ClickUp');
     if(!d.duplicati.length){pg.appendChild(E('div',{class:'card'},vuoto('Nessun duplicato','Le schede con la stessa P.IVA o email compaiono qui.','unisci')));return;}
     var l=E('div',{class:'col'});pg.appendChild(l);
-    d.duplicati.forEach(function(x){l.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h',text:(x.motivo==='email'?'Stessa email: ':'Stessa partita IVA: ')+x.valore}),E('div',{class:'b'},x.schede.map(function(s){return E('div',{class:'li',tasto:'link',on:{click:function(){vai('crm/clienti/'+enc(s.id));}}},[av(s.nome),E('div',{class:'tt'},E('b',{text:s.nome})),s.businesses.map(function(b){return tag(b,'blu');})]);}))]));});
+    d.duplicati.forEach(function(x){l.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h',text:(x.motivo==='email'?'Stessa email: ':'Stessa partita IVA: ')+x.valore}),E('div',{class:'b'},x.schede.map(function(s){return E('div',{class:'li',tasto:'link',on:{click:function(){vai('crm/clienti/'+enc(s.id));}}},[av(s.nome),E('div',{class:'tt'},E('b',{text:s.nome})),s.businesses.map(function(b){return tag(nomeBiz(b),'blu');})]);}))]));});
     S.tasti=null;
   });
 }

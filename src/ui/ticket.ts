@@ -138,7 +138,7 @@ function rigaTicketLista(x){
   if(t.sel[x.ref])cb.setAttribute('checked','');
   return E('div',{class:'tr '+x.priorita+(t.aperto===x.ref?' sel':''),'data-ref':x.ref,on:{click:function(){selezionaTicket(x.ref);}}},[
     puo('ticketScrive')?cb:null,
-    av(x.cliente_nome||x.cliente_email||x.business),
+    av(x.cliente_nome||x.cliente_email||nomeBiz(x.business)),
     E('div',{class:'cn'},[
       // il titolo e' un pulsante: l'intera riga si clicca con il mouse, da tastiera si arriva qui con Tab (oltre a j e k)
       E('div',{class:'og'},E('button',{type:'button',class:'rl','aria-current':t.aperto===x.ref?'true':null,on:{click:function(ev){ev.stopPropagation();selezionaTicket(x.ref);}},text:x.oggetto})),
@@ -211,7 +211,7 @@ function pianiTicket(bs){
 }
 function nuovoTicket(){
   var bus=(S.me.business||S.opz.business||[]);
-  var bsel=sel('nt-bus',bus.map(function(x){return [x,x];}),S.business||bus[0]||'');
+  var bsel=sel('nt-bus',bus.map(function(x){return [x,nomeBiz(x)];}),S.business||bus[0]||'');
   var psel=sel('nt-piano',pianiTicket([bsel.value]),'');
   bsel.addEventListener('change',function(){psel.textContent='';pianiTicket([bsel.value]).forEach(function(o){psel.appendChild(E('option',{value:o[0],text:o[1]}));});scegliCliente(null);});
   var clienteId=null,clienteNome=E('div',{class:'mut',id:'nt-cl-nome',role:'status','aria-live':'polite',text:'Nessun cliente collegato'}),esiti=E('div',{class:'col',id:'nt-cl-esiti',role:'group','aria-label':'Risultati della ricerca del cliente'});
@@ -295,7 +295,7 @@ function disegnaAreaTicket(t,conv){
   var chiudiWs=btn('',function(){S.t.aperto=null;history.replaceState(null,'',hashTicket());evidenzia();ws.className='ws vuota';ws.textContent='';ws.appendChild(vuoto('Nessun ticket selezionato','','ticket'));},'ghost ic sm','chiudi','Chiudi il ticket');
   var head=E('div',{class:'head'},[
     E('div',{class:'row'},[E('h2',{text:t.oggetto}),E('span',{class:'sp'}),chiudiWs]),
-    E('div',{class:'row w'},[stDot(t.stato),prio(t.priorita),tag(t.business||'attività sconosciuta','blu'),E('span',{class:'mut',text:t.ref+' · aperto '+fa(t.aperto_il)}),E('span',{class:'sp'}),
+    E('div',{class:'row w'},[stDot(t.stato),prio(t.priorita),tag(t.business?nomeBiz(t.business):'attività sconosciuta','blu'),E('span',{class:'mut',text:t.ref+' · aperto '+fa(t.aperto_il)}),E('span',{class:'sp'}),
       puoS&&bozza?btn('Apri il ticket',function(){modificaTicket(ref,{stato:'aperto'},'Ticket aperto: lo SLA è partito');},'sm pri','piu'):null,
       puoS&&!bozza&&!t.assegnato_a?btn('Assegna a me',function(){modificaTicket(ref,{assegnato_a:io()},'Assegnato a te');},'sm pri','utente'):null,
       puoS&&!chiuso&&!bozza?btn('Risolvi',function(){modificaTicket(ref,{stato:'risolto'},'Ticket risolto');},'sm','fatto'):null,

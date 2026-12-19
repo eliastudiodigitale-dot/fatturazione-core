@@ -85,7 +85,7 @@ function av_riga(c,v){
   li.appendChild(E('div',{class:'av-top'},[
     E('div',{class:'av-c'},[
       E('div',{class:'av-t'},[tag(av_nome_gravita(v.gravita),av_tono(v.gravita)),v.letto?null:tag('Non letto','blu'),v.titolo]),
-      E('div',{class:'av-meta'},[E('time',{datetime:v.ultimo_il,text:data(v.ultimo_il)}),v.ripetizioni>1?' · ripetuto '+v.ripetizioni+' volte':'',v.business?' · attività '+v.business:''])
+      E('div',{class:'av-meta'},[E('time',{datetime:v.ultimo_il,text:data(v.ultimo_il)}),v.ripetizioni>1?' · ripetuto '+v.ripetizioni+' volte':'',v.business?' · attività '+nomeBiz(v.business):''])
     ]),
     az
   ]));

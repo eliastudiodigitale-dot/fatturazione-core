@@ -54,7 +54,7 @@ function risposteRapide(corpo){
     function modaleRisposta(x){
       var nome=inp('rr-nome',x?x.nome:'','text',{maxlength:'80'});
       var testo=E('textarea',{id:'rr-testo',maxlength:'4000'},x?x.testo:'');
-      var biz=sel('rr-bus',bus.map(function(b){return [b,b];}),x&&x.business?x.business:'','Tutte le attività');
+      var biz=sel('rr-bus',bus.map(function(b){return [b,nomeBiz(b)];}),x&&x.business?x.business:'','Tutte le attività');
       modale(x?'Modifica risposta':'Nuova risposta rapida',E('div',{class:'col'},[campo('Nome (come appare nel menu)',nome),campo('Testo',testo),campo('Vale per',biz),E('div',{class:'mut',text:'Segnaposto: {{cliente}} nome del cliente, {{agente}} il tuo nome, {{rif}} riferimento del ticket.'})]),[{testo:'Annulla'},{testo:'Salva',pri:true,fn:function(){
         var b={nome:val('rr-nome'),testo:$('#rr-testo').value.trim(),business:val('rr-bus')||null};
         if(!b.nome||!b.testo){avviso('Servono nome e testo',true);return;}
@@ -63,7 +63,7 @@ function risposteRapide(corpo){
     }
     var lista=E('div',{class:'b'});
     if(!d.risposte.length)lista.appendChild(vuoto('Nessuna risposta rapida','Sono testi pronti da inserire nelle risposte ai ticket: presa in carico, richiesta di informazioni, chiusura.','messaggio'));
-    d.risposte.forEach(function(x){lista.appendChild(E('div',{class:'li'},[E('div',{class:'tt'},[E('b',{text:x.nome}),E('span',{text:x.testo.slice(0,140)})]),tag(x.business||'Tutte le attività',x.business?'blu':''),btn('Modifica',function(){modaleRisposta(x);},'sm'),btn('Elimina',function(){chiedi('Eliminare la risposta?','"'+x.nome+'" non comparirà più nel menu.','Elimina',function(){chiama('DELETE','/risposte-rapide/'+x.id).then(function(){avviso('Eliminata');S.risposte=null;carica();}).catch(fallita);});},'sm rosso')]));});
+    d.risposte.forEach(function(x){lista.appendChild(E('div',{class:'li'},[E('div',{class:'tt'},[E('b',{text:x.nome}),E('span',{text:x.testo.slice(0,140)})]),tag(x.business?nomeBiz(x.business):'Tutte le attività',x.business?'blu':''),btn('Modifica',function(){modaleRisposta(x);},'sm'),btn('Elimina',function(){chiedi('Eliminare la risposta?','"'+x.nome+'" non comparirà più nel menu.','Elimina',function(){chiama('DELETE','/risposte-rapide/'+x.id).then(function(){avviso('Eliminata');S.risposte=null;carica();}).catch(fallita);});},'sm rosso')]));});
     corpo.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h'},['Risposte rapide',E('span',{class:'sp'}),btn('Nuova risposta',function(){modaleRisposta(null);},'pri sm','piu')]),lista]));
   });
 }
@@ -93,7 +93,7 @@ function schedaSla(b,i){
   var prima=inp(p+'pr',b.standard?b.standard.prima_risposta_ore:'','number',{min:'1',max:'720'}),ris=inp(p+'ri',b.standard?b.standard.risoluzione_ore:'','number',{min:'1',max:'2160'});
   var sincro=function(){prima.disabled=!chk.checked;ris.disabled=!chk.checked;};
   chk.addEventListener('change',sincro);sincro();
-  return E('div',{class:'card','data-bus':b.business},[E('div',{class:'h'},[av(b.business,'sq'),b.business]),E('div',{class:'b col'},[
+  return E('div',{class:'card','data-bus':b.business},[E('div',{class:'h'},[av(nomeBiz(b.business),'sq'),nomeBiz(b.business)]),E('div',{class:'b col'},[
     E('label',{class:'ck'},[chk,'Questa attività ha un SLA standard proprio (altrimenti vale il valore di partenza)']),
     E('div',{class:'campi'},[campo('Prima risposta (ore)',prima),campo('Risoluzione (ore)',ris)]),
     E('div',{class:'mut',text:'La priorità accorcia o allunga lo SLA standard (urgente ×0,25, alta ×0,5, bassa ×2). I piani a pagamento hanno termini fissi.'}),

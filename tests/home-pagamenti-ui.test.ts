@@ -113,7 +113,7 @@ describe('colore delle attività (puntoBiz)', () => {
       const n: Nodo = { tag, a, k: [], txt, appendChild: (x) => void n.k.push(x) };
       return n;
     };
-    return compila<(n?: string) => Nodo | null>(['hashN', 'coloreBiz', 'puntoBiz'], 'puntoBiz', { S: { opz }, E, S2 }, 'var COLORE_BZ=/^#[0-9a-fA-F]{6}$/;');
+    return compila<(n?: string) => Nodo | null>(['hashN', 'coloreBiz', 'nomeBiz', 'puntoBiz'], 'puntoBiz', { S: { opz }, E, S2 }, 'var COLORE_BZ=/^#[0-9a-fA-F]{6}$/;');
   }
   it('con un colore valido disegna un cerchio SVG con fill, decorativo e con la stessa classe base del pallino automatico', () => {
     const p = costruisci({ colori_business: { 'a.it': '#2f6fed' } })('a.it')!;
@@ -145,10 +145,68 @@ describe('colore delle attività (puntoBiz)', () => {
     expect(f(undefined)).toBeNull();
     expect(f('constructor')!.tag).toBe('i');
   });
+  it('il titolo del pallino è il nome letto da ClickUp, il colore resta sull\'id (#159)', () => {
+    const opz = { nomi_business: { '901510121735': 'reti' }, colori_business: { '901510121735': '#2f6fed' } };
+    const col = costruisci(opz)('901510121735')!;
+    expect(col.k.find((x) => x.tag === 'title')?.txt).toBe('reti');
+    expect(col.k.find((x) => x.tag === 'circle')!.a).toMatchObject({ fill: '#2f6fed' });
+    const auto = costruisci({ nomi_business: { '901510121735': 'reti' } })('901510121735')!;
+    expect(auto.a).toMatchObject({ title: 'reti', 'aria-hidden': 'true' });
+    expect(auto.a.class).toMatch(/^bz c[0-7]$/);
+    // senza nome (mappa assente o id non presente) il titolo è l'id
+    expect(costruisci({})('901510121735')!.a.title).toBe('901510121735');
+    expect(costruisci({ nomi_business: { altro: 'x' } })('901510121735')!.a.title).toBe('901510121735');
+  });
   it('la barra per attività usa lo stesso colore; la classe automatica resta come ripiego', () => {
     const b = blocco('tabellaAttivita');
     expect(b).toContain('coloreBiz(r.business)');
     expect(b).toContain("'bz c'+hashN(r.business)");
+  });
+});
+
+describe('nome visibile delle attività (nomeBiz, #159)', () => {
+  const crea = (opz: unknown) => {
+    const S: { opz?: unknown } = { opz };
+    const f = compila<{ nomeBiz: (id: unknown) => string; uniNomiBiz: (m: unknown) => void }>(['nomeBiz', 'uniNomiBiz'], '{nomeBiz:nomeBiz,uniNomiBiz:uniNomiBiz}', { S });
+    return { S, ...f };
+  };
+  it('il nome letto da ClickUp, altrimenti l\'id; vuoto per id mancante', () => {
+    const { nomeBiz } = crea({ nomi_business: { '901510121735': 'reti', vuoto: '' } });
+    expect(nomeBiz('901510121735')).toBe('reti');
+    expect(nomeBiz('altro')).toBe('altro');
+    expect(nomeBiz('vuoto')).toBe('vuoto');
+    expect(nomeBiz('constructor')).toBe('constructor'); // niente prototipo
+    expect(nomeBiz('')).toBe('');
+    expect(nomeBiz(null)).toBe('');
+    expect(crea(undefined).nomeBiz('1')).toBe('1');
+    expect(crea({ nomi_business: 'strano' }).nomeBiz('1')).toBe('1');
+  });
+  it('uniNomiBiz unisce le mappe di più rotte e ignora i valori non testuali', () => {
+    const { nomeBiz, uniNomiBiz, S } = crea({ nomi_business: { a: 'A' } });
+    uniNomiBiz({ b: 'B', c: 5, d: '' });
+    uniNomiBiz(null);
+    expect(nomeBiz('a')).toBe('A');
+    expect(nomeBiz('b')).toBe('B');
+    expect(nomeBiz('c')).toBe('c');
+    expect(nomeBiz('d')).toBe('d');
+    const senza = crea(undefined);
+    senza.uniNomiBiz({ z: 'Z' });
+    expect(senza.nomeBiz('z')).toBe('Z');
+    expect(S.opz).toBeDefined();
+  });
+  it('i punti col testo dell\'attività usano il nome, i colori e i filtri restano sull\'id', () => {
+    expect(S).toContain("{testo:nomeBiz(b),punto:b,on:S.business===b");
+    expect(S).toContain("S.business?iniziali(nomeBiz(S.business)):I('livelli')");
+    expect(blocco('tabellaAttivita')).toContain("text:nomeBiz(r.business)");
+    expect(blocco('tabellaAttivita')).toContain("title:nomeBiz(r.business)+': '");
+    expect(blocco('tabellaAttivita')).toContain('impostaBusiness(r.business)');
+    expect(blocco('tabellaAttivita')).toContain('coloreBiz(r.business)');
+    expect(S).toContain("[puntoBiz(r.business),nomeBiz(r.business)]");
+    expect(S).toContain("bs.map(function(x){return [x,nomeBiz(x)];})");
+    expect(S).toContain("bs.sort(function(a,b){return nomeBiz(a).localeCompare(nomeBiz(b));})"); // voci del filtro ordinate per nome, valore = id
+    expect(S).toContain("return y.k==='business'?nomeBiz(x.business):x[y.k];"); // CSV del confronto tra attività col nome
+    expect(S).toContain("s.businesses.map(function(b){return tag(nomeBiz(b),'blu');})"); // pagina duplicati
+    expect(S).toContain("(u.business||[]).map(function(b){return nomeBiz(b);}).join(' ')"); // ricerca Utenti anche per nome
   });
 });
 

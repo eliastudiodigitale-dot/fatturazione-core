@@ -142,7 +142,7 @@ function imp_bz_archivia(x,c){
   return api('/impostazioni/business/'+enc(x.id)).then(function(d){
     var b=d.business,av=d.avvisi_archiviazione||[];
     var corpo=E('div',{class:'col'},[
-      E('p',{text:'“'+b.id+'” non comparirà più nei selettori né tra le attività per i nuovi inserimenti. Nulla viene cancellato: i documenti emessi restano.'}),
+      E('p',{text:'“'+nomeBiz(b.id)+'” non comparirà più nei selettori né tra le attività per i nuovi inserimenti. Nulla viene cancellato: i documenti emessi restano.'}),
       kv([['Documenti',num(b.documenti)]]),
       av.length?E('div',null,[E('div',{class:'cap',text:'Da sapere'}),E('ul',null,av.map(function(t){return E('li',{text:t});}))]):null,
       E('p',{class:'mut',text:'Si può ripristinare quando vuoi dalla scheda Archiviate.'})
@@ -154,18 +154,18 @@ function imp_bz_archivia(x,c){
   }).catch(fallita);
 }
 function imp_bz_ripristina(x,c){
-  imp_bz_conferma('Ripristinare l’attività?',E('p',{text:'“'+x.id+'” torna nei selettori e tra le attività per i nuovi inserimenti.'}),'Ripristina attività',function(){return chiama('POST','/impostazioni/business/'+enc(x.id)+'/ripristina');},function(r,e){
+  imp_bz_conferma('Ripristinare l’attività?',E('p',{text:'“'+nomeBiz(x.id)+'” torna nei selettori e tra le attività per i nuovi inserimenti.'}),'Ripristina attività',function(){return chiama('POST','/impostazioni/business/'+enc(x.id)+'/ripristina');},function(r,e){
     if(e)imp_bz_lista(c);
     else imp_bz_fatto(c,'Attività ripristinata',[]);
   });
 }
 function imp_bz_riga(x,c){
   var att=x.stato==='attivo';
-  var mod=btn('Modifica',function(){imp_bz_modale(x,c);},'sm');mod.setAttribute('aria-label','Modifica '+x.id);
+  var mod=btn('Modifica',function(){imp_bz_modale(x,c);},'sm');mod.setAttribute('aria-label','Modifica '+nomeBiz(x.id));
   var az=att?btn('Archivia',function(){imp_bz_archivia(x,c);},'sm rosso'):btn('Ripristina',function(){imp_bz_ripristina(x,c);},'sm');
-  az.setAttribute('aria-label',(att?'Archivia ':'Ripristina ')+x.id);
+  az.setAttribute('aria-label',(att?'Archivia ':'Ripristina ')+nomeBiz(x.id));
   return E('tr',null,[
-    E('td',null,E('span',{class:'row'},[imp_bz_dot(x.colore,x.id),E('b',null,E('code',{text:x.id}))])),
+    E('td',null,E('span',{class:'row'},[imp_bz_dot(x.colore,x.id),E('b',{text:nomeBiz(x.id)}),nomeBiz(x.id)!==x.id?E('code',{class:'mut',text:x.id}):null])),
     E('td',null,E('span',{class:'dot'+(att?' verde':''),text:att?'Attiva':'Archiviata'})),
     E('td',{class:'n num',text:num(x.documenti)}),
     E('td',{class:'mut nb',text:data(x.aggiornato_il)}),
@@ -186,6 +186,7 @@ function imp_bz_lista(c,silenzioso){
   return api('/impostazioni/business',{stato:imp_bz.stato,q:imp_bz.q}).then(function(d){
     if(n!==imp_bz.seq)return;
     imp_bz.palette=d.palette||[];
+    uniNomiBiz(d.nomi_business);
     c.nuova.removeAttribute('disabled');
     c.lista.textContent='';
     c.lista.appendChild(imp_bz_tabella(d.business,c));
@@ -231,7 +232,7 @@ function imp_ut_keycloak(gk){
 function imp_ut_filtra(utenti,q){
   var t=String(q||'').trim().toLowerCase();
   if(!t)return utenti;
-  return utenti.filter(function(u){return [u.sub,(u.ruoli||[]).join(' '),(u.business||[]).join(' ')].join(' ').toLowerCase().indexOf(t)>=0;});
+  return utenti.filter(function(u){return [u.sub,(u.ruoli||[]).join(' '),(u.business||[]).join(' '),(u.business||[]).map(function(b){return nomeBiz(b);}).join(' ')].join(' ').toLowerCase().indexOf(t)>=0;});
 }
 function imp_ut_tabella(utenti){
   if(!utenti.length)return vuoto('Nessun utente','Nessun utente corrisponde alla ricerca, oppure nessuno ha ancora effettuato l’accesso.','utente');
@@ -241,7 +242,7 @@ function imp_ut_tabella(utenti){
     tb.appendChild(E('tr',null,[
       E('td',null,E('span',{class:'cm'},[av(u.sub),E('span',null,E('b',{text:u.sub}))])),
       E('td',null,(u.ruoli||[]).length?u.ruoli.map(function(r){return tag(r,'blu');}):E('span',{class:'mut',text:'Nessun ruolo'})),
-      E('td',null,tutte?tag('Tutte le attività'):u.business.map(function(b){return E('span',{class:'tag'},[puntoBiz(b),b]);})),
+      E('td',null,tutte?tag('Tutte le attività'):u.business.map(function(b){return E('span',{class:'tag'},[puntoBiz(b),nomeBiz(b)]);})),
       E('td',{class:'mut nb'},u.ultimo_accesso?E('time',{datetime:u.ultimo_accesso,title:data(u.ultimo_accesso),text:fa(u.ultimo_accesso)}):'Mai')
     ]));
   });
@@ -308,7 +309,7 @@ function imp_rg_riga(c,v){
     E('td',{text:v.ruolo||'-'}),
     E('td',null,tag(v.azione,imp_rg_tono(v.azione))),
     E('td',{text:v.oggetto||'-'}),
-    E('td',null,v.business?E('span',{class:'nb'},[puntoBiz(v.business),v.business]):'-'),
+    E('td',null,v.business?E('span',{class:'nb'},[puntoBiz(v.business),nomeBiz(v.business)]):'-'),
     E('td',null,E('code',{text:v.rete||'-'}))
   ];
   if(det.length){
@@ -380,11 +381,11 @@ function imp_registro(corpo){
   var c={tb:null,occupato:false,campi:{},lista:E('div'),chips:E('div',{class:'row w'}),n:E('span',{class:'mut',role:'status','aria-live':'polite'}),piuBt:null,piu:null};
   function campoTesto(k,etichetta,ph){var i=E('input',{type:'text',id:'imp-rg-'+k,value:imp_rg[k],maxlength:'200',placeholder:ph,autocomplete:'off'});c.campi[k]=i;return campo(etichetta,i);}
   var opz=(S.opz&&S.opz.business||[]).slice();
-  var bus=sel('imp-rg-business',opz.map(function(b){return [b,b];}),imp_rg.business,'Tutte le attività');
+  var bus=sel('imp-rg-business',opz.map(function(b){return [b,nomeBiz(b)];}),imp_rg.business,'Tutte le attività');
   c.campi.business=bus;
-  function aggiungiOpz(ids){ids.forEach(function(b){if(b&&opz.indexOf(b)<0){opz.push(b);bus.appendChild(E('option',{value:b,text:b}));}});bus.value=imp_rg.business;}
+  function aggiungiOpz(ids){ids.forEach(function(b){if(b&&opz.indexOf(b)<0){opz.push(b);bus.appendChild(E('option',{value:b,text:nomeBiz(b)}));}});bus.value=imp_rg.business;}
   if(imp_rg.business)aggiungiOpz([imp_rg.business]);
-  api('/impostazioni/business').then(function(d){aggiungiOpz((d.business||[]).map(function(x){return x.id;}));}).catch(function(){});
+  api('/impostazioni/business').then(function(d){uniNomiBiz(d.nomi_business);aggiungiOpz((d.business||[]).map(function(x){return x.id;}));}).catch(function(){});
   var da=E('input',{type:'date',id:'imp-rg-da',value:imp_rg.da}),a=E('input',{type:'date',id:'imp-rg-a',value:imp_rg.a});
   c.campi.da=da;c.campi.a=a;
   var esitoF=E('div',{role:'alert'});

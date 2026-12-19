@@ -4,7 +4,8 @@ import { Script } from 'node:vm';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { paginaDashboard, _perTest } from '../src/dashboard-ui.js';
 import { permessiDiSessione, type Ruolo, type Sessione } from '../src/dashboard-auth.js';
-import { AUTH, admin, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
+import { AUTH, ClickUpFinto, admin, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
+import type { ClickUpApi } from '../src/clickup.js';
 import type { EventoAccesso } from '../src/notifiche.js';
 
 const pool = poolApp();
@@ -85,12 +86,12 @@ function cookieDa(res: { headers: Record<string, unknown> }, nome: string): stri
 }
 const soloValore = (setCookie: string) => setCookie.split(';')[0]!;
 
-async function costruisciDash(ora?: () => number, extra: { accessi?: EventoAccesso[]; logger?: unknown } = {}) {
+async function costruisciDash(ora?: () => number, extra: { accessi?: EventoAccesso[]; logger?: unknown; clickup?: ClickUpApi } = {}) {
   const kc = keycloakFinto();
   const cfg = cfgTest(ENV_DASH);
   // Il notificatore di prova viene sostituito (variabile, non letterale: costruisci non lo dichiara) per registrare gli avvisi sugli accessi.
   const dashboard = { fetchFn: kc.fetchFn, ora, ...(extra.accessi ? { notif: { anomalia() {}, accesso: (e: EventoAccesso) => void extra.accessi!.push(e) } } : {}) };
-  const t = await costruisci({ pool, cfg, dashboard, logger: extra.logger });
+  const t = await costruisci({ pool, cfg, dashboard, logger: extra.logger, clickup: extra.clickup });
   return { ...t, kc };
 }
 type App = Awaited<ReturnType<typeof costruisciDash>>['app'];
@@ -246,6 +247,43 @@ describe('accesso', () => {
     } finally {
       await admin.query(`DELETE FROM business`);
     }
+    await app.close();
+  });
+
+  it('/filtri e /piani-sla: nomi_business letti da ClickUp; senza ClickUp o con ClickUp giù resta l\'id, mai un errore (#159)', async () => {
+    const finto = new ClickUpFinto();
+    const { app, kc } = await costruisciDash(undefined, { clickup: finto });
+    await datiDiProva(); // un documento dell'attività 1201170000006998
+    await admin.query(`DELETE FROM business`);
+    await admin.query(`INSERT INTO business (id, colore, aggiornato_da) VALUES ('900000000001', '#0f9a93', 'test')`); // spazio che ClickUp non conosce (404)
+    try {
+      const own = await accedi(app, kc, (nonce) => claimsBase({ realm_access: { roles: ['owner'] } }, nonce));
+      const get = async (url: string) => (await app.inject({ method: 'GET', url, headers: { cookie: own.sessione! } })).json();
+      const f = await get('/dashboard/api/filtri');
+      expect(f.nomi_business).toEqual({ '1201170000006998': 'heyciar', '900000000001': '900000000001' }); // il nome da ClickUp; spazio non trovato: l'id
+      expect(f.business).toEqual(['1201170000006998']); // gli id restano la chiave
+      expect(f.colori_business).toEqual({ '900000000001': '#0f9a93' });
+      const p = await get('/dashboard/api/piani-sla');
+      expect(p.nomi_business['1201170000006998']).toBe('heyciar');
+      expect(p.business).toEqual(expect.arrayContaining(['1201170000006998']));
+      // ClickUp giù: 200 con l'id (le richieste stesse non falliscono)
+      finto.giu = true;
+      const r = await app.inject({ method: 'GET', url: '/dashboard/api/filtri', headers: { cookie: own.sessione! } });
+      expect(r.statusCode).toBe(200);
+      expect(r.json().nomi_business['1201170000006998']).toBe('1201170000006998');
+    } finally {
+      await admin.query(`DELETE FROM business`);
+    }
+    await app.close();
+  });
+
+  it('/filtri senza ClickUp (npm run locale): nomi_business con l\'id al posto del nome, 200', async () => {
+    const { app, kc } = await costruisciDash();
+    await datiDiProva();
+    const own = await accedi(app, kc, (nonce) => claimsBase({ realm_access: { roles: ['owner'] } }, nonce));
+    const r = await app.inject({ method: 'GET', url: '/dashboard/api/filtri', headers: { cookie: own.sessione! } });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().nomi_business).toEqual({ '1201170000006998': '1201170000006998' });
     await app.close();
   });
 
@@ -1225,7 +1263,7 @@ describe('accessibilità (P9, WCAG 2.2 AA)', () => {
     // l'avatar accanto al nome e' decorativo; da solo (assegnatario in una riga) e' un'immagine col nome
     expect(blocco('av')).toContain("{role:'img','aria-label':nome||'Non assegnato'}:{'aria-hidden':'true'}");
     expect(S).toContain('av(x.assegnato_a,null,true)');
-    expect(S).toContain("'aria-label':'Attività: '+(S.business||'Tutte le attività')");
+    expect(S).toContain("'aria-label':'Attività: '+(S.business?nomeBiz(S.business):'Tutte le attività')"); // il nome da ClickUp, non l'id (#159)
     expect(blocco('puntoBiz')).toContain("'aria-hidden':'true'");
     expect(S).toContain("'aria-label':'Nuova nota'");
     expect(S).toContain("'aria-label':'Promemoria'");

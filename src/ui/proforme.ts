@@ -185,7 +185,7 @@ function pf_riga(p){
     E('td',{text:p.progetto}),
     E('td',null,p.cliente?T(p.cliente):E('span',{class:'mut',text:'non letto da ClickUp'})),
     E('td',{class:'n num',text:euro2(p.totale)}),
-    E('td',null,[puntoBiz(p.attivita_nome),p.attivita_nome||p.attivita]),
+    E('td',null,[puntoBiz(p.attivita),p.attivita_nome||nomeBiz(p.attivita)]),
     E('td',null,etichette.length?E('div',{class:'row w'},etichette.map(function(t){return tag(t,'ambra');})):E('span',{class:'mut',text:'Nessuno'})),
     E('td',null,az)
   ]);
@@ -200,7 +200,7 @@ function pf_riga_inviare(x,emailOk){
     E('td',{text:x.documento}),
     E('td',null,x.cliente?T(x.cliente):E('span',{class:'mut',text:'vedi ClickUp'})),
     E('td',{class:'n num',text:euro2(x.totale)}),
-    E('td',null,[puntoBiz(x.attivita_nome),x.attivita_nome||x.attivita||'']),
+    E('td',null,[puntoBiz(x.attivita),x.attivita_nome||nomeBiz(x.attivita)]),
     E('td',{text:giorno(x.data)}),
     E('td',null,az)
   ]);
@@ -269,7 +269,7 @@ function pf_riga_bozza(b,spento){
     E('td',{class:'n num',text:euro2(b.firmato_per)}),
     E('td',{class:'n num'},b.valorepf===null||b.valorepf===undefined?E('span',{class:'mut',text:'sulle sottotask'}):T(euro2(b.valorepf))),
     E('td',{class:'n num',text:euro2(b.totale)}),
-    E('td',null,[puntoBiz(b.attivita_nome),b.attivita_nome||b.attivita]),
+    E('td',null,[puntoBiz(b.attivita),b.attivita_nome||nomeBiz(b.attivita)]),
     E('td',null,(stato||etichette.length)?E('div',{class:'row w'},(stato?[tag(stato,'verde')]:[]).concat(etichette.map(function(t){return tag(t,'ambra');}))):E('span',{class:'mut',text:'Nessuno'})),
     E('td',null,crea)
   ]);

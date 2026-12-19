@@ -57,7 +57,7 @@ function fatture(){
     f.righe.forEach(function(x){
       corpo.appendChild(E('tr',{class:'cl'+(x.stato==='annullato'?' ann':''),on:{click:function(){dettaglioDocumento(x.ref);}}},[
         E('td',{class:'nb'},E('b',null,E('button',{type:'button',class:'rl',text:(x.tipo==='fattura'?'Fattura ':x.tipo==='nota_credito'?'Nota di credito ':'Proforma ')+x.numero+'/'+x.anno,on:{click:function(ev){ev.stopPropagation();dettaglioDocumento(x.ref);}}}))),E('td',null,fat_cellaCliente(x,d.clienti_stato)),E('td',{class:'mut',text:giorno(x.data_riserva)}),
-        E('td',{text:x.business||''}),E('td',null,tag(x.fonte)),E('td',null,E('span',{class:'dot '+(x.stato==='annullato'?'rosso':x.stato==='consegnato'?'verde':x.stato==='inviato_sdi'?'blu':''),text:DOCST[x.stato]||x.stato})),
+        E('td',{text:nomeBiz(x.business)}),E('td',null,tag(x.fonte)),E('td',null,E('span',{class:'dot '+(x.stato==='annullato'?'rosso':x.stato==='consegnato'?'verde':x.stato==='inviato_sdi'?'blu':''),text:DOCST[x.stato]||x.stato})),
         E('td',{class:'nb'},fat_cellaPagamento(x)),
         E('td',{class:'n num',text:euro2(Number(x.totale))})
       ]));
@@ -122,7 +122,7 @@ function dettaglioDocumento(ref){
   return api('/documenti/'+enc(ref)).then(function(d){
     // Del documento il DB ha solo numero, data, stato, totale e attività (#84); il cliente (nome, P.IVA, email) è letto da ClickUp e non è salvato; le righe non ci sono.
     var corpo=E('div',{class:'col'},[
-      E('div',{class:'row w'},[E('span',{class:'dot '+(d.stato==='annullato'?'rosso':'verde'),text:DOCST[d.stato]||d.stato}),fat_tagPagamento(d.stato_pagamento),tag(d.business||'-','blu'),tag(d.fonte)]),
+      E('div',{class:'row w'},[E('span',{class:'dot '+(d.stato==='annullato'?'rosso':'verde'),text:DOCST[d.stato]||d.stato}),fat_tagPagamento(d.stato_pagamento),tag(d.business?nomeBiz(d.business):'-','blu'),tag(d.fonte)]),
       kv([['Riferimento',d.ref],['Data',data(d.data_riserva)],['Totale (prima del bollo)',euro2(Number(d.totale))],
         fat_collegata(d.fattura_collegata),nc_collegata(d.nota_credito_collegata),d.note_annullo?['Annullo',sdi_annulloTesto(d.note_annullo)]:null]),
       fat_cliente(d),

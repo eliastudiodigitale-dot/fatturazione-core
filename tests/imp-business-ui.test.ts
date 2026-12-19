@@ -98,6 +98,7 @@ describe('Business: archiviazione con dettaglio e conferma prima della POST', ()
       I: (n: string) => ({ tag: 'icona', a: { n }, k: null }),
       kv: (r: unknown) => ({ tag: 'kv', a: {}, k: r }),
       num: (n: number) => String(n),
+      nomeBiz: (id: string) => id,
       enc: encodeURIComponent,
       api: (p: string) => (log.push(`GET ${p}`), Promise.resolve({ business: { id: 'a.b', documenti: 3 }, avvisi_archiviazione: ['3 documenti collegati restano nello storico'] })),
       chiama: (m: string, p: string) => (log.push(`${m} ${p}`), post()),
@@ -243,7 +244,7 @@ describe('Utenti: sola lettura e link a Keycloak solo con un url', () => {
     expect(tutto).not.toMatch(/chiama\(/);
   });
   it('la ricerca locale cerca solo in sub, ruoli e attività (nessun nome né email, #76), senza distinguere le maiuscole', () => {
-    const filtra = compila<(u: unknown[], q: string) => { sub: string }[]>(['imp_ut_filtra'], 'imp_ut_filtra');
+    const filtra = compila<(u: unknown[], q: string) => { sub: string }[]>(['imp_ut_filtra'], 'imp_ut_filtra', { nomeBiz: (id: string) => (id === 'a.b' ? 'Nome Attività' : id) });
     const u = [
       { sub: 'Ada-1', nome: 'non usato', email: 'nascosta@nome.dominio', ruoli: ['owner'], business: ['a.b'] },
       { sub: 'bruno-2', ruoli: ['assistenza'], business: null },
@@ -251,6 +252,7 @@ describe('Utenti: sola lettura e link a Keycloak solo con un url', () => {
     expect(filtra(u, 'ADA').map((x) => x.sub)).toEqual(['Ada-1']);
     expect(filtra(u, 'assist').map((x) => x.sub)).toEqual(['bruno-2']);
     expect(filtra(u, 'a.b').map((x) => x.sub)).toEqual(['Ada-1']);
+    expect(filtra(u, 'nome attività').map((x) => x.sub)).toEqual(['Ada-1']); // anche per il nome letto da ClickUp (#159)
     expect(filtra(u, 'nascosta')).toEqual([]);
     expect(filtra(u, '  ').length).toBe(2);
     expect(filtra(u, 'zzz')).toEqual([]);

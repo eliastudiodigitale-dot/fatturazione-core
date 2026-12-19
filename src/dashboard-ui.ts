@@ -57,6 +57,7 @@ function carica(soloHash){
 function avvia(){
   Promise.all([api('/me'),api('/filtri'),api('/utenti').catch(function(){return {utenti:[]};}),api('/piani-sla')]).then(function(r){
     S.me=r[0];S.opz=r[1];S.utenti=r[2].utenti;S.piani=r[3];
+    uniNomiBiz(r[3].nomi_business); // nomi delle attività letti da ClickUp (#159): /filtri e /piani-sla, ripiego all'id
     /* OTP step-up (#112): fino a quando vale, per l'orologio di questa pagina */
     S.otpFino=r[0].otp&&r[0].otp.attivo?(r[0].otp.valido?Date.now()+r[0].otp.residuo_s*1000:0):null;
     // Attività configurate ma ancora senza dati devono poter essere scelte nei moduli; un ruolo ristretto vede solo le sue.

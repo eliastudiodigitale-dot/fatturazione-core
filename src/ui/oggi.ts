@@ -427,7 +427,7 @@ function widgetCoda(Q,cls){
     var az=azioniRiga(r),ck=az.filter(function(x){return x.id==='fatta';})[0];
     var s=[];
     if(r.cliente)s.push(E('span',{class:'cd-c',text:r.cliente}));
-    if(r.business&&!S.business){if(s.length)s.push(E('span',{class:'sep',text:'·'}));s.push(puntoBiz(r.business));s.push(E('span',{class:'sr',text:r.business}));}
+    if(r.business&&!S.business){if(s.length)s.push(E('span',{class:'sep',text:'·'}));s.push(puntoBiz(r.business));s.push(E('span',{class:'sr',text:nomeBiz(r.business)}));}
     if(r.scad){if(s.length)s.push(E('span',{class:'sep',text:'·'}));s.push(E('span',{class:'cd-d '+(r.scadTono||''),text:r.scad}));}
     var m=E(r.vai?'button':'div',{type:r.vai?'button':null,class:'cd-m',on:r.vai?{click:r.vai}:{}},[ck?null:E('span',{class:'cd-i g'+r.grav},I(r.icona,'s')),E('span',{class:'cd-t'},[E('b',{text:r.titolo}),E('span',{class:'cd-s'},s)])]);
     var kids=[];
@@ -562,17 +562,17 @@ function widgetStati(t){
 /** Ripartizione per attività (solo nella vista Tutti): barra proporzionale e tabella; un clic sulla riga apre quell'attività. Al massimo 5 righe. */
 function tabellaAttivita(righe,soldi,anno){
   var chiave=soldi?'fatturato_anno':'ticket_aperti';
-  var ord=righe.slice().sort(function(a,b){return (b[chiave]||0)-(a[chiave]||0)||String(a.business).localeCompare(String(b.business));}).slice(0,5);
+  var ord=righe.slice().sort(function(a,b){return (b[chiave]||0)-(a[chiave]||0)||nomeBiz(a.business).localeCompare(nomeBiz(b.business));}).slice(0,5);
   var barra=E('div',{class:'rip',role:'img','aria-label':soldi?'Fatturato per attività':'Ticket aperti per attività'});
   righe.forEach(function(r){
     if(!(r[chiave]>0))return;
-    var i=E('i',{class:'bz c'+hashN(r.business),title:r.business+': '+(soldi?euro(r[chiave]):num(r[chiave]))});
+    var i=E('i',{class:'bz c'+hashN(r.business),title:nomeBiz(r.business)+': '+(soldi?euro(r[chiave]):num(r[chiave]))});
     var cb=coloreBiz(r.business);if(cb)i.style.background=cb;
     i.style.flexGrow=r[chiave];i.style.flexBasis='0';barra.appendChild(i);
   });
   var th=[E('th',{scope:'col',text:'Attività'})].concat(soldi?[E('th',{scope:'col',class:'n',text:String(anno)})]:[]).concat([E('th',{scope:'col',class:'n',text:'Ticket'})]);
   var corpo=ord.map(function(r){
-    return E('tr',{class:'cl',on:{click:function(){impostaBusiness(r.business);}}},[E('td',{class:'nb'},E('button',{type:'button',class:'rl rl-in',title:'Mostra solo '+r.business,on:{click:function(ev){ev.stopPropagation();impostaBusiness(r.business);}}},[puntoBiz(r.business),E('b',{class:'nm',text:r.business})]))].concat(soldi?[E('td',{class:'n num',text:euro(r.fatturato_anno)})]:[]).concat([E('td',{class:'n num',text:num(r.ticket_aperti)})]));
+    return E('tr',{class:'cl',on:{click:function(){impostaBusiness(r.business);}}},[E('td',{class:'nb'},E('button',{type:'button',class:'rl rl-in',title:'Mostra solo '+nomeBiz(r.business),on:{click:function(ev){ev.stopPropagation();impostaBusiness(r.business);}}},[puntoBiz(r.business),E('b',{class:'nm',text:nomeBiz(r.business)})]))].concat(soldi?[E('td',{class:'n num',text:euro(r.fatturato_anno)})]:[]).concat([E('td',{class:'n num',text:num(r.ticket_aperti)})]));
   });
   return E('div',null,[barra,E('table',{class:'tbl cmp'},[E('caption',{class:'sr',text:'Clienti per attività'}),E('thead',null,E('tr',null,th)),E('tbody',null,corpo)])]);
 }
@@ -970,7 +970,7 @@ function report(){
       var th=['Attività','Clienti','Ticket aperti','SLA scaduti','Arrivati','Risolti','Prima risposta'].concat(S.me.soldi?['Fatture','Fatturato']:[]);
       pg.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h',text:'Confronto tra attività'}),E('div',{class:'b scroll'},bus.length?E('table',{class:'tbl'},[
         E('caption',{class:'sr',text:'Confronto tra attività'}),E('thead',null,E('tr',null,th.map(function(h,i){return E('th',{scope:'col',class:i?'n':'',text:h});}))),
-        E('tbody',null,bus.map(function(x){return E('tr',null,[E('td',null,E('span',{class:'cm'},[av(x.business,'sq'),E('b',{text:x.business})])),E('td',{class:'n',text:num(x.clienti)}),E('td',{class:'n',text:num(x.backlog)}),E('td',{class:'n'},x.sla_scaduti?tag(String(x.sla_scaduti),'rosso'):'0'),E('td',{class:'n',text:num(x.arrivati)}),E('td',{class:'n',text:num(x.risolti)}),E('td',{class:'n',text:ore(x.prima_risposta_media_ore)})].concat(S.me.soldi?[E('td',{class:'n',text:num(x.fatture)}),E('td',{class:'n',text:euro(x.fatturato)})]:[]));}))
+        E('tbody',null,bus.map(function(x){return E('tr',null,[E('td',null,E('span',{class:'cm'},[av(nomeBiz(x.business),'sq'),E('b',{text:nomeBiz(x.business)})])),E('td',{class:'n',text:num(x.clienti)}),E('td',{class:'n',text:num(x.backlog)}),E('td',{class:'n'},x.sla_scaduti?tag(String(x.sla_scaduti),'rosso'):'0'),E('td',{class:'n',text:num(x.arrivati)}),E('td',{class:'n',text:num(x.risolti)}),E('td',{class:'n',text:ore(x.prima_risposta_media_ore)})].concat(S.me.soldi?[E('td',{class:'n',text:num(x.fatture)}),E('td',{class:'n',text:euro(x.fatturato)})]:[]));}))
       ]):vuoto('Nessun dato','Compariranno quando i dati arrivano dalle integrazioni.','report'))]));
     }else if(fa2){
       pg.appendChild(E('div',{class:'kpis'},[
@@ -978,7 +978,7 @@ function report(){
         kpiCard({titolo:'Fatture emesse',icona:'fatture',valoreNum:fa2.fatture,cur:fa2.fatture,prev:fp&&fp.fatture,migliore:'alto'}),
         kpiCard({titolo:'Media per fattura',icona:'trattativa',valore:euro(fa2.media_fattura),cur:fa2.media_fattura,prev:fp&&fp.media_fattura,migliore:'alto'})
       ]));
-      var perBus=bus.filter(function(x){return x.fatturato>0;}).map(function(x){return {voce:x.business,n:Math.round(x.fatturato)};});
+      var perBus=bus.filter(function(x){return x.fatturato>0;}).map(function(x){return {voce:nomeBiz(x.business),n:Math.round(x.fatturato)};});
       pg.appendChild(E('div',{class:'grid g-oggi'},[card('Fatturato nel tempo',lineePunti(d.serie||[],[{chiave:'fatturato',nome:'Fatturato',classe:'ch1'}],euro,'rep-fatt','Fatturato nel tempo')),card('Per attività',donut({voci:perBus,centro:'€'}))]));
       pg.appendChild(card('Primi clienti per fatturato',fa2.top_clienti.length?barreOr(fa2.top_clienti.map(function(x){return {voce:x.nome,n:Math.round(x.fatturato)};})):vuoto('Nessun dato','','euro')));
     }

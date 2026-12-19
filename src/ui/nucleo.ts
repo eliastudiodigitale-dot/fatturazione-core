@@ -208,12 +208,31 @@ function coloreBiz(nome){
   var c=m[nome];
   return typeof c==='string'&&COLORE_BZ.test(c)?c:null;
 }
+/**
+ * Nome visibile di un'attività (#73, #159): l'id dello spazio ClickUp si traduce nel nome letto da ClickUp (S.opz.nomi_business, da /filtri, /piani-sla e /impostazioni/business).
+ * Senza nome (ClickUp non disponibile, locale, attività nuova) resta l'id. Solo per il TESTO visibile, title e aria-label: colori, filtri, valori dei select e chiavi restano sull'id.
+ */
+function nomeBiz(id){
+  var m=S.opz&&S.opz.nomi_business;
+  if(id==null||id==='')return '';
+  if(!m||typeof m!=='object'||!Object.prototype.hasOwnProperty.call(m,id))return String(id);
+  var n=m[id];
+  return typeof n==='string'&&n!==''?n:String(id);
+}
+/** Aggiunge nomi {id: nome} alla mappa del portale (le risposte di più rotte si uniscono; un id già noto non si perde). */
+function uniNomiBiz(nuovi){
+  if(!nuovi||typeof nuovi!=='object')return;
+  if(!S.opz)S.opz={};
+  if(!S.opz.nomi_business||typeof S.opz.nomi_business!=='object')S.opz.nomi_business={};
+  Object.keys(nuovi).forEach(function(k){if(typeof nuovi[k]==='string'&&nuovi[k]!=='')S.opz.nomi_business[k]=nuovi[k];});
+}
 /** Pallino colorato che identifica un'attività: il colore scelto in Impostazioni (cerchio SVG con fill) oppure, se manca o non è valido, quello automatico che deriva dal nome (stabile). */
 /** Il nome dell'attivita' e' sempre scritto accanto (o in un .sr): il pallino e' solo decorativo per i lettori di schermo. Il contorno (stroke con currentColor) tiene il contrasto non testuale anche sul fondo scuro. */
-function puntoBiz(nome){
-  if(!nome)return null;
-  var c=coloreBiz(nome);
-  if(!c)return E('i',{class:'bz c'+hashN(nome),title:nome,'aria-hidden':'true'});
+function puntoBiz(id){
+  if(!id)return null;
+  var nome=nomeBiz(id);
+  var c=coloreBiz(id);
+  if(!c)return E('i',{class:'bz c'+hashN(id),title:nome,'aria-hidden':'true'});
   var s=S2('svg',{class:'bz bzs',width:8,height:8,viewBox:'0 0 8 8','aria-hidden':'true',focusable:'false'});
   s.appendChild(S2('title',{},nome));
   s.appendChild(S2('circle',{cx:4,cy:4,r:3.5,fill:c,stroke:'currentColor','stroke-width':1,'stroke-opacity':0.4}));
@@ -458,7 +477,7 @@ document.addEventListener('click',function(ev){
 });
 function menuWs(ancora){
   var bus=S.opz.business||[];
-  var voci=[{titolo:'Attività'},{testo:'Tutte le attività',icona:'livelli',on:!S.business,fn:function(){impostaBusiness('');}}].concat(bus.map(function(b){return {testo:b,punto:b,on:S.business===b,fn:function(){impostaBusiness(b);}};}));
+  var voci=[{titolo:'Attività'},{testo:'Tutte le attività',icona:'livelli',on:!S.business,fn:function(){impostaBusiness('');}}].concat(bus.map(function(b){return {testo:nomeBiz(b),punto:b,on:S.business===b,fn:function(){impostaBusiness(b);}};}));
   popover(ancora,vociMenu(voci));
 }
 function impostaBusiness(b){S.business=b;setPref('business',b);aggiornaBadge();carica();}
@@ -480,7 +499,7 @@ function menu(){
   var R=rotta(),l=$('#lato'),fa=document.activeElement,chiave=fa&&l.contains(fa)?fa.getAttribute('data-nav'):null;
   var pa=popAperto&&popAperto.ancora&&l.contains(popAperto.ancora)?popAperto:null,chPop=pa?pa.ancora.getAttribute('data-nav'):null;
   l.textContent='';
-  var ws=E('button',{type:'button','data-pop':'1','data-nav':'ws',class:'ws-sw','aria-label':'Attività: '+(S.business||'Tutte le attività'),on:{click:function(e){menuWs(e.currentTarget);}}},[E('span',{class:'lg'},S.business?iniziali(S.business.replace(/\..*$/,'')):I('livelli')),E('span',{class:'tx'},[E('b',null,[S.business?puntoBiz(S.business):null,S.business||'Tutte le attività']),E('span',{text:'Attività'})]),I('su-giu','s')]);
+  var ws=E('button',{type:'button','data-pop':'1','data-nav':'ws',class:'ws-sw','aria-label':'Attività: '+(S.business?nomeBiz(S.business):'Tutte le attività'),on:{click:function(e){menuWs(e.currentTarget);}}},[E('span',{class:'lg'},S.business?iniziali(nomeBiz(S.business)):I('livelli')),E('span',{class:'tx'},[E('b',null,[S.business?puntoBiz(S.business):null,S.business?nomeBiz(S.business):'Tutte le attività']),E('span',{text:'Attività'})]),I('su-giu','s')]);
   l.appendChild(ws);
   VOCI.forEach(function(v){
     if(v.sec){l.appendChild(E('div',{class:'cap nav-sec',text:v.sec}));return;}
@@ -577,7 +596,7 @@ function paletta(){
     comandi().filter(function(c){return !q||c[1].toLowerCase().indexOf(q)>=0;}).forEach(function(c){(gruppi[c[0]]=gruppi[c[0]]||[]).push(c);});
     function intestazione(t){rs.appendChild(E('div',{class:'h cap',role:'presentation',text:t}));}
     function voce(icona,testo,sub,fn){var el=E('button',{type:'button',class:'pop-i',role:'option',id:'palette-v'+voci.length,tabindex:'-1','aria-selected':'false',on:{click:function(){esegui(fn);},mousemove:function(){ix=voci.indexOf(el);evid();}}},[I(icona,'s'),E('span',null,testo),sub?E('span',{class:'hint',text:sub}):null]);rs.appendChild(el);voci.push(el);}
-    if(ultimi.ticket.length){intestazione('Ticket');ultimi.ticket.forEach(function(x){voce('ticket',x.oggetto,x.cliente_nome||x.business,function(){S.t.vista='tutti';vai('ticket/'+enc(x.ref));});});}
+    if(ultimi.ticket.length){intestazione('Ticket');ultimi.ticket.forEach(function(x){voce('ticket',x.oggetto,x.cliente_nome||nomeBiz(x.business),function(){S.t.vista='tutti';vai('ticket/'+enc(x.ref));});});}
     if(ultimi.clienti.length){intestazione('Clienti');ultimi.clienti.forEach(function(x){voce('azienda',x.nome,x.email||x.partita_iva||'',function(){vai('crm/clienti/'+enc(x.clickup_task_id));});});}
     if(ultimi.documenti.length){intestazione('Documenti');ultimi.documenti.forEach(function(x){voce('documento',(x.tipo==='fattura'?'Fattura ':x.tipo==='nota_credito'?'Nota di credito ':'Proforma ')+x.numero+'/'+x.anno,x.cliente_nome||'',function(){vai('fatture/'+enc(x.ref));});});}
     Object.keys(gruppi).forEach(function(g){intestazione(g);gruppi[g].forEach(function(c){voce(c[2],c[1],'',c[3]);});});

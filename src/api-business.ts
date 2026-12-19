@@ -5,6 +5,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { DepsOperativo } from './dashboard-api.js';
 import { consenti, ctx, obj, type Guardie } from './api-comune.js';
 import { ErroreRichiesta, mezzanotteRoma } from './api-crm.js';
+import { nomiVisibiliAttivita } from './business-clickup.js';
 import { elencoAudit, scriviAudit, type FiltroAudit } from './audit.js';
 import { avvisiCollegati, cambiaStatoBusiness, creaBusiness, dettaglioBusiness, elencoBusiness, ID_BUSINESS, modificaBusiness, PALETTE_BUSINESS, type StatoBusiness } from './business.js';
 import { richiediAccessoRecente } from './dashboard-auth.js';
@@ -94,7 +95,8 @@ export function registraBusiness(app: FastifyInstance, deps: DepsOperativo, guar
     const stato = unico(req.query.stato, 'stato');
     if (stato !== undefined && stato !== '' && stato !== 'attivo' && stato !== 'archiviato') throw new ErroreRichiesta('stato non valido (attivo o archiviato)');
     const business = await elencoBusiness(pool, { stato: (stato || undefined) as StatoBusiness | undefined, q: corto(req.query.q, 'q') });
-    return { business, palette: [...PALETTE_BUSINESS] };
+    // Nomi letti da ClickUp (#73, #159), ripiego all'id: solo per il testo del portale.
+    return { business, palette: [...PALETTE_BUSINESS], nomi_business: await nomiVisibiliAttivita(deps.clickup, business.map((b) => b.id)) };
   });
 
   app.post<{ Body: { id: string; colore?: string | null } }>(

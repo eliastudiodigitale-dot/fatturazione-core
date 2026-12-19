@@ -176,7 +176,7 @@ function costruisciCoda(P){
     if(st.gr&&!r.voci.some(function(id){return id===st.gr||gruppoDi(id)===st.gr;}))return false;
     if(st.biz&&r.business!==st.biz)return false;
     if(st.miei&&!mio(r))return false;
-    if(st.q&&(r.titolo+' '+r.cliente+' '+(r.ref||'')+' '+(r.business||'')).toLowerCase().indexOf(st.q)<0)return false;
+    if(st.q&&(r.titolo+' '+r.cliente+' '+(r.ref||'')+' '+(r.business?nomeBiz(r.business):'')).toLowerCase().indexOf(st.q)<0)return false;
     return true;
   }
   /** La voce sotto cui compare la riga: quella scelta nel filtro, altrimenti la piu' grave (la riga compare una volta sola, le altre voci sono etichette). */
@@ -198,8 +198,8 @@ function costruisciCoda(P){
     var og=Q.gruppi.map(function(g){return [g.id,g.nome];});
     if(st.gr&&Q.voci[st.gr])og.push([st.gr,Q.gr[gruppoDi(st.gr)].corto+' › '+Q.voci[st.gr].chip]);
     chipW.appendChild(fchip('Gruppo',og,st.gr,function(v){st.gr=v;disegnaChip();disegna(false);}));
-    var bs=[];Q.righe.forEach(function(r){if(r.business&&bs.indexOf(r.business)<0)bs.push(r.business);});bs.sort();
-    if(!S.business&&bs.length>1)chipW.appendChild(fchip('Attività',bs.map(function(x){return [x,x];}),st.biz,function(v){st.biz=v;disegnaChip();disegna(false);}));
+    var bs=[];Q.righe.forEach(function(r){if(r.business&&bs.indexOf(r.business)<0)bs.push(r.business);});bs.sort(function(a,b){return nomeBiz(a).localeCompare(nomeBiz(b));});
+    if(!S.business&&bs.length>1)chipW.appendChild(fchip('Attività',bs.map(function(x){return [x,nomeBiz(x)];}),st.biz,function(v){st.biz=v;disegnaChip();disegna(false);}));
     chipW.appendChild(E('button',{type:'button',class:'fchip'+(st.miei?' on':''),'aria-pressed':st.miei?'true':'false',text:'Solo i miei',on:{click:function(){st.miei=!st.miei;disegnaChip();disegna(false);}}}));
   }
   function barra(visibili){
@@ -230,7 +230,7 @@ function costruisciCoda(P){
       E('td',{class:'ck'},ck),
       E('th',{scope:'row',class:'es-rh es-el'},E('span',{class:'es-eli'},[E('span',{class:'cd-i g'+r.grav},I(r.icona,'s')),E('span',{class:'es-elt'},[titolo,altre.length?E('span',{class:'es-altre s13',text:'anche: '+altre.join(', ')}):null])])),
       E('td',{class:'es-cl',text:r.cliente||'–'}),
-      S.business?null:E('td',null,r.business?E('span',{class:'es-bz'},[puntoBiz(r.business),r.business]):'–'),
+      S.business?null:E('td',null,r.business?E('span',{class:'es-bz'},[puntoBiz(r.business),nomeBiz(r.business)]):'–'),
       E('td',null,r.scad?E('span',{class:'cd-d '+(r.scadTono||''),text:r.scad}):'–'),
       E('td',{class:'es-az'},E('div',{class:'es-azi'},btns))
     ]);
@@ -284,7 +284,7 @@ function costruisciCoda(P){
     }
     P.impostaCsv(function(){
       var righe=[];
-      sezioni().forEach(function(s){s.righe.forEach(function(r){righe.push([s.g.nome,s.v.titolo,r.titolo,r.cliente||'',r.business||'',r.scad||'']);});});
+      sezioni().forEach(function(s){s.righe.forEach(function(r){righe.push([s.g.nome,s.v.titolo,r.titolo,r.cliente||'',nomeBiz(r.business),r.scad||'']);});});
       scaricaCsv('da-fare-adesso-'+giorniFa(0)+'.csv',['Gruppo','Voce','Elemento','Cliente','Attività','Scadenza'],righe);
     });
   }
@@ -457,7 +457,7 @@ function costruisciStati(P){
       righeLista=r.ticket;disegnaLista();
       cLs.titolo.textContent=etichetta()+(r.totale>r.ticket.length?' · primi '+r.ticket.length+' di '+num(r.totale):' · '+num(r.totale));
       P.impostaCsv(function(){
-        scaricaCsv('ticket-'+fl.tipo+(fl.v?'-'+fl.v:'')+'.csv',['Rif','Oggetto','Cliente','Stato','Priorità','Assegnato a','Attività'],righeLista.map(function(x){return [x.ref,x.oggetto,x.cliente_nome||x.cliente_email||'',ST[x.stato]||x.stato,PR[x.priorita]||x.priorita,assegnatoDi(x),x.business||''];}));
+        scaricaCsv('ticket-'+fl.tipo+(fl.v?'-'+fl.v:'')+'.csv',['Rif','Oggetto','Cliente','Stato','Priorità','Assegnato a','Attività'],righeLista.map(function(x){return [x.ref,x.oggetto,x.cliente_nome||x.cliente_email||'',ST[x.stato]||x.stato,PR[x.priorita]||x.priorita,assegnatoDi(x),nomeBiz(x.business)];}));
       });
     }).catch(function(){if(vivo(P)&&mio===tkL)esSostituisci(lista,esErrore(caricaLista));});
   }
@@ -499,15 +499,15 @@ function costruisciClienti(P){
     var k=ord.k;
     return righe.slice().sort(function(a,b){
       var x=a[k],y=b[k];
-      if(k==='business')return ord.dir*String(x).localeCompare(String(y));
+      if(k==='business')return ord.dir*nomeBiz(x).localeCompare(nomeBiz(y));
       x=x==null?-Infinity:x;y=y==null?-Infinity:y;
-      return ord.dir*(x-y)||String(a.business).localeCompare(String(b.business));
+      return ord.dir*(x-y)||nomeBiz(a.business).localeCompare(nomeBiz(b.business));
     });
   }
   function vaiAttivita(b){chiudiEspansoSubito();history.replaceState(null,'','#/oggi');impostaBusiness(b);}
   function colonne(){
     var c=[
-      {t:'Attività',k:'business',f:function(x){return E('button',{type:'button',class:'es-lnk',title:'Mostra solo questa attività',on:{click:function(){vaiAttivita(x.business);}}},[puntoBiz(x.business),x.business]);}},
+      {t:'Attività',k:'business',f:function(x){return E('button',{type:'button',class:'es-lnk',title:'Mostra solo questa attività',on:{click:function(){vaiAttivita(x.business);}}},[puntoBiz(x.business),nomeBiz(x.business)]);}},
       {t:'Clienti',n:1,k:'clienti',f:function(x){return num(x.clienti);}},
       {t:'Ticket aperti',n:1,k:'backlog',f:function(x){return num(x.backlog);}},
       {t:'SLA scaduti',n:1,k:'sla_scaduti',f:function(x){return x.sla_scaduti?tag(String(x.sla_scaduti),'rosso'):'0';}},
@@ -528,7 +528,7 @@ function costruisciClienti(P){
     if(rif){var b=$$('.es-ord',tb).filter(function(x){return x.textContent===rif;})[0];if(b)b.focus({preventScroll:true});}
     P.impostaCsv(function(){
       var c=colonne();
-      scaricaCsv('confronto-attivita-'+giorniFa(0)+'.csv',c.map(function(x){return x.t;}),ordinate().map(function(x){return c.map(function(y){return x[y.k];});}));
+      scaricaCsv('confronto-attivita-'+giorniFa(0)+'.csv',c.map(function(x){return x.t;}),ordinate().map(function(x){return c.map(function(y){return y.k==='business'?nomeBiz(x.business):x[y.k];});}));
     });
   }
   function caricaTabella(){
