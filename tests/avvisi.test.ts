@@ -231,9 +231,9 @@ describe('Telegram: solo i critici, con la soluzione e il comando', () => {
     expect(m).not.toMatch(/[⚠️🔐]/u);
   });
 
-  it('i quattro critici hanno Telegram, più la sola eccezione voluta delle proforme da approvare (#103); tutti gli altri codici del catalogo e quelli sconosciuti mai', async () => {
+  it('i cinque critici hanno Telegram, più la sola eccezione voluta delle proforme da approvare (#103); tutti gli altri codici del catalogo e quelli sconosciuti mai', async () => {
     const critici = Object.entries(CATALOGO).filter(([, v]) => v.gravita === 'critico').map(([k]) => k);
-    expect(critici.sort()).toEqual(['avvio_bloccato', 'contatore', 'pagamenti_migrazione_006_mancante', 'variabili_ripiego']);
+    expect(critici.sort()).toEqual(['avvio_bloccato', 'chiave_kid_mancante', 'contatore', 'pagamenti_migrazione_006_mancante', 'variabili_ripiego']);
     // L'unica voce non critica con Telegram: se ne compare un'altra, va decisa (#103), non aggiunta in silenzio.
     expect(Object.entries(CATALOGO).filter(([, v]) => v.gravita !== 'critico' && v.telegram).map(([k]) => k)).toEqual(['proforme_da_approvare']);
     const { n, inviati } = notificatore();
@@ -241,14 +241,14 @@ describe('Telegram: solo i critici, con la soluzione e il comando', () => {
     n.anomalia('codice_mai_visto', { causa: 'prova' });
     await attendi(n);
     await flush();
-    expect(inviati).toHaveLength(5);
-    expect(inviati.filter((m) => m.startsWith('CRITICO: '))).toHaveLength(4); // i critici portano ancora la soluzione completa
+    expect(inviati).toHaveLength(6);
+    expect(inviati.filter((m) => m.startsWith('CRITICO: '))).toHaveLength(5); // i critici portano ancora la soluzione completa
     expect(inviati.filter((m) => !m.startsWith('CRITICO: '))).toEqual(['Proforme da approvare: 0 proforme in attesa.\nApri il portale: voce Proforme da approvare (#/proforme).']);
     // gli altri sono comunque nel DB, per gravità
     const r = await righe();
     expect(r).toHaveLength(Object.keys(CATALOGO).length + 1);
     expect(r.find((x) => x.codice === 'codice_mai_visto')!.gravita).toBe('errore');
-    expect(r.filter((x) => x.gravita === 'critico')).toHaveLength(4);
+    expect(r.filter((x) => x.gravita === 'critico')).toHaveLength(5);
     expect(r.filter((x) => x.gravita === 'normale').map((x) => x.codice).sort()).toEqual(
       Object.entries(CATALOGO).filter(([, v]) => v.gravita === 'normale').map(([k]) => k).sort(),
     );
@@ -327,7 +327,7 @@ describe('catalogo', () => {
       const comandi = [s!.comando, s!.comandoDa?.('contatore 2026|fattura = 5 < massimo trovato 9')].filter((c): c is string => Boolean(c));
       expect(comandi.length, k).toBeGreaterThan(0);
       for (const c of comandi) {
-        const m = /^cd (\/[^ ]+) && (scripts\/rilascio\/([a-z0-9-]+\.sh))(?: (.+))?$/.exec(c);
+        const m = /^cd (\/[^ ]+) && (scripts\/(?:rilascio|vps)\/([a-z0-9-]+\.sh))(?: (.+))?$/.exec(c);
         expect(m, `${k}: ${c}`).not.toBeNull();
         expect(m![1]).toBe('/Users/elia/offline/REPO-locali/fatturazione-core');
         expect(existsSync(new URL(`../${m![2]}`, import.meta.url)), `${k}: manca ${m![2]}`).toBe(true);
@@ -344,15 +344,16 @@ describe('catalogo', () => {
           expect(args[2]).toMatch(/^[0-9]{1,6}$/);
         }
         if (['verifica.sh', 'correggi-config.sh', 'log-backup.sh'].includes(m![3]!)) expect(args).toEqual([]);
+        if (m![3] === 'chiave-riserva.sh') expect(['verifica', 'ripristina', 'esporta']).toContain(args[0]);
       }
       // ogni occorrenza di scripts/rilascio/*.sh, nei passi come nei comandi, e' preceduta da "cd <repo> && " (comando intero, copiabile)
       for (const testo of [...s!.passi, ...comandi]) {
-        for (const o of testo.matchAll(/scripts\/rilascio\/[a-z0-9-]+\.sh/g)) {
+        for (const o of testo.matchAll(/scripts\/(?:rilascio|vps)\/[a-z0-9-]+\.sh/g)) {
           expect(testo.slice(Math.max(0, o.index - `cd ${REPO} && `.length), o.index), `${k}: script nudo in "${testo}"`).toBe(`cd ${REPO} && `);
         }
       }
       // anche gli script citati nei passi esistono
-      for (const p of s!.passi) for (const sc of p.matchAll(/scripts\/rilascio\/([a-z0-9-]+\.sh)/g)) expect(existsSync(new URL(`../scripts/rilascio/${sc[1]}`, import.meta.url)), `${k}: ${sc[1]}`).toBe(true);
+      for (const p of s!.passi) for (const sc of p.matchAll(/scripts\/(rilascio|vps)\/([a-z0-9-]+\.sh)/g)) expect(existsSync(new URL(`../scripts/${sc[1]}/${sc[2]}`, import.meta.url)), `${k}: ${sc[2]}`).toBe(true);
       // nessun valore di segreto: solo nomi
       expect(JSON.stringify(s)).not.toMatch(/sk_|whsec_|Bearer|password/i);
     }

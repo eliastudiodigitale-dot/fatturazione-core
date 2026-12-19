@@ -1,4 +1,5 @@
-// Configurazione solo da variabili d'ambiente. I valori dei segreti non vengono mai loggati.
+// Configurazione solo da variabili d'ambiente (la chiave principale di cifratura, in produzione, dal file montato: src/chiave-file.ts). I valori dei segreti non vengono mai loggati.
+import { CIFRATURA_FILE_PREDEFINITO, leggiFileChiavi } from './chiave-file.js';
 
 export type Tipo = 'fattura' | 'proforma' | 'nota_credito';
 /** I tipi che hanno una lista ClickUp propria nella configurazione: la nota di credito sta nella stessa lista delle fatture (#124, #132). */
@@ -117,6 +118,12 @@ export interface CrmConfig {
 export interface CifraturaConfig {
   chiavi: Map<number, Buffer>;
   attiva: number;
+  /** Da dove vengono le chiavi: file montato di sola lettura (produzione, #157.4) o variabili d'ambiente (solo locale e prove). Assente = non dichiarato (prove). */
+  origine?: 'file' | 'env';
+  /** Percorso del file da cui sono state lette le chiavi (solo con origine 'file'): serve a rileggerlo quando si aggiunge una chiave nuova (#161). */
+  file?: string;
+  /** true = le chiavi sono nel file e nell'ambiente ci sono anche CIFRATURA_CHIAVI o CIFRATURA_KID_ATTIVO: valgono quelle del file, le variabili si tolgono. */
+  envIgnorata?: boolean;
 }
 export interface DashboardConfig {
   issuer: string;
@@ -418,15 +425,30 @@ export function caricaConfig(env: Env = process.env): Config {
 
 const KID_MAX = 2 ** 31 - 1;
 /**
- * CIFRATURA_CHIAVI="1:<base64>,2:<base64>" (ogni chiave: 32 byte casuali in base64) e CIFRATURA_KID_ATTIVO="2".
- * Entrambe o nessuna. I messaggi d'errore non contengono mai i valori delle chiavi (solo la posizione della voce).
- * Per generare una chiave: `openssl rand -base64 32`.
+ * Chiave principale (#157.4): se esiste il file (CIFRATURA_FILE, default /run/secrets/fatturazione/cifratura, src/chiave-file.ts) si legge da lì e le variabili
+ * d'ambiente CIFRATURA_* si ignorano; altrimenti valgono le variabili (locale e prove). Con CIFRATURA_FILE impostato il file deve esserci.
  */
 function leggiCifratura(env: Env): CifraturaConfig | undefined {
+  const esplicito = opt(env, 'CIFRATURA_FILE');
+  const percorso = esplicito ?? CIFRATURA_FILE_PREDEFINITO;
+  const daFile = leggiFileChiavi(percorso, { obbligatorio: esplicito !== undefined });
+  if (daFile) {
+    const c = analizzaCifratura(daFile.lista, daFile.attiva);
+    return { ...c, origine: 'file', file: percorso, envIgnorata: opt(env, 'CIFRATURA_CHIAVI') !== undefined || opt(env, 'CIFRATURA_KID_ATTIVO') !== undefined };
+  }
   const lista = opt(env, 'CIFRATURA_CHIAVI');
   const attivaRaw = opt(env, 'CIFRATURA_KID_ATTIVO');
   if (lista === undefined && attivaRaw === undefined) return undefined;
   if (lista === undefined || attivaRaw === undefined) throw new Error('cifratura configurata a metà: servono CIFRATURA_CHIAVI e CIFRATURA_KID_ATTIVO');
+  return { ...analizzaCifratura(lista, attivaRaw), origine: 'env' };
+}
+
+/**
+ * CIFRATURA_CHIAVI="1:<base64>,2:<base64>" (ogni chiave: 32 byte casuali in base64) e CIFRATURA_KID_ATTIVO="2".
+ * I messaggi d'errore non contengono mai i valori delle chiavi (solo la posizione della voce).
+ * Per generare una chiave: `openssl rand -base64 32`.
+ */
+export function analizzaCifratura(lista: string, attivaRaw: string): CifraturaConfig {
   const chiavi = new Map<number, Buffer>();
   const viste = new Set<string>();
   lista
@@ -466,6 +488,7 @@ export function riassuntoConfig(c: Config): Record<string, unknown> {
     pipelineCrm: Boolean(c.pipelineCrm),
     dashboard: Boolean(c.dashboard),
     cifratura: Boolean(c.cifratura),
+    cifraturaOrigine: c.cifratura?.origine ?? null,
     clickup: Boolean(c.clickup),
     telegram: Boolean(c.telegram),
     email: Boolean(c.email),

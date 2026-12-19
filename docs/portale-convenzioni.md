@@ -16,6 +16,7 @@ Servono a far lavorare più agenti in parallelo su file separati, senza conflitt
 Codice: `src/config-store.ts` (catalogo, `ConfigStore`), `src/audit.ts` (`scriviAudit`, usata nella stessa transazione della modifica), `src/api-impostazioni.ts` (rotte), `tests/impostazioni-variabili.test.ts`.
 
 **Variabili d'ambiente nuove (solo nomi, i valori non vanno mai scritti nei docs né nei log):**
+- `CIFRATURA_FILE`: percorso del file con le chiavi (default `/run/secrets/fatturazione/cifratura`, permessi 0400; in produzione le chiavi stanno qui, non nell'ambiente, #157.4; `src/chiave-file.ts`). Il file ha le stesse due voci qui sotto, una per riga; se c'è, `CIFRATURA_CHIAVI` e `CIFRATURA_KID_ATTIVO` dell'ambiente si ignorano.
 - `CIFRATURA_CHIAVI`: `kid:base64` separati da virgola; ogni chiave è di 32 byte casuali (`openssl rand -base64 32`), kid intero >= 0, senza doppioni.
 - `CIFRATURA_KID_ATTIVO`: il kid usato per le nuove scritture; deve essere tra quelli di `CIFRATURA_CHIAVI`.
 - Vanno impostate entrambe o nessuna (una sola = errore di avvio).

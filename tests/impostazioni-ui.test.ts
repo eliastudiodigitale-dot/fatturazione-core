@@ -288,14 +288,14 @@ describe('Impostazioni: voci e dispatch per permesso (#58 D15)', () => {
 
   it('owner: tutte le voci, nell’ordine, con la corrente segnata anche per i lettori di schermo', () => {
     const r = monta('variabili', OWNER);
-    expect(r.bottoni.map((b) => b.voce)).toEqual(['SLA', 'Risposte rapide', 'Variabili', 'Business', 'Utenti', 'Registro attività', 'Personalizza']);
+    expect(r.bottoni.map((b) => b.voce)).toEqual(['SLA', 'Risposte rapide', 'Variabili', 'Sicurezza', 'Business', 'Utenti', 'Registro attività', 'Personalizza']);
     expect(r.bottoni.filter((b) => b.on).map((b) => b.voce)).toEqual(['Variabili']);
     expect(r.bottoni.filter((b) => b.corrente === 'page').map((b) => b.voce)).toEqual(['Variabili']);
   });
 
   it('senza permessi: solo Personalizza; ogni voce compare solo con il suo permesso', () => {
     expect(monta('', {}).bottoni.map((b) => b.voce)).toEqual(['Personalizza']);
-    expect(monta('', { impostazioniVariabili: true }).bottoni.map((b) => b.voce)).toEqual(['Variabili', 'Personalizza']);
+    expect(monta('', { impostazioniVariabili: true }).bottoni.map((b) => b.voce)).toEqual(['Variabili', 'Sicurezza', 'Personalizza']);
     expect(monta('', { impostazioniBusiness: true }).bottoni.map((b) => b.voce)).toEqual(['Business', 'Personalizza']);
     expect(monta('', { utenti: true }).bottoni.map((b) => b.voce)).toEqual(['Utenti', 'Personalizza']);
     expect(monta('', { audit: true }).bottoni.map((b) => b.voce)).toEqual(['Registro attività', 'Personalizza']);

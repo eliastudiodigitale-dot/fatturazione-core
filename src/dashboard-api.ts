@@ -9,6 +9,8 @@ import { ErroreRichiesta, filtroTicket, mezzanotteRoma } from './api-crm.js';
 import { businessSchema, consenti, ctx, idNum, obj, testo } from './api-comune.js';
 import { registraImpostazioni } from './api-impostazioni.js';
 import { registraBusiness } from './api-business.js';
+import { registraSicurezza } from './api-sicurezza.js';
+import type { RotazioneChiave } from './rotazione-chiave.js';
 import { registraStudio } from './api-studio.js';
 import { registraAvvisi } from './api-avvisi.js';
 import { registraProforme } from './api-proforme.js';
@@ -73,6 +75,8 @@ export interface DepsOperativo {
   statoVariabili?: StatoVariabili;
   riavvio?: Riavvio;
   verificaIntegrazioni?: VerificaIntegrazioni;
+  /** Rotazione della chiave principale dal portale (#157.5, #161). Senza (cifratura non configurata o prove) le rotte rispondono 503. */
+  rotazioneChiave?: RotazioneChiave;
   /** Prove: fetch del servizio Gotenberg (PDF delle proforme, #110). Senza, quello di Node. */
   gotenbergFetch?: typeof fetch;
   /** Prove: chi invia le email (P4). Senza, si usa Brevo con la chiave di `cfg.email`; senza chiave l'invio risponde 409. */
@@ -326,6 +330,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
   const guardie = { lettura, scrittura };
   registraImpostazioni(app, d, guardie);
   registraBusiness(app, d, guardie);
+  registraSicurezza(app, d, guardie);
   registraStudio(app, d, guardie);
   registraAvvisi(app, d, guardie);
   registraProforme(app, d, guardie);

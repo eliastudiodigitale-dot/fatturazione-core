@@ -182,3 +182,64 @@ export function creaCifratura(opz: OpzioniCifratura): Cifratura {
     },
   };
 }
+
+/**
+ * Cifratura con kid attivo cambiabile e chiavi aggiungibili a processo acceso (rotazione dal portale, #157.5, #161): chi la usa tiene un solo riferimento
+ * e vede subito il kid nuovo, senza riavvio. Le chiavi non si tolgono mai finché il processo vive (una chiave tolta troppo presto lascerebbe valori illeggibili):
+ * la rimozione dal file vale dal riavvio successivo.
+ */
+export interface CifraturaRotabile extends Cifratura {
+  /** Cambia il kid per le nuove scritture; deve essere tra le chiavi note. */
+  impostaAttiva(kid: number): void;
+  /** Aggiunge chiavi nuove; restituisce i kid aggiunti. Un kid già noto con una chiave diversa, o una chiave già usata da un altro kid, è un errore. */
+  aggiungiChiavi(nuove: Map<number, Buffer>): number[];
+  /** I kid di cui il processo conosce la chiave, ordinati. */
+  kidDisponibili(): number[];
+}
+
+export function creaCifraturaRotabile(opz: OpzioniCifratura): CifraturaRotabile {
+  const chiavi = new Map<number, Buffer>([...opz.chiavi].map(([k, v]) => [k, Buffer.from(v)]));
+  let attiva = opz.attiva;
+  let corrente = creaCifratura({ chiavi, attiva });
+  const ricostruisci = () => {
+    corrente = creaCifratura({ chiavi, attiva });
+  };
+  return {
+    get attiva() {
+      return attiva;
+    },
+    cifra: (valore, aad) => corrente.cifra(valore, aad),
+    decifra: (testo, aad) => corrente.decifra(testo, aad),
+    indice: (valore, tipo) => corrente.indice(valore, tipo),
+    indiciTutti: (valore, tipo) => corrente.indiciTutti(valore, tipo),
+    kidDi: (testo) => corrente.kidDi(testo),
+    verificaKid: (kids) => corrente.verificaKid(kids),
+    impostaAttiva(kid) {
+      validaKid(kid);
+      if (!chiavi.has(kid)) throw new ErroreCifratura('la chiave attiva non è tra le chiavi');
+      attiva = kid;
+      ricostruisci();
+    },
+    aggiungiChiavi(nuove) {
+      const aggiunti: number[] = [];
+      const usate = new Set([...chiavi.values()].map((b) => b.toString('hex')));
+      for (const [kid, master] of nuove) {
+        validaKid(kid);
+        if (!Buffer.isBuffer(master) || master.length !== MASTER_BYTE) throw new ErroreCifratura(`la chiave ${kid} deve essere di ${MASTER_BYTE} byte`);
+        const nota = chiavi.get(kid);
+        if (nota) {
+          if (!nota.equals(master)) throw new ErroreCifratura(`la chiave ${kid} è cambiata: un kid non si riassegna`);
+          continue;
+        }
+        const hex = master.toString('hex');
+        if (usate.has(hex)) throw new ErroreCifratura(`la chiave ${kid} è uguale a quella di un altro kid`);
+        usate.add(hex);
+        aggiunti.push(kid);
+      }
+      for (const kid of aggiunti) chiavi.set(kid, Buffer.from(nuove.get(kid)!));
+      if (aggiunti.length > 0) ricostruisci();
+      return aggiunti.sort((a, b) => a - b);
+    },
+    kidDisponibili: () => [...chiavi.keys()].sort((a, b) => a - b),
+  };
+}

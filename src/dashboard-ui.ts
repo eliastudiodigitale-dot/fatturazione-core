@@ -13,6 +13,7 @@ import { FATTURE } from './ui/fatture.js';
 import { FAT_PAGAMENTI } from './ui/fat-pagamenti.js';
 import { IMPOSTAZIONI } from './ui/impostazioni.js';
 import { IMP_VARIABILI } from './ui/imp-variabili.js';
+import { IMP_SICUREZZA } from './ui/imp-sicurezza.js';
 import { IMP_BUSINESS } from './ui/imp-business.js';
 import { IMP_FATTURAZIONE } from './ui/imp-fatturazione.js';
 import { AVVISI } from './ui/avvisi.js';
@@ -75,7 +76,7 @@ function avvia(){
 avvia();
 `;
 
-const SCRIPT = ["'use strict';", NUCLEO, GRAFICI, WIDGET, OGGI, VISTE_ESPANSE, TICKET, CRM, FATTURE, FAT_PAGAMENTI, IMPOSTAZIONI, IMP_VARIABILI, IMP_BUSINESS, IMP_FATTURAZIONE, AVVISI, PROFORME, FATTURA_SDI, NOTA_CREDITO, AVVIO].join('\n');
+const SCRIPT = ["'use strict';", NUCLEO, GRAFICI, WIDGET, OGGI, VISTE_ESPANSE, TICKET, CRM, FATTURE, FAT_PAGAMENTI, IMPOSTAZIONI, IMP_VARIABILI, IMP_SICUREZZA, IMP_BUSINESS, IMP_FATTURAZIONE, AVVISI, PROFORME, FATTURA_SDI, NOTA_CREDITO, AVVIO].join('\n');
 
 /** Pagina completa; `nonce` è quello della Content-Security-Policy di questa risposta. */
 export function paginaDashboard(nonce: string): string {

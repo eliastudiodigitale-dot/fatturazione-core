@@ -26,7 +26,7 @@ Clienti, SLA e dashboard (#42, #45, #67, #72, dettagli in docs/crm-ticket.md):
 - SLA: non sono variabili. Le regole (valori di partenza, SLA standard e piani per attività) stanno nel DB (`sla_business`, `sla_piani`) e si cambiano dal portale, Impostazioni > SLA (#46, #48)
 - ClickUp clienti: CLICKUP_LIST_ID_CLIENTI, CLICKUP_CLIENTI_CAMPO_{EMAIL,PIVA,CF,TELEFONO,BUSINESS}_ID (servono a S3, #67)
 - dashboard (tutte o nessuna): KEYCLOAK_ISSUER, KEYCLOAK_CLIENT_ID, KEYCLOAK_CLIENT_SECRET, DASHBOARD_SESSION_SECRET (min 32 caratteri), DASHBOARD_URL_BASE, KEYCLOAK_CLAIM_BUSINESS (default `business`), KEYCLOAK_ACR_RICHIESTO (default `mfa`), KEYCLOAK_AMR_AMMESSI (default `otp,hwk,swk,webauthn`)
-- cifratura (#54, #58): CIFRATURA_CHIAVI (`kid:base64`, 32 byte per chiave), CIFRATURA_KID_ATTIVO; insieme o nessuna
+- cifratura (#54, #58, #157.4): in produzione la chiave principale è nel file di sola lettura `CIFRATURA_FILE` (default `/run/secrets/fatturazione/cifratura`, permessi 0400, due righe `CIFRATURA_CHIAVI=kid:base64,...` e `CIFRATURA_KID_ATTIVO=kid`); le variabili `CIFRATURA_CHIAVI` e `CIFRATURA_KID_ATTIVO` (`kid:base64`, 32 byte per chiave; insieme o nessuna) valgono solo se il file non c'è (locale e prove) e in produzione danno un avviso nel log. Guida: `docs/sicurezza/chiave-principale.md`
 
 ## Variabili del portale e variabili di avvio (#91, #99, #100)
 

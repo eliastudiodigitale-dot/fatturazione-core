@@ -108,10 +108,26 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
       comando: DA_REPO('scripts/rilascio/verifica.sh'),
     },
   },
+  chiave_kid_mancante: {
+    gravita: 'critico',
+    titolo: 'Chiave principale di cifratura mancante: alcuni valori cifrati nel DB non si possono leggere',
+    soluzione: {
+      dove: 'Mac',
+      passi: [
+        'Nel DB ci sono valori cifrati con una chiave (il kid nel dettaglio dell’avviso) che non è nel file delle chiavi del servizio: finché manca, quei valori non si decifrano e non vengono toccati. Nessun dato è perso se la chiave torna.',
+        'Non togliere altre chiavi dal file e non attivare altri kid finché non è risolto.',
+        `Controlla la copia di riserva cifrata (chiede la passphrase, non mostra la chiave): ${DA_REPO('scripts/vps/chiave-riserva.sh verifica')}`,
+        `Se il Secret del VPS ha perso la chiave, ricrealo dalla copia di riserva (guida docs/sicurezza/chiave-principale.md, sezione Ripristino): ${DA_REPO('scripts/vps/chiave-riserva.sh ripristina')}`,
+        'Poi riavvia il servizio (kubectl -n platform rollout restart deployment/fatturazione-core); l’avviso deve sparire.',
+      ],
+      comando: DA_REPO('scripts/vps/chiave-riserva.sh verifica'),
+    },
+  },
 
   // ---------------------------------------------------------------- errori (solo nel portale)
   variabili_db_non_lette: { gravita: 'errore', titolo: 'Variabili del portale non lette dal DB: il servizio è partito con i valori dell’ambiente' },
   variabili_scartate: { gravita: 'errore', titolo: 'Valori delle Variabili del portale scartati perché non utilizzabili: vale l’ambiente' },
+  rotazione_chiave_errore: { gravita: 'errore', titolo: 'Ri-cifratura della chiave principale non completata: alcuni valori non sono stati convertiti; riprovare dal portale (Impostazioni > Sicurezza)' },
   riconciliazione: { gravita: 'errore', titolo: 'La riconciliazione notturna ha trovato differenze da guardare' },
   fonte_senza_elaboratore: { gravita: 'errore', titolo: 'Evento ricevuto da una fonte non attiva: resta in coda' },
   stripe_incasso_su_documento_annullato: { gravita: 'errore', titolo: 'Incasso Stripe su un documento annullato: da guardare a mano' },
@@ -169,6 +185,7 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
   gc_incasso_su_fattura_gia_pagata: { gravita: 'normale', titolo: 'Incasso GoCardless su una fattura già pagata: registrato, stato invariato' },
   stripe_evento_account_collegato: { gravita: 'normale', titolo: 'Evento Stripe di un account collegato: ignorato' },
   clickup_task_dal_servizio: { gravita: 'normale', titolo: 'Task creata dal servizio senza conferma del flusso n8n: controllare l’invio della proforma' },
+  rotazione_chiave_finita: { gravita: 'normale', titolo: 'Ri-cifratura della chiave principale completata' },
   accesso_login_owner: { gravita: 'normale', titolo: 'Accesso come owner' },
   proforme_da_approvare: { gravita: 'normale', titolo: 'Proforme da approvare', telegram: { testo: messaggioProforme } },
 };

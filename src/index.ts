@@ -20,6 +20,8 @@ import { SlaStore } from './sla.js';
 import { INTERVALLO_PROFORME_SEC, creaFlussoProforme } from './proforme-flusso.js';
 import { INTERVALLO_FATTURE_SEC, creaScannerFatture } from './fatture-scanner.js';
 import { contestoEmissione } from './emissione.js';
+import type { CifraturaRotabile } from './cifratura.js';
+import { creaRotazioneChiave } from './rotazione-chiave.js';
 
 // Configurazione: l'ambiente serve al pool e come ripiego; sopra si applicano i valori salvati dal portale (Impostazioni > Variabili, #91), che prevalgono.
 // Se il DB non si legge, un valore non vale o la configurazione risultante non si carica, il servizio parte con l'ambiente e avvisa (src/variabili-attive.ts).
@@ -62,7 +64,18 @@ const riavvio = creaRiavvio({
 });
 const verificaIntegrazioni = creaVerificaIntegrazioni({ cfg, stato: statoVariabili, clickup });
 
-const app = await creaApp({ cfg, pool, blocco, eventi, stripe, notif, sla, clickup: portaleClickUp, variabili: { configStore, statoVariabili, riavvio, verificaIntegrazioni } });
+// Chiave principale (#157.4, #157.5, #161): in produzione si legge dal file montato di sola lettura; le variabili d'ambiente sono solo un ripiego per locale e prove.
+if (cfg.cifratura?.origine === 'env' && process.env['NODE_ENV'] === 'production') boot.warn({ evento: 'cifratura_da_ambiente' }, 'chiave principale letta da variabili d’ambiente: in produzione va nel file montato 0400 (docs/sicurezza/chiave-principale.md)');
+if (cfg.cifratura?.envIgnorata) boot.warn({ evento: 'cifratura_ambiente_ignorata' }, 'la chiave principale è nel file: CIFRATURA_CHIAVI e CIFRATURA_KID_ATTIVO nell’ambiente sono ignorate e vanno tolte dal Secret');
+// Rotazione dal portale: kid attivo scelto dal portale, controllo dei kid presenti nel DB e ripresa di una ri-cifratura rimasta a metà.
+const cifraturaInUso = configStore.cifraturaInUso;
+const rotazioneChiave =
+  cfg.cifratura && cifraturaInUso && 'impostaAttiva' in cifraturaInUso
+    ? creaRotazioneChiave({ pool, cifratura: cifraturaInUso as CifraturaRotabile, kidFile: cfg.cifratura.attiva, fileChiavi: cfg.cifratura.file, lavori, notif, log: boot, invalida: () => configStore.invalida() })
+    : undefined;
+await rotazioneChiave?.avvia();
+
+const app = await creaApp({ cfg, pool, blocco, eventi, stripe, notif, sla, clickup: portaleClickUp, variabili: { configStore, statoVariabili, riavvio, verificaIntegrazioni, rotazioneChiave } });
 app.log.info({ config: riassuntoConfig(cfg) }, 'avvio');
 if ((cfg.stripe || cfg.gocardless) && !cfg.pagamentiTipo) app.log.warn('PAGAMENTI_TIPO_DOCUMENTO non impostata: webhook di pagamento disattivati');
 if (!clickup) app.log.warn('ClickUp non configurato: worker e confronto ClickUp disattivati');
@@ -131,7 +144,10 @@ ogni(60, 'riconciliazione', async () => {
 // Arresto ordinato (SIGTERM, SIGINT e riavvio per le variabili): timer fermati, richieste e lavori in corso aspettati con un tetto, poi pool e uscita.
 const chiudi = creaArresto({
   log: app.log,
-  ferma: () => pianificatore.ferma(),
+  ferma: () => {
+    pianificatore.ferma();
+    rotazioneChiave?.ferma();
+  },
   chiudiApp: () => app.close(),
   chiudiPool: async () => {
     await notif.attendi?.(); // gli avvisi già richiesti arrivano nel DB prima che il pool si chiuda

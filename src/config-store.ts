@@ -5,7 +5,7 @@
 import type pg from 'pg';
 import { controlloUrlInterno, type Config } from './config.js';
 import { scriviAudit } from './audit.js';
-import { creaCifratura, type Cifratura } from './cifratura.js';
+import { creaCifraturaRotabile, type Cifratura } from './cifratura.js';
 import { inTransazione } from './db.js';
 
 export type CodiceErroreConfig = 400 | 404 | 503;
@@ -287,6 +287,10 @@ export class ConfigStore {
   get pronta(): boolean {
     return this.cifratura !== undefined;
   }
+  /** La cifratura in uso (la stessa dei segreti), per la rotazione della chiave principale dal portale (#161). */
+  get cifraturaInUso(): Cifratura | undefined {
+    return this.cifratura;
+  }
   get catalogo(): VoceCatalogo[] {
     return [...this.voci.values()];
   }
@@ -381,13 +385,14 @@ export class ConfigStore {
     const cif = this.serve();
     const v = validaValore(voce, valore) as string;
     const cifrato = cif.cifra(v, `segreti:${chiave}`);
+    const kid = cif.kidDi(cifrato); // il kid dichiarato nel testo cifrato, non `cif.attiva` riletto dopo: colonna e testo coincidono sempre (CHECK della 006)
     await inTransazione(this.pool, async (c) => {
       await c.query(
         `INSERT INTO segreti (chiave, valore_cifrato, kid, impostata_da) VALUES ($1, $2, $3, $4)
          ON CONFLICT (chiave) DO UPDATE SET valore_cifrato = EXCLUDED.valore_cifrato, kid = EXCLUDED.kid, impostata_il = now(), impostata_da = EXCLUDED.impostata_da`,
-        [chiave, cifrato, cif.attiva, daSub(PREFISSO_SCRITTURA, attore.chi)],
+        [chiave, cifrato, kid, daSub(PREFISSO_SCRITTURA, attore.chi)],
       );
-      await scriviAudit(c, { chi: attore.chi, ruolo: attore.ruolo, azione: 'segreto.impostato', oggetto: chiave, rete: attore.rete, dettagli: { tipo: 'segreto', kid: cif.attiva } });
+      await scriviAudit(c, { chi: attore.chi, ruolo: attore.ruolo, azione: 'segreto.impostato', oggetto: chiave, rete: attore.rete, dettagli: { tipo: 'segreto', kid } });
     });
     this.invalida();
   }
@@ -397,13 +402,14 @@ export class ConfigStore {
     this.ammessa(chiave, true);
     const cif = this.serve();
     const cifrato = cif.cifra(MARCATORE_REVOCA, `segreti:${chiave}`);
+    const kid = cif.kidDi(cifrato);
     await inTransazione(this.pool, async (c) => {
       const r = await c.query(
         `UPDATE segreti SET valore_cifrato = $2, kid = $3, impostata_il = now(), impostata_da = $4 WHERE chiave = $1 AND left(impostata_da, 2) <> $5`,
-        [chiave, cifrato, cif.attiva, daSub(PREFISSO_REVOCA, attore.chi), PREFISSO_REVOCA],
+        [chiave, cifrato, kid, daSub(PREFISSO_REVOCA, attore.chi), PREFISSO_REVOCA],
       );
       if (r.rowCount === 0) throw new ErroreConfig(404, `${chiave}: nessun segreto da revocare`);
-      await scriviAudit(c, { chi: attore.chi, ruolo: attore.ruolo, azione: 'segreto.revocato', oggetto: chiave, rete: attore.rete, dettagli: { tipo: 'segreto', kid: cif.attiva } });
+      await scriviAudit(c, { chi: attore.chi, ruolo: attore.ruolo, azione: 'segreto.revocato', oggetto: chiave, rete: attore.rete, dettagli: { tipo: 'segreto', kid } });
     });
     this.invalida();
   }
@@ -486,5 +492,5 @@ export class ConfigStore {
 
 /** Store del servizio: cifratura dalla configurazione (assente = 503 sulle funzioni Variabili) e catalogo ricavato dalla configurazione. */
 export function creaConfigStore(pool: pg.Pool, cfg: Pick<Config, 'cifratura'>): ConfigStore {
-  return new ConfigStore({ pool, catalogo: catalogoVariabili(), cifratura: cfg.cifratura ? creaCifratura(cfg.cifratura) : undefined });
+  return new ConfigStore({ pool, catalogo: catalogoVariabili(), cifratura: cfg.cifratura ? creaCifraturaRotabile(cfg.cifratura) : undefined });
 }

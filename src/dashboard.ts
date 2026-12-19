@@ -37,6 +37,7 @@ export interface DepsDashboard {
   statoVariabili?: DepsOperativo['statoVariabili'];
   riavvio?: DepsOperativo['riavvio'];
   verificaIntegrazioni?: DepsOperativo['verificaIntegrazioni'];
+  rotazioneChiave?: DepsOperativo['rotazioneChiave'];
   /** Prove: finto Keycloak e orologio. */
   fetchFn?: typeof fetch;
   /** Prove: finto Gotenberg (PDF delle proforme, #110). */
@@ -216,5 +217,5 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
   const emailCrm = creaServizioEmailCrm({ pool: d.pool, portale: d.clickup, cfg: d.appCfg, lead: pipeline, clienti: ambitoClienti, log: app.log });
   const duplicati = creaClientiDuplicati({ portale: d.clickup, ambito: ambitoClienti });
   registraLetture(app, { pool: d.pool, clienti: clientiCrm, ticket, clickup: d.clickup, identitaDi: (req) => req.sessione!.email ?? req.sessione!.nome }, '/dashboard/api', [richiediSessione], (req) => ambitoDiSessione(req.sessione!));
-  registraOperativo(app, { pool: d.pool, ticket, pipeline, emailCrm, duplicati, cfg: d.appCfg, notif: d.notif, sla: d.sla, blocco: d.blocco, transito: d.transito, clickup: d.clickup, clientiDocumenti, clientiCrm, clientiScrittura, configStore: d.configStore, statoVariabili: d.statoVariabili, riavvio: d.riavvio, verificaIntegrazioni: d.verificaIntegrazioni, gotenbergFetch: d.gotenbergFetch, email: d.email }, richiediSessione, cfg.urlBase);
+  registraOperativo(app, { pool: d.pool, ticket, pipeline, emailCrm, duplicati, cfg: d.appCfg, notif: d.notif, sla: d.sla, blocco: d.blocco, transito: d.transito, clickup: d.clickup, clientiDocumenti, clientiCrm, clientiScrittura, configStore: d.configStore, statoVariabili: d.statoVariabili, riavvio: d.riavvio, verificaIntegrazioni: d.verificaIntegrazioni, rotazioneChiave: d.rotazioneChiave, gotenbergFetch: d.gotenbergFetch, email: d.email }, richiediSessione, cfg.urlBase);
 }

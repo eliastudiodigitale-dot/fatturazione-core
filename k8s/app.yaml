@@ -25,6 +25,10 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
+        # Il file della chiave principale (volume Secret `cifratura`, 0400, di root) deve poter essere letto dall'utente non root 65532: con fsGroup il kubelet
+        # dà il file al gruppo 65532 e lo porta a 0440. Il servizio accetta solo questo (src/chiave-file.ts: nessun accesso ad altri, gruppo solo lettura e solo
+        # se è un gruppo del processo); permessi più larghi = avvio rifiutato (fail closed). [DA VERIFICARE su k3s: mode e proprietario con `ls -ln`, vedi docs/sicurezza/chiave-principale.md]
+        fsGroup: 65532
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: app
@@ -64,9 +68,17 @@ spec:
             failureThreshold: 3
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
+            # Chiave principale di cifratura (#157.4): file di sola lettura /run/secrets/fatturazione/cifratura, mai variabile d'ambiente (CIFRATURA_FILE è il percorso, default questo).
+            - {name: cifratura, mountPath: /run/secrets/fatturazione, readOnly: true}
       volumes:
         - name: tmp
           emptyDir: {sizeLimit: 16Mi}
+        - name: cifratura
+          secret:
+            secretName: fatturazione-cifratura   # lo crea Elia con scripts/vps/crea-secret.sh cifratura PRIMA del deploy; senza, il pod non parte (voluto)
+            defaultMode: 256                      # = 0400 in ottale
+            items:
+              - {key: cifratura, path: cifratura}
 ---
 apiVersion: v1
 kind: Service
