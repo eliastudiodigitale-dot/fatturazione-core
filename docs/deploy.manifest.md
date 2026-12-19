@@ -16,7 +16,7 @@ Descrive ciò che il repo documenta al 2026-11-07. Il servizio **non è mai stat
 | Riallineamento contatore | `scripts/riallinea-contatore.sql` | Solo dopo un ripristino del DB (SPEC 7), manuale, ruolo owner |
 | Ricognizione | `scripts/vps/ricognizione.sh` | Sola lettura, raccoglie i dati del VPS |
 | Creazione Secret | `scripts/vps/crea-secret.sh api\|offsite` | Interattivo sul VPS: genera i 3 token, chiede le chiavi senza mostrarle |
-| Backup fuori VPS | `k8s/backup-offsite-cronjob.yaml` | 04:10, copia cifrata (rclone crypt) su Backblaze B2 (decisione #22); NON applicato |
+| Backup fuori VPS | `k8s/backup-offsite-cronjob.yaml` | 03:10 UTC, copia cifrata (rclone crypt) su Backblaze B2 (#22); ATTIVO e verificato da Elia il 2026-12-19 con `scripts/rilascio/log-backup.sh` (#152) |
 | Riallineamento contatore (Job) | `scripts/rilascio/riallinea.sh <anno> <tipo> <ultimo>` | Prima della prima emissione: porta il contatore oltre i numeri già usati a mano (ClickUp, cassetto fiscale) |
 | Workflow n8n proforme | `n8n/adatta-proforma.mjs` (+ `n8n/prepara-busta.js`) genera `n8n/auto-proforma-servizio.json` (non committato) dall'export del flusso attuale (`scripts/vps/esporta-flusso-proforma.sh`) | Il flusso "auto_pro-forma" di Elia con il numero preso dal servizio; si importa spento come workflow NUOVO (il vecchio resta per il rollback). Credenziale nuova "fatturazione-core" (Header Auth) |
 | Ricognizione 3 | `scripts/vps/ricognizione-3.sh` | Sola lettura: campi di progetti e contatti, workflow n8n esistenti su fatture |
@@ -48,7 +48,7 @@ Non esiste nel repo. Gli unici ambienti di prova sono il Postgres locale dei tes
   2. Migrazioni col Job, una alla volta e in ordine: `scripts/rilascio/migra.sh <file>`. Per il rilascio 0.2.0: `005_sla_risposte_utenti.sql`, poi `006_impostazioni_business_pagata.sql` (verifica: `scripts/rilascio/verifica-006.sh`), poi `007_documenti_totale_attivita.sql` (verifica: `scripts/rilascio/verifica-007.sh`). La 007 elimina `riserva_numero` a 5 parametri: il codice 0.1.4 non riserva più numeri dopo di lei, quindi si applica subito prima del deploy del codice nuovo, con i nuovi valori di `STRIPE_BUSINESS_PER_ACCOUNT` e `GC_BUSINESS_PREDEFINITO` (id degli spazi ClickUp, li imposta Elia) pronti nello stesso rilascio. Poi, quando si vuole il centro avvisi nel portale, `008_avvisi.sql` (verifica: `scripts/rilascio/verifica-008.sh`): è indipendente dalle altre, non tocca funzioni né tabelle esistenti e non è vincolata al momento del deploy. Solo descrizione: il rilascio lo esegue Elia.
   3. Riallineamento del contatore ai numeri già usati: `scripts/rilascio/riallinea.sh <anno> fattura|proforma <ultimo>`. Senza, il servizio resta bloccato (vede i numeri storici in ClickUp).
   4. Import dell'immagine in k3s e apply dei manifest: `scripts/rilascio/rilascia.sh <tag>` (fa anche test e build in locale). L'import chiede la password di sudo (sul VPS sudo non è senza password).
-  5. Backup fuori VPS: `scripts/vps/crea-secret.sh offsite`, poi `kubectl apply -f k8s/backup-offsite-cronjob.yaml`.
+  5. Backup fuori VPS: già attivo (#152); al rilascio solo verificarlo con `scripts/rilascio/log-backup.sh`, niente da applicare.
 - **Verifica:**
   - `kubectl -n platform rollout status deployment/fatturazione-core`;
   - readiness `/readyz` (200 = pronto, 503 = DB non raggiungibile o modalità bloccata);

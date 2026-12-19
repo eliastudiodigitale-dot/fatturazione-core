@@ -32,6 +32,6 @@ Fonte di quanto sotto: SPEC.md sez. 2 (verificata il 2026-11-07 dall'autore dell
 - Deploy: manuale, lo esegue solo Elia con la chiave `claude-deploy` (passphrase = approvazione). Manifest in `k8s/`, passi in docs/deploy.manifest.md, script in `scripts/rilascio/`. Nessun registry: immagine importata in k3s (decisione #23).
 - Rollback: [DA VERIFICARE]
 
-Note: il backup è sullo stesso disco del VPS; copia fuori dal VPS ancora da fare. `local-path` non applica la quota del PVC. n8n usa il superutente `services` e può leggere `fatturazione` (buco noto).
+Note: il backup locale è sullo stesso disco del VPS; la copia offsite cifrata su B2 è attiva e verificata il 2026-12-19 (CronJob `fatturazione-backup-offsite`, 03:10 UTC, exit 0, 2 dump in B2; #152). `local-path` non applica la quota del PVC. n8n usa il superutente `services` e può leggere `fatturazione` (buco noto).
 
 Regola: mai segreti qui, solo i nomi delle variabili.
