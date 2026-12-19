@@ -195,6 +195,19 @@ export class ErroreClickUp extends Error {
   }
 }
 
+/**
+ * Modalità locale in sola lettura (#148): un metodo diverso da GET è rifiutato prima di toccare la rete e il limitatore. NON estende `ErroreClickUp`
+ * apposta: i chiamanti che leggono gli `ErroreClickUp` 4xx come "task non trovata" non devono scambiarla per una risposta di ClickUp; arriva al gestore
+ * degli errori dell'app, che risponde 403 `locale_sola_lettura`. Il messaggio non contiene percorsi né dati.
+ */
+export class ErroreClickUpSolaLettura extends Error {
+  readonly status = 403;
+  readonly codice = 'locale_sola_lettura';
+  constructor() {
+    super('locale_sola_lettura');
+  }
+}
+
 /** La corsia interattiva ha troppe richieste in attesa: si rifiuta subito invece di far aspettare il portale senza fine. */
 export class ErroreCodaClickUpPiena extends ErroreClickUp {
   constructor() {
@@ -503,6 +516,8 @@ export function creaClickUp(o: {
   raffica?: number;
   /** Solo per le prove: base del backoff (default 1000 ms). */
   backoffBaseMs?: number;
+  /** Prova locale con ClickUp vero (#148): ogni metodo diverso da GET è rifiutato prima della rete. Default false; in produzione non si imposta mai. */
+  soloLettura?: boolean;
   /** Solo per le prove: orologio della cache di campi e nomi degli spazi (ms). */
   oraCache?: () => number;
 }): ClickUpApi {
@@ -627,6 +642,8 @@ export function creaClickUp(o: {
     });
   }
   function richiesta(pri: Priorita, metodo: string, path: string, body?: unknown): Promise<unknown> {
+    // Sola lettura (#148): niente rete, niente gettoni, niente coda. Il confronto è sul metodo normalizzato: "get", " GET" e simili non sfuggono.
+    if (o.soloLettura === true && metodo.trim().toUpperCase() !== 'GET') return Promise.reject(new ErroreClickUpSolaLettura());
     return new Promise((ok, ko) => {
       if (pri === 'interattiva' && code.interattiva.length >= CODA_INTERATTIVA_MAX) {
         o.log?.warn({ evento: 'clickup_coda_piena', inAttesa: code.interattiva.length }, 'coda ClickUp piena');

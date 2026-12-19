@@ -21,7 +21,7 @@ import { ErroreMigrazioneMancante, MESSAGGIO_MIGRAZIONE_006, traduciErrorePagame
 import { ErroreSla, SlaStore } from './sla.js';
 import { riduciRete } from './audit.js';
 import { registraDashboard, type DepsDashboard } from './dashboard.js';
-import { ErroreCodaClickUpPiena } from './clickup.js';
+import { ErroreCodaClickUpPiena, ErroreClickUpSolaLettura } from './clickup.js';
 import { ErroreClickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
 
 export interface DepsApp {
@@ -127,6 +127,11 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
       return reply.code(503).send({ errore: MESSAGGIO_MIGRAZIONE_006, codice: 'migrazione_006_mancante' });
     }
     // ClickUp non risponde o la coda del portale è piena: solo il codice nei log, mai il messaggio né il percorso richiesto (#59).
+    // Prova locale con ClickUp vero (#148): scrittura rifiutata dal client, mai un 500.
+    if (err instanceof ErroreClickUpSolaLettura) {
+      req.log.warn({ evento: 'locale_sola_lettura' }, 'scrittura ClickUp bloccata (sola lettura)');
+      return reply.code(403).send({ errore: 'locale_sola_lettura' });
+    }
     if (err instanceof ErroreClickUpNonDisponibile) {
       req.log.warn({ evento: 'clickup_non_disponibile' }, 'ClickUp non disponibile');
       return reply.code(502).send({ errore: 'clickup_non_disponibile' });

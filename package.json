@@ -14,7 +14,8 @@
     "test": "vitest run",
     "typecheck:test": "tsc --noEmit --module nodenext --moduleResolution nodenext --strict --skipLibCheck --target es2023 tests/*.ts tests/setup/*.ts",
     "locale:db": "bash scripts/locale/avvia-db.sh",
-    "locale": "bash scripts/locale/avvia-db.sh && tsx scripts/locale/portale-locale.ts"
+    "locale": "bash scripts/locale/avvia-db.sh && tsx scripts/locale/portale-locale.ts",
+    "locale:clickup": "bash scripts/locale/clickup-vero.sh"
   },
   "dependencies": {
     "fastify": "5.12.8",
