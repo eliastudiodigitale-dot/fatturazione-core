@@ -61,7 +61,7 @@ Aggiornato: 2026-12-19 (sessione: decisioni #149-#158 del 2026-12-19 (P5 nelle I
 
 ## Prossimo passo
 Ordine (comandi completi preparati da Claude, li esegue Elia):
-1) Hardening sicurezza (#157 misure 2-7 e quelle della ricerca #158, `docs/sicurezza/` da creare): chiave principale da file 0400 e rotazione owner, token Telegram fuori dalla riga di comando del CronJob, RBAC di elia ristretto, copia di riserva della chiave.
+1) Hardening sicurezza (#157 misure 2-7 e quelle della ricerca #158, `docs/sicurezza/ricerca-2026-12-19.md`): chiave principale da file 0400 e rotazione owner, token Telegram fuori dalla riga di comando del CronJob, RBAC di elia ristretto, copia di riserva della chiave.
 2) P5 (lista progetti per attività nelle Impostazioni, poi PROFORME_LISTE tolta, #149) e Nuovo business (#150). 3) Export registro e accessi su B2 (#156): migrazione 011 in bozza (retention di `audit_log` a 30 giorni, la applica Elia), client Keycloak di sola lettura, avviso se l'export salta.
 4) Rilascio 0.2.0 (#61, #153): bump di `package.json`, `package-lock.json`, `k8s/app.yaml` (ancora 0.1.4); `docs/deploy.manifest.md` da riscrivere; togliere BREVO_SMTP_* e BREVO_MITTENTE_* dal catalogo (restano in `src/config-store.ts`, tests, `docs/portale-convenzioni.md`, `docs/wiki/variabili.md`); confronto ConfigMap cluster/repo in sola lettura; 005, 007, 008 e 010 (e 011 se pronta) col Job subito prima del deploy (#108); backup offsite solo da verificare (#152); script storici a parte (`docs/rilascio-storico.md`).
    Secret verificati il 2026-12-19 (solo nomi): `fatturazione-api-secrets` ha CLICKUP_TOKEN, DASHBOARD_TOKEN, GC_API_TOKEN, GC_WEBHOOK_SECRET, N8N_TOKEN, OWNER_TOKEN, STRIPE_API_KEY, STRIPE_WEBHOOK_SECRET, TELEGRAM_BOT_TOKEN; `fatturazione-secrets` ha APP_PG_PASS, APP_PG_USER, PG_DB, PG_PASS, PG_USER. Mancano per la 0.2.0: CIFRATURA_CHIAVI, CIFRATURA_KID_ATTIVO, KEYCLOAK_CLIENT_SECRET, DASHBOARD_SESSION_SECRET (BREVO_API_KEY si inserisce dal portale). Cifratura dei Secret in k3s attiva: Enabled, AES-CBC, hash allineati. Dopo la 0.2.0: reinserire dal portale le chiavi dei servizi esterni, toglierle dal Secret e ruotarle (#157.2).
@@ -74,6 +74,6 @@ Ordine (comandi completi preparati da Claude, li esegue Elia):
 
 ## Link
 - Decisioni: `docs/decisions.md` (archivio: `docs/decisions-archivio.md`) · Idee: `docs/idee.md` · Licenze: `docs/licenze-terze-parti.md`
-- VPS: `docs/VPS.md` · Deploy: `docs/deploy.manifest.md` · Accessi: `docs/accessi-da-creare.md` · Keycloak MFA: `docs/keycloak-mfa.md`
+- VPS: `docs/VPS.md` · Deploy: `docs/deploy.manifest.md` · Accessi: `docs/accessi-da-creare.md` · Keycloak MFA: `docs/keycloak-mfa.md` · Sicurezza: `docs/sicurezza/ricerca-2026-12-19.md` (#158)
 - Migrazioni: `docs/migrazione-006.md`, `-007.md`, `-008.md` · Accessibilità: `docs/accessibilita.md` · ClickUp: `docs/clickup-esplorazione.md`, `docs/clickup-business.md` · Storico: `docs/rilascio-storico.md`
 - Wiki: `docs/wiki/indice.md` · Specifica: `SPEC.md` · Diario: `docs/diario/2026-12-08-m1-decisioni.md`
