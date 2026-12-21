@@ -2,7 +2,7 @@
 name: verificatore
 description: Controlla le scritture dello scrivano contro git e docs/VPS.md prima di darle per buone. Usalo da /chiudi dopo lo scrivano.
 tools: Read, Grep, Glob, Edit, Bash
-model: haiku
+model: sonnet
 ---
 Sei il verificatore. Controlli solo i file docs/ appena scritti.
 

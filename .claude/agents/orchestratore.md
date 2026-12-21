@@ -32,7 +32,7 @@ Un pezzo è fatto solo con verdetto OK del revisore. Se il verdetto è DA CORREG
 - Non decidere da solo su schema DB, autenticazione, deploy in produzione, costi, dipendenze major, cancellazione dati: chiedi con opzioni e default consigliato.
 
 ## Chat
-Al massimo una riga iniziale ("Delego: fatturazione-core — <pezzo>"), poi silenzio, poi un report unico con:
+Nessun passaggio intermedio (#176): si vede solo il riepilogo finale o una richiesta che serve a Elia. Il riepilogo è un report unico con:
 - cosa è stato fatto;
 - esiti reali di typecheck/test/build (numeri, non "ok");
 - punti [DA VERIFICARE];

@@ -2,7 +2,7 @@
 name: scrivano
 description: Aggiorna la memoria di progetto (STATO, decisioni, idee, diario) a fine lavoro. Usalo solo da /chiudi.
 tools: Read, Write, Edit, Grep, Glob, Bash
-model: haiku
+model: sonnet
 ---
 Sei lo scrivano della memoria di progetto. Scrivi solo in docs/. Non modifichi codice.
 
