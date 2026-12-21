@@ -78,17 +78,26 @@ export async function dettaglioBusiness(db: Interrogabile, id: string): Promise<
   return b;
 }
 
-/** Registra un'attività (l'id dello spazio ClickUp, #73) con il suo colore. Id già usato (anche se archiviato) = 409: un id archiviato si ripristina, non si riusa. */
+/**
+ * Registra un'attività (l'id dello spazio ClickUp, #73) con il suo colore. Id già usato (anche se archiviato) = 409: un id archiviato si ripristina, non si riusa.
+ * L'id non si cambia mai dopo la creazione (nessuna funzione e nessun permesso per farlo: la tabella dà all'app solo UPDATE su colore, stato e date).
+ */
 export async function creaBusiness(db: Interrogabile, d: Pick<DatiBusiness, 'colore'> & { id: string }, chi: string): Promise<VoceBusiness> {
   if (!ID_BUSINESS.test(d.id)) throw new ErroreCrm(400, 'id attività non valido');
+  const esistente = await leggi(db, d.id);
+  if (esistente) throw erroreGiaPresente(esistente.stato);
   try {
     await db.query(`INSERT INTO business (id, colore, aggiornato_da) VALUES ($1,$2,$3)`, [d.id, d.colore ?? null, chi]);
   } catch (e) {
-    if ((e as { code?: string }).code === '23505') throw new ErroreCrm(409, 'esiste già un’attività con questo id (se è archiviata, ripristinala)');
+    // Due creazioni insieme: la seconda trova la riga appena scritta dalla prima (stato "attivo" nel caso comune).
+    if ((e as { code?: string }).code === '23505') throw erroreGiaPresente('attivo');
     throw e;
   }
   return dettaglioBusiness(db, d.id);
 }
+
+const erroreGiaPresente = (stato: StatoBusiness): ErroreCrm =>
+  new ErroreCrm(409, stato === 'archiviato' ? 'quest’attività è già registrata ma archiviata: ripristinala dall’elenco delle archiviate' : 'quest’attività è già registrata', { stato });
 
 /** Modifica il colore (l'id non cambia mai; nome ed etichetta non sono nel DB). Restituisce l'attività e i campi cambiati (prima e dopo) per il registro. */
 export async function modificaBusiness(db: Interrogabile, id: string, d: DatiBusiness, chi: string): Promise<{ business: VoceBusiness; cambi: Record<string, { da: unknown; a: unknown }> }> {

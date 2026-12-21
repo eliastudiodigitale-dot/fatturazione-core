@@ -1,12 +1,13 @@
 // Impostazioni > Business, Utenti e Registro attività (#54.4, #54.5, #58 D10 D11 D12 D14 D15, solo owner). Pezzo U-I2.
 // Convenzioni: prefisso imp_, nessun backtick né "${" (è String.raw), DOM solo con E/T, niente stili in linea (docs/portale-convenzioni.md).
+// Nuova attività = uno spazio di ClickUp scelto da un elenco con i nomi (#150, #159); l'id si scrive a mano solo se ClickUp non risponde e non si cambia mai dopo la creazione.
 // Il colore di un'attività si disegna con un cerchio SVG il cui riempimento è un attributo di presentazione (fill), mai uno stile in linea.
 export const IMP_BUSINESS = String.raw`
 // ---------------------------------------------------------------- Impostazioni > Business, Utenti, Registro
-var IMP_BZ_ID=/^[a-z0-9][a-z0-9._-]{0,63}$/;
+var IMP_BZ_SPAZIO=/^[0-9]{1,20}$/;
 var IMP_BZ_COLORE=/^#[0-9a-fA-F]{6}$/;
 var IMP_BZ_RG_PAG=50;
-var imp_bz={stato:'attivo',q:'',palette:[],seq:0,tq:0,modificato:false,avvisi:[]};
+var imp_bz={stato:'attivo',q:'',palette:[],seq:0,tq:0,modificato:false,avvisi:[],celle:{}};
 var imp_rg={chi:'',azione:'',oggetto:'',business:'',da:'',a:'',righe:[],totale:0,seq:0};
 
 // ---- parti comuni
@@ -46,8 +47,9 @@ function imp_bz_conferma(titolo,corpo,okTesto,azione,dopo){
 }
 
 // ---------------------------------------------------------------- Business
+/** Id scritto a mano (solo se ClickUp non risponde): gli id degli spazi ClickUp sono numeri. */
 function imp_bz_valida(id){
-  if(id!==null&&!IMP_BZ_ID.test(id))return {campo:'imp-bz-id',msg:'L’identificativo deve iniziare con una lettera minuscola o una cifra e contenere solo minuscole, cifre, punto, trattino e trattino basso (massimo 64 caratteri).'};
+  if(id!==null&&!IMP_BZ_SPAZIO.test(id))return {campo:'imp-bz-id',msg:'L’identificativo dello spazio è un numero (solo cifre). Copialo da ClickUp.'};
   return null;
 }
 /** Scelta del colore: gruppo di pulsanti-campione con ruolo radio, frecce per spostarsi, un solo punto di Tab. valore() dà il colore scelto ('' = automatico). */
@@ -76,21 +78,41 @@ function imp_bz_colori(palette,corrente){
   scegli(ix);
   return {nodo:g,valore:function(){return scelto;}};
 }
-/** Nuova attività (x nullo) o modifica. Controlli lato client prima della richiesta; le risposte 400 e 409 del servizio compaiono nella finestra. */
+/** Nuova attività (x nullo) o modifica. Per una nuova attività si legge prima l'elenco degli spazi di ClickUp: il ripiego sull'id scritto a mano c'è solo se il servizio dice disponibile=false (ClickUp non collegato o in guasto); ogni altro errore (anche un 502 per un rifiuto di ClickUp) va a fallita. */
 function imp_bz_modale(x,c){
+  if(x)return imp_bz_form(x,c,null);
+  return api('/impostazioni/spazi-clickup').then(function(d){imp_bz_form(null,c,d);}).catch(fallita);
+}
+/** Il modulo. Nuova attività: menu degli spazi (nome visibile, valore = id) oppure, senza ClickUp, il campo dell'id con un avviso. Modifica: solo il colore, l'identificativo non cambia. Gli errori 400, 404, 409 e 422 del servizio compaiono nella finestra. */
+function imp_bz_form(x,c,sp){
   var nuovo=!x,esito=E('div',{role:'alert'}),inCorso=false;
-  var id=E('input',{type:'text',id:'imp-bz-id',value:'',maxlength:'64',placeholder:'id dello spazio ClickUp',autocomplete:'off',autocapitalize:'none',spellcheck:'false','aria-describedby':'imp-bz-id-h'});
-  var guida='L’id dello spazio ClickUp (minuscole, cifre, punto, trattino e trattino basso). Il nome si legge da ClickUp. Non si può cambiare dopo la creazione.';
-  var aiutoId=E('div',{class:'mut',id:'imp-bz-id-h','aria-live':'polite',text:guida});
-  id.addEventListener('input',function(){
-    var v=id.value.trim(),male=v!==''&&!IMP_BZ_ID.test(v);
-    id.setAttribute('aria-invalid',male?'true':'false');
-    aiutoId.textContent=male?'L’identificativo non è valido: usa minuscole, cifre, punto, trattino o trattino basso, senza spazi, e inizia con una lettera o una cifra.':guida;
-  });
+  var daElenco=nuovo&&sp&&sp.disponibile===true;
+  var scelta=null,id=null,aiutoId=null;
+  var guida='L’identificativo dello spazio non si può cambiare dopo la creazione.';
+  if(daElenco){
+    scelta=sel('imp-bz-spazio',sp.spazi.map(function(s){return [s.id,s.nome||s.id];}),'','Scegli uno spazio');
+    scelta.setAttribute('aria-describedby','imp-bz-id-h');
+    aiutoId=E('div',{class:'mut',id:'imp-bz-id-h','aria-live':'polite',text:sp.spazi.length?guida:'Non ci sono spazi da aggiungere: tutti quelli del workspace sono già registrati (lo spazio P.Iva è il centro comune, non un’attività).'});
+    scelta.addEventListener('change',function(){
+      scelta.setAttribute('aria-invalid','false');
+      aiutoId.textContent=scelta.value?'Identificativo dello spazio: '+scelta.value+'. '+guida:guida;
+    });
+  }else if(nuovo){
+    id=E('input',{type:'text',id:'imp-bz-id',value:'',maxlength:'20',inputmode:'numeric',placeholder:'id dello spazio ClickUp',autocomplete:'off',spellcheck:'false','aria-describedby':'imp-bz-id-h'});
+    var guidaManuale='Solo cifre: l’id dello spazio si legge dall’indirizzo di ClickUp. '+guida;
+    aiutoId=E('div',{class:'mut',id:'imp-bz-id-h','aria-live':'polite',text:guidaManuale});
+    id.addEventListener('input',function(){
+      var v=id.value.trim(),male=v!==''&&!IMP_BZ_SPAZIO.test(v);
+      id.setAttribute('aria-invalid',male?'true':'false');
+      aiutoId.textContent=male?'L’identificativo non è valido: solo cifre.':guidaManuale;
+    });
+    id.addEventListener('keydown',function(ev){if(ev.key==='Enter'){ev.preventDefault();var ok=$('#modale .az2 .pri');if(ok)ok.click();}});
+  }
   var col=imp_bz_colori(imp_bz.palette,x?x.colore:'');
-  [id].forEach(function(i){i.addEventListener('keydown',function(ev){if(ev.key==='Enter'){ev.preventDefault();var ok=$('#modale .az2 .pri');if(ok)ok.click();}});});
+  var avv=nuovo&&!daElenco?E('div',{class:'row w',role:'status'},[I('attenzione','s'),E('span',{text:sp&&sp.motivo==='clickup_non_configurato'?'ClickUp non è collegato: l’elenco degli spazi non c’è e l’id non può essere controllato.':'ClickUp non risponde: l’elenco degli spazi non c’è e l’id non può essere controllato. Riprova più tardi, oppure scrivi l’id a mano.'})]):null;
   var corpo=E('div',{class:'col'},[
-    nuovo?E('div',{class:'col'},[campo('Identificativo',id),aiutoId]):kv([['Identificativo',E('code',{text:x.id})]]),
+    avv,
+    nuovo?E('div',{class:'col'},[campo(daElenco?'Spazio di ClickUp':'Identificativo dello spazio',daElenco?scelta:id),aiutoId]):kv([['Attività',nomeBiz(x.id)],['Identificativo',E('code',{text:x.id})]]),
     E('div',{class:'col'},[E('div',{class:'cap',text:'Colore'}),col.nodo]),
     esito
   ]);
@@ -101,12 +123,14 @@ function imp_bz_modale(x,c){
   }
   modale(nuovo?'Nuova attività':'Modifica attività',corpo,[{testo:'Annulla'},{testo:nuovo?'Crea attività':'Salva modifiche',pri:true,fn:function(){
     if(inCorso)return;
-    var idv=id.value.trim(),cv=col.valore();
+    var cv=col.valore();
     esito.textContent='';
-    var err=imp_bz_valida(nuovo?idv:null);
-    if(err){mostra(err.msg,err.campo);return;}
     var rich;
     if(nuovo){
+      var idv=daElenco?scelta.value:id.value.trim();
+      if(daElenco&&!idv){mostra('Scegli lo spazio di ClickUp da registrare come attività.','imp-bz-spazio');return;}
+      var err=daElenco?null:imp_bz_valida(idv);
+      if(err){mostra(err.msg,err.campo);return;}
       var b={id:idv};if(cv)b.colore=cv;
       rich=chiama('POST','/impostazioni/business',b);
     }else{
@@ -116,12 +140,65 @@ function imp_bz_modale(x,c){
       rich=chiama('PATCH','/impostazioni/business/'+enc(x.id),cambi);
     }
     inCorso=true;
-    rich.then(function(){inCorso=false;chiudiModale();imp_bz_fatto(c,nuovo?'Attività creata':'Modifiche salvate',[]);}).catch(function(e){
+    rich.then(function(r){
+      inCorso=false;chiudiModale();imp_bz_fatto(c,nuovo?'Attività creata':'Modifiche salvate',[]);
+      // Subito dopo la creazione si mostra cosa resta da compilare in ClickUp e nel portale.
+      if(nuovo&&r&&r.business)imp_bz_config(r.business.id,true);
+    }).catch(function(e){
       inCorso=false;
-      if(e&&(e.status===409||e.status===400||e.status===404))mostra(e.message,null);
+      if(e&&(e.status===409||e.status===400||e.status===404||e.status===422))mostra(e.message,null);
       else fallita(e);
     });
   }}]);
+}
+// ---------------------------------------------------------------- Configurazione: cosa resta da compilare
+var IMP_BZ_VOCI={
+  nome:'Spazio in ClickUp',
+  lista_progetti:'Lista dei progetti (Proforme)',
+  business_clienti:'Voce nel campo Business: Clienti',
+  business_documenti:'Voce nel campo Business: Proforme e fatture',
+  business_preclienti:'Voce nel campo Business: CRM, pre-clienti B2B',
+  business_outreach:'Voce nel campo Business: CRM, lead outreach',
+  sla:'Regole SLA dei ticket',
+  colore:'Colore nel portale'
+};
+/** Etichetta e tono dello stato di una voce: sempre scritto a parole, il colore da solo non basta. */
+function imp_bz_stato(v){
+  var m={ok:['Fatto','verde'],scelta:['Scelta','verde'],nessuna:['Nessuna lista','verde'],da_scegliere:['Da scegliere','ambra'],voce_mancante:['Voce mancante','ambra'],campo_mancante:['Campo mancante','ambra'],spazio_non_trovato:['Spazio non trovato','rosso'],non_verificabile:['Non verificabile',''],predefiniti:['Valori di partenza',''],automatico:['Automatico','']};
+  return m[v.stato]||[v.stato,''];
+}
+/** Che cosa fare per una voce, e dove (azione = pagina di Impostazioni da aprire). Solo testo: mai valori di ClickUp oltre al nome dello spazio. */
+function imp_bz_aiuto(v,d){
+  var n=d.nome||nomeBiz(d.id),k=v.chiave,s=v.stato;
+  if(k==='nome')return {testo:s==='ok'?n:s==='spazio_non_trovato'?'Lo spazio non risulta più nel workspace di ClickUp: controlla che esista.':'ClickUp non risponde o non è collegato: riprova più tardi.'};
+  if(k==='lista_progetti')return s==='da_scegliere'?{testo:'Scegli la lista dei progetti dell’attività, oppure “nessuna”, in Impostazioni > Proforme.',azione:'proforme',etichetta:'Apri Proforme'}:{testo:s==='scelta'?'Lista scelta (id '+v.lista+').':'L’attività non ha una lista di progetti (scelta esplicita).'};
+  if(k==='sla')return {testo:s==='ok'?'Le regole dell’attività sono impostate.':'Valgono i valori di partenza. Imposta regole proprie se servono.',azione:s==='ok'?null:'sla',etichetta:'Apri SLA'};
+  if(k==='colore')return {testo:s==='ok'?'Colore scelto.':'Il portale ne assegna uno automatico; si cambia con Modifica.'};
+  if(s==='ok')return {testo:'La voce “'+n+'” c’è nel campo Business.'};
+  if(s==='voce_mancante')return {testo:'In ClickUp, nel campo Business di questa lista, aggiungi la voce “'+n+'”.'};
+  if(s==='campo_mancante')return {testo:'Questa lista in ClickUp non ha il campo a tendina “Business”: crealo e aggiungi la voce “'+n+'”.'};
+  return {testo:'Non riesco a leggere questa lista da ClickUp: riprova più tardi.'};
+}
+function imp_bz_riepilogo_testo(d){
+  if(d.esito==='completa')return 'Tutto compilato.';
+  if(d.esito==='da_completare')return d.da_completare===1?'Da completare: 1 voce.':'Da completare: '+d.da_completare+' voci.';
+  return 'Non verificabile: ClickUp non risponde o non è collegato.';
+}
+function imp_bz_config_corpo(d){
+  var voci=d.voci.map(function(v){
+    var st=imp_bz_stato(v),ai=imp_bz_aiuto(v,d),k=[tag(st[0],st[1]),E('b',{text:IMP_BZ_VOCI[v.chiave]||v.chiave}),v.obbligatoria?null:E('span',{class:'mut',text:'(facoltativo)'})];
+    var riga=[E('div',{class:'row w'},k),E('div',{class:'mut',text:ai.testo})];
+    if(ai.azione)riga.push(E('div',null,btn(ai.etichetta,function(){chiudiModale();vai('impostazioni/'+ai.azione);},'sm')));
+    return E('li',null,E('div',{class:'col'},riga));
+  });
+  return E('div',{class:'col'},[E('p',{role:'status',text:imp_bz_riepilogo_testo(d)}),E('ul',null,voci),E('p',{class:'mut',text:'Si legge da ClickUp e dal portale, senza modificare nulla. ClickUp si rilegge ogni 3 minuti.'})]);
+}
+/** Finestra con la checklist dell'attività, letta al momento. nuova = appena creata. */
+function imp_bz_config(id,nuova){
+  return api('/impostazioni/business/'+enc(id)+'/configurazione').then(function(r){
+    var d=r.configurazione;
+    modale((nuova?'Attività creata: ':'Configurazione di ')+(d.nome||nomeBiz(id)),imp_bz_config_corpo(d),[{testo:'Chiudi'}]);
+  }).catch(fallita);
 }
 /** Dopo una modifica riuscita: avviso, invito a ricaricare il portale (i selettori delle attività si leggono all'avvio) e lista aggiornata. */
 function imp_bz_fatto(c,msg,avvisi){
@@ -159,6 +236,21 @@ function imp_bz_ripristina(x,c){
     else imp_bz_fatto(c,'Attività ripristinata',[]);
   });
 }
+/** Cella "Configurazione" di un'attività attiva: finché il riepilogo non arriva dice che sta controllando; poi un'etichetta a parole e il pulsante con la checklist. */
+function imp_bz_cella(x){
+  var cella=E('td',{class:'nb'},E('span',{class:'mut',text:'Controllo in corso'}));
+  imp_bz.celle[x.id]=cella;
+  return cella;
+}
+function imp_bz_riempi(cella,x,d){
+  cella.textContent='';
+  if(!d){cella.appendChild(E('span',{class:'mut',text:'Non disponibile'}));return;}
+  var tono=d.esito==='completa'?'verde':d.esito==='da_completare'?'ambra':'';
+  var testo=d.esito==='completa'?'Completa':d.esito==='da_completare'?'Da completare ('+d.da_completare+')':'Non verificabile';
+  var b=btn('Vedi',function(){imp_bz_config(x.id,false);},'sm');
+  b.setAttribute('aria-label','Configurazione di '+nomeBiz(x.id)+': '+testo);
+  cella.appendChild(E('span',{class:'row'},[tag(testo,tono),b]));
+}
 function imp_bz_riga(x,c){
   var att=x.stato==='attivo';
   var mod=btn('Modifica',function(){imp_bz_modale(x,c);},'sm');mod.setAttribute('aria-label','Modifica '+nomeBiz(x.id));
@@ -167,18 +259,33 @@ function imp_bz_riga(x,c){
   return E('tr',null,[
     E('td',null,E('span',{class:'row'},[imp_bz_dot(x.colore,x.id),E('b',{text:nomeBiz(x.id)}),nomeBiz(x.id)!==x.id?E('code',{class:'mut',text:x.id}):null])),
     E('td',null,E('span',{class:'dot'+(att?' verde':''),text:att?'Attiva':'Archiviata'})),
+    att?imp_bz_cella(x):E('td',{class:'mut',text:'-'}),
     E('td',{class:'n num',text:num(x.documenti)}),
     E('td',{class:'mut nb',text:data(x.aggiornato_il)}),
     E('td',{class:'nb'},E('span',{class:'row'},[mod,az]))
   ]);
 }
 function imp_bz_tabella(righe,c){
+  imp_bz.celle={};
   if(!righe.length)return vuoto('Nessuna attività',imp_bz.q?'Nessun risultato per questa ricerca.':imp_bz.stato==='archiviato'?'Non ci sono attività archiviate.':'Crea la prima attività con “Nuova attività”.','azienda');
   var tb=E('tbody');
   righe.forEach(function(x){tb.appendChild(imp_bz_riga(x,c));});
   var num0=['Documenti'];
-  var testa=['Attività (id dello spazio ClickUp)','Stato'].map(function(h){return E('th',{scope:'col',text:h});}).concat(num0.map(function(h){return E('th',{scope:'col',class:'n',text:h});}),[E('th',{scope:'col',text:'Ultima modifica'}),E('th',{scope:'col',text:'Azioni'})]);
+  var testa=['Attività','Stato','Configurazione'].map(function(h){return E('th',{scope:'col',text:h});}).concat(num0.map(function(h){return E('th',{scope:'col',class:'n',text:h});}),[E('th',{scope:'col',text:'Ultima modifica'}),E('th',{scope:'col',text:'Azioni'})]);
   return E('div',{class:'scroll'},E('table',{class:'tbl'},[E('caption',{class:'sr',text:'Attività'}),E('thead',null,E('tr',null,testa)),tb]));
+}
+/** Cosa resta da compilare per tutte le attività attive, con una sola richiesta (ClickUp con la sua cache di 3 minuti). Un errore non rompe l'elenco: le celle dicono "Non disponibile". */
+function imp_bz_riepilogo(righe,n){
+  if(!righe.some(function(x){return x.stato==='attivo';}))return;
+  api('/impostazioni/business-configurazione').then(function(d){
+    if(n!==imp_bz.seq)return;
+    var per={};
+    (d.attivita||[]).forEach(function(a){per[a.id]=a;});
+    righe.forEach(function(x){var cella=imp_bz.celle[x.id];if(cella)imp_bz_riempi(cella,x,per[x.id]);});
+  }).catch(function(){
+    if(n!==imp_bz.seq)return;
+    righe.forEach(function(x){var cella=imp_bz.celle[x.id];if(cella)imp_bz_riempi(cella,x,null);});
+  });
 }
 function imp_bz_lista(c,silenzioso){
   var n=++imp_bz.seq;
@@ -191,6 +298,7 @@ function imp_bz_lista(c,silenzioso){
     c.lista.textContent='';
     c.lista.appendChild(imp_bz_tabella(d.business,c));
     c.esito.textContent=d.business.length===1?'1 attività':d.business.length+' attività';
+    imp_bz_riepilogo(d.business,n);
   }).catch(function(e){if(n!==imp_bz.seq)return;imp_bz_errore(c.lista,e,function(){imp_bz_lista(c);});});
 }
 function imp_business(corpo){
@@ -212,7 +320,7 @@ function imp_business(corpo){
   corpo.appendChild(c.avv);
   corpo.appendChild(E('div',{class:'card sp0'},[
     E('div',{class:'h'},['Attività',E('span',{class:'sp'}),c.esito,c.nuova]),
-    E('div',{class:'b col'},E('div',{class:'mut',text:'Un’attività non si elimina: si archivia, e i documenti emessi restano. Il nome si legge da ClickUp.'})),
+    E('div',{class:'b col'},E('div',{class:'mut',text:'Un’attività è uno spazio di ClickUp: si sceglie da un elenco e il suo identificativo non cambia. Il nome si legge da ClickUp. Non si elimina: si archivia, e i documenti emessi restano.'})),
     E('div',{class:'fbar',role:'group','aria-label':'Filtri delle attività'},chip.concat([q])),
     c.lista
   ]));

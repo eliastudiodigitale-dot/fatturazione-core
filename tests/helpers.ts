@@ -8,7 +8,7 @@ import { creaApp, opzioniLogger, type DepsApp } from '../src/app.js';
 import { creaEventi, type Elaboratore } from '../src/eventi.js';
 import type { Notificatore } from '../src/notifiche.js';
 import type { ClienteEmail } from '../src/email-brevo.js';
-import { ErroreClickUp, leggiChiave, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type MembroClickUp, type ModificaTask, type NuovaTask, type Priorita, type ListaSpazio, type StatoLista, type TaskCrm, type TaskDettaglio, type TaskInfo } from '../src/clickup.js';
+import { ErroreClickUp, leggiChiave, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type MembroClickUp, type ModificaTask, type NuovaTask, type Priorita, type ListaSpazio, type SpazioClickUp, type StatoLista, type TaskCrm, type TaskDettaglio, type TaskInfo } from '../src/clickup.js';
 import type { StripeApi } from '../src/stripe.js';
 import { creaStratoPortale } from '../src/clickup-cache.js';
 import { transitoProcesso } from '../src/transito.js';
@@ -258,6 +258,13 @@ export class ClickUpFinto implements ClickUpApi {
     const n = this.nomiSpazio.get(spazioId);
     if (n === undefined) throw new ErroreClickUp(404, 'spazio non trovato');
     return n;
+  }
+  /** Spazi del workspace ClickUp: quelli di `nomiSpazio` (id -> nome); un test ne aggiunge altri (anche lo spazio P.Iva) sulla stessa mappa. */
+  elencaSpaziChiamate = 0;
+  async elencaSpazi(): Promise<SpazioClickUp[]> {
+    this.check();
+    this.elencaSpaziChiamate++;
+    return [...this.nomiSpazio].map(([id, nome]) => ({ id, nome }));
   }
   /** Liste degli spazi ClickUp (id spazio -> liste): per scegliere la lista dei progetti nelle Impostazioni (#149). Uno spazio senza voce risponde 404. */
   listePerSpazio = new Map<string, ListaSpazio[]>();

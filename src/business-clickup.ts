@@ -1,6 +1,6 @@
 // Attività (id dello spazio ClickUp, #73) <-> voce del campo a tendina "Business" (#67, #80, #86). Condiviso tra worker e portale.
 // Nessuna variabile e nessun id nel codice: il campo si trova per nome nella lista, la voce confrontando il nome dello spazio con le voci del menu.
-import { ErroreClickUp, type CampoLista, type ClickUpApi } from './clickup.js';
+import { ErroreClickUp, type CampoLista, type ClickUpApi, type SpazioClickUp } from './clickup.js';
 
 /** Nome (normalizzato) del campo a tendina nelle liste [DA VERIFICARE: Elia conferma che il nome reale è "Business" in tutte le liste]. */
 export const NOME_CAMPO_BUSINESS = 'business';
@@ -120,4 +120,16 @@ export async function nomiVisibiliAttivita(api: Pick<ClickUpApi, 'nomeSpazio'> |
   clearTimeout(timer);
   // Se è scaduto il tempo, le letture ancora in corso scrivono in `out` solo dopo: lavoriamo su una copia.
   return esito === 'ok' ? out : { ...out };
+}
+
+/**
+ * Spazio P.Iva del workspace (#66, #80): il centro comune di clienti, CRM, documenti e FINOPS. Non è un'attività del portale e non si può registrare come tale.
+ * L'id è quello letto da Elia il 2026-12-08 (#80), come gli id delle liste in `src/config.ts`: non è una variabile (#86).
+ */
+export const SPAZIO_PIVA = '1201170000003146';
+
+/** Spazi che si possono ancora registrare come attività (#150): tolti lo spazio P.Iva e quelli già nella tabella (attivi o archiviati: un'archiviata si ripristina). */
+export function spaziDisponibili(spazi: SpazioClickUp[], registrati: Iterable<string>): SpazioClickUp[] {
+  const gia = new Set(registrati);
+  return spazi.filter((s) => s.id !== SPAZIO_PIVA && !gia.has(s.id));
 }

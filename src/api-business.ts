@@ -5,7 +5,10 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { DepsOperativo } from './dashboard-api.js';
 import { consenti, ctx, obj, type Guardie } from './api-comune.js';
 import { ErroreRichiesta, mezzanotteRoma } from './api-crm.js';
-import { nomiVisibiliAttivita } from './business-clickup.js';
+import { nomiVisibiliAttivita, SPAZIO_PIVA, spaziDisponibili } from './business-clickup.js';
+import { configurazioneAttivita } from './business-configurazione.js';
+import { clickUpNonDisponibile, ErroreClickUpNonDisponibile } from './clickup-cache.js';
+import { ErroreClickUp } from './clickup.js';
 import { elencoAudit, scriviAudit, type FiltroAudit } from './audit.js';
 import { avvisiCollegati, cambiaStatoBusiness, creaBusiness, dettaglioBusiness, elencoBusiness, ID_BUSINESS, modificaBusiness, PALETTE_BUSINESS, type StatoBusiness } from './business.js';
 import { richiediAccessoRecente } from './dashboard-auth.js';
@@ -22,6 +25,16 @@ export const CHIAVE_URL_KEYCLOAK = 'utenti.keycloak_url';
 const schemaId = { type: 'string', pattern: ID_BUSINESS.source };
 const schemaColore = { anyOf: [{ type: 'string', enum: [...PALETTE_BUSINESS] }, { type: 'null' }] };
 const paramsId = obj({ id: schemaId }, ['id']);
+
+/**
+ * Solo un vero guasto di ClickUp (rete, 5xx, 429, coda piena) autorizza il ripiego sull'id a mano. Un rifiuto 4xx (401, 403, token revocato, richiesta sbagliata)
+ * è un problema di configurazione: sale come 502 e non si scrive nulla (#4). Ogni altro errore (bug) sale com'è.
+ */
+function soloGuasto(e: unknown): void {
+  if (clickUpNonDisponibile(e)) return;
+  if (e instanceof ErroreClickUp) throw new ErroreClickUpNonDisponibile();
+  throw e;
+}
 
 /** Un parametro ripetuto (?x=1&x=2) arriva come array: 400, mai 500. */
 const unico = (v: unknown, nome: string): string | undefined => {
@@ -99,19 +112,72 @@ export function registraBusiness(app: FastifyInstance, deps: DepsOperativo, guar
     return { business, palette: [...PALETTE_BUSINESS], nomi_business: await nomiVisibiliAttivita(deps.clickup, business.map((b) => b.id)) };
   });
 
+  /** Spazi ClickUp ancora registrabili come attività (#150, #159): tolti lo spazio P.Iva e quelli già registrati. Sempre 200: se ClickUp non c'è o non risponde `disponibile` è false e il portale ripiega sull'id scritto a mano. */
+  app.get(`${P}/spazi-clickup`, { preHandler: lettura }, async (req, reply) => {
+    consenti(ctx(req).p.impostazioniBusiness, 'vedere gli spazi di ClickUp');
+    reply.header('Cache-Control', 'no-store');
+    if (!deps.clickup) return { disponibile: false, motivo: 'clickup_non_configurato', spazi: [] };
+    try {
+      const spazi = await deps.clickup.elencaSpazi();
+      const registrati = (await elencoBusiness(pool)).map((b) => b.id);
+      return { disponibile: true, spazi: spaziDisponibili(spazi, registrati) };
+    } catch (e) {
+      soloGuasto(e);
+      return { disponibile: false, motivo: 'clickup_non_disponibile', spazi: [] };
+    }
+  });
+
+  /** Cosa resta da compilare per ogni attività attiva (solo struttura e scelte, mai dati personali); letture di ClickUp con la cache di 3 minuti. */
+  const configurazione = async (ids?: string[]) => {
+    const tutte = await elencoBusiness(pool, ids ? {} : { stato: 'attivo' });
+    const voci = ids ? tutte.filter((b) => ids.includes(b.id)) : tutte;
+    return configurazioneAttivita({ db: pool, cfg: deps.cfg, sla: await deps.sla.get(), fonte: deps.clickup }, voci);
+  };
+  app.get(`${P}/business-configurazione`, { preHandler: lettura }, async (req, reply) => {
+    consenti(ctx(req).p.impostazioniBusiness, 'vedere la configurazione delle attività');
+    reply.header('Cache-Control', 'no-store');
+    return { attivita: await configurazione() };
+  });
+  app.get<{ Params: { id: string } }>(`${P}/business/:id/configurazione`, { preHandler: lettura, schema: { params: paramsId } }, async (req, reply) => {
+    consenti(ctx(req).p.impostazioniBusiness, 'vedere la configurazione delle attività');
+    reply.header('Cache-Control', 'no-store');
+    await dettaglioBusiness(pool, req.params.id); // 404 se non esiste
+    const [c] = await configurazione([req.params.id]);
+    return { configurazione: c };
+  });
+
+  /**
+   * Crea un'attività da uno spazio ClickUp (#150, #159): lo spazio deve essere del workspace (se ClickUp risponde) e non essere lo spazio P.Iva (#66).
+   * Con ClickUp che non c'è o è in guasto (rete, 5xx, 429) l'id non si può verificare: si accetta quello scritto a mano, ma solo numerico come gli id degli spazi, e il registro lo segnala.
+   * Un rifiuto 4xx di ClickUp (token revocato) non è un guasto: 502, nulla scritto.
+   */
   app.post<{ Body: { id: string; colore?: string | null } }>(
     `${P}/business`,
     { preHandler: scrittura, schema: { body: obj({ id: schemaId, colore: schemaColore }, ['id']) } },
     async (req, reply) => {
       consenti(ctx(req).p.impostazioniBusiness, 'creare attività');
       if (accessoRecente(req, reply)) return reply;
+      if (req.body.id === SPAZIO_PIVA) throw new ErroreCrm(422, 'lo spazio P.Iva è il centro comune di clienti, CRM e documenti: non è un’attività');
+      let verificato = false;
+      if (deps.clickup) {
+        try {
+          const spazi = await deps.clickup.elencaSpazi();
+          if (!spazi.some((s) => s.id === req.body.id)) throw new ErroreCrm(422, 'questo spazio non risulta nel workspace di ClickUp: scegline uno dall’elenco');
+          verificato = true;
+        } catch (e) {
+          if (e instanceof ErroreCrm) throw e;
+          soloGuasto(e);
+          req.log.warn({ evento: 'business_spazio_non_verificato' }, 'spazio non verificato: ClickUp non risponde');
+        }
+      }
+      if (!verificato && !/^\d+$/.test(req.body.id)) throw new ErroreCrm(422, 'senza il controllo di ClickUp l’identificativo deve essere quello numerico dello spazio (solo cifre)');
       const a = autore(req);
       const b = await conflitti(() => inTransazione(pool, async (c) => {
         const nuovo = await creaBusiness(c, req.body, a.chi);
-        await scriviAudit(c, { ...a, azione: 'business.creato', oggetto: nuovo.id, business: nuovo.id, dettagli: { colore: nuovo.colore } });
+        await scriviAudit(c, { ...a, azione: 'business.creato', oggetto: nuovo.id, business: nuovo.id, dettagli: { colore: nuovo.colore, verificato_in_clickup: verificato } });
         return nuovo;
      }));
-      return reply.code(201).send({ business: b });
+      return reply.code(201).send({ business: b, verificato_in_clickup: verificato });
     },
   );
 

@@ -111,7 +111,7 @@ describe('business (id dello spazio ClickUp, colore, stato: nessun nome nel DB, 
     const righe = await audit('business.creato');
     expect(righe).toHaveLength(1);
     expect(righe[0]).toMatchObject({ chi: 'u-owner', ruolo: 'owner', oggetto: '900100', business: '900100', rete: '203.0.113.0/24' });
-    expect(righe[0].dettagli).toEqual({ colore: '#0f9a93' });
+    expect(righe[0].dettagli).toEqual({ colore: '#0f9a93', verificato_in_clickup: false }); // senza ClickUp configurato l'id non si può verificare
     // il colore è facoltativo
     expect((await chiama('POST', `${P}/business`, { corpo: { id: '900101' } })).json().business.colore).toBeNull();
   });

@@ -142,6 +142,12 @@ export interface ListaSpazio {
   cartella: string | null;
 }
 
+/** Uno spazio del workspace ClickUp (struttura, nessun dato personale): è un'attività del portale (#66, #73). */
+export interface SpazioClickUp {
+  id: string;
+  nome: string;
+}
+
 export interface CampoLista {
   id: string;
   name: string;
@@ -161,6 +167,8 @@ export interface ClickUpApi {
   statiLista(listId: string): Promise<StatoLista[]>;
   /** Nome dello spazio ClickUp (l'attività è identificata dall'id dello spazio, #73; il nome si legge da qui). Cache di 3 minuti. */
   nomeSpazio(spazioId: string): Promise<string>;
+  /** Spazi non archiviati del workspace (GET /team e /team/{id}/space; solo lettura): per scegliere lo spazio di una nuova attività (#150, #159). Cache di 3 minuti. */
+  elencaSpazi(): Promise<SpazioClickUp[]>;
   /** Liste di uno spazio, in cartella o no (solo lettura: GET /space/{id}/folder e /space/{id}/list; per scegliere la lista dei progetti nelle Impostazioni, #149). Cache di 3 minuti. */
   listeSpazio(spazioId: string): Promise<ListaSpazio[]>;
   /** Task di una lista CRM, anche chiuse e archiviate. Con `modificateDopo` solo quelle cambiate da quella data. */
@@ -677,6 +685,7 @@ export function creaClickUp(o: {
   const cacheSpazi = new Map<string, { v: string; fino: number }>();
   const cacheListeSpazio = new Map<string, { v: ListaSpazio[]; fino: number }>();
   let cacheMembri: { v: MembroClickUp[]; fino: number } | undefined;
+  let cacheElencoSpazi: { v: SpazioClickUp[]; fino: number } | undefined;
   const corsie = {} as Record<Priorita, ClickUpApi>;
 
   function costruisci(pri: Priorita): ClickUpApi {
@@ -788,6 +797,27 @@ export function creaClickUp(o: {
         const nome = String(r.name ?? '');
         cacheSpazi.set(spazioId, { v: nome, fino: oraCache() + TTL_CAMPI_MS });
         return nome;
+      },
+      async elencaSpazi() {
+        const c = cacheElencoSpazi;
+        if (c && c.fino > oraCache()) return c.v;
+        const r = (await rich('GET', '/team')) as { teams?: { id?: string | number }[] };
+        const visti = new Set<string>();
+        const v: SpazioClickUp[] = [];
+        // Di norma un solo workspace; un tetto sui workspace e sugli spazi tiene la quota sotto controllo.
+        for (const team of (r.teams ?? []).filter((t) => t.id !== undefined && t.id !== null).slice(0, 5)) {
+          const s = (await rich('GET', `/team/${encodeURIComponent(String(team.id))}/space?archived=false`)) as { spaces?: { id?: string | number; name?: string }[] };
+          for (const x of s.spaces ?? []) {
+            const id = x.id === undefined || x.id === null ? '' : String(x.id);
+            if (!id || visti.has(id)) continue;
+            visti.add(id);
+            v.push({ id, nome: String(x.name ?? '') });
+          }
+        }
+        v.sort((a, b) => a.nome.localeCompare(b.nome, 'it') || a.id.localeCompare(b.id));
+        const tagliato = v.slice(0, 200);
+        cacheElencoSpazi = { v: tagliato, fino: oraCache() + TTL_CAMPI_MS };
+        return tagliato;
       },
       async listeSpazio(spazioId) {
         const c = cacheListeSpazio.get(spazioId);
