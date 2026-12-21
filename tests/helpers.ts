@@ -8,13 +8,19 @@ import { creaApp, opzioniLogger, type DepsApp } from '../src/app.js';
 import { creaEventi, type Elaboratore } from '../src/eventi.js';
 import type { Notificatore } from '../src/notifiche.js';
 import type { ClienteEmail } from '../src/email-brevo.js';
-import { ErroreClickUp, leggiChiave, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type MembroClickUp, type ModificaTask, type NuovaTask, type Priorita, type StatoLista, type TaskCrm, type TaskDettaglio, type TaskInfo } from '../src/clickup.js';
+import { ErroreClickUp, leggiChiave, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type MembroClickUp, type ModificaTask, type NuovaTask, type Priorita, type ListaSpazio, type StatoLista, type TaskCrm, type TaskDettaglio, type TaskInfo } from '../src/clickup.js';
 import type { StripeApi } from '../src/stripe.js';
 import { creaStratoPortale } from '../src/clickup-cache.js';
 import { transitoProcesso } from '../src/transito.js';
 import { ENV_TEST, PORTA } from './setup/env.js';
 
 export const cfgTest = (extra: Record<string, string | undefined> = {}): Config => caricaConfig({ ...ENV_TEST, ...extra });
+/** Come cfgTest, con le liste dei progetti proforme già composte (in produzione le compone caricaConfigAttiva dalle impostazioni del DB, #149). */
+export const cfgConListe = (extra: Record<string, string | undefined>, liste: { attivita: string; lista: string }[]): Config => {
+  const c = cfgTest(extra);
+  c.proforme.liste = liste;
+  return c;
+};
 
 export const admin = new pg.Pool({ host: '127.0.0.1', port: PORTA, user: 'postgres', password: 'test', database: 'fatturazione', max: 2 });
 
@@ -222,9 +228,12 @@ export class ClickUpFinto implements ClickUpApi {
   /** Campi propri di una lista (id lista -> campi); le liste senza voce hanno `opzioni`. */
   campiPerLista = new Map<string, CampoLista[]>();
   campiListaChiamate = 0;
+  /** Liste per cui ClickUp rifiuta la lettura dei campi (4xx, id sbagliato). */
+  campiRifiutati = new Set<string>();
   async campiLista(listId?: string): Promise<CampoLista[]> {
     this.check();
     this.campiListaChiamate++;
+    if (listId !== undefined && this.campiRifiutati.has(listId)) throw new ErroreClickUp(404, 'lista non trovata');
     return (listId !== undefined ? this.campiPerLista.get(listId) : undefined) ?? this.opzioni;
   }
   /** Stati di una lista (id lista -> stati, in ordine di colonna): servono alle pipeline del CRM. Le liste senza voce non hanno stati. */
@@ -249,6 +258,16 @@ export class ClickUpFinto implements ClickUpApi {
     const n = this.nomiSpazio.get(spazioId);
     if (n === undefined) throw new ErroreClickUp(404, 'spazio non trovato');
     return n;
+  }
+  /** Liste degli spazi ClickUp (id spazio -> liste): per scegliere la lista dei progetti nelle Impostazioni (#149). Uno spazio senza voce risponde 404. */
+  listePerSpazio = new Map<string, ListaSpazio[]>();
+  listeSpazioChiamate = 0;
+  async listeSpazio(spazioId: string): Promise<ListaSpazio[]> {
+    this.check();
+    this.listeSpazioChiamate++;
+    const l = this.listePerSpazio.get(spazioId);
+    if (l === undefined) throw new ErroreClickUp(404, 'spazio non trovato');
+    return l;
   }
   /** Task CRM scritte a mano dal test (clienti, ticket aperti da un operatore in ClickUp). */
   crm = new Map<string, TaskCrm[]>();

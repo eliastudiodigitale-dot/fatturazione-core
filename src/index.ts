@@ -118,7 +118,7 @@ if (depsWorker) {
 if (clickup && cfg.proforme.attivo && cfg.proforme.liste.length > 0) {
   const flussoProforme = creaFlussoProforme({ pool, api: clickup, cfg: cfg.proforme, log: app.log, notif });
   ogni(INTERVALLO_PROFORME_SEC, 'proforme da approvare', async () => !blocco.bloccato && flussoProforme.giro());
-} else if (cfg.proforme.attivo) app.log.warn('PROFORME_FLUSSO_ATTIVO acceso ma ClickUp o PROFORME_LISTE mancano: il flusso proforme non parte');
+} else if (cfg.proforme.attivo) app.log.warn('PROFORME_FLUSSO_ATTIVO acceso ma ClickUp o le liste dei progetti (Impostazioni > Proforme) mancano: il flusso proforme non parte');
 // Flusso fattura (#111.1): scanner delle task con la casella fattura vera; solo con l'interruttore acceso (FATTURE_SCANNER_ATTIVO) e ClickUp configurato. Con il
 // servizio bloccato (#4) non parte: assegna numeri.
 if (clickup && cfg.clickup && cfg.fatture.scannerAttivo) {

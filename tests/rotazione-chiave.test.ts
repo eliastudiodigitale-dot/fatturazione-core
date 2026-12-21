@@ -92,7 +92,8 @@ describe('ri-cifratura', () => {
     const prima = await admin.query('SELECT chiave, impostata_il, impostata_da FROM segreti ORDER BY chiave');
     const st = await rot.attiva(2, ATTORE);
     expect(st.kid_attivo).toBe(2);
-    expect(st.ricifratura.stato).toBe('in_corso');
+    // la ri-cifratura parte in background: con pochi valori può già essere finita quando attiva() risponde
+    expect(['in_corso', 'finita']).toContain(st.ricifratura.stato);
     await rot.attendi();
     expect(await perKid()).toEqual({ 2: 5 });
     for (const [k, v] of Object.entries(VALORI)) expect(await store.leggiPerUso(k), k).toBe(v);

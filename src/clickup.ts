@@ -135,6 +135,13 @@ export interface StatoLista {
   colore: string | null;
 }
 
+/** Una lista di uno spazio ClickUp (struttura, nessun dato personale): `cartella` è il nome della cartella che la contiene, null se sta direttamente nello spazio. */
+export interface ListaSpazio {
+  id: string;
+  nome: string;
+  cartella: string | null;
+}
+
 export interface CampoLista {
   id: string;
   name: string;
@@ -154,6 +161,8 @@ export interface ClickUpApi {
   statiLista(listId: string): Promise<StatoLista[]>;
   /** Nome dello spazio ClickUp (l'attività è identificata dall'id dello spazio, #73; il nome si legge da qui). Cache di 3 minuti. */
   nomeSpazio(spazioId: string): Promise<string>;
+  /** Liste di uno spazio, in cartella o no (solo lettura: GET /space/{id}/folder e /space/{id}/list; per scegliere la lista dei progetti nelle Impostazioni, #149). Cache di 3 minuti. */
+  listeSpazio(spazioId: string): Promise<ListaSpazio[]>;
   /** Task di una lista CRM, anche chiuse e archiviate. Con `modificateDopo` solo quelle cambiate da quella data. */
   elencaTaskCrm(listId: string, o?: FiltriTask): Promise<TaskCrm[]>;
   /** Cambia nome e/o stato (per nome) di una task: la scheda cliente modificata dal portale. */
@@ -666,6 +675,7 @@ export function creaClickUp(o: {
   const cacheCampi = new Map<string, { v: CampoLista[]; fino: number }>();
   const cacheStati = new Map<string, { v: StatoLista[]; fino: number }>();
   const cacheSpazi = new Map<string, { v: string; fino: number }>();
+  const cacheListeSpazio = new Map<string, { v: ListaSpazio[]; fino: number }>();
   let cacheMembri: { v: MembroClickUp[]; fino: number } | undefined;
   const corsie = {} as Record<Priorita, ClickUpApi>;
 
@@ -778,6 +788,21 @@ export function creaClickUp(o: {
         const nome = String(r.name ?? '');
         cacheSpazi.set(spazioId, { v: nome, fino: oraCache() + TTL_CAMPI_MS });
         return nome;
+      },
+      async listeSpazio(spazioId) {
+        const c = cacheListeSpazio.get(spazioId);
+        if (c && c.fino > oraCache()) return c.v;
+        const id = encodeURIComponent(spazioId);
+        const cartelle = (await rich('GET', `/space/${id}/folder?archived=false`)) as { folders?: { name?: string; hidden?: boolean; lists?: { id?: string | number; name?: string }[] }[] };
+        const libere = (await rich('GET', `/space/${id}/list?archived=false`)) as { lists?: { id?: string | number; name?: string }[] };
+        const out: ListaSpazio[] = [];
+        for (const l of libere.lists ?? []) if (l.id !== undefined && l.id !== null) out.push({ id: String(l.id), nome: String(l.name ?? ''), cartella: null });
+        for (const f of cartelle.folders ?? []) for (const l of f.lists ?? []) if (l.id !== undefined && l.id !== null) out.push({ id: String(l.id), nome: String(l.name ?? ''), cartella: String(f.name ?? '') || null });
+        // Prima quelle senza cartella, poi per cartella e nome: ordine stabile per il menu. Un tetto ragionevole: nessuno spazio ne ha migliaia.
+        out.sort((a, b) => (a.cartella ?? '').localeCompare(b.cartella ?? '', 'it') || a.nome.localeCompare(b.nome, 'it') || a.id.localeCompare(b.id));
+        const v = out.slice(0, 500);
+        cacheListeSpazio.set(spazioId, { v, fino: oraCache() + TTL_CAMPI_MS });
+        return v;
       },
 
       async leggiTask(taskId) {

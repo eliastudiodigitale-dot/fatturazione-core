@@ -52,7 +52,7 @@ function pf_avvisi_liste(d){
       if(l.campi_incerti.length)parti.push('il tipo non è quello atteso: '+pf_campi(l.campi_incerti));
       out.push(E('div',{class:'err',role:'alert'},[I('allarme'),E('span',null,[E('b',{text:nome+' non si legge. '}),parti.join('; ')+'. Per prudenza nessun progetto di questa lista viene mostrato.'])]));
     }else if(l.stato==='rifiutata'){
-      out.push(E('div',{class:'err',role:'alert'},[I('allarme'),E('span',null,[E('b',{text:nome+' rifiutata da ClickUp. '}),'Controlla l’id della lista in Impostazioni > Variabili (PROFORME_LISTE).'])]));
+      out.push(E('div',{class:'err',role:'alert'},[I('allarme'),E('span',null,[E('b',{text:nome+' rifiutata da ClickUp. '}),'Controlla l’id della lista in Impostazioni > Proforme.'])]));
     }
   });
   return out;
@@ -228,7 +228,7 @@ function pf_disegna_inviare(pg,d){
 }
 function pf_disegna_approvare(pg,d){
   if(!d.attivo){pg.appendChild(vuoto('Il flusso proforme è spento','Si accende da Impostazioni > Variabili (PROFORME_FLUSSO_ATTIVO).','fatture'));return;}
-  if(!d.configurato){pg.appendChild(vuoto('Flusso proforme non configurato','Servono ClickUp e le liste dei progetti (PROFORME_LISTE) in Impostazioni > Variabili.','fatture'));return;}
+  if(!d.configurato){pg.appendChild(vuoto('Flusso proforme non configurato','Servono ClickUp e la lista dei progetti di almeno un’attività, da scegliere in Impostazioni > Proforme.','fatture'));return;}
   pf_avvisi_liste(d).forEach(function(n){pg.appendChild(n);});
   if(d.vecchio)pg.appendChild(E('p',{class:'mut',role:'status',text:'ClickUp non risponde: i dati vengono dalla memoria e potrebbero non essere aggiornati.'}));
   if(!d.proforme.length){pg.appendChild(vuoto('Nessuna proforma da approvare','Compaiono qui i progetti con la casella proforma attiva, un pubTrackId e un cliente collegato.','fatture'));return;}

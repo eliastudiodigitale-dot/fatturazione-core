@@ -77,7 +77,7 @@ export function fonteDaPortale(portale: PortaleClickUp, opz: { conNomeCliente?: 
 export interface RispostaDaApprovare {
   /** Interruttore acceso (PROFORME_FLUSSO_ATTIVO). Spento: nessuna lettura di ClickUp. */
   attivo: boolean;
-  /** Acceso, ClickUp configurato e almeno una lista in PROFORME_LISTE. */
+  /** Acceso, ClickUp configurato e almeno una lista scelta in Impostazioni > Proforme (#149). */
   configurato: boolean;
   totale: number;
   proforme: ProformaDaApprovare[];
@@ -98,7 +98,7 @@ export interface RispostaDaInviare {
 export interface RispostaBozze {
   /** Interruttore acceso (PROFORME_FLUSSO_ATTIVO). Spento: l'elenco si legge lo stesso, ma "Crea proforma" non è consentito (n8n è ancora acceso). */
   attivo: boolean;
-  /** ClickUp configurato e almeno una lista in PROFORME_LISTE. */
+  /** ClickUp configurato e almeno una lista scelta in Impostazioni > Proforme (#149). */
   configurato: boolean;
   totale: number;
   bozze: BozzaProforma[];

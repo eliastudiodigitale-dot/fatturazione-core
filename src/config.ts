@@ -77,8 +77,13 @@ export interface ListaProgetti {
 export interface ProformeConfig {
   /** Interruttore (PROFORME_FLUSSO_ATTIVO): spento = nessuna lettura di ClickUp, né dal lavoro periodico né dal portale. */
   attivo: boolean;
-  /** PROFORME_LISTE: coppie `<id spazio>=<id lista>`; i campi (proforma, pf-creata, cliente, importi) si trovano per nome (#86). */
+  /**
+   * Le liste dei progetti, una per attività (#149): le compone all'avvio `caricaConfigAttiva` dalle impostazioni del DB (Impostazioni > Proforme, src/proforme-liste.ts);
+   * `caricaConfig` da solo non legge nulla (nessuna variabile d'ambiente) e le lascia vuote. I campi (proforma, pf-creata, cliente, importi) si trovano per nome (#86).
+   */
   liste: ListaProgetti[];
+  /** Voci valide del vecchio PROFORME_LISTE, se la variabile c'è ancora e nessuna lista è stata scelta: solo un suggerimento da confermare nelle Impostazioni (mai applicato da solo). */
+  listeSuggerite: ListaProgetti[];
   /** GOTENBERG_URL (#110): indirizzo interno del servizio che trasforma l'HTML in PDF, senza barra finale. Default http://gotenberg:3000. */
   gotenbergUrl: string;
 }
@@ -223,22 +228,6 @@ function gotenbergUrl(env: Env): string {
   return raw.trim().replace(/\/+$/, '');
 }
 
-/** PROFORME_LISTE="<id spazio>=<id lista>,<id spazio>=<id lista>": un'attività (spazio) per lista, ogni spazio una volta sola. Messaggi senza valori. */
-function listeProgetti(env: Env): ListaProgetti[] {
-  const raw = opt(env, 'PROFORME_LISTE');
-  if (raw === undefined) return [];
-  const voci = raw.split(',').map((x) => x.trim()).filter(Boolean);
-  if (voci.length > 20) throw new Error('valore non valido: PROFORME_LISTE (al massimo 20 voci)');
-  const viste = new Set<string>();
-  return voci.map((v, i) => {
-    const m = /^(\d{1,20})=([A-Za-z0-9_-]{1,64})$/.exec(v);
-    if (!m) throw new Error(`valore non valido: PROFORME_LISTE, voce ${i + 1} (formato id spazio=id lista)`);
-    if (viste.has(m[1]!)) throw new Error(`valore non valido: PROFORME_LISTE, voce ${i + 1} (spazio ripetuto)`);
-    viste.add(m[1]!);
-    return { attivita: m[1]!, lista: m[2]! };
-  });
-}
-
 export function caricaConfig(env: Env = process.env): Config {
   // PG_SSL è obbligatoria: lo stato SSL di services-postgres è un punto aperto e non si sceglie in silenzio.
   const ssl = oneOf(env, 'PG_SSL', ['disable', 'require', 'verify-full'] as const);
@@ -271,7 +260,7 @@ export function caricaConfig(env: Env = process.env): Config {
       oraRoma: int(env, 'RICONCILIAZIONE_ORA', 6, 0, 23),
       riservatoMaxOre: int(env, 'RISERVATO_MAX_ORE', 24, 1, 720),
     },
-    proforme: { attivo: oneOf(env, 'PROFORME_FLUSSO_ATTIVO', ['true', 'false'] as const) === 'true', liste: listeProgetti(env), gotenbergUrl: gotenbergUrl(env) },
+    proforme: { attivo: oneOf(env, 'PROFORME_FLUSSO_ATTIVO', ['true', 'false'] as const) === 'true', liste: [], listeSuggerite: [], gotenbergUrl: gotenbergUrl(env) },
     fatture: { scannerAttivo: oneOf(env, 'FATTURE_SCANNER_ATTIVO', ['true', 'false'] as const) === 'true' },
   };
 

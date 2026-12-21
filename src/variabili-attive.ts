@@ -8,6 +8,7 @@ import type pg from 'pg';
 import { caricaConfig, type Config } from './config.js';
 import { creaConfigStore, type ConfigStore, type MotivoScarto } from './config-store.js';
 import type { Notificatore } from './notifiche.js';
+import { componiListe, leggiVecchiaVariabile, VARIABILE_OBSOLETA } from './proforme-liste.js';
 
 type Env = Record<string, string | undefined>;
 type Log = Pick<FastifyBaseLogger, 'info' | 'warn' | 'error'>;
@@ -105,5 +106,29 @@ export async function caricaConfigAttiva(o: OpzioniCaricamento): Promise<EsitoCa
     notif.anomalia('variabili_ripiego', { causa: 'la configurazione con i valori del portale non si carica: vale solo l’ambiente', dettaglio: ripiegoMotivo });
   }
   if (stato.daDb.size > 0) o.log.info({ evento: 'variabili_da_db', chiavi: [...stato.daDb].sort() }, 'variabili in uso dal portale');
+  await applicaListeProforme(o, cfg, notif);
   return { cfg, cfgEnv, store, stato };
+}
+
+/**
+ * Liste dei progetti del flusso proforme (P5, #149): si compongono dalle impostazioni del DB (Impostazioni > Proforme) per le attività attive; nessuna lettura di
+ * PROFORME_LISTE. Se la vecchia variabile c'è ancora (ambiente o Variabili del portale) si ignora con un avviso (log a ogni avvio, centro avvisi con la deduplica
+ * persistente) e, finché nessuna lista è stata scelta, le sue voci diventano un SUGGERIMENTO da confermare nelle Impostazioni (mai copiate da sole).
+ * Se il DB non si legge le liste restano vuote (il flusso non parte, come senza configurazione). Mai valori nei log: solo conteggi e id di attività.
+ */
+async function applicaListeProforme(o: OpzioniCaricamento, cfg: Config, notif: Notificatore): Promise<void> {
+  try {
+    const comp = await componiListe(o.pool);
+    cfg.proforme.liste = comp.liste;
+    if (comp.nonValide > 0 || comp.ignorate.length > 0) o.log.warn({ evento: 'proforme_liste_ignorate', non_valide: comp.nonValide, ignorate: comp.ignorate }, 'alcune scelte delle liste proforme non si usano (valore non valido, attività non attiva o lista già assegnata)');
+    const vecchia = await leggiVecchiaVariabile(o.pool, o.env);
+    if (vecchia.presente) {
+      o.log.warn({ evento: 'proforme_liste_obsoleta', origine: vecchia.origine }, `${VARIABILE_OBSOLETA} non è più usata: scegli le liste in Impostazioni > Proforme`);
+      notif.anomalia('proforme_liste_variabile_obsoleta', { dettaglio: `${VARIABILE_OBSOLETA} non è più usata: scegli le liste in Impostazioni > Proforme (origine: ${vecchia.origine === 'portale' ? 'Variabili del portale' : 'ambiente'})` });
+      if (comp.scelte === 0) cfg.proforme.listeSuggerite = vecchia.voci;
+    }
+  } catch (e) {
+    const codice = (e as { code?: string }).code;
+    o.log.warn({ evento: 'proforme_liste_non_lette', ...(codice ? { codice } : {}) }, 'liste dei progetti proforme non lette dal DB: il flusso proforme non parte');
+  }
 }

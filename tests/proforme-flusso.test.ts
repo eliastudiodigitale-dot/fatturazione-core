@@ -51,7 +51,7 @@ function ambiente(o: { attivo?: boolean; liste?: { attivita: string; lista: stri
   const flusso = creaFlussoProforme({
     pool,
     api: o.finto,
-    cfg: { attivo: o.attivo ?? true, liste: o.liste ?? [{ attivita: VISUAL, lista: LISTA }], gotenbergUrl: 'http://gotenberg:3000' },
+    cfg: { attivo: o.attivo ?? true, liste: o.liste ?? [{ attivita: VISUAL, lista: LISTA }], listeSuggerite: [], gotenbergUrl: 'http://gotenberg:3000' },
     log: { info: reg, warn: reg, error: reg },
     notif,
     ora: () => adesso,
@@ -73,51 +73,20 @@ describe('interruttore', () => {
     expect(finto.chiamate).toBe(0);
     expect(await avvisi()).toEqual([]);
   });
-  it('di default è spento: PROFORME_FLUSSO_ATTIVO e PROFORME_LISTE si leggono dalla configurazione, con messaggi senza valori', () => {
-    expect(cfgTest().proforme).toEqual({ attivo: false, liste: [], gotenbergUrl: 'http://gotenberg:3000' });
+  it('di default è spento e senza liste: PROFORME_FLUSSO_ATTIVO si legge dalla configurazione, PROFORME_LISTE non si legge più (#149)', () => {
+    expect(cfgTest().proforme).toEqual({ attivo: false, liste: [], listeSuggerite: [], gotenbergUrl: 'http://gotenberg:3000' });
     const c = caricaConfig({ ...ENV_TEST, PROFORME_FLUSSO_ATTIVO: 'true', PROFORME_LISTE: `${VISUAL}=${LISTA}, 901510121735=lista-reti` });
-    expect(c.proforme).toEqual({ attivo: true, liste: [{ attivita: VISUAL, lista: LISTA }, { attivita: '901510121735', lista: 'lista-reti' }], gotenbergUrl: 'http://gotenberg:3000' });
-    expect(() => caricaConfig({ ...ENV_TEST, PROFORME_LISTE: 'reti.gazzolaelia.it=abc' })).toThrow(/PROFORME_LISTE, voce 1/);
-    expect(() => caricaConfig({ ...ENV_TEST, PROFORME_LISTE: `${VISUAL}=a,${VISUAL}=b` })).toThrow(/spazio ripetuto/);
+    expect(c.proforme).toEqual({ attivo: true, liste: [], listeSuggerite: [], gotenbergUrl: 'http://gotenberg:3000' });
+    // anche un valore non valido non ferma più l'avvio: la variabile è ignorata
+    expect(() => caricaConfig({ ...ENV_TEST, PROFORME_LISTE: 'non valido' })).not.toThrow();
     expect(() => caricaConfig({ ...ENV_TEST, PROFORME_FLUSSO_ATTIVO: 'forse' })).toThrow(/PROFORME_FLUSSO_ATTIVO/);
   });
-  it('le due variabili sono nel catalogo delle Variabili del portale, con controllo del formato', () => {
+  it('nel catalogo delle Variabili resta solo l’interruttore: PROFORME_LISTE è tolta, le liste si scelgono in Impostazioni > Proforme', () => {
     const cat = catalogoVariabili();
     const attivo = cat.find((v) => v.chiave === 'PROFORME_FLUSSO_ATTIVO')!;
-    const liste = cat.find((v) => v.chiave === 'PROFORME_LISTE')!;
-    expect([attivo.tipo, attivo.segreto, liste.tipo, liste.segreto]).toEqual(['booleano', false, 'testo', false]);
+    expect([attivo.tipo, attivo.segreto]).toEqual(['booleano', false]);
     expect(validaValore(attivo, true)).toBe(true);
-    expect(validaValore(liste, `${VISUAL}=${LISTA}`)).toBe(`${VISUAL}=${LISTA}`);
-    expect(() => validaValore(liste, 'visual=lista')).toThrow();
-  });
-  it('PROFORME_LISTE: al salvataggio le stesse regole di caricaConfig (max 20 voci, spazio ripetuto rifiutato), messaggi senza valori', () => {
-    const liste = catalogoVariabili().find((v) => v.chiave === 'PROFORME_LISTE')!;
-    const voce = (i: number) => `${1000 + i}=lista${i}`;
-    const venti = Array.from({ length: 20 }, (_, i) => voce(i)).join(',');
-    const ventuno = Array.from({ length: 21 }, (_, i) => voce(i)).join(',');
-    expect(validaValore(liste, venti)).toBe(venti);
-    expect(() => validaValore(liste, ventuno)).toThrow(/al massimo 20 voci/);
-    expect(() => caricaConfig({ ...ENV_TEST, PROFORME_LISTE: ventuno })).toThrow(/al massimo 20 voci/);
-    const ripetuto = `${VISUAL}=segretoUno,${VISUAL}=segretoDue`;
-    let msg = '';
-    try {
-      validaValore(liste, ripetuto);
-    } catch (e) {
-      msg = (e as Error).message;
-    }
-    expect(msg).toMatch(/spazio ripetuto/);
-    expect(msg).not.toContain(VISUAL);
-    expect(msg).not.toContain('segreto');
-    expect(() => caricaConfig({ ...ENV_TEST, PROFORME_LISTE: ripetuto })).toThrow(/spazio ripetuto/);
-    // ciò che passa al salvataggio passa anche all'avvio, e viceversa
-    for (const v of [venti, `${VISUAL}=${LISTA}`, `${VISUAL}=a, 123=b`]) {
-      expect(() => validaValore(liste, v)).not.toThrow();
-      expect(() => caricaConfig({ ...ENV_TEST, PROFORME_LISTE: v })).not.toThrow();
-    }
-    for (const v of ['visual=lista', `${VISUAL}=`, `${VISUAL}=a=b`, ripetuto, ventuno]) {
-      expect(() => validaValore(liste, v)).toThrow();
-      expect(() => caricaConfig({ ...ENV_TEST, PROFORME_LISTE: v })).toThrow();
-    }
+    expect(cat.find((v) => v.chiave === 'PROFORME_LISTE')).toBeUndefined();
   });
 });
 

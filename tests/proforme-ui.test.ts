@@ -315,7 +315,7 @@ describe('pagina Proforme da approvare', () => {
     const nonConf = monta({ risposta: { attivo: true, configurato: false, totale: 0, proforme: [], liste: [], vecchio: false } });
     await nonConf.f.proformePagina!();
     expect(nonConf.radice().textContent).toContain('Flusso proforme non configurato');
-    expect(nonConf.radice().textContent).toContain('PROFORME_LISTE');
+    expect(nonConf.radice().textContent).toContain('Impostazioni > Proforme');
   });
 
   it('nessuna proforma: messaggio vuoto; con ClickUp in cache scaduta un avviso di stato', async () => {

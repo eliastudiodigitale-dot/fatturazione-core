@@ -1,6 +1,6 @@
 // Cache in memoria dei dati letti da ClickUp (#59): pochi minuti, mai su disco, mai nei log.
 // ClickUp è l'unica fonte dei dati personali: qui si tiene solo una copia breve per non superare il limite di richieste.
-import { ErroreClickUp, type StatoLista, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type MembroClickUp, type ModificaTask, type NuovaTask, type TaskCrm, type TaskDettaglio, type ValoreCampo } from './clickup.js';
+import { ErroreClickUp, type StatoLista, type ListaSpazio, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type MembroClickUp, type ModificaTask, type NuovaTask, type TaskCrm, type TaskDettaglio, type ValoreCampo } from './clickup.js';
 
 /**
  * ClickUp non risponde (rete, timeout, 429, 5xx, coda piena) e non c'è un dato in cache ancora utilizzabile.
@@ -286,6 +286,8 @@ export function creaPortaleClickUp(api: ClickUpApi, cache: CacheClickUp) {
     commentiDiretti: (id: string): Promise<Commento[]> => chiaro(() => ia.commenti(id)),
     /** Nome dello spazio ClickUp di un'attività (src/business-clickup.ts). */
     nomeSpazio: (spazioId: string): Promise<string> => chiaro(() => ia.nomeSpazio(spazioId)),
+    /** Liste di uno spazio (struttura, nessun dato personale): per scegliere la lista dei progetti nelle Impostazioni (#149). Ha già il suo TTL di 3 minuti nello strato. Solo l'errore 502 chiaro. */
+    listeSpazio: (spazioId: string): Promise<ListaSpazio[]> => chiaro(() => ia.listeSpazio(spazioId)),
     commenta: (id: string, testo: string, padre?: string | null) => cache.scrivi(tocca(id, null, [kCommenti(id)], padre), () => ia.aggiungiCommento(id, testo)),
     /** Membri del workspace ClickUp (assegnatari dei ticket): non passa dalla cache dei dati, ha già il suo TTL di 3 minuti nello strato. Solo l'errore 502 chiaro. */
     membri: (): Promise<MembroClickUp[]> => chiaro(() => ia.membri()),

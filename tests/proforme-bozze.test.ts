@@ -4,7 +4,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { ErroreClickUp, ErroreCodaClickUpPiena, type CampoLista } from '../src/clickup.js';
 import { firma } from '../src/dashboard-auth.js';
 import { STATO_BOZZA, eBozza } from '../src/proforme-bozze.js';
-import { ClickUpFinto, admin, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
+import { ClickUpFinto, admin, cfgConListe, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
 
 const pool = poolApp();
 afterAll(async () => {
@@ -18,6 +18,7 @@ const SEGRETO = 's'.repeat(40);
 const VISUAL = '90158195857';
 const RETI = '901510121735';
 const LISTA = '901517931489';
+const LISTE = [{ attivita: VISUAL, lista: LISTA }];
 const LISTA_RETI = '901599999999';
 const ENV = {
   KEYCLOAK_ISSUER: 'https://kc.example.org/realms/business',
@@ -28,7 +29,6 @@ const ENV = {
   CLICKUP_LIST_ID_FATTURA: 'lista-doc',
   CLICKUP_LIST_ID_PROFORMA: 'lista-doc',
   PROFORME_FLUSSO_ATTIVO: 'true',
-  PROFORME_LISTE: `${VISUAL}=${LISTA}`,
 };
 const adesso = () => Math.floor(Date.now() / 1000);
 const cookie = (ruoli: ('owner' | 'amministrazione' | 'assistenza')[], business: string[] | null, sub: string, authTime?: number | null) => ({
@@ -74,9 +74,9 @@ function scenario() {
   return finto;
 }
 
-async function monta(o: { clickup?: ClickUpFinto; env?: Record<string, string | undefined>; logger?: unknown } = {}) {
+async function monta(o: { clickup?: ClickUpFinto; env?: Record<string, string | undefined>; liste?: { attivita: string; lista: string }[]; logger?: unknown } = {}) {
   const finto = o.clickup ?? scenario();
-  const r = await costruisci({ pool, cfg: cfgTest({ ...ENV, ...o.env }), clickup: finto, logger: o.logger });
+  const r = await costruisci({ pool, cfg: cfgConListe({ ...ENV, ...o.env }, o.liste ?? LISTE), clickup: finto, logger: o.logger });
   return { ...r, finto };
 }
 type Montato = Awaited<ReturnType<typeof monta>>;
@@ -169,7 +169,7 @@ describe('elenco', () => {
     const finto = scenario();
     finto.aggiungiCrm(LISTA_RETI, { id: 'rt1', nome: 'Lavoro Reti', stato: DA_CREARE, campi: { 'f-pub': 'h', 'f-firm': '200' }, relazioni: { 'f-cli': [{ id: 'c', nome: 'Cliente Reti' }] } });
     finto.campiPerLista.set(LISTA_RETI, CAMPI().filter((c) => c.id !== 'f-cli'));
-    const m = await monta({ clickup: finto, env: { PROFORME_LISTE: `${VISUAL}=${LISTA},${RETI}=${LISTA_RETI}` } });
+    const m = await monta({ clickup: finto, liste: [...LISTE, { attivita: RETI, lista: LISTA_RETI }] });
     const j = (await bozze(m)).json();
     expect(j.bozze.map((b: { task_id: string }) => b.task_id).sort()).toEqual(['b1', 'b2']);
     expect(j.bozze.every((b: { attivita: string }) => b.attivita === VISUAL)).toBe(true);
@@ -181,7 +181,7 @@ describe('elenco', () => {
     const spento = await monta({ env: { PROFORME_FLUSSO_ATTIVO: 'false' } });
     expect((await bozze(spento)).json()).toMatchObject({ attivo: false, configurato: true, totale: 2 });
     await spento.app.close();
-    const senzaListe = await monta({ env: { PROFORME_LISTE: '' } });
+    const senzaListe = await monta({ liste: [] });
     expect((await bozze(senzaListe)).json()).toMatchObject({ configurato: false, totale: 0, bozze: [] });
     await senzaListe.app.close();
   });

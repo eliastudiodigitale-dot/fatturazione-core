@@ -145,6 +145,7 @@ describe('guardia del proxy locale (lista bianca)', () => {
     ['PATCH', '/dashboard/api/impostazioni/business/b1'],
     ['POST', '/dashboard/api/risposte-rapide'],
     ['PUT', '/dashboard/api/impostazioni/sla'],
+    ['PUT', '/dashboard/api/impostazioni/proforme'],
     ['POST', '/documenti'],
     ['POST', '/documenti/ref1/annulla'],
     ['POST', '/webhooks/stripe'],
@@ -200,7 +201,9 @@ describe('configurazione ClickUp vero', () => {
     expect(cfg.clickup?.raffica).toBe(8);
     expect(cfg.clickup?.listId).toEqual({ fattura: '901518874514', proforma: '901518874514' });
     expect(cfg.crm?.clientiListId).toBe('901517949675');
-    expect(cfg.proforme.liste).toEqual([{ attivita: '90158195857', lista: '901517931489' }]);
+    expect(variabili.PROFORME_LISTE).toBeUndefined(); // la lista dei progetti sta nelle impostazioni del DB locale, non nell'ambiente (#149)
+    expect(ID_REALI.proformeSpazio).toBe('90158195857');
+    expect(ID_REALI.proformeLista).toBe('901517931489');
     expect(cfg.ticketing).toEqual({ listaTicket: '1201170000010237', listaPacchetti: '1201170000010238' });
     expect(cfg.pipelineCrm).toEqual({ listaOutreach: '901524333690', listaPreclienti: '901524245091' });
   });

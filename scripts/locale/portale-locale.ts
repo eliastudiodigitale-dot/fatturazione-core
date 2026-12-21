@@ -22,7 +22,8 @@ import { costruisci } from '../../tests/helpers.js';
 import { ENV_TEST } from '../../tests/setup/env.js';
 import { creaClickUp } from '../../src/clickup.js';
 import { creaClienteEmailFinto } from '../../src/email-brevo.js';
-import { decidiRichiesta, envClickUpVero } from './sola-lettura.js';
+import { decidiRichiesta, envClickUpVero, ID_REALI } from './sola-lettura.js';
+import { chiaveLista, componiListe } from '../../src/proforme-liste.js';
 import { leggiNascosto } from './chiedi-chiave-nascosta.js';
 
 const args = process.argv.slice(2);
@@ -156,6 +157,16 @@ const clickupVero =
     : undefined;
 if (CLICKUP_VERO && !clickupVero) throw new Error('configurazione ClickUp non caricata');
 const pdfFinto: typeof fetch = async () => new Response(Buffer.from('%PDF-1.4\n% pdf finto del portale locale\n'), { status: 200, headers: { 'content-type': 'application/pdf' } });
+// Lista dei progetti proforme (#149): in locale la scelta sta nelle impostazioni del DB (non più nell'ambiente) e il proxy blocca il Salva. Con ClickUp vero si semina
+// la lista reale di visual una sola volta (se nessuna scelta è già salvata); poi le liste si compongono come all'avvio del servizio.
+if (CLICKUP_VERO) {
+  await admin.query(
+    `INSERT INTO impostazioni (chiave, valore, aggiornato_da)
+     SELECT $1, $2::jsonb, 'u:locale' WHERE NOT EXISTS (SELECT 1 FROM impostazioni WHERE chiave LIKE 'proforme.lista:%')`,
+    [chiaveLista(ID_REALI.proformeSpazio), JSON.stringify({ lista: ID_REALI.proformeLista })],
+  );
+  cfg.proforme.liste = (await componiListe(pool)).liste;
+}
 const { app } = await costruisci({
   pool,
   cfg,

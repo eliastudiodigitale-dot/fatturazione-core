@@ -8,7 +8,7 @@ import { firma } from '../src/dashboard-auth.js';
 import { CODICI_MOTIVO_ANNULLO, MOTIVI_ANNULLO } from '../src/proforma-annullo.js';
 import { refProforma, refProformaVersione } from '../src/proforma-approvazione.js';
 import { FATTURA_SDI } from '../src/ui/fattura-sdi.js';
-import { ClickUpFinto, admin, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
+import { ClickUpFinto, admin, cfgConListe, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
 
 const pool = poolApp();
 afterAll(async () => {
@@ -21,6 +21,7 @@ const URL_BASE = 'https://gestione.example.org';
 const SEGRETO = 's'.repeat(40);
 const VISUAL = '90158195857';
 const LISTA = '901517931489';
+const LISTE = [{ attivita: VISUAL, lista: LISTA }];
 const DOC = 'lista-doc';
 const CLIENTI = 'lista-clienti';
 const ENV = {
@@ -33,7 +34,6 @@ const ENV = {
   CLICKUP_LIST_ID_PROFORMA: DOC,
   CLICKUP_LIST_ID_CLIENTI: CLIENTI,
   PROFORME_FLUSSO_ATTIVO: 'true',
-  PROFORME_LISTE: `${VISUAL}=${LISTA}`,
 };
 const adesso = () => Math.floor(Date.now() / 1000);
 /** Cookie di sessione firmato. `authTime`: undefined = login di 30 secondi fa; null = nessun auth_time; un numero = quell'istante. */
@@ -136,8 +136,8 @@ async function monta(o: { clickup?: ClickUpFinto; env?: Record<string, string | 
   if (o.salvaStudio !== false) await salvaStudio();
   const finto = o.clickup ?? scenario();
   const g = gotenbergFinto();
-  const r = await costruisci({ pool: o.pool ?? pool, cfg: cfgTest({ ...ENV, ...o.env }), clickup: finto, sbloccato: o.sbloccato, logger: o.logger, dashboard: { gotenbergFetch: g.fetchFn } });
-  return { ...r, finto, g, cfg: cfgTest({ ...ENV, ...o.env }) };
+  const r = await costruisci({ pool: o.pool ?? pool, cfg: cfgConListe({ ...ENV, ...o.env }, LISTE), clickup: finto, sbloccato: o.sbloccato, logger: o.logger, dashboard: { gotenbergFetch: g.fetchFn } });
+  return { ...r, finto, g, cfg: cfgConListe({ ...ENV, ...o.env }, LISTE) };
 }
 type Montato = Awaited<ReturnType<typeof monta>>;
 const contatore = async () => (await admin.query(`SELECT ultimo FROM contatori`)).rows[0]?.ultimo;
@@ -288,7 +288,7 @@ describe('annullo: DB, ClickUp, registro', () => {
   it('senza ClickUp configurato si annulla nel DB: clickup non_applicabile', async () => {
     const m = await monta();
     expect((await approva(m)).statusCode).toBe(200);
-    const sm = await costruisci({ pool, cfg: cfgTest(ENV), sbloccato: true });
+    const sm = await costruisci({ pool, cfg: cfgConListe(ENV, LISTE), sbloccato: true });
     const [d] = await documenti();
     const r = await annulla(sm as unknown as Montato, d!.ref);
     expect(r.statusCode).toBe(200);

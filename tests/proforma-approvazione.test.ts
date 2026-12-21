@@ -11,7 +11,7 @@ import { provaLockDocumento } from '../src/lock-documento.js';
 import { pdfPerInvio, refProforma, refVocePf, type DepsApprovazione, type VocePf } from '../src/proforma-approvazione.js';
 import { transitoProcesso } from '../src/transito.js';
 import { FONTI_INTERNE, giroWorker } from '../src/worker.js';
-import { ClickUpFinto, admin, cfgTest, costruisci, logCatturato, logMuto, notificheFinte, poolApp, svuota } from './helpers.js';
+import { ClickUpFinto, admin, cfgConListe, cfgTest, costruisci, logCatturato, logMuto, notificheFinte, poolApp, svuota } from './helpers.js';
 
 const pool = poolApp();
 afterAll(async () => {
@@ -24,6 +24,7 @@ const URL_BASE = 'https://gestione.example.org';
 const SEGRETO = 's'.repeat(40);
 const VISUAL = '90158195857';
 const LISTA = '901517931489';
+const LISTE = [{ attivita: VISUAL, lista: LISTA }];
 const DOC = 'lista-doc';
 const CLIENTI = 'lista-clienti';
 const ENV = {
@@ -36,7 +37,6 @@ const ENV = {
   CLICKUP_LIST_ID_PROFORMA: DOC,
   CLICKUP_LIST_ID_CLIENTI: CLIENTI,
   PROFORME_FLUSSO_ATTIVO: 'true',
-  PROFORME_LISTE: `${VISUAL}=${LISTA}`,
 };
 const adesso = () => Math.floor(Date.now() / 1000);
 /** Cookie di sessione firmato. `authTime`: undefined = login di 30 secondi fa; null = nessun auth_time; un numero = quell'istante. */
@@ -139,8 +139,8 @@ async function monta(o: { clickup?: ClickUpFinto; env?: Record<string, string | 
   if (o.salvaStudio !== false) await salvaStudio();
   const finto = o.clickup ?? scenario();
   const g = gotenbergFinto();
-  const r = await costruisci({ pool: o.pool ?? pool, cfg: cfgTest({ ...ENV, ...o.env }), clickup: finto, sbloccato: o.sbloccato, logger: o.logger, dashboard: { gotenbergFetch: g.fetchFn } });
-  return { ...r, finto, g, cfg: cfgTest({ ...ENV, ...o.env }) };
+  const r = await costruisci({ pool: o.pool ?? pool, cfg: cfgConListe({ ...ENV, ...o.env }, LISTE), clickup: finto, sbloccato: o.sbloccato, logger: o.logger, dashboard: { gotenbergFetch: g.fetchFn } });
+  return { ...r, finto, g, cfg: cfgConListe({ ...ENV, ...o.env }, LISTE) };
 }
 type Montato = Awaited<ReturnType<typeof monta>>;
 const approva = (m: Montato, id = 'p1', headers: Record<string, string> = OWNER) => m.app.inject({ method: 'POST', url: `${P}/${id}/approva`, headers, payload: {} });

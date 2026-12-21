@@ -14,6 +14,7 @@ import type { RotazioneChiave } from './rotazione-chiave.js';
 import { registraStudio } from './api-studio.js';
 import { registraAvvisi } from './api-avvisi.js';
 import { registraProforme } from './api-proforme.js';
+import { registraProformeListe } from './api-proforme-liste.js';
 import { businessAttivi } from './business.js';
 import { registraFatture } from './api-fatture.js';
 import { registraFatturaSdi } from './api-fattura-sdi.js';
@@ -334,6 +335,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
   registraStudio(app, d, guardie);
   registraAvvisi(app, d, guardie);
   registraProforme(app, d, guardie);
+  registraProformeListe(app, d, guardie);
   registraFatture(app, d, guardie);
   registraFatturaSdi(app, d, guardie);
   registraNotaCredito(app, d, guardie);

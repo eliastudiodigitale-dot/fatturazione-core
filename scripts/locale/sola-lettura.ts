@@ -7,7 +7,8 @@
 export const ID_REALI = {
   listaDocumenti: '901518874514', // "proforme e fatture"
   listaClienti: '901517949675', // CLIENTI
-  proformeListe: '90158195857=901517931489', // visual = lista "3d e Rendering"
+  proformeSpazio: '90158195857', // spazio visual
+  proformeLista: '901517931489', // visual = lista "3d e Rendering" (la scelta sta nelle impostazioni del DB locale, #149)
   listaTicket: '1201170000010237',
   listaPacchetti: '1201170000010238',
   listaLeadOutreach: '901524333690',
@@ -56,7 +57,6 @@ export function envClickUpVero(base: Record<string, string>, token: string): Rec
     CLICKUP_LIST_ID_PRECLIENTI_B2B: ID_REALI.listaPreclientiB2b,
     CLICKUP_RPM: '40',
     CLICKUP_RAFFICA: '8',
-    PROFORME_LISTE: ID_REALI.proformeListe,
     PROFORME_FLUSSO_ATTIVO: 'true',
     FATTURE_SCANNER_ATTIVO: 'false',
   };

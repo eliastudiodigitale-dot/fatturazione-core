@@ -9,7 +9,7 @@ import { creaClienteEmailFinto } from '../src/email-brevo.js';
 import { provaLockDocumento } from '../src/lock-documento.js';
 import { STATO_PF_INVIATA, refProforma, refVocePf, type VocePf } from '../src/proforma-approvazione.js';
 import { transitoProcesso } from '../src/transito.js';
-import { ClickUpFinto, admin, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
+import { ClickUpFinto, admin, cfgConListe, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
 
 const pool = poolApp();
 afterAll(async () => {
@@ -22,6 +22,7 @@ const URL_BASE = 'https://gestione.example.org';
 const SEGRETO = 's'.repeat(40);
 const VISUAL = '90158195857';
 const LISTA = '901517931489';
+const LISTE = [{ attivita: VISUAL, lista: LISTA }];
 const DOC = 'lista-doc';
 const CLIENTI = 'lista-clienti';
 const BASE_ENV = {
@@ -34,7 +35,6 @@ const BASE_ENV = {
   CLICKUP_LIST_ID_PROFORMA: DOC,
   CLICKUP_LIST_ID_CLIENTI: CLIENTI,
   PROFORME_FLUSSO_ATTIVO: 'true',
-  PROFORME_LISTE: `${VISUAL}=${LISTA}`,
 };
 const BREVO = { BREVO_API_KEY: 'chiave-brevo-di-prova', EMAIL_MITTENTE: 'fatture@studio-prova.example', EMAIL_BCC_AMMINISTRAZIONE: 'amministrazione@studio-prova.example' };
 const adesso = () => Math.floor(Date.now() / 1000);
@@ -135,7 +135,7 @@ async function monta(o: { clickup?: ClickUpFinto; brevo?: 'completo' | 'senza_mi
   const brevo = creaClienteEmailFinto();
   const modo = o.brevo ?? 'completo';
   const variabili = { ...BASE_ENV, ...(modo === 'completo' ? BREVO : modo === 'senza_mittente' ? { BREVO_API_KEY: BREVO.BREVO_API_KEY } : {}), ...o.extra };
-  const cfg = cfgTest(variabili);
+  const cfg = cfgConListe(variabili, LISTE);
   // Con "nessuno" il trasporto finto non si inietta: si prova il percorso vero (senza chiave: 409), che non apre nessuna connessione.
   const r = await costruisci({ pool, cfg, clickup: finto, logger: o.logger, dashboard: { gotenbergFetch: g.fetchFn, ...(modo === 'nessuno' ? {} : { email: brevo }) } });
   return { ...r, finto, g, brevo, cfg };

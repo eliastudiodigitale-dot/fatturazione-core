@@ -3,7 +3,7 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { firma } from '../src/dashboard-auth.js';
 import { ErroreClickUp, ErroreCodaClickUpPiena, type CampoLista } from '../src/clickup.js';
-import { ClickUpFinto, admin, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
+import { ClickUpFinto, admin, cfgConListe, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
 
 const pool = poolApp();
 afterAll(async () => {
@@ -16,6 +16,7 @@ const URL_BASE = 'https://gestione.example.org';
 const SEGRETO = 's'.repeat(40);
 const VISUAL = '90158195857';
 const LISTA = '901517931489';
+const LISTE = [{ attivita: VISUAL, lista: LISTA }];
 const ENV = {
   KEYCLOAK_ISSUER: 'https://kc.example.org/realms/business',
   KEYCLOAK_CLIENT_ID: 'gestione',
@@ -25,7 +26,6 @@ const ENV = {
   CLICKUP_LIST_ID_FATTURA: 'lista-doc',
   CLICKUP_LIST_ID_PROFORMA: 'lista-doc',
   PROFORME_FLUSSO_ATTIVO: 'true',
-  PROFORME_LISTE: `${VISUAL}=${LISTA}`,
 };
 const cookie = (ruoli: ('owner' | 'amministrazione' | 'assistenza')[], business: string[] | null, sub: string) => ({
   cookie: `__Host-dash_sess=${firma({ sub, nome: sub, email: `${sub}@example.org`, ruoli, business, exp: Math.floor(Date.now() / 1000) + 3600 }, SEGRETO)}`,
@@ -57,8 +57,8 @@ function scenario() {
   finto.aggiungiCrm(LISTA, { id: 'altro', nome: 'Non pronto', campi: { 'f-pf': 'false', 'f-pub': 'c', 'f-firm': '300' }, relazioni: { 'f-cli': [{ id: 'cli-x', nome: 'Studio Verdi' }] } });
   return finto;
 }
-const app = (o: { clickup?: ClickUpFinto; env?: Record<string, string | undefined>; logger?: unknown } = {}) =>
-  costruisci({ pool, cfg: cfgTest({ ...ENV, ...o.env }), clickup: o.clickup, logger: o.logger });
+const app = (o: { clickup?: ClickUpFinto; env?: Record<string, string | undefined>; liste?: { attivita: string; lista: string }[]; logger?: unknown } = {}) =>
+  costruisci({ pool, cfg: cfgConListe({ ...ENV, ...o.env }, o.liste ?? LISTE), clickup: o.clickup, logger: o.logger });
 
 describe('permessi', () => {
   it('senza sessione 401; amministrazione e assistenza 403 (solo owner); owner 200 con intestazione no-store', async () => {
@@ -171,7 +171,7 @@ describe('interruttore e configurazione', () => {
   });
   it('acceso ma senza liste o senza ClickUp: configurato=false, nessuna lettura', async () => {
     const finto = scenario();
-    const { app: a } = await app({ clickup: finto, env: { PROFORME_LISTE: undefined } });
+    const { app: a } = await app({ clickup: finto, liste: [] });
     expect((await a.inject({ method: 'GET', url: URL, headers: OWNER })).json()).toMatchObject({ attivo: true, configurato: false, totale: 0 });
     expect(finto.chiamate).toBe(0);
     await a.close();

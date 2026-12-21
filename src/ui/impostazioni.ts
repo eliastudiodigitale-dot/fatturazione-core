@@ -1,4 +1,4 @@
-// Impostazioni: navigazione verticale a sinistra (SLA, Risposte rapide, Variabili, Sicurezza, Fatturazione, Business, Utenti, Registro attività: solo owner; Personalizza: tutti).
+// Impostazioni: navigazione verticale a sinistra (SLA, Risposte rapide, Variabili, Sicurezza, Fatturazione, Proforme, Business, Utenti, Registro attività: solo owner; Personalizza: tutti).
 export const IMPOSTAZIONI = String.raw`
 function impostazioni(){
   var R=rotta(),sub=R.sub||(puo('impostazioni')?'sla':'personalizza');
@@ -8,6 +8,7 @@ function impostazioni(){
     ['variabili','Variabili','lucchetto','impostazioniVariabili',function(c){return imp_variabili(c);}],
     ['sicurezza','Sicurezza','lucchetto','impostazioniVariabili',function(c){return imp_sicurezza(c);}],
     ['fatturazione','Fatturazione','fatture','impostazioniFatturazione',function(c){return imp_fatturazione(c);}],
+    ['proforme','Proforme','fatture','impostazioniFatturazione',function(c){return imp_proforme(c);}],
     ['business','Business','azienda','impostazioniBusiness',function(c){return imp_business(c);}],
     ['utenti','Utenti','utente','utenti',function(c){return imp_utenti(c);}],
     ['registro','Registro attività','documento','audit',function(c){return imp_registro(c);}]
@@ -20,7 +21,7 @@ function impostazioni(){
   if(sub==='personalizza'){personalizza(corpo);return Promise.resolve();}
   var nuova=extra.filter(function(x){return x[0]===sub;})[0];
   if(nuova)return nuova[4](corpo);
-  if(!puo('impostazioni')||sub==='variabili'||sub==='sicurezza'||sub==='fatturazione'||sub==='business'||sub==='utenti'||sub==='registro'){corpo.appendChild(vuoto('Non disponibile per il tuo ruolo','','lucchetto'));return Promise.resolve();}
+  if(!puo('impostazioni')||sub==='variabili'||sub==='sicurezza'||sub==='fatturazione'||sub==='proforme'||sub==='business'||sub==='utenti'||sub==='registro'){corpo.appendChild(vuoto('Non disponibile per il tuo ruolo','','lucchetto'));return Promise.resolve();}
   if(sub==='risposte')return risposteRapide(corpo);
   return slaImpostazioni(corpo);
 }

@@ -6,7 +6,7 @@ import { ErroreClickUp, type CampoLista, type TaskCrm } from '../src/clickup.js'
 import { firma } from '../src/dashboard-auth.js';
 import { MAX_SOTTOTASK_LIVELLO2 } from '../src/proforma-righe.js';
 import { CAMPI_STUDIO } from '../src/studio.js';
-import { ClickUpFinto, admin, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
+import { ClickUpFinto, admin, cfgConListe, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
 
 const pool = poolApp();
 afterAll(async () => {
@@ -19,6 +19,7 @@ const URL_BASE = 'https://gestione.example.org';
 const SEGRETO = 's'.repeat(40);
 const VISUAL = '90158195857';
 const LISTA = '901517931489';
+const LISTE = [{ attivita: VISUAL, lista: LISTA }];
 const CLIENTI = 'lista-clienti';
 const ENV = {
   KEYCLOAK_ISSUER: 'https://kc.example.org/realms/business',
@@ -30,7 +31,6 @@ const ENV = {
   CLICKUP_LIST_ID_PROFORMA: 'lista-doc',
   CLICKUP_LIST_ID_CLIENTI: CLIENTI,
   PROFORME_FLUSSO_ATTIVO: 'true',
-  PROFORME_LISTE: `${VISUAL}=${LISTA}`,
 };
 const cookie = (ruoli: ('owner' | 'amministrazione' | 'assistenza')[], business: string[] | null, sub: string) => ({
   cookie: `__Host-dash_sess=${firma({ sub, nome: sub, email: `${sub}@example.org`, ruoli, business, exp: Math.floor(Date.now() / 1000) + 3600 }, SEGRETO)}`,
@@ -108,7 +108,7 @@ function scenario() {
 }
 
 const app = (o: { clickup?: ClickUpFinto; env?: Record<string, string | undefined>; logger?: unknown } = {}) =>
-  costruisci({ pool, cfg: cfgTest({ ...ENV, ...o.env }), clickup: o.clickup, logger: o.logger });
+  costruisci({ pool, cfg: cfgConListe({ ...ENV, ...o.env }, LISTE), clickup: o.clickup, logger: o.logger });
 const ok = async (o: Parameters<typeof app>[0] = {}) => {
   await salvaStudio();
   return app(o);
