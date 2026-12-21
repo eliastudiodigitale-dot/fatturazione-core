@@ -2,6 +2,8 @@
 
 Scopo: chi entra sul VPS come `elia` (o ruba la sua chiave SSH, o il suo `~/.kube/config`) non deve poter leggere i Secret del cluster senza passare da `sudo` (che chiede la password). Oggi `kubectl` di `elia` usa quasi certamente una copia del kubeconfig di amministratore (cluster-admin): legge tutto, anche `fatturazione-cifratura` [DA VERIFICARE al passo 0]. Questa guida lo sostituisce con un kubeconfig personale in sola lettura e senza Secret. Il rischio residuo accettato resta quello di #155: root sul VPS.
 
+> **Nota del 2026-12-21: il passo 4 e "Tornare indietro" sono da riscrivere (comandi tolti).** Sul VPS `/etc/rancher/k3s/k3s.yaml` è un collegamento a `/home/elia/.kube/config`, e `config.yaml` ha `write-kubeconfig: /home/elia/.kube/config`: k3s scrive lì il kubeconfig di amministratore, presumibilmente a ogni riavvio [DA VERIFICARE]. Mettendo il kubeconfig ridotto in quel file, anche `sudo k3s kubectl` leggerebbe quello ridotto, e un riavvio di k3s lo sovrascriverebbe. Prima va cambiato `write-kubeconfig` (e sistemato il collegamento), e vanno controllati gli script che citano `k3s.yaml`: `/usr/local/bin/hsp-staging`, `/usr/local/sbin/claude-deploy`, `/opt/logstack/dev/test-backup.py`, `/opt/logstack/backup.sh`, `/opt/hotspot-backup/backup.sh` (e `.bak1`).
+
 I manifest sono in `k8s/rbac-elia.yaml` (NON applicato: lo applichi tu). Niente in questa guida stampa un valore segreto: il token del kubeconfig finisce solo in un file 0600, mai in una riga di comando.
 
 ## Cosa cambia per te
@@ -37,8 +39,8 @@ cd /home/elia && echo "KUBECONFIG=${KUBECONFIG:-non impostata}"; ls -l /etc/ranc
 Come leggere l'esito:
 - `kubectl auth can-i get secrets` = `yes`: il problema esiste (atteso).
 - **`NOPASSWD` nell'output di `sudo -l`: fermati.** Se `elia` può usare sudo senza password, restringere kubectl non serve a niente (chi è `elia` diventa root con un comando). Prima si toglie il NOPASSWD (`sudo visudo -f /etc/sudoers.d/<file>`), poi si procede.
-- `ls -l` di `k3s.yaml`: deve essere `-rw------- root root`. Se è `-rw-r--r--` si corregge al passo 4.
-- `write-kubeconfig-mode "0644"` in un file di `/etc/rancher/k3s/`: da correggere al passo 4.
+- `ls -l` di `k3s.yaml`: su questo VPS è un collegamento (`lrwxrwxrwx ... -> /home/elia/.kube/config`), normale che mostri `rwxrwxrwx`. Contano i permessi del file vero (`ls -lL`): `-rw------- elia elia` (verificato il 2026-12-21).
+- `write-kubeconfig-mode`: su questo VPS è già `"0600"`, con `write-kubeconfig: /home/elia/.kube/config` (vedi la nota in testa).
 
 ## Passo 1: copiare il manifest sul VPS (dal Mac)
 
@@ -95,23 +97,7 @@ cd /home/elia && export KUBECONFIG=/home/elia/.kube/config-lettura && kubectl ge
 
 ## Passo 4: mettere in uso il kubeconfig ridotto e chiudere quello di amministratore (VPS)
 
-Solo dopo che la prova del passo 3 è andata come atteso.
-
-```
-cd /home/elia && cp -p /home/elia/.kube/config /home/elia/.kube/config.admin-vecchio 2>/dev/null; mv /home/elia/.kube/config-lettura /home/elia/.kube/config && chmod 600 /home/elia/.kube/config && sudo chmod 600 /etc/rancher/k3s/k3s.yaml && ls -l /home/elia/.kube/ /etc/rancher/k3s/k3s.yaml; kubectl auth can-i get secrets -n platform; sudo k3s kubectl auth can-i get secrets -n platform
-```
-
-Atteso: il primo `can-i` = `no`; quello con `sudo k3s kubectl` = `yes`.
-
-Quando hai verificato che tutto va (qualche giorno), togli la copia di amministratore: `cd /home/elia && shred -u /home/elia/.kube/config.admin-vecchio` (se `shred` non c'è: `rm -f /home/elia/.kube/config.admin-vecchio`). Nota: il certificato client del vecchio kubeconfig resta valido finché non scade; se quel file è mai stato copiato altrove (Mac, backup), va considerato esposto. La soluzione radicale è ruotare i certificati di k3s (`sudo k3s certificate rotate` e riavvio di k3s: breve fermo del cluster), da valutare solo in quel caso.
-
-Se `write-kubeconfig-mode` è impostato a 0644 in un file di `/etc/rancher/k3s/` (passo 0), correggilo (VPS, con sudo). Il `chmod 600` di sopra è già efficace; la riga cambiata vale dal prossimo riavvio di k3s, che non serve fare subito:
-
-```
-cd /home/elia && sudo grep -rn 'write-kubeconfig-mode' /etc/rancher/k3s/
-```
-
-Poi modifica la riga trovata in `write-kubeconfig-mode: "0600"` con `sudo nano <file>`.
+**STOP: passo da riscrivere, non c'è nulla da eseguire.** Motivo: `/etc/rancher/k3s/k3s.yaml` è un collegamento a `/home/elia/.kube/config`, e k3s è configurato per scrivere lì il kubeconfig di amministratore. Sostituendo quel file con quello ridotto perderesti anche l'accesso di `sudo k3s kubectl` (vedi la nota in testa). I comandi sono stati tolti.
 
 ## Come si lavora dopo
 
@@ -119,17 +105,13 @@ Poi modifica la riga trovata in `write-kubeconfig-mode: "0600"` con `sudo nano <
 - Log, Secret, apply, Job: sempre `sudo k3s kubectl -n platform ...`. Esempi:
   - `cd /home/elia && sudo k3s kubectl -n platform logs deploy/fatturazione-core --tail=100`
   - `cd /home/elia && sudo k3s kubectl -n platform rollout restart deployment/fatturazione-core`
-- Rinnovo del token (ogni 90 giorni): ripeti il passo 3, poi `mv` del file nuovo su `/home/elia/.kube/config`.
+- Rinnovo del token (ogni 90 giorni): ripeti il passo 3. **STOP: NON fare `mv` del file nuovo su `/home/elia/.kube/config`** (è il file a cui punta `k3s.yaml`, vedi la nota in testa).
 
 ## Tornare indietro (VPS)
 
-Se qualcosa non va e ti serve di nuovo l'accesso completo senza sudo (non si perde nessun dato: si rimette il kubeconfig di amministratore e basta):
+**STOP: ripristino del kubeconfig da riscrivere.** Motivo: con il collegamento, copiare `k3s.yaml` sul kubeconfig di `elia` significa copiare il file su se stesso, e non restituisce l'accesso di amministratore (vedi la nota in testa). Il comando è stato tolto.
 
-```
-cd /home/elia && sudo cp /etc/rancher/k3s/k3s.yaml /home/elia/.kube/config && sudo chown elia:elia /home/elia/.kube/config && chmod 600 /home/elia/.kube/config && kubectl auth can-i get secrets -n platform
-```
-
-Atteso `yes`. Per togliere anche gli oggetti creati: `cd /home/elia && sudo k3s kubectl delete -f /tmp/rbac-elia.yaml` (se il file in /tmp non c'è più, ricopialo dal Mac come al passo 1). Il token emesso smette di valere appena il ServiceAccount è cancellato.
+Per togliere gli oggetti creati al passo 2: `cd /home/elia && sudo k3s kubectl delete -f /tmp/rbac-elia.yaml` (se il file in /tmp non c'è più, ricopialo dal Mac come al passo 1). Il token emesso smette di valere appena il ServiceAccount è cancellato.
 
 ## Controllo periodico
 
