@@ -134,8 +134,23 @@ describe('migrazione 006: audit_log', () => {
     expect(n.rows[0].n).toBe(2);
   });
 
-  it('retention: DELETE solo di righe oltre 365 giorni e solo da parte dell\'owner della tabella', async () => {
-    await admin.query(`INSERT INTO audit_log (chi, azione, quando) VALUES ('vecchio', 'a', now() - interval '400 days'), ('recente', 'a', now() - interval '10 days')`);
+  it('retention (dalla 011): DELETE solo di righe oltre 30 giorni ed esportate, e solo da parte dell\'owner della tabella', async () => {
+    await admin.query(`INSERT INTO audit_log (chi, azione, quando) VALUES ('vecchio', 'a', now() - interval '40 days'), ('recente', 'a', now() - interval '10 days')`);
+    // Dalla 011 (applicata al DB di prova) si cancellano solo le righe già esportate: qui l'export le copre entrambe.
+    // Il cursore si accetta solo sotto lo xmin del cluster: un processo interno può trattenerlo per un istante, quindi si attende.
+    for (let i = 0; ; i++) {
+      try {
+        const u = await admin.query(
+          `UPDATE export_cursore e SET sequenza = 1, ultimo_hash = repeat('a', 64), cursore_txid = a.txid, cursore_id = a.id
+             FROM (SELECT txid, id FROM audit_log ORDER BY txid DESC, id DESC LIMIT 1) a WHERE e.flusso = 'operazioni'`,
+        );
+        expect(u.rowCount).toBe(1);
+        break;
+      } catch (e) {
+        if (i >= 100 || !/oltre le transazioni concluse/.test((e as Error).message)) throw e;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
     // superutente (non proprietario): bloccato anche sulla riga vecchia
     await expect(admin.query(`DELETE FROM audit_log WHERE chi = 'vecchio'`)).rejects.toThrow(/operazione non consentita/);
     // owner: la riga recente è protetta, la vecchia no
@@ -158,7 +173,7 @@ describe('migrazione 006: audit_log', () => {
     try {
       await c.query('BEGIN');
       await c.query('SET LOCAL ROLE fatturazione');
-      const d = await c.query(`DELETE FROM audit_log WHERE quando < now() - interval '365 days'`);
+      const d = await c.query(`DELETE FROM audit_log WHERE quando < now() - interval '30 days'`);
       expect(d.rowCount).toBe(1);
       await c.query('COMMIT');
     } finally {

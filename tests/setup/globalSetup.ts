@@ -1,5 +1,5 @@
 // Postgres di PROVA in Docker sul Mac (mai il VPS). Ricrea da zero DB e ruoli a ogni esecuzione,
-// applica le migrazioni del repo nello stesso modo previsto in produzione (001 owner, 002 superutente, 003-008 e 010 owner).
+// applica le migrazioni del repo nello stesso modo previsto in produzione (001 owner, 002 superutente, 003-008, 010 e 011 owner).
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { CONTAINER, PORTA } from './env.js';
@@ -51,4 +51,6 @@ export default function setup() {
   psql('fatturazione', 'fatturazione', mig('008_avvisi.sql'), [], true);
   // 010: nota di credito, tipo nuovo nei CHECK di contatori e documenti (bozza, non applicata sul VPS), indipendente da 005-009.
   psql('fatturazione', 'fatturazione', mig('010_nota_credito.sql'), [], true);
+  // 011: export del registro, retention di audit_log a 30 giorni dopo l'export (bozza, non applicata sul VPS); richiede la 006.
+  psql('fatturazione', 'fatturazione', mig('011_export_registro.sql'), [], true);
 }

@@ -38,7 +38,11 @@ export async function svuota() {
      ALTER TABLE avvisi DISABLE TRIGGER USER;
      TRUNCATE storico, documenti, eventi_ricevuti, contatori, utenti_dashboard, risposte_rapide, pagamenti, impostazioni, segreti, audit_log, avvisi, sessioni, business RESTART IDENTITY CASCADE;
      ALTER TABLE audit_log ENABLE TRIGGER USER;
-     ALTER TABLE avvisi ENABLE TRIGGER USER;`,
+     ALTER TABLE avvisi ENABLE TRIGGER USER;
+     ALTER TABLE export_cursore DISABLE TRIGGER USER;
+     UPDATE export_cursore SET sequenza = 0, ultimo_hash = NULL, cursore_txid = NULL, cursore_id = NULL, cursore_ms = NULL, cursore_impronte = '[]',
+       ultimo_successo = NULL, ultimo_tentativo = NULL, ultimo_errore = NULL, in_sospeso = NULL, chiavi = '{}';
+     ALTER TABLE export_cursore ENABLE TRIGGER USER;`,
   );
   await impostaBusinessTest();
   await impostaSlaTest();
