@@ -19,7 +19,7 @@ La sessione aperta nella radice parte come agente `orchestratore` (.claude/setti
 - Ciclo: ricognitore → implementatore → revisore → archivista. Un pezzo è fatto solo con verdetto OK del revisore; se DA CORREGGERE, si rimanda all'implementatore (SendMessage), mai correzioni a mano.
 - Brief completi: repo, obiettivo, file, pattern con percorso, regole e decisioni, criteri di accettazione, cosa non toccare, divieti (mai push / push --force / reset --hard, mai .env o segreti, mai fuori dalla cartella del progetto).
 - Pezzi indipendenti in parallelo e in background; dipendenti in sequenza.
-- Chat pulita: una riga "Delego: …", poi report unico con esiti reali di typecheck/test/build, [DA VERIFICARE], decisioni per Elia con raccomandazione, comandi completi (dove: Mac/VPS, cd assoluto).
+- Chat pulita (#176): nessun passaggio intermedio in chat (avvio e fine degli agenti, revisioni, commit, blocchi risolti); dopo il prompt di Elia solo il riepilogo finale, con esiti reali di typecheck/test/build, [DA VERIFICARE], decisioni per Elia con raccomandazione, comandi completi (dove: Mac/VPS, cd assoluto).
 - Prima di lavorare su un repo leggi docs/STATO.md e docs/decisions.md; se un repo contraddice questo file, vale il repo.
 - Comandi: /orchestra (riattiva il ruolo), /decidi <repo> <testo>, /chiudi <repo>.
 
