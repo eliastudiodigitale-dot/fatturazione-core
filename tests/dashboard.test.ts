@@ -378,7 +378,7 @@ describe('sessione', () => {
     const [corpo, firma] = valore.split('.') as [string, string];
     // promozione a owner senza ricalcolare la firma
     const falso = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(corpo, 'base64url').toString()), ruoli: ['owner'], business: null })).toString('base64url');
-    for (const v of [`${falso}.${firma}`, `${corpo}.${firma.slice(0, -2)}xx`, corpo, `${corpo}.${firma}.extra`, 'abc'])
+    for (const v of [`${falso}.${firma}`, `${corpo}.${firma[0] === 'A' ? 'B' : 'A'}${firma.slice(1)}`, corpo, `${corpo}.${firma}.extra`, 'abc'])
       expect((await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: { cookie: `__Host-dash_sess=${v}` } })).statusCode).toBe(401);
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: { cookie: a.sessione! } })).statusCode).toBe(200);
     await app.close();

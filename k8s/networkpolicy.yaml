@@ -47,6 +47,16 @@ spec:
             matchLabels: {app: keycloak}
       ports:
         - {protocol: TCP, port: 8080}
+    # Traefik, porta 8443: il login passa da https://auth.gazzolaelia.it, cioè dall'IP del VPS sulla 443. Il DNAT
+    # del cluster lo riscrive verso il pod di Traefik (porta 8443) prima che la policy sia valutata: la regola
+    # "IP pubblico su 443" qui sotto non basta.
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: traefik}
+      ports:
+        - {protocol: TCP, port: 8443}
     # NetworkPolicy standard non filtra per nome host: api.clickup.com, api.stripe.com, api.gocardless.com
     # sono consentiti come "qualunque IP pubblico su 443". Limite noto; per filtrare per FQDN servirebbe un CNI apposito.
     - to:

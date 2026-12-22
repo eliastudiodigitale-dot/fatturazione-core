@@ -124,10 +124,10 @@ describe('catalogo', () => {
     const cat = catalogoVariabili();
     const nomi = new Set(cat.map((v) => v.chiave));
     expect(nomi.size).toBe(cat.length); // niente doppioni
-    for (const k of ['STRIPE_API_KEY', 'STRIPE_WEBHOOK_SECRET', 'GC_API_TOKEN', 'CLICKUP_TOKEN', 'TELEGRAM_BOT_TOKEN', 'BREVO_SMTP_PASSWORD', 'CLICKUP_RPM', 'CLICKUP_RAFFICA', 'CLICKUP_CACHE_TTL_SEC', 'CLICKUP_CACHE_MAX_VECCHIO_SEC', 'CLICKUP_CACHE_MAX_ELEMENTI', 'CLICKUP_CACHE_RICARICA_COMPLETA_SEC']) expect(nomi.has(k), k).toBe(true);
+    for (const k of ['STRIPE_API_KEY', 'STRIPE_WEBHOOK_SECRET', 'GC_API_TOKEN', 'CLICKUP_TOKEN', 'TELEGRAM_BOT_TOKEN', 'CLICKUP_RPM', 'CLICKUP_RAFFICA', 'CLICKUP_CACHE_TTL_SEC', 'CLICKUP_CACHE_MAX_VECCHIO_SEC', 'CLICKUP_CACHE_MAX_ELEMENTI', 'CLICKUP_CACHE_RICARICA_COMPLETA_SEC']) expect(nomi.has(k), k).toBe(true);
     // variabili di avvio e di protezione del portale: fuori dal catalogo
     // tolte con i backend ticket e la sincronizzazione CRM (S3-A)
-    for (const k of ['APP_PG_PASS', 'KEYCLOAK_CLIENT_SECRET', 'DASHBOARD_SESSION_SECRET', 'N8N_TOKEN', 'OWNER_TOKEN', 'CIFRATURA_CHIAVI', 'TICKET_BACKEND_URL_HEYCIAR', 'TICKET_BACKEND_URL_RETI', 'TICKET_BACKEND_TOKEN_HEYCIAR', 'TICKET_TOKEN_HEYCIAR', 'TICKET_SYNC_MIN', 'TICKET_FONTI', 'CRM_SYNC_CLIENTI_MIN', 'CRM_CREA_CLIENTI', 'CRM_BUSINESS_PREDEFINITO', 'CRM_BUSINESS_ALIAS']) expect(nomi.has(k), k).toBe(false);
+    for (const k of ['APP_PG_PASS', 'KEYCLOAK_CLIENT_SECRET', 'DASHBOARD_SESSION_SECRET', 'N8N_TOKEN', 'OWNER_TOKEN', 'CIFRATURA_CHIAVI', 'TICKET_BACKEND_URL_HEYCIAR', 'TICKET_BACKEND_URL_RETI', 'TICKET_BACKEND_TOKEN_HEYCIAR', 'TICKET_TOKEN_HEYCIAR', 'TICKET_SYNC_MIN', 'TICKET_FONTI', 'CRM_SYNC_CLIENTI_MIN', 'CRM_CREA_CLIENTI', 'CRM_BUSINESS_PREDEFINITO', 'CRM_BUSINESS_ALIAS', 'BREVO_SMTP_HOST', 'BREVO_SMTP_PORT', 'BREVO_SMTP_UTENTE', 'BREVO_SMTP_PASSWORD', 'BREVO_MITTENTE_EMAIL', 'BREVO_MITTENTE_NOME']) expect(nomi.has(k), k).toBe(false);
     // le KEYCLOAK_* di login restano solo nell'ambiente; uniche ammesse quelle del client di sola lettura dell'export (#156)
     expect([...nomi].filter((k) => k.startsWith('KEYCLOAK_')).sort()).toEqual(['KEYCLOAK_EVENTI_CLIENT_ID', 'KEYCLOAK_EVENTI_SECRET', 'KEYCLOAK_EVENTI_URL']);
     expect(cat.filter((v) => v.gruppo === 'Archivio su B2').map((v) => [v.chiave, v.segreto])).toEqual([
@@ -370,7 +370,7 @@ describe('limiti di lunghezza esposti alla pagina', () => {
     expect(v('TELEGRAM_CHAT_ID')).toMatchObject({ lunghezza_max: 40 });
     expect(v('STRIPE_BUSINESS_PER_ACCOUNT')).toMatchObject({ lunghezza_max: 2000 });
     expect(v('CLICKUP_API_URL')).toMatchObject({ lunghezza_max: 500 });
-    expect(v('BREVO_SMTP_UTENTE')).toMatchObject({ lunghezza_max: 254 });
+    expect(v('EMAIL_MITTENTE')).toMatchObject({ lunghezza_max: 254 });
     for (const x of voci) {
       expect('lunghezza_min' in x, x.chiave as string).toBe(x.segreta === true);
       expect('lunghezza_max' in x, x.chiave as string).toBe(x.segreta !== true && (x.tipo === 'testo' || x.tipo === 'url'));

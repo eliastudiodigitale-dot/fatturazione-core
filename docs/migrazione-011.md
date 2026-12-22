@@ -35,7 +35,7 @@ Permessi del servizio: può leggere e aggiornare lo stato della copia, non crear
 ## Come applicarla
 Un passo alla volta: lancia, incollami l'esito, aspetta.
 
-> **Nota su `migra.sh`.** Verificato sul VPS il 2026-12-21: il passo A (#172) non ha cambiato nulla, `kubectl` dell'utente `elia` funziona senza `sudo` (legge `/home/elia/.kube/config`), quindi `scripts/rilascio/migra.sh` funziona com'è. Gli script verranno comunque adeguati a `sudo` in un lavoro a parte.
+> **Nota su `migra.sh`.** Gli script di rilascio usano `sudo k3s kubectl` sul VPS: durante l'esecuzione viene chiesta la password di `sudo`. `scripts/rilascio/migra.sh` parte solo se il lavoro è committato e inviato (`HEAD` uguale a `origin/main`).
 
 **Passo 1, copia di sicurezza** (dal Mac; crea un backup del database adesso, non cambia i dati; ti chiede la password di sudo del VPS):
 

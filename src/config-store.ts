@@ -125,13 +125,6 @@ export function catalogoVariabili(): VoceCatalogo[] {
     // Flusso fattura (#111.1): scanner delle task con la casella fattura vera (spento di default, come PROFORME_FLUSSO_ATTIVO)
     { chiave: 'FATTURE_SCANNER_ATTIVO', gruppo: 'Fatture', descrizione: 'Acceso: ogni 5 minuti si cercano in "proforme e fatture" le task con la casella fattura vera e senza numero di fattura, e il servizio assegna il numero (spento di default)', segreto: false, tipo: 'booleano' },
     testo('GOTENBERG_URL', 'Proforme', 'Indirizzo interno di Gotenberg, il servizio che crea il PDF delle proforme (solo indirizzi interni del cluster; default http://gotenberg:3000)', { controllo: controlloUrlInterno, maxLen: 200 }),
-    // SMTP Brevo (email del CRM, #55): chiavi pronte, il modulo email del CRM non è ancora costruito
-    testo('BREVO_SMTP_HOST', 'Email (Brevo)', 'Server SMTP', { maxLen: 253, controllo: (x) => (/^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(x) ? undefined : 'nome del server non valido') }),
-    intero('BREVO_SMTP_PORT', 'Email (Brevo)', 'Porta SMTP', 1, 65535),
-    testo('BREVO_SMTP_UTENTE', 'Email (Brevo)', 'Utente SMTP', { maxLen: 254 }),
-    segreto('BREVO_SMTP_PASSWORD', 'Email (Brevo)', 'Password SMTP (chiave SMTP di Brevo)'),
-    testo('BREVO_MITTENTE_EMAIL', 'Email (Brevo)', 'Indirizzo del mittente', { maxLen: 254, controllo: (x) => (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x) ? undefined : 'indirizzo email non valido') }),
-    testo('BREVO_MITTENTE_NOME', 'Email (Brevo)', 'Nome del mittente', { maxLen: 120 }),
     // Email dei documenti via API HTTP di Brevo (#106, piano gratuito): chiave API (segreto, mai rileggibile), mittente e copia nascosta all'amministrazione
     segreto('BREVO_API_KEY', 'Email (Brevo)', 'Chiave API di Brevo per le email dei documenti', { minLen: 16 }),
     testo('EMAIL_MITTENTE', 'Email (Brevo)', 'Indirizzo da cui partono le email dei documenti (mittente verificato in Brevo)', { maxLen: 254, controllo: controlloEmail }),

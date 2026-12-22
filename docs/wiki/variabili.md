@@ -15,7 +15,7 @@ Stripe: STRIPE_API_KEY (chiave di organizzazione `sk_org_` oppure chiave ristret
 GoCardless: GC_WEBHOOK_SECRET, GC_API_TOKEN, GC_TRIGGER_ACTION (`confirmed` o `paid_out`), GC_BUSINESS_PREDEFINITO (id dello spazio ClickUp, #73), GC_API_URL
 
 Telegram: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (senza entrambe le notifiche restano nei log)
-Email dei documenti (Brevo, API HTTP, #106; `src/email-brevo.ts`): BREVO_API_KEY (segreto, cifrato, mai rileggibile), EMAIL_MITTENTE (indirizzo del mittente, da verificare in Brevo), EMAIL_BCC_AMMINISTRAZIONE (copia nascosta). Senza BREVO_API_KEY il servizio non invia email. Le chiavi BREVO_SMTP_* e BREVO_MITTENTE_* restano nel catalogo ma non sono usate.
+Email dei documenti (Brevo, API HTTP, #106; `src/email-brevo.ts`): BREVO_API_KEY (segreto, cifrato, mai rileggibile), EMAIL_MITTENTE (indirizzo del mittente, da verificare in Brevo), EMAIL_BCC_AMMINISTRAZIONE (copia nascosta). Senza BREVO_API_KEY il servizio non invia email.
 
 ClickUp: CLICKUP_TOKEN, CLICKUP_API_URL, CLICKUP_RPM (default 40, #29: mai oltre questo numero di richieste in qualunque 60 secondi), CLICKUP_RAFFICA (default 8: richieste ammesse in raffica), CLICKUP_CACHE_TTL_SEC (180), CLICKUP_CACHE_MAX_VECCHIO_SEC (900), CLICKUP_CACHE_MAX_ELEMENTI (5000), CLICKUP_CACHE_RICARICA_COMPLETA_SEC (600) per la cache in memoria dei dati letti da ClickUp (#65, mai su disco), CLICKUP_LIST_ID_FATTURA, CLICKUP_LIST_ID_PROFORMA, CLICKUP_CAMPO_CHIAVE_ID (obbligatorio se ClickUp è attivo), e gli altri `CLICKUP_CAMPO_*_ID` per anno, numeri, flag, totali, date, email, ragione, progetto, cliente, pagata, metodo, area, rata. ClickUp configurato a metà = errore di avvio.
 

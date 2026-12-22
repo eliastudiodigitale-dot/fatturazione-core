@@ -18,7 +18,7 @@ Stato di partenza: sul VPS gira `fatturazione-core:0.1.4` (namespace `platform`)
 | Cosa | Dove è spiegata |
 |---|---|
 | Keycloak portato alla 26.8.x (passo E) | `docs/sicurezza/vps-2026-12-19.md` |
-| Realm `pgestione`, utenti, client del portale e prova 12.1 | `docs/keycloak-mfa.md`, passi 0-10 e 12.1 |
+| Realm `pgestione`, utenti, client del portale e prova 12.1 | `docs/keycloak-mfa.md`, passi 0-10, 12.1, 12.1b e 12.2 |
 | Nome del client del portale: `fatturazione-portale` | **proposto, da confermare da te**. Se ne scegli un altro, va cambiato anche in `k8s/app.yaml` prima del rilascio |
 | Versione 0.2.0 in `package.json`, regola di rete verso Keycloak pubblico in `k8s/networkpolicy.yaml` e voci `BREVO_SMTP_*`/`BREVO_MITTENTE_*` tolte dal catalogo (#153), committate e inviate (`git push`, lo fai tu) | finché mancano, il passo 3 si ferma da solo |
 | Docker Desktop acceso sul Mac (per i test e per l'immagine) | |
@@ -267,7 +267,7 @@ cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/verific
 
 Atteso: pod `Running`, `{"pronto":true}`, `ESITO: OK verifica`, nessuna anomalia nuova. **Cosa incollare:** tutto. **Tornare indietro:** non serve (sola lettura).
 
-**12B.** Nel browser apri `https://gestione.gazzolaelia.it/dashboard` ed entra con il tuo utente (password e codice). Segui `docs/keycloak-mfa.md`, passo 12.2. Tutti devono rifare il login. **Cosa incollare:** "entrato" oppure il messaggio di errore.
+**12B.** Nel browser apri `https://gestione.gazzolaelia.it/dashboard` ed entra con il tuo utente (password e codice). Segui `docs/keycloak-mfa.md`, passo 12.3. Tutti devono rifare il login. **Cosa incollare:** "entrato" oppure il messaggio di errore.
 
 **12C.** Nel portale: la pagina Avvisi si apre; Impostazioni > Variabili mostra gli esiti verdi delle integrazioni.
 

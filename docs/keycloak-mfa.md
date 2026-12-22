@@ -18,10 +18,12 @@ Convenzioni:
 
 ## Ordine
 
-1. Prima: passo E (Keycloak 26.8.x) di `docs/sicurezza/vps-2026-12-19.md`. Il passo C (console admin chiusa da internet) è già fatto (2026-12-22).
+1. Prima: passo E (Keycloak 26.8.x) di `docs/sicurezza/vps-2026-12-19.md`. Il passo C (console admin chiusa da internet) è già fatto (2026-12-22). **Prima di creare `pgestione` chiudi le prove dell'aggiornamento di Keycloak** (passo E4: prove a mano, poi `verifica` e `PROVATO`).
 2. Passi 0-10 di questa guida: si possono fare subito, prima del rilascio 0.2.0.
-3. Passo 12.1: prova di Keycloak da solo, prima del rilascio.
-4. Passo 12.2: prove sul portale, dopo il rilascio 0.2.0.
+3. Passi 12.1 e 12.1b: prove di Keycloak da solo, prima del rilascio.
+4. Passo 12.2: pulizia delle prove, subito dopo, prima del rilascio.
+5. Rilascio 0.2.0.
+6. Passo 12.3: prove sul portale.
 
 Dopo ogni passo fermati, controlla "cosa devi vedere" e solo poi vai avanti.
 
@@ -37,7 +39,7 @@ cd /Users/elia/offline/REPO-locali/fatturazione-core && echo '10.10.0.1 auth.gaz
 
 Apri `https://auth.gazzolaelia.it/admin/master/console/` ed entra con il tuo utente amministratore. Cosa devi vedere: la console. Lasciala **aperta per tutto il lavoro**; le prove di accesso si fanno in una finestra privata separata.
 
-A lavoro finito togli la riga (Dove: Mac):
+La riga va tolta a fine lavoro (Dove: Mac):
 
 ```bash
 cd /Users/elia/offline/REPO-locali/fatturazione-core && sudo sed -i '' '/ auth\.gazzolaelia\.it$/d' /etc/hosts && grep -c auth.gazzolaelia.it /etc/hosts
@@ -63,7 +65,7 @@ Poi apri `http://127.0.0.1:18080/admin/`. [DA VERIFICARE] Keycloak potrebbe rima
 4. **Realm settings** > **User profile**: apri `email` e metti **Required field** SPENTO, **Save**; poi fai lo stesso con `lastName`. Serve perché di ogni persona teniamo solo il nome di battesimo (#76).
 5. Sempre in **User profile** > **Create attribute**: **Attribute [Name]** `business`, **Multivalued** acceso, **Required field** spento, in **Permission** lascia modificare e vedere **solo Admin** (la casella **User** resta spenta). **Create**. Importante: se l'utente potesse modificarlo, potrebbe darsi da solo altre attività.
 
-Cosa devi vedere: in alto a sinistra `pgestione`. Dal Mac, con o senza VPN (le pagine di login sono pubbliche):
+Cosa devi vedere: in alto a sinistra `pgestione`. Poi il controllo dal Mac. Con la riga del passo 0 nel file `hosts` funziona **solo con WireGuard acceso** (senza la riga funziona anche senza VPN, perché le pagine di login sono pubbliche); la riga va tolta a fine lavoro (passo 0).
 
 ```bash
 cd /Users/elia/offline/REPO-locali/fatturazione-core && curl -s https://auth.gazzolaelia.it/realms/pgestione/.well-known/openid-configuration | head -c 120; echo
@@ -195,7 +197,7 @@ Scheda **Credentials**: qui c'è il **Client secret**. Per ora non copiarlo da n
 2. **Credentials** > **Set password**: una password lunga, generata dal tuo gestore di password; **Temporary** OFF. La digiti solo nel browser.
 3. **Role mapping** > **Assign role** > ruolo `owner`.
 4. L'owner non ha bisogno dell'attributo `business`: vede tutto.
-5. Il codice OTP si configura al primo accesso (prova 12.1 o 12.2). Dopo, se vuoi un secondo metodo: utente > **Details** > **Required user actions** > `Webauthn Register`.
+5. Configura subito il codice OTP di `c01`: in una finestra privata di un browser diverso da quello della console apri `https://auth.gazzolaelia.it/realms/pgestione/account/`, entra come `c01` e inquadra il QR con l'app di autenticazione; poi **chiudi la finestra privata**. Se vieni rifiutato senza vedere il QR, applica il ripiego scritto al passo 4 e riprova. Dopo, se vuoi un secondo metodo: utente > **Details** > **Required user actions** > `Webauthn Register`.
 
 Per i collaboratori, in futuro: `c02`, `c03`, ...; ruolo `amministrazione` o `assistenza`; nella scheda **Details** (o **Attributes**) il campo `business` con **il numero dello spazio ClickUp** di ogni attività, non il nome (#73): visual `90158195857`, reti `901510121735`, heyciar `1201170000006998`. Senza attività il loro accesso è rifiutato.
 
@@ -208,7 +210,7 @@ Per i collaboratori, in futuro: `c02`, `c03`, ...; ruolo `amministrazione` o `as
 3. Scheda **Client scopes**: tra i **Default** deve esserci `kc-admin-api`; se manca, **Add client scope** > `kc-admin-api` > **Add** > **Default**. Perché: le letture passano dalle API di amministrazione e con la 26.8.x, senza questo permesso, `gestione-lettura` riceve un rifiuto (401). [DA VERIFICARE] che lo scope compaia nel realm nuovo.
 4. Il **Client secret** (scheda **Credentials**) si inserirà dal portale, in **Impostazioni > Variabili**, quando l'export sarà installato. NON va nel Secret di Kubernetes. Fino ad allora lascialo dov'è. Nel portale il campo è `KEYCLOAK_EVENTI_SECRET`, gruppo **Archivio su B2** (`docs/export-b2.md` passo 3).
 
-Le letture degli eventi useranno l'indirizzo interno di Keycloak nel cluster, non quello pubblico, perché `/admin` è chiuso da internet (#174). [DA VERIFICARE] con il rilascio dell'export: serve anche una regola in `k8s/networkpolicy.yaml` che permetta al servizio di raggiungere Keycloak.
+Le letture degli eventi useranno l'indirizzo interno di Keycloak nel cluster, non quello pubblico, perché `/admin` è chiuso da internet (#174). La regola che lo permette (verso `app: keycloak`, porta 8080) è già in `k8s/networkpolicy.yaml` e si applica al rilascio; [DA VERIFICARE] resta da provare sul VPS.
 
 ## 11. Variabili del servizio
 
@@ -232,7 +234,7 @@ Il servizio accetta un login solo se l'ID token ha `acr = mfa`, se `amr` contien
 
 Mai con l'utente owner e mai modificando il client del portale.
 
-1. **Users** > **Add user**: **Username** `prova-mfa`, **First name** `Prova`. **Create**. **Credentials** > **Set password**: casuale, **Temporary** OFF. Ruolo `assistenza` e `business` = `90158195857` (servono solo per la prova sul portale).
+1. **Users** > **Add user**: **Username** `prova-mfa`, **First name** `Prova`. **Create**. **Credentials** > **Set password**: casuale, **Temporary** OFF; salvala nel tuo gestore di password, serve ancora per la 12.3. Ruolo `assistenza` e `business` = `90158195857` (servono solo per la prova sul portale).
 2. **Clients** > **Create client**: **Client ID** `prova-acr`; **Client authentication** OFF; solo **Standard flow**; **Valid redirect URIs** `http://127.0.0.1:9999/cb`. **Save**. Poi in **Advanced**: PKCE `S256`, **ACR to LoA Mapping** `mfa` = `2`, **Default ACR Values** `mfa`. In **Client scopes** > `prova-acr-dedicated` aggiungi il mapper AMR (passo 6.3, punto 2).
 
 ### 12.1 Solo Keycloak (prima del rilascio)
@@ -262,7 +264,7 @@ else:
 ```
 
    Atteso: `acr` = `mfa`, `amr` che contiene `otp`, `auth_time` un numero. Se non è così, fermati e incollami la riga stampata.
-5. In un'altra finestra privata apri `https://auth.gazzolaelia.it/realms/pgestione/account/` ed entra come `prova-mfa`. Atteso: chiede anche l'OTP.
+5. In un browser **diverso** da quello usato al punto 2 (le finestre private dello stesso browser condividono i cookie: rientreresti senza che ti chieda nulla) apri `https://auth.gazzolaelia.it/realms/pgestione/account/` ed entra come `prova-mfa`. Atteso: chiede anche l'OTP.
 6. In console: **Events** > **User events**: ci sono `LOGIN_ERROR`, `UPDATE_TOTP`, `LOGIN`.
 
 ### 12.1b Lo step-up chiede solo l'OTP? (#119)
@@ -278,7 +280,13 @@ cd /Users/elia/offline/REPO-locali/fatturazione-core && echo "$U&prompt=login&ma
 
    Atteso oggi: chiede **anche la password** [DA VERIFICARE]. Il portale, quando rinnova l'OTP, manda proprio queste due richieste (`src/dashboard-auth.ts`): la sola configurazione di Keycloak potrebbe quindi non bastare per #119, e servirebbe una piccola modifica al codice. Annota cosa hai visto nei due casi e incollamelo.
 
-### 12.2 Sul portale (dopo il rilascio 0.2.0)
+### 12.2 Pulizia (subito dopo la 12.1 e la 12.1b, prima del rilascio)
+
+Elimina il client `prova-acr`. **Disattiva** l'utente `prova-mfa` (**Users** > `prova-mfa` > **Enabled** OFF): serve ancora per la 12.3, dove lo riattivi. Togli la riga da `/etc/hosts` (passo 0).
+
+### 12.3 Sul portale (dopo il rilascio 0.2.0)
+
+Prima riattiva `prova-mfa`, spento al passo 12.2: entra nella console (passo 0), **Users** > `prova-mfa` > **Enabled** ON, poi togli di nuovo la riga dal file `hosts`.
 
 1. Finestra privata, `https://gestione.gazzolaelia.it/dashboard`, entra come `prova-mfa` (password e OTP): il portale si apre. Con la password sbagliata o senza codice non si entra.
 2. Aspetta più di 5 minuti e apri una pagina: il portale chiede di nuovo il codice (#112, #118). Premi il pulsante, inserisci ciò che Keycloak chiede: torni nel portale. Il servizio accetta il rinnovo solo se avvenuto da meno di 120 secondi.
@@ -287,13 +295,11 @@ cd /Users/elia/offline/REPO-locali/fatturazione-core && echo "$U&prompt=login&ma
 
 Attenzione: 5 accessi rifiutati in 10 minuti dalla stessa rete bloccano il callback del portale per 15 minuti.
 
-### 12.3 Pulizia
-
-Elimina l'utente `prova-mfa` e il client `prova-acr`. Togli la riga da `/etc/hosts` (passo 0).
+Finite le prove, elimina l'utente `prova-mfa` dalla console (passo 0) e togli di nuovo la riga dal file `hosts`.
 
 ## 13. Se qualcosa va storto
 
 - Non riesci più a entrare in `pgestione`: la console admin sta in `master`, quindi resta accessibile. Lì puoi riportare **Browser flow** a `browser` (passo 4, punto 8), ma finché è così il portale rifiuta tutti i login (manca il secondo livello): è voluto.
 - Il portale dice "Accesso non consentito": controlla ruolo (passo 5 e 9), `business` per i non owner, mapper AMR (passo 6.3).
-- Il portale dice "Accesso non disponibile": il servizio non raggiunge Keycloak o il segreto del client è sbagliato. [DA VERIFICARE] al primo rilascio che il pod raggiunga `auth.gazzolaelia.it` sulla porta 443 con la NetworkPolicy applicata.
+- Il portale dice "Accesso non disponibile": il servizio non raggiunge Keycloak o il segreto del client è sbagliato. [DA VERIFICARE] al primo rilascio che il pod raggiunga `auth.gazzolaelia.it`: la NetworkPolicy applicata deve consentire l'uscita verso i pod di Traefik sulla porta 8443 (il DNAT del cluster riscrive lì la 443).
 - Copia delle impostazioni del realm, utile come promemoria: **Realm settings** > **Action** > **Partial export**. Non contiene utenti, password, OTP né segreti: il ripristino vero è il backup del database di Keycloak (passo E2 del documento VPS).

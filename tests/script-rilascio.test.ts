@@ -261,6 +261,28 @@ const DATI = Object.fromEntries(
   [...APP.slice(APP.indexOf('kind: ConfigMap')).matchAll(/^ {2}([A-Z][A-Z0-9_]*): "([^"]*)"/gm)].map((m) => [m[1]!, m[2]!]),
 );
 
+describe('controlli statici di rilascia.sh 0.2.0 sul repo (lo script non viene eseguito)', () => {
+  it('package.json e package-lock.json hanno la versione 0.2.0', () => {
+    expect(JSON.parse(leggi('package.json')).version).toBe('0.2.0');
+    const lock = JSON.parse(leggi('package-lock.json'));
+    expect([lock.version, lock.packages[''].version]).toEqual(['0.2.0', '0.2.0']);
+  });
+
+  it('il catalogo delle Variabili non ha più BREVO_SMTP_* né BREVO_MITTENTE_* (#153); BREVO_API_KEY resta', () => {
+    const catalogo = leggi('src/config-store.ts');
+    expect(catalogo).not.toMatch(/BREVO_(SMTP|MITTENTE)_/);
+    expect(catalogo).toContain("'BREVO_API_KEY'");
+  });
+
+  it('la NetworkPolicy consente l’uscita verso i pod di Traefik sulla 8443', () => {
+    const uscita = leggi('k8s/networkpolicy.yaml').split(/^ {2}egress:$/m)[1]!;
+    const regola = uscita.split(/^ {4}- to:$/m).find((r) => /port: 8443([^0-9]|$)/m.test(r))!;
+    expect(regola).toContain('kubernetes.io/metadata.name: kube-system');
+    expect(regola).toContain('app.kubernetes.io/name: traefik');
+    expect(regola).toContain('{protocol: TCP, port: 8443}');
+  });
+});
+
 describe('k8s/app.yaml per la 0.2.0', () => {
   const finto = 'x'.repeat(40);
   const env = {

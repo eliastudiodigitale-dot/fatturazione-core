@@ -4,7 +4,8 @@
 import { randomBytes } from 'node:crypto';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { caricaConfig } from '../src/config.js';
-import { creaConfigStore, type Attore } from '../src/config-store.js';
+import { ConfigStore, catalogoVariabili, creaConfigStore, type Attore, type VoceCatalogo } from '../src/config-store.js';
+import { creaCifraturaRotabile } from '../src/cifratura.js';
 import { firma } from '../src/dashboard-auth.js';
 import { caricaConfigAttiva, origineDi, statoSoloEnv, type StatoVariabili } from '../src/variabili-attive.js';
 import { LavoriInVolo, creaArresto, creaPianificatore } from '../src/ciclo-vita.js';
@@ -63,7 +64,7 @@ describe('variabili attive: overlay all’avvio', () => {
     expect([...r.stato.daDb].sort()).toEqual(['CLICKUP_RPM', 'STRIPE_API_KEY']);
     expect(origineDi(r.stato, 'CLICKUP_RPM')).toBe('db');
     expect(origineDi(r.stato, 'STRIPE_WEBHOOK_SECRET')).toBe('env');
-    expect(origineDi(r.stato, 'BREVO_SMTP_HOST')).toBe('nessuna');
+    expect(origineDi(r.stato, 'EMAIL_MITTENTE')).toBe('nessuna');
     expect(r.stato.ripiego).toBe(false);
     expect(r.stato.letturaDb).toBe(true);
     expect(JSON.stringify(process.env)).toBe(prima); // mai scrivere su process.env
@@ -74,6 +75,30 @@ describe('variabili attive: overlay all’avvio', () => {
     expect(r.l.testo()).not.toContain(SEG);
     expect(r.l.testo()).not.toContain('77');
     expect(r.notif.lista).toEqual([]);
+  });
+
+  it('valori già salvati con i nomi tolti dal catalogo (#153) restano nel DB, ignorati: l’avvio non fallisce', async () => {
+    const tolte: VoceCatalogo[] = ['BREVO_SMTP_HOST', 'BREVO_SMTP_PORT', 'BREVO_SMTP_UTENTE', 'BREVO_SMTP_PASSWORD', 'BREVO_MITTENTE_EMAIL', 'BREVO_MITTENTE_NOME'].map((chiave) => ({
+      chiave, gruppo: 'Email (Brevo)', descrizione: chiave, segreto: chiave === 'BREVO_SMTP_PASSWORD', tipo: 'testo',
+    }));
+    // il catalogo di prima serve solo a scrivere nel DB le righe come le avrebbe lasciate la versione precedente
+    const vecchio = new ConfigStore({ pool, catalogo: [...catalogoVariabili(), ...tolte], cifratura: creaCifraturaRotabile(caricaConfig(env).cifratura!) });
+    for (const v of tolte) {
+      if (v.segreto) await vecchio.imposta(v.chiave, 'valore-vecchio-di-prova', ATTORE);
+      else await vecchio.set(v.chiave, 'valore-vecchio-di-prova', ATTORE);
+    }
+    await store().set('CLICKUP_RPM', 77, ATTORE);
+    const r = await carica();
+    expect([r.stato.ripiego, r.stato.letturaDb]).toEqual([false, true]);
+    expect([...r.stato.daDb]).toEqual(['CLICKUP_RPM']);
+    expect([...r.stato.scartate]).toEqual([]);
+    expect(r.cfg.clickup?.rpm).toBe(77);
+    expect(r.notif.lista).toEqual([]);
+    expect(await store().elenco()).toEqual([]);
+    const righe = await admin.query(
+      "SELECT chiave FROM impostazioni WHERE chiave LIKE 'BREVO%' UNION ALL SELECT chiave FROM segreti WHERE chiave LIKE 'BREVO%'",
+    );
+    expect(righe.rowCount).toBe(6); // le righe restano, nessuno le cancella
   });
 
   it('booleani e testi arrivano come testo dell’ambiente (STRIPE_LIVEMODE, enum, mappa degli account)', async () => {
@@ -520,7 +545,7 @@ describe('rotte: riavvio dopo il salvataggio', () => {
     expect(v('CLICKUP_RPM').origine).toBe('db');
     expect(v('STRIPE_API_KEY').origine).toBe('env');
     expect(v('GC_TRIGGER_ACTION')).toMatchObject({ origine: 'env', scartata: 'non_valido' });
-    expect(v('BREVO_SMTP_HOST').origine).toBe('nessuna');
+    expect(v('EMAIL_MITTENTE').origine).toBe('nessuna');
     expect(r.body).not.toContain(SEG);
     await app.close();
   });
