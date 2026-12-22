@@ -1,6 +1,5 @@
-# Esposizione pubblica OPZIONALE della dashboard (decisione #45). Il percorso /v1/ticket è stato tolto: i ticket non arrivano più dalle fonti (#72). NON applicata. Si applica solo dopo aver letto docs/crm-ticket.md.
-# Stesso host e stesso certificato di ingress.yaml (decisione #19). Solo HTTPS.
-#  - /dashboard: pagina e API della dashboard, protette dal login Keycloak (cookie di sessione).
+# Esposizione pubblica del portale /dashboard (decisione #45). La applica "scripts/rilascio/rilascia.sh <tag> applica" col rilascio 0.2.0 (docs/deploy.manifest.md).
+# Stesso host e stesso certificato di ingress.yaml (decisione #19). Solo HTTPS. Protetta dal login Keycloak (cookie di sessione).
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:

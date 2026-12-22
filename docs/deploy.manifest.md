@@ -1,102 +1,385 @@
-# Deploy manifest: fatturazione-core
+# Rilascio 0.2.0 di fatturazione-core
 
-Descrive ciò che il repo documenta al 2026-11-07. Il servizio **non è mai stato deployato**. Il rilascio è manuale e lo esegue solo Elia (CLAUDE.md, SPEC sez. 13). Voci non documentate: [DA VERIFICARE].
+Lo esegue solo Elia, dal Mac. Nessun comando parte da solo: niente CI, niente hook. **Un passo alla volta**: lancia il comando, copia tutto l'output in chat, aspetta la risposta, poi il passo dopo. Se qualcosa non è come l'esito atteso, fermati.
 
-## App e componenti
-| Componente | Cartella / file | A cosa serve |
-|---|---|---|
-| Servizio API + worker | `src/`, `Dockerfile` | Numerazione fatture/proforme, webhook Stripe/GoCardless, worker ClickUp, riconciliazione (un solo processo Node 24) |
-| Deployment + Service + ConfigMap | `k8s/app.yaml` | Pod `fatturazione-core` nel namespace `platform`, porta 8080 |
-| Secret API (modello, solo nomi) | `k8s/secret-api.example.yaml` | Nomi delle chiavi di `fatturazione-api-secrets`; il Secret vero lo crea Elia |
-| NetworkPolicy | `k8s/networkpolicy.yaml` | Default deny; etichette dei pod [DA VERIFICARE] |
-| Ingress | `k8s/ingress.yaml` | `gestione.gazzolaelia.it`, solo `/webhooks/stripe` e `/webhooks/gocardless`; certificato TLS [DA VERIFICARE] |
-| Job di migrazione | `k8s/migrazione-job.yaml` | Applica UN file di `migrations/` col ruolo owner `fatturazione` (decisione #10) |
-| Migrazioni | `migrations/` | 001-004 applicate sul VPS (STATO 2026-12-08). 005, 006 e 007 sono BOZZE non applicate: vanno applicate in questo ordine col Job, una alla volta, PRIMA del rilascio 0.2.0; la 007 in particolare è l'ultima, subito prima del deploy (vedi sotto). Guide: `docs/migrazione-006.md`, `docs/migrazione-007.md`. La 008 (centro avvisi, `docs/migrazione-008.md`) è un'altra BOZZA non applicata, indipendente da 005-007: si applica quando vuole Elia, anche prima del rilascio, e senza di lei il servizio funziona lo stesso |
-| Backup e pulizia | `k8s/backup-cronjob.yaml`, `k8s/pulizia-cronjob.yaml` | Dichiarati applicati sul VPS da SPEC sez. 2, non letti dal server (VPS.md: sync MAI) [DA VERIFICARE]. Copia ricostruita, [NON VERIFICATO] byte per byte |
-| Riallineamento contatore | `scripts/riallinea-contatore.sql` | Solo dopo un ripristino del DB (SPEC 7), manuale, ruolo owner |
-| Ricognizione | `scripts/vps/ricognizione.sh` | Sola lettura, raccoglie i dati del VPS |
-| Creazione Secret | `scripts/vps/crea-secret.sh api\|offsite` | Interattivo sul VPS: genera i 3 token, chiede le chiavi senza mostrarle |
-| Backup fuori VPS | `k8s/backup-offsite-cronjob.yaml` | 03:10 UTC, copia cifrata (rclone crypt) su Backblaze B2 (#22); ATTIVO e verificato da Elia il 2026-12-19 con `scripts/rilascio/log-backup.sh` (#152) |
-| Riallineamento contatore (Job) | `scripts/rilascio/riallinea.sh <anno> <tipo> <ultimo>` | Prima della prima emissione: porta il contatore oltre i numeri già usati a mano (ClickUp, cassetto fiscale) |
-| Workflow n8n proforme | `n8n/adatta-proforma.mjs` (+ `n8n/prepara-busta.js`) genera `n8n/auto-proforma-servizio.json` (non committato) dall'export del flusso attuale (`scripts/vps/esporta-flusso-proforma.sh`) | Il flusso "auto_pro-forma" di Elia con il numero preso dal servizio; si importa spento come workflow NUOVO (il vecchio resta per il rollback). Credenziale nuova "fatturazione-core" (Header Auth) |
-| Ricognizione 3 | `scripts/vps/ricognizione-3.sh` | Sola lettura: campi di progetti e contatti, workflow n8n esistenti su fatture |
-| Ricognizione 2 | `scripts/vps/ricognizione-2.sh` | Sola lettura: numeri già usati in ClickUp, opzioni AREA/metodo, Traefik/TLS, DNS |
-| Script di rilascio | `scripts/rilascio/migra.sh`, `rilascia.sh`, `verifica.sh` | Dal Mac via SSH: migrazione, build+import+apply, stato. Mai provati sul VPS [DA VERIFICARE] |
+Stato di partenza: sul VPS gira `fatturazione-core:0.1.4` (namespace `platform`). Migrazioni applicate: 001-004 e 006. Da applicare: 005, 007, 008, 010 e, se l'export è pronto, 011.
 
-## Metodo
-- **Immagine:** è un'immagine Docker compilata sul Mac (`Dockerfile`: build in `node:24.22.2-alpine`, runtime `gcr.io/distroless/nodejs24-debian12:nonroot`, utente 65532).
-- **Niente registry** (decisione #23): l'immagine si importa in k3s con `k3s ctr images import` e si usa con un tag fisso.
-- `k8s/app.yaml` usa `image: fatturazione-core:<tag>` con `imagePullPolicy: Never` (allineato a #23); `scripts/rilascio/rilascia.sh <tag>` sostituisce il tag.
-- **Manifest:** si applicano a mano con `kubectl apply`. Nel repo non ci sono kustomize, compose né CI.
-- **Architettura del VPS:** x86_64 (ricognizione 2026-11-07), build con `--platform linux/amd64`.
-- **Comando di import sul VPS:** `sudo k3s ctr -n k8s.io images import -` in una sessione SSH interattiva (sudo chiede la password). Mai provato [DA VERIFICARE].
+**Questa guida e gli script nuovi non sono mai stati eseguiti sul VPS** [DA VERIFICARE]. La prima volta leggi ogni output.
 
-## Prima del deploy, sul Mac
-Sul commit di `origin/main`, con Node 24. **Oggi `origin/main` non basta** (verificato con git): contiene solo `k8s/backup-cronjob.yaml`, `k8s/pulizia-cronjob.yaml` e `migrations/001-002`. Mancano `src/`, `package.json`, `Dockerfile`, `k8s/app.yaml` e gli altri manifest, `migrations/003-004`. Prima vanno committate le modifiche locali e pushate le 3 commit locali (il push lo esegue solo Elia) [DA VERIFICARE]:
-- `npm ci`
-- `npm run typecheck && npm run typecheck:test`
-- `npm test`: test di accettazione su Postgres di prova in Docker locale (container `fatturazione-test-pg`, porta 55432). Richiede Docker attivo.
-- `npm run build`
-- `docker build -t fatturazione-core:<tag> .`
+## Regole che valgono sempre
+- Tutti i comandi si lanciano dal **Mac**, nel Terminale, così come sono scritti, con **WireGuard acceso** (`ssh vps-se` passa da lì).
+- Il VPS chiede la password di `sudo`, anche più volte: è normale. Mentre la scrivi non si vede.
+- **Mai** lanciare `crea-secret.sh api`: rigenera i token di n8n, portale e owner e rompe i collegamenti.
+- **Mai** incollare in chat chiavi, token o password. Gli script non ne stampano.
+- **Dal passo 3 al passo 10 niente commit, pull o modifiche nella cartella del progetto**: l'immagine preparata vale solo per quel commit.
+- Dopo il passo 9B (migrazione 007) il programma vecchio (0.1.4) **non assegna più numeri**: dal 9B al passo 10 vai di seguito, senza pause, e nel frattempo non emettere documenti e non premere Inviapf.
 
-## Stage
-Non esiste nel repo. Gli unici ambienti di prova sono il Postgres locale dei test e `docker run` sul Mac.
+## Prima di cominciare (preparazione)
+| Cosa | Dove è spiegata |
+|---|---|
+| Keycloak portato alla 26.8.x (passo E) | `docs/sicurezza/vps-2026-12-19.md` |
+| Realm `pgestione`, utenti, client del portale e prova 12.1 | `docs/keycloak-mfa.md`, passi 0-10 e 12.1 |
+| Nome del client del portale: `fatturazione-portale` | **proposto, da confermare da te**. Se ne scegli un altro, va cambiato anche in `k8s/app.yaml` prima del rilascio |
+| Versione 0.2.0 in `package.json`, regola di rete verso Keycloak pubblico in `k8s/networkpolicy.yaml` e voci `BREVO_SMTP_*`/`BREVO_MITTENTE_*` tolte dal catalogo (#153), committate e inviate (`git push`, lo fai tu) | finché mancano, il passo 3 si ferma da solo |
+| Docker Desktop acceso sul Mac (per i test e per l'immagine) | |
+| Decidere se la 011 (copia del registro su B2) entra ora o dopo (#170) | `docs/migrazione-011.md` |
 
-## Prod
-- **Deploy** (dai file del repo, non ancora eseguito):
-  1. Elia crea il Secret `fatturazione-api-secrets` con `scripts/vps/crea-secret.sh api`.
-  2. Migrazioni col Job, una alla volta e in ordine: `scripts/rilascio/migra.sh <file>`. Per il rilascio 0.2.0: `005_sla_risposte_utenti.sql`, poi `006_impostazioni_business_pagata.sql` (verifica: `scripts/rilascio/verifica-006.sh`), poi `007_documenti_totale_attivita.sql` (verifica: `scripts/rilascio/verifica-007.sh`). La 007 elimina `riserva_numero` a 5 parametri: il codice 0.1.4 non riserva più numeri dopo di lei, quindi si applica subito prima del deploy del codice nuovo, con i nuovi valori di `STRIPE_BUSINESS_PER_ACCOUNT` e `GC_BUSINESS_PREDEFINITO` (id degli spazi ClickUp, li imposta Elia) pronti nello stesso rilascio. Poi, quando si vuole il centro avvisi nel portale, `008_avvisi.sql` (verifica: `scripts/rilascio/verifica-008.sh`): è indipendente dalle altre, non tocca funzioni né tabelle esistenti e non è vincolata al momento del deploy. Solo descrizione: il rilascio lo esegue Elia.
-  3. Riallineamento del contatore ai numeri già usati: `scripts/rilascio/riallinea.sh <anno> fattura|proforma <ultimo>`. Senza, il servizio resta bloccato (vede i numeri storici in ClickUp).
-  4. Import dell'immagine in k3s e apply dei manifest: `scripts/rilascio/rilascia.sh <tag>` (fa anche test e build in locale). L'import chiede la password di sudo (sul VPS sudo non è senza password).
-  5. Backup fuori VPS: già attivo (#152); al rilascio solo verificarlo con `scripts/rilascio/log-backup.sh`, niente da applicare.
-- **Verifica:**
-  - `kubectl -n platform rollout status deployment/fatturazione-core`;
-  - readiness `/readyz` (200 = pronto, 503 = DB non raggiungibile o modalità bloccata);
-  - liveness `/healthz`;
-  - porta 8080, Service ClusterIP `fatturazione-core`.
-- **URL pubblico:** `https://gestione.gazzolaelia.it/webhooks/{stripe,gocardless}` (decisione #19), non ancora configurato.
-- **Rollout:** strategia `Recreate`, 1 replica, quindi breve indisponibilità a ogni rilascio. I chiamanti riprovano: n8n e Stripe ritentano, mentre per GoCardless non c'è un ritento automatico documentato (SPEC 4.5): lo copre la riconciliazione.
+---
 
-## Rollback
-- **Applicazione:** `kubectl -n platform rollout undo deployment/fatturazione-core`, oppure `set image` sul tag precedente, che deve essere ancora importato in k3s.
-- **Migrazioni 006, 007 e 008:** script manuali `scripts/rilascio/rollback-006.sh`, `rollback-007.sh` e `rollback-008.sh` (solo su richiesta di Elia, dopo un pg_dump; mai provati sul VPS). La 007 si annulla riportando gli id alle etichette vecchie, togliendo le tre righe di `business` e la colonna `totale` e ripristinando `riserva_numero` a 5 parametri. La 008 si annulla con `DROP TABLE avvisi` e `DROP FUNCTION avvisi_blocca()` (gli avvisi salvati si perdono; il servizio torna a usare log e Telegram per i critici).
-- **Migrazioni 003-005:** nessuna procedura di rollback documentata [DA VERIFICARE]. 003 è un GRANT (inverso: REVOKE SELECT). 004 sostituisce la funzione `riserva_numero`: per tornare indietro serve il corpo di 001 (blocco `CREATE FUNCTION riserva_numero` in `migrations/001_schema.sql`) riapplicato a mano come `CREATE OR REPLACE`, con `SECURITY DEFINER` di 002. Il file 001 intero non si può rieseguire (CREATE TABLE già esistenti) [DA VERIFICARE].
+## Passo 1. Confrontare la configurazione
+- **Cosa fa:** confronta le impostazioni non segrete del VPS con quelle del repo. Sola lettura.
+- **Perché:** il rilascio sostituisce quelle del VPS; non devi perdere valori.
+- **Rischio:** nessuno.
 
-## Effetti collaterali e rischi
-- **Migrazioni:** girano come owner sul DB di produzione e ogni file è in una transazione (`psql -1`). 001 e 002 sono rifiutate dal Job. 004 cambia la funzione che assegna i numeri fiscali; la 008 aggiunge solo la tabella `avvisi` (centro avvisi, nessuna funzione toccata); la 007 la sostituisce con una nuova firma (aggiunge il totale) ed elimina la vecchia, convertendo `documenti.business` dalle etichette agli id degli spazi ClickUp (i documenti con altre etichette restano come sono).
-- **Riavvio automatico per le Variabili (#91, solo descrizione):** dopo ogni salvataggio dal portale (Impostazioni > Variabili) il servizio chiude il proprio processo e Kubernetes lo rialza (`restartPolicy` predefinita `Always` del Deployment): nessun permesso sul cluster. Prima di uscire aspetta i lavori in corso (al massimo 60 secondi) e non si riavvia prima di 60 secondi dall'avvio. `k8s/app.yaml` ha `terminationGracePeriodSeconds: 30` (il servizio si ferma entro 25 secondi) e una `startupProbe` su `/healthz` (fino a 3 minuti) perché all'avvio il servizio legge le Variabili dal DB e confronta i numeri con ClickUp prima di ascoltare. All'avvio i valori del portale prevalgono sull'ambiente; se non si possono usare il servizio parte con l'ambiente e avvisa (vedi `docs/wiki/variabili.md`). Il backoff di riavvio del kubelet vale anche per le uscite con codice 0: salvataggi ravvicinati = riavvii via via più lenti (10, 20, 40 s ... fino a qualche minuto, finché il processo non resta su per circa 10 minuti). Gli avvisi Telegram per valori scartati e per il ripiego si ripetono a ogni avvio finché il valore resta nel DB (con la deduplica di 6 ore per processo). Il file `k8s/app.yaml` aggiornato lo applica Elia al rilascio; senza la 006 il servizio parte comunque con l'ambiente.
-- **Riavvio:** il servizio parte sempre in modalità bloccata e si sblocca solo se il controllo contatori passa. Se ClickUp è configurato e non è raggiungibile all'avvio resta bloccato: niente riserve, i webhook vengono accettati e messi in coda.
-- **`FORZA_BLOCCO=true`** nella ConfigMap tiene il servizio bloccato. Si usa dopo un ripristino del DB.
-- **Valori obbligatori nella ConfigMap:**
-  - `PG_SSL` vale `DA_DEFINIRE`: finché non diventa `disable`, `require` o `verify-full` il pod non parte.
-  - Gli ID ClickUp sono vuoti: il worker resta spento.
-  - `GC_TRIGGER_ACTION` è vuoto: GoCardless resta spento.
-  - `PG_CA_FILE` non è in `k8s/app.yaml`: serve solo con `PG_SSL=verify-full` e il file CA va montato [DA VERIFICARE].
-- **Cancellazioni:** nessuna cancellazione prima della build. Le tabelle `documenti` e `storico` non si cancellano: un trigger lo impedisce (001). `contatori` non ha trigger: lo impediscono solo i permessi (l'app non ha DELETE) [DA VERIFICARE].
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/confronta-config.sh
+```
 
-## Trigger automatici
-Nessuno: niente CI né hook di deploy nel repo. I CronJob già presenti (backup 03:40, pulizia 03:20) girano da soli sul VPS.
+**Esito atteso** (solo nomi, mai valori): `valore diverso` per `STRIPE_BUSINESS_PER_ACCOUNT` e `GC_BUSINESS_PREDEFINITO` (diventano gli id degli spazi ClickUp; `serrandasu.it` esce); `solo nel repo` per `KEYCLOAK_*`, `DASHBOARD_URL_BASE`, `CLICKUP_LIST_ID_CLIENTI`, `CLICKUP_CLIENTI_CAMPO_*`, `PROFORME_FLUSSO_ATTIVO`, `FATTURE_SCANNER_ATTIVO`; poi `voci uguali: ...` ed `ESITO: OK`. **Nessuna riga `solo nel cluster`** e nessun altro `valore diverso`: se ce ne sono, fermati.
 
-## File che cambiano la produzione
-- `migrations/*.sql`, soprattutto qualunque modifica a `riserva_numero`.
-- `k8s/*.yaml`.
-- `Dockerfile`, `package.json`, `package-lock.json`.
-- `src/**`, in particolare `src/documenti.ts`, `src/stati.ts`, `src/stripe.ts`, `src/gocardless.ts` e `src/worker.ts`.
-- `scripts/riallinea-contatore.sql`.
+**Cosa incollare:** tutto. **Tornare indietro:** non serve.
 
-## Voci proposte per l'allowlist del server
-Proposta da rivedere e installare una volta sola. Ogni voce è un comando fisso con argomenti validati, e nessuna stampa segreti.
+## Passo 2. Salvare la configurazione attuale
+- **Cosa fa:** copia sul VPS le impostazioni di oggi.
+- **Perché:** per poterle rimettere. **Rischio:** nessuno.
 
-| Voce | Cosa esegue | Argomenti ammessi |
-|---|---|---|
-| `fatturazione-core importa <tag>` | `k3s ctr images import -` (immagine da stdin) | `tag` = `^0\.[0-9]+\.[0-9]+$` |
-| `fatturazione-core migra <file>` | Aggiorna la ConfigMap `fatturazione-migrazioni` dai file del repo e lancia il Job con `MIGRAZIONE=<file>` | `file` = `^0(0[3-9]\|[1-9][0-9])_[a-z0-9_]+\.sql$` (mai 001/002) |
-| `fatturazione-core rilascia <tag>` | `kubectl -n platform set image deployment/fatturazione-core app=fatturazione-core:<tag>`, poi `rollout status --timeout=180s` | `tag` come sopra |
-| `fatturazione-core verifica` | `rollout status`, `get pods -l app=fatturazione-core` e lettura di `/readyz` tramite il proxy del Service | nessuno |
-| `fatturazione-core rollback` | `kubectl -n platform rollout undo deployment/fatturazione-core` e `rollout status` | nessuno |
-| `fatturazione-core log` | `kubectl -n platform logs deployment/fatturazione-core` | `--since=` `^[0-9]{1,3}[mh]$` |
-| `fatturazione-core ricognizione` | `scripts/vps/ricognizione.sh` (sola lettura) | nessuno |
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'umask 077; mkdir -p ~/rilascio-backup && sudo k3s kubectl -n platform get configmap fatturazione-core-config -o yaml > ~/rilascio-backup/configmap-prima.yaml && ls -l ~/rilascio-backup/configmap-prima.yaml'
+```
 
-## Fonti
-SPEC.md; CLAUDE.md; docs/STATO.md; docs/decisions.md; docs/VPS.md; docs/accessi-da-creare.md; docs/wiki/deploy.md, comandi.md, architettura.md, stack.md; Dockerfile; .dockerignore; package.json; k8s/app.yaml, secret-api.example.yaml, networkpolicy.yaml, ingress.yaml, migrazione-job.yaml, backup-cronjob.yaml, pulizia-cronjob.yaml; migrations/001-004; scripts/riallinea-contatore.sql; scripts/vps/ricognizione.sh. Nessun README, CI, compose né `.clinerules/` nel repo.
-- **Centro avvisi (#101, #102, solo descrizione):** il servizio salva gli avvisi nella tabella `avvisi` (migrazione 008) e li mostra solo all'owner (campanella e pagina Avvisi); ogni ora cancella quelli oltre 90 giorni. Su Telegram arrivano solo i quattro avvisi critici (`contatore`, `avvio_bloccato`, `pagamenti_migrazione_006_mancante`, `variabili_ripiego`), con i passi e il comando da lanciare dal Mac; tutti gli altri avvisi si leggono solo nel portale. Nessuna variabile d'ambiente nuova, nessun cambio a `k8s/`. Senza la 008 il servizio funziona come prima (log e Telegram per i critici).
+**Esito atteso:** una riga con il file e una dimensione maggiore di zero. **Tornare indietro:** non serve.
+
+## Passo 3. Preparare la versione nuova (senza attivarla)
+- **Cosa fa:** controlla che la cartella sia uguale a quella su GitHub, lancia i test, costruisce l'immagine 0.2.0 e la carica sul VPS. Il servizio in funzione non cambia.
+- **Perché:** è la parte lenta; va fatta prima di toccare il database.
+- **Rischio:** nessuno per il servizio. Richiede Docker acceso e parecchi minuti.
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/rilascia.sh 0.2.0 prepara
+```
+
+**Esito atteso:** `ESITO: OK prepara 0.2.0 (commit ...)`. **Cosa incollare:** le ultime 30 righe (o l'errore). **Tornare indietro:** non serve.
+
+## Passo 4. Chiave di cifratura e copia di riserva
+- **Cosa fa:** crea sul VPS la chiave che protegge le chiavi salvate dal portale, poi ne fa una copia cifrata con una passphrase scelta da te.
+- **Perché:** senza la chiave il programma nuovo non parte (#157, #160).
+- **Rischio:** se perdi chiave e copia, i segreti salvati dal portale non si leggono più. La passphrase va nel password manager.
+
+**4A.** Creare la chiave (se esiste già, lo script si rifiuta di toccarla):
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scp scripts/vps/crea-secret.sh vps-se:/tmp/crea-secret.sh && ssh -t vps-se 'bash /tmp/crea-secret.sh cifratura; r=$?; rm -f /tmp/crea-secret.sh; exit $r'
+```
+
+**4B.** Copia di riserva (chiede due volte la passphrase, almeno 12 caratteri):
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/vps/chiave-riserva.sh esporta
+```
+
+**4C.** Prova che la copia si apre:
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/vps/chiave-riserva.sh verifica
+```
+
+**Esito atteso:** `Fatto: fatturazione-cifratura creato...`, poi `ESITO: OK copia cifrata...`, poi `ESITO: OK la copia coincide con il Secret del VPS`. Poi carica il file `.enc` su B2 (`docs/sicurezza/chiave-principale.md`, sezione 1, punto 5). **Cosa incollare:** le righe con `ESITO` o `Fatto`. **Tornare indietro:** la chiave nuova non è usata da nulla finché non fai il passo 10.
+
+## Passo 5. Segreto per l'avviso del backup offsite
+- **Cosa fa:** salva a parte il token del bot Telegram, usato solo dall'avviso di backup fallito. Lo scrivi tu, non si vede.
+- **Perché:** il token non deve comparire nella riga di comando (#157.6). **Rischio:** basso.
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scp scripts/vps/crea-secret.sh vps-se:/tmp/crea-secret.sh && ssh -t vps-se 'bash /tmp/crea-secret.sh offsite-telegram; r=$?; rm -f /tmp/crea-secret.sh; exit $r'
+```
+
+**Esito atteso:** `Fatto: fatturazione-offsite-telegram` e il nome `TELEGRAM_BOT_TOKEN`. **Cosa incollare:** le righe dopo aver scritto il token (il token non compare). **Tornare indietro:** non serve.
+
+## Passo 6. Segreti del login del portale
+- **Cosa fa:** aggiunge due valori al Secret esistente, senza toccare gli altri: il segreto del client Keycloak (lo incolli) e il segreto di sessione (premi Invio: lo genera il VPS).
+- **Perché:** senza tutti e due il programma nuovo non parte. **Rischio:** un segreto del client sbagliato fa fallire il login, non la numerazione.
+
+Il segreto del client si legge in Keycloak: realm `pgestione` > Clients > `fatturazione-portale` > Credentials.
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scp scripts/vps/imposta-chiavi-crm.sh vps-se:/tmp/imposta-chiavi-crm.sh && ssh -t vps-se 'bash /tmp/imposta-chiavi-crm.sh; r=$?; rm -f /tmp/imposta-chiavi-crm.sh; exit $r'
+```
+
+**Esito atteso:** `impostata: KEYCLOAK_CLIENT_SECRET`, `impostata: DASHBOARD_SESSION_SECRET`, `Chiavi salvate nel Secret`. **Cosa incollare:** le righe `impostata:` e l'ultima. **Tornare indietro:** lo 0.1.4 ignora questi due valori.
+
+## Passo 7. Controllare che sia tutto pronto
+- **Cosa fa:** controlla sul VPS che l'immagine e i segreti ci siano (solo i nomi). Sola lettura.
+- **Perché:** dopo le migrazioni non c'è tempo per scoprire che manca qualcosa. **Rischio:** nessuno.
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/rilascia.sh 0.2.0 controlla
+```
+
+**Esito atteso:** `ESITO: OK controlla 0.2.0`. Se vedi `MANCA ...`, torna al passo che crea quel segreto. **Cosa incollare:** tutto.
+
+## Passo 8. Backup fresco del database
+- **Cosa fa:** fa subito un backup e controlla che sia riuscito.
+- **Perché:** è il punto di ritorno prima di cambiare il database. **Rischio:** nessuno.
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/backup-fresco.sh
+```
+
+**Esito atteso:** `ESITO: OK backup fatturazione-AAAAMMGG-HHMMSS.dump`. Con `KO` **non andare avanti**.
+
+Poi annota i numeri di oggi (sola lettura; servono per capire, in caso di ritorno, se la 0.2.0 ha già emesso):
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/documenti.sh
+```
+
+**Cosa incollare:** la riga `ESITO` del backup e tutto l'elenco dei documenti. **Tornare indietro:** non serve.
+
+## Passo 9. Migrazioni del database
+- **Cosa fa:** modifica il database, una migrazione alla volta; ognuna è "tutto o niente".
+- **Perché:** il programma nuovo le richiede. **Rischio:** dalla 007 il programma vecchio non assegna più numeri. Fai il 9 e il 10 di seguito, in un momento senza emissioni.
+- **Esito atteso:** `ESITO: OK ...` a ogni comando. Con `FALLITA` o `KO` fermati e incolla tutto. Non rilanciare una migrazione già riuscita.
+- **Cosa incollare:** dopo ogni comando, dall'inizio del Job fino alla riga `ESITO`.
+- **Se ti fermi tra il 9B e il 10** la numerazione resta ferma. Per riprenderla senza rilasciare basta il rollback della 007 (chiede `SI`), **solo se in funzione c'è ancora la 0.1.4** (con un'altra versione accesa lo script si rifiuta). Dopo il rollback riaccendi il flusso n8n delle proforme:
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/backup-fresco.sh && scripts/rilascio/rollback-007.sh
+```
+
+- **Tornare indietro dalle altre**, solo se te lo chiede Claude (ognuno chiede `SI`):
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/rollback-008.sh
+```
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/rollback-010.sh
+```
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/rollback-011.sh
+```
+
+**9A. 005** (regole SLA, risposte rapide, utenti):
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/migra.sh 005_sla_risposte_utenti.sql
+```
+
+**Subito prima del 9B** ricontrolla che tutto sia ancora pronto (stesso commit, immagine, segreti). Deve dire `ESITO: OK controlla 0.2.0`; altrimenti **non** fare il 9B:
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/rilascia.sh 0.2.0 controlla
+```
+
+**Poi, sempre prima del 9B, spegni il flusso n8n delle proforme:** in n8n apri "auto_pro-forma" e metti l'interruttore **Active** su spento. Lo riaccendi alla fine del passo 10B, dopo aver aggiornato le attività. La #171 resta valida (n8n acceso al rilascio, flusso del portale spento): è solo una pausa breve, e col flusso del portale spento non c'è rischio di doppie emissioni. Intanto non premere Inviapf.
+
+**9B. 007** (totale dei documenti e attività). Da qui non si fanno pause:
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/migra.sh 007_documenti_totale_attivita.sql
+```
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/verifica-007.sh
+```
+
+**9C. 008** (centro avvisi):
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/migra.sh 008_avvisi.sql
+```
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/verifica-008.sh
+```
+
+**9D. 010** (nota di credito):
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/migra.sh 010_nota_credito.sql
+```
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/verifica-010.sh
+```
+
+**9E. 011** (copia del registro su B2). Solo se hai deciso di includerla; altrimenti salta:
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/migra.sh 011_export_registro.sql
+```
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/verifica-011.sh
+```
+
+## Passo 10. Attivare la 0.2.0
+- **Cosa fa:** ricontrolla le migrazioni, salva la configurazione di oggi, applica i file (programma, impostazioni, regole di rete, indirizzi pubblici compreso `/dashboard`) e aspetta che il servizio sia pronto.
+- **Perché:** è il rilascio vero. Il flusso proforme del portale resta **spento** e n8n resta **acceso** (#171); solo il flusso n8n delle proforme è in pausa dal 9B al 10B.
+- **Rischio:** il servizio si ferma per circa un minuto. Stripe e GoCardless in genere ritentano; quello che resta lo segnala la riconciliazione.
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/rilascia.sh 0.2.0 applica
+```
+
+Chiede di scrivere `SI`.
+
+**Esito atteso:** quattro verifiche `OK`, `salvata in ...`, `{"pronto":true}`, `HTTP 200` per Keycloak, `ESITO: OK applica 0.2.0`. **Cosa incollare:** tutto. **Tornare indietro:** se fallisce, lo script stampa i passi e non li esegue; vedi sotto. Con `ESITO: PARZIALE` il servizio è attivo ma il login del portale non funziona: non tornare indietro da solo, incolla tutto. Un secondo `applica` riusa il primo salvataggio.
+
+## Passo 10B. Proposta, da decidere prima del rilascio: attività nel flusso n8n
+- **Cosa fa:** nel flusso n8n che manda i documenti al servizio sostituisce i vecchi nomi delle attività con i numeri degli spazi ClickUp, poi lo riaccende.
+- **Perché:** dalla 0.2.0 l'attività è il numero dello spazio. **Rischio:** il servizio non controlla l'attività mandata da n8n: un errore di copia può far nascere un documento, con il suo numero, con l'attività sbagliata.
+- **Da decidere:** cosa succede a un progetto **senza attività indicata**. **A (consigliata):** va a visual. **B:** il flusso dà errore e non consuma numeri.
+
+Il flusso è spento da prima del 9B. In n8n apri "auto_pro-forma", nodo **Busta per il servizio**. Cerca la riga che inizia con `const C = {` e sostituisci solo questo pezzo:
+
+    "businessPredefinito":"gazzolaelia.it","aliasBusiness":{"studio digitale di elia gazzola":"gazzolaelia.it"}
+
+Con la scelta **A** mettici questo (copialo per intero):
+
+    "businessPredefinito":"90158195857","aliasBusiness":{"visual":"90158195857","visual.gazzolaelia.it":"90158195857","reti":"901510121735","reti.gazzolaelia.it":"901510121735","heyciar":"1201170000006998","heyciar.it":"1201170000006998","studio digitale di elia gazzola":"90158195857"}
+
+Con la scelta **B** mettici questo:
+
+    "businessPredefinito":"","aliasBusiness":{"visual":"90158195857","visual.gazzolaelia.it":"90158195857","reti":"901510121735","reti.gazzolaelia.it":"901510121735","heyciar":"1201170000006998","heyciar.it":"1201170000006998","studio digitale di elia gazzola":"90158195857"}
+
+Salva, poi rimetti l'interruttore **Active** su acceso. [DA VERIFICARE] che il nodo sul tuo n8n sia uguale a quello in `n8n/auto-proforma-servizio.json`: se la riga non c'è, lascia il flusso spento, fermati e dillo.
+
+**Cosa incollare:** la riga `const C = {` dopo la modifica. **Tornare indietro:** spegni il flusso, rimetti il pezzo vecchio, riaccendi.
+
+## Passo 11. Backup offsite
+- **Cosa fa:** riapplica il lavoro notturno che copia i backup su B2 e lo prova subito.
+- **Perché:** ora manda l'avviso senza mettere il token in vista (#157.6). **Rischio:** se la prova fallisce la copia notturna potrebbe non partire: lo script stampa il comando per rimettere quella di prima.
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/offsite.sh
+```
+
+**Esito atteso:** `ESITO: OK copia offsite` (può richiedere alcuni minuti). La prova non controlla l'arrivo del messaggio Telegram in caso di errore [DA VERIFICARE]. **Cosa incollare:** tutto. **Tornare indietro:** il comando lo stampa lo script.
+
+## Passo 12. Verifiche
+**12A.** Stato del servizio (sola lettura):
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/verifica.sh
+```
+
+Atteso: pod `Running`, `{"pronto":true}`, `ESITO: OK verifica`, nessuna anomalia nuova. **Cosa incollare:** tutto. **Tornare indietro:** non serve (sola lettura).
+
+**12B.** Nel browser apri `https://gestione.gazzolaelia.it/dashboard` ed entra con il tuo utente (password e codice). Segui `docs/keycloak-mfa.md`, passo 12.2. Tutti devono rifare il login. **Cosa incollare:** "entrato" oppure il messaggio di errore.
+
+**12C.** Nel portale: la pagina Avvisi si apre; Impostazioni > Variabili mostra gli esiti verdi delle integrazioni.
+
+---
+
+## Dopo il rilascio (con calma, un punto alla volta)
+
+### A. Proforme (#171)
+1. Portale > Impostazioni > Proforme: controlla la lista progetti di ogni attività e premi **Salva**.
+2. Impostazioni > Fatturazione: dati dello studio, logo, testo fiscale.
+3. Spegni il flusso "auto_pro-forma" in n8n.
+4. Impostazioni > Variabili: `PROFORME_FLUSSO_ATTIVO` = sì.
+5. Prova con un progetto di test. Se non va: rimetti `PROFORME_FLUSSO_ATTIVO` = no e riaccendi n8n.
+
+`FATTURE_SCANNER_ATTIVO` resta spento finché non decidi tu. [DA VERIFICARE] che i flussi n8n ancora accesi funzionino con la 0.2.0 (le attività ora hanno il numero dello spazio al posto del nome).
+
+### B. Archivio del registro su B2 (solo se hai applicato la 011)
+1. Bucket B2 nuovo con Object Lock in modalità **compliance**, conservazione predefinita di **365 o 366 giorni, oppure 1 anno**. Il servizio rifiuta valori diversi.
+2. Chiave applicativa limitata a quel solo bucket, **senza `deleteFiles`**, con `listBuckets`, `listFiles`, `writeFiles` e `readBucketRetentions`: si crea con lo script `scripts/export/crea-chiave-b2.ts`, seguendo `docs/export-b2.md` passo 2.
+3. Portale > Impostazioni > Variabili, gruppo "Archivio su B2": `B2_EXPORT_KEY_ID`, `B2_EXPORT_APP_KEY`, `B2_EXPORT_BUCKET`; per gli accessi anche `KEYCLOAK_EVENTI_URL` (indirizzo interno, `http://keycloak:8080` [DA VERIFICARE]) e `KEYCLOAK_EVENTI_SECRET` (client `gestione-lettura`, `docs/keycloak-mfa.md` passo 10).
+
+### C. Dati storici
+Segui `docs/rilascio-storico.md` **prima** del punto D: quegli script leggono `STRIPE_API_KEY` e `GC_API_TOKEN` dal Secret.
+
+### D. Chiavi dei servizi: dal portale, poi fuori dal Secret, poi cambiate (#157.2)
+Una chiave alla volta:
+1. Inseriscila nel portale (Impostazioni > Variabili). Dopo il riavvio l'esito deve essere verde.
+2. Toglila dal Secret. Esempio per `STRIPE_API_KEY` (cambia solo il nome tra le virgolette):
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se "sudo k3s kubectl -n platform patch secret fatturazione-api-secrets --type merge -p '{\"data\":{\"STRIPE_API_KEY\":null}}' && sudo k3s kubectl -n platform rollout restart deployment/fatturazione-core && sudo k3s kubectl -n platform rollout status deployment/fatturazione-core --timeout=300s"
+```
+
+3. Crea una chiave nuova nel pannello del fornitore, salvala nel portale, controlla il verde, revoca la vecchia.
+
+Si possono togliere: `STRIPE_API_KEY`, `STRIPE_WEBHOOK_SECRET`, `GC_API_TOKEN`, `GC_WEBHOOK_SECRET`, `TELEGRAM_BOT_TOKEN`.
+
+**NON togliere `CLICKUP_TOKEN`**: con il codice di oggi il servizio non parte senza (legge prima il Secret e la ConfigMap, e ClickUp configurato a metà blocca l'avvio). Serve prima una correzione al programma. **Non togliere** nemmeno `N8N_TOKEN`, `DASHBOARD_TOKEN`, `OWNER_TOKEN`, `KEYCLOAK_CLIENT_SECRET`, `DASHBOARD_SESSION_SECRET`: il portale non li gestisce. Il token ClickUp è condiviso con un altro programma (#29): cambiarlo tocca anche quello.
+
+Tornare indietro: rimettere il valore nel Secret (vale per i cinque nomi sopra):
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scp scripts/vps/aggiorna-chiave.sh vps-se:/tmp/aggiorna-chiave.sh && ssh -t vps-se 'bash /tmp/aggiorna-chiave.sh STRIPE_API_KEY; r=$?; rm -f /tmp/aggiorna-chiave.sh; exit $r'
+```
+
+---
+
+## Ritorno alla 0.1.4
+**Solo finché la 0.2.0 non ha emesso nessun documento.** `rollback-007` toglie i totali dei documenti; dopo il primo documento nuovo **non si torna indietro**: si corregge in avanti con una 0.2.x.
+
+Un comando alla volta, incollando l'output.
+
+**R1.** La 0.2.0 appena parte riprende gli eventi Stripe e GoCardless in coda e può emettere subito. Controlla **prima di tutto** e confronta con l'elenco del passo 8:
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/documenti.sh
+```
+
+Se c'è un documento nuovo, **fermati**: non si torna indietro. Se il comando non risponde perché la 0.2.0 non parte, vai avanti: R3 rifiuta comunque se trova documenti nuovi.
+
+**R2.** Ferma la 0.2.0:
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform scale deployment/fatturazione-core --replicas=0 && sudo k3s kubectl -n platform wait --for=delete pod -l app=fatturazione-core --timeout=120s'
+```
+
+**R3.** Backup e annullo della 007 (chiede `SI`):
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/backup-fresco.sh && scripts/rilascio/rollback-007.sh
+```
+
+Se dice `rollback 007 rifiutato`, o con qualunque altro errore, **fermati e incolla: il servizio è spento**. Per riaccendere la 0.2.0 (solo se **non** hai visto `ESITO: OK rollback 007`):
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform scale deployment/fatturazione-core --replicas=1'
+```
+
+**R4.** Guarda quali salvataggi ci sono (sola lettura). Il file `0.2.0.backup` indica quello giusto:
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'ls -l ~/rilascio-backup ~/rilascio-fatturazione && cat ~/rilascio-fatturazione/0.2.0.backup'
+```
+
+**R5.** Rimetti programma e impostazioni di prima. Alla fine il file `0.2.0.backup` viene rinominato, così un rilascio successivo salva di nuovo la situazione di quel momento:
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'B=$(cat ~/rilascio-fatturazione/0.2.0.backup) && sudo k3s kubectl apply -f "$B/configmap.yaml" -f "$B/deployment.yaml" && sudo k3s kubectl -n platform delete ingress fatturazione-core-crm --ignore-not-found && sudo k3s kubectl -n platform rollout status deployment/fatturazione-core --timeout=300s && sudo k3s kubectl -n platform get deployment fatturazione-core -o wide && mv ~/rilascio-fatturazione/0.2.0.backup ~/rilascio-fatturazione/0.2.0.backup.usato-$(date +%Y%m%d-%H%M%S)'
+```
+
+Atteso: `READY 1/1` con l'immagine `fatturazione-core:0.1.4`.
+
+**R6.** n8n: se avevi fatto il passo 10B, spegni il flusso "auto_pro-forma" e rimetti il pezzo vecchio nel nodo; in ogni caso lascialo **acceso** alla fine. Poi controlla:
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/verifica.sh
+```
+
+005, 006, 008, 010 e 011 possono restare: lo 0.1.4 non le usa [DA VERIFICARE]. Il ritorno non è mai stato provato sul VPS.
+
+## Cosa fa ogni script
+| Script (in `scripts/rilascio/`) | Cosa fa |
+|---|---|
+| `rilascia.sh <tag> prepara\|controlla\|applica` | il rilascio, in tre fasi |
+| `confronta-config.sh`, `verifica.sh`, `documenti.sh`, `log-backup.sh`, `verifica-006/007/008/010/011.sh` | sola lettura dei dati |
+| `backup-fresco.sh`, `offsite.sh` | backup subito; riapplica e prova la copia su B2 |
+| `migra.sh`, `rollback-006/007/008/010/011.sh`, `riallinea.sh` | modificano il database |
+| `correggi-config.sh` | riapplica impostazioni e indirizzi con la **stessa** versione; si rifiuta se la versione è diversa. Non usarlo prima del passo 10 |
+| `annulla.sh` | annulla una proforma |
+| `segna-pagate-storiche.sh`, `pulisci-dati-storici.sh` | `docs/rilascio-storico.md`; usano ancora `kubectl` senza `sudo` [DA VERIFICARE: in seguito, password di sudo passata a `sudo -S`] |
+
+## Riferimenti
+- L'immagine si costruisce sul Mac e si importa in k3s, senza registry (#23). Deployment `Recreate` con una replica.
+- Indirizzi pubblici dopo il rilascio: `https://gestione.gazzolaelia.it/webhooks/stripe`, `/webhooks/gocardless`, `/dashboard`.
+- Salute: `/healthz` (vivo), `/readyz` (503 = database non raggiungibile o servizio bloccato).

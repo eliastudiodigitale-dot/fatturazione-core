@@ -7,6 +7,19 @@
 --   4. elimina documenti.totale (i totali si rileggono di nuovo dal payload: serve il codice 0.1.4 o precedente al pezzo "totale").
 -- I documenti storici con altre etichette (serrandasu.it, gazzolaelia.it) non sono mai stati toccati.
 
+-- SI RIFIUTA (errore, nessuna modifica) se anche un solo documento ha un totale che non si ricava più dalle righe del payload: sono i documenti emessi dal
+-- codice nuovo (le righe non si salvano) o già ripuliti; togliendo la colonna il loro totale andrebbe perso. Stessa somma del riempimento della 007.
+DO $m$
+DECLARE
+  v_n bigint;
+BEGIN
+  SELECT count(*) INTO v_n FROM documenti d
+   WHERE d.totale IS DISTINCT FROM COALESCE((
+     SELECT round(sum((r->>'importo')::numeric), 2)
+       FROM jsonb_array_elements(CASE WHEN jsonb_typeof(d.payload->'righe') = 'array' THEN d.payload->'righe' ELSE '[]'::jsonb END) r), 0);
+  IF v_n > 0 THEN RAISE EXCEPTION 'rollback 007 rifiutato: % documenti hanno un totale che non si ricava dal payload (emessi dopo la 007 o ripuliti)', v_n; END IF;
+END $m$;
+
 CREATE TEMP TABLE conv_business (vecchio text PRIMARY KEY, nuovo text NOT NULL);
 INSERT INTO conv_business (vecchio, nuovo) VALUES
   ('reti.gazzolaelia.it',   '901510121735'),

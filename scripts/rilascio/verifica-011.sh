@@ -34,7 +34,7 @@ echo "$JOB" | base64 -d > "\$D/job.yaml"
 LOG=\$(\$K -n platform logs job/fatturazione-migrazione || true)
 echo "\$LOG"
 OK=\$(\$K -n platform get job fatturazione-migrazione -o jsonpath='{.status.succeeded}')
-if [ "\$OK" = "1" ] && ! echo "\$LOG" | grep -q '^KO '; then
+if [ "\$OK" = "1" ] && grep -q '^OK ' <<<"\$LOG" && ! grep -q '^KO ' <<<"\$LOG"; then
   echo "ESITO: OK verifica 011"
 else
   echo "ESITO: KO verifica 011 (controlli falliti o 011 non applicata)"; exit 1

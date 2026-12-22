@@ -11,6 +11,10 @@ Ordine: 007 applicata e verificata, poi **segna-pagate**, poi **pulisci** (che t
 
 I `.sh` fanno tutto da soli: aprono il tunnel verso Postgres (port-forward sul pod, sul VPS non si apre nessuna porta), leggono dai Secret le credenziali e le chiavi **solo dentro variabili d'ambiente** (non si stampano, non si scrivono su file, non passano da riga di comando) e chiudono il tunnel alla fine. I valori dei Secret non li vedi tu e non li vede Claude.
 
+**Quando**: dopo il rilascio (sezione C di `docs/deploy.manifest.md`) e **prima** di togliere `STRIPE_API_KEY` e `GC_API_TOKEN` dal Secret. Si lanciano dal Mac, mai sul VPS.
+
+**Accesso al VPS**: questi due script usano ancora `kubectl` senza `sudo`. Secondo la nota in `docs/migrazione-011.md` (2026-12-21) l'utente `elia` oggi può farlo; se si fermano per i permessi (per esempio dopo la restrizione prevista in #157.7), non aggirarli e chiedi a Claude l'adattamento [DA VERIFICARE].
+
 ## Prima volta (Mac)
 
 Le dipendenze di sviluppo devono essere installate (serve `tsx`, nessun pacchetto nuovo):
@@ -78,10 +82,10 @@ Cosa fa:
 **3. VACUUM** (lo script **non** lo lancia: lo lanci tu, dopo la pulizia). Un UPDATE lascia le vecchie versioni delle righe nelle pagine del DB finché non si fa il VACUUM; con `FULL` le tabelle (pochi KB) vengono riscritte e i dati cancellati spariscono davvero. Blocca per un attimo le due tabelle, quindi fallo con il servizio fermo da richieste (ad esempio fuori orario):
 
 ```
-ssh vps-se 'kubectl -n platform exec -i $(kubectl -n platform get pod -l app=services-postgres -o name | head -1) -- psql -U fatturazione -d fatturazione -c "VACUUM (FULL, ANALYZE) documenti" -c "VACUUM (FULL, ANALYZE) eventi_ricevuti"'
+cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo -v && P=$(sudo k3s kubectl -n platform get pod -l app=services-postgres -o name | head -1) && sudo k3s kubectl -n platform exec "$P" -- psql -U fatturazione -d fatturazione -c "VACUUM (FULL, ANALYZE) documenti" -c "VACUUM (FULL, ANALYZE) eventi_ricevuti"'
 ```
 
-(Dal Mac, da qualunque cartella; il comando usa il socket locale del pod come i comandi di `docs/migrazione-006.md`. Se `kubectl` chiede `sudo`, usa `sudo -n k3s kubectl` come fa `scripts/rilascio/migra.sh`.) Alternativa più leggera ma meno radicale: `VACUUM (ANALYZE)` senza `FULL`.
+(Dal Mac, con la VPN accesa; ti chiede la password di `sudo`. Il comando usa il socket locale del pod come quelli di `docs/migrazione-006.md`. [DA VERIFICARE]: che lo script di pulizia non stampi a video un comando diverso; se lo fa, usa questo.) Alternativa più leggera ma meno radicale: `VACUUM (ANALYZE)` senza `FULL`.
 
 **4. Controllo**: rilancia l'anteprima (punto 1): deve dire "abbinati a una task ClickUp, da pulire: 0" e "da svuotare: 0".
 

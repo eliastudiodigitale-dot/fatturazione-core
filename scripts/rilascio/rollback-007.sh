@@ -1,26 +1,29 @@
 #!/usr/bin/env bash
-# ROLLBACK della migrazione 007 sul VPS, col Job owner. Riporta gli id degli spazi alle etichette vecchie, toglie le tre righe di business e la colonna totale (ricalcolabile dal payload) e ripristina riserva_numero a 5 parametri.
+# ROLLBACK della migrazione 007 sul VPS, col Job owner. Riporta gli id degli spazi alle etichette vecchie, toglie le tre righe di business e la colonna totale e ripristina riserva_numero a 5 parametri.
+# SI RIFIUTA se ci sono documenti il cui totale non si ricava dal payload (per esempio emessi dalla 0.2.0): in quel caso non si torna indietro.
 # Si lancia SOLO dopo un pg_dump fresco (docs/migrazione-007.md). Dal Mac, lo lancia Elia:
 #   cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/rollback-007.sh
+# Chiede la password di sudo del VPS (#172).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+# shellcheck source=scripts/rilascio/lib-remoto.sh
+source scripts/rilascio/lib-remoto.sh
 printf 'Il rollback della 007 modifica documenti, business e la funzione riserva_numero. Hai fatto il pg_dump? Confermi? (scrivi SI) '; read -r R
 [ "$R" = "SI" ] || { echo "annullato"; exit 1; }
-
 F="rollback_007.sql"
-SQL=$(base64 < "scripts/rilascio/rollback-007.sql" | tr -d '\n')
-JOB=$(sed "s/DA_IMPOSTARE.sql/$F/" k8s/migrazione-job.yaml | base64 | tr -d '\n')
 
-ssh vps-se 'bash -s' <<EOF
-set -euo pipefail
-K=kubectl; \$K get ns >/dev/null 2>&1 || K="sudo -n k3s kubectl"
-D=\$(mktemp -d); trap 'rm -rf "\$D"' EXIT
-echo "$SQL" | base64 -d > "\$D/$F"
-echo "$JOB" | base64 -d > "\$D/job.yaml"
-\$K -n platform create configmap fatturazione-migrazioni --from-file="\$D/$F" --dry-run=client -o yaml | \$K apply -f -
-\$K -n platform delete job fatturazione-migrazione --ignore-not-found
-\$K -n platform apply -f "\$D/job.yaml"
-\$K -n platform wait --for=condition=complete job/fatturazione-migrazione --timeout=120s || true
-\$K -n platform logs job/fatturazione-migrazione
-\$K -n platform get job fatturazione-migrazione -o jsonpath='{.status.succeeded}' | grep -q 1 && echo "ESITO: OK rollback 007" || { echo "ESITO: FALLITO rollback 007"; exit 1; }
+nuovo_remoto
+metti_file "$F" < scripts/rilascio/rollback-007.sql
+metti_file job.yaml < k8s/migrazione-job.yaml
+cat >> "$CORPO" <<'EOF'
+# Il rollback toglie colonna e funzione usate dal codice nuovo: si fa solo con la 0.1.4 in funzione oppure col servizio spento (0 repliche).
+IMG=$($K -n platform get deployment fatturazione-core -o jsonpath='{.spec.template.spec.containers[0].image}') \
+  && REP=$($K -n platform get deployment fatturazione-core -o jsonpath='{.spec.replicas}') && [ -n "$IMG" ] && [ -n "$REP" ] \
+  || { echo "STOP: non riesco a leggere quale versione è in funzione. Non ho cambiato nulla."; exit 1; }
+if [ "${IMG##*/}" != "fatturazione-core:0.1.4" ] && [ "$REP" != 0 ]; then
+  echo "STOP: è in funzione ${IMG##*/}, non la 0.1.4: il rollback della 007 la romperebbe. Non ho cambiato nulla."
+  exit 1
+fi
+if job_sql rollback_007.sql; then echo "ESITO: OK rollback 007"; else echo "ESITO: FALLITO rollback 007"; exit 1; fi
 EOF
+lancia_remoto

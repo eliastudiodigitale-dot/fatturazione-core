@@ -8,11 +8,13 @@
 # li toglie Elia a mano al rilascio (questo script non li tocca).
 #
 # Dal Mac (un solo comando):
-#   cd /Users/elia/offline/REPO-locali/fatturazione-core && scp scripts/vps/imposta-chiavi-crm.sh vps-se:/tmp/imposta-chiavi-crm.sh && ssh -t vps-se 'bash /tmp/imposta-chiavi-crm.sh; rm -f /tmp/imposta-chiavi-crm.sh'
+#   cd /Users/elia/offline/REPO-locali/fatturazione-core && scp scripts/vps/imposta-chiavi-crm.sh vps-se:/tmp/imposta-chiavi-crm.sh && ssh -t vps-se 'bash /tmp/imposta-chiavi-crm.sh; r=$?; rm -f /tmp/imposta-chiavi-crm.sh; exit $r'
 set -euo pipefail
 umask 077
 CHIAVI=(KEYCLOAK_CLIENT_SECRET DASHBOARD_SESSION_SECRET)
-F=$(mktemp); trap 'rm -f "$F"; unset V' EXIT
+sudo -v # il VPS chiede la password (#172)
+K="sudo k3s kubectl"
+trap 'unset V PARTI' EXIT
 PARTI=""
 for NOME in "${CHIAVI[@]}"; do
   printf 'Valore per %s (non si vede, Invio = salta%s): ' "$NOME" "$([ "$NOME" = DASHBOARD_SESSION_SECRET ] && echo ' e genera a caso')"; IFS= read -rs V; echo
@@ -27,6 +29,6 @@ for NOME in "${CHIAVI[@]}"; do
   echo "  impostata: $NOME"
 done
 [ -n "$PARTI" ] || { echo "nessuna chiave impostata: nulla da fare"; exit 0; }
-printf '{"data":{%s}}' "$PARTI" > "$F"
-kubectl -n platform patch secret fatturazione-api-secrets --type merge --patch-file "$F"
-echo "Chiavi salvate nel Secret. Il servizio NON è stato riavviato: lo riavvia il rilascio (o, se è già la versione con la dashboard, kubectl -n platform rollout restart deployment/fatturazione-core)."
+# Dallo standard input: nessun file temporaneo col segreto e nulla negli argomenti (printf è interno alla shell).
+printf '{"data":{%s}}' "$PARTI" | $K -n platform patch secret fatturazione-api-secrets --type merge --patch-file /dev/stdin
+echo "Chiavi salvate nel Secret. Il servizio NON è stato riavviato: lo riavvia il rilascio (o, se è già la versione con la dashboard, sudo k3s kubectl -n platform rollout restart deployment/fatturazione-core)."

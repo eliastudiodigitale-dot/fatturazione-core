@@ -1,4 +1,4 @@
-# fatturazione-core: Deployment + Service. NON applicato. Le voci [DA DEFINIRE]/[DA VERIFICARE] vanno chiuse prima.
+# fatturazione-core 0.2.0: Deployment + Service + ConfigMap. Lo applica SOLO Elia con scripts/rilascio/rilascia.sh (docs/deploy.manifest.md).
 # Segreti: dal Secret esistente 'fatturazione-secrets' si prendono SOLO le chiavi dell'app (mai PG_USER/PG_PASS owner);
 # il resto dal nuovo Secret 'fatturazione-api-secrets' (vedi secret-api.example.yaml, solo nomi).
 apiVersion: apps/v1
@@ -32,7 +32,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: app
-          image: fatturazione-core:0.1.4   # importata in k3s, nessun registry (decisione #23); tag fisso, mai latest
+          image: fatturazione-core:0.2.0   # importata in k3s, nessun registry (decisione #23); tag fisso, mai latest
           imagePullPolicy: Never
           ports:
             - {name: http, containerPort: 8080}
@@ -109,10 +109,13 @@ data:
   PAGAMENTI_TIPO_DOCUMENTO: "fattura"            # decisione #15
   STRIPE_LIVEMODE: "true"                        # gli eventi Stripe di test vengono ignorati
   STRIPE_BUSINESS_PREDEFINITO: ""
-  STRIPE_BUSINESS_PER_ACCOUNT: "acct_1QckZ6D55CvX97Iq=reti.gazzolaelia.it,acct_1UZ3f2RcP2lkt5Lg=serrandasu.it,acct_1UZQkwDv9CxsNeAa=heyciar.it"   # organizzazione Stripe: account -> attività (decisione #37)
+  STRIPE_BUSINESS_PER_ACCOUNT: "acct_1QckZ6D55CvX97Iq=901510121735,acct_1UZQkwDv9CxsNeAa=1201170000006998"   # account Stripe -> id dello spazio ClickUp (#37, #73): reti, heyciar
   GC_TRIGGER_ACTION: "paid_out"                  # decisione #26
-  GC_BUSINESS_PREDEFINITO: "reti.gazzolaelia.it" # unica attività su GoCardless (decisione #27)
+  GC_BUSINESS_PREDEFINITO: "901510121735"        # reti, unica attività su GoCardless (#27, #73): id dello spazio ClickUp
   TELEGRAM_CHAT_ID: "21500777"
+  # Flussi automatici spenti al deploy (#171): n8n resta acceso finché Elia non li accende dal portale.
+  PROFORME_FLUSSO_ATTIVO: "false"
+  FATTURE_SCANNER_ATTIVO: "false"
   # ClickUp: lista unica "proforme e fatture" (spazio P.Iva > Documenti) e i suoi campi esistenti
   CLICKUP_LIST_ID_FATTURA: "901518874514"
   CLICKUP_LIST_ID_PROFORMA: "901518874514"
@@ -141,14 +144,18 @@ data:
   # --- Clienti e ticket in ClickUp (#42, #67, #72): nessuna variabile per i backend dei ticket né per la sincronizzazione del CRM.
   # Le regole SLA NON stanno qui: sono nel DB e si cambiano dal portale (Impostazioni > SLA), diverse per ogni attività (#46, #48).
   # Lista ClickUp dei clienti, anagrafica unica (#42, #67). Anche i ticket staranno in ClickUp (#72).
-  CLICKUP_LIST_ID_CLIENTI: ""
+  CLICKUP_LIST_ID_CLIENTI: "901517949675"   # lista CLIENTI (#80)
+  # Campi della scheda cliente: vuoti = il servizio li trova per nome nella lista (src/clickup-campi.ts); si compilano solo per forzare un id.
   CLICKUP_CLIENTI_CAMPO_EMAIL_ID: ""
   CLICKUP_CLIENTI_CAMPO_PIVA_ID: ""
   CLICKUP_CLIENTI_CAMPO_CF_ID: ""
   CLICKUP_CLIENTI_CAMPO_TELEFONO_ID: ""
   CLICKUP_CLIENTI_CAMPO_BUSINESS_ID: ""   # menu a tendina o etichette con i nomi delle attività
-  # Dashboard con login Keycloak (KEYCLOAK_CLIENT_SECRET e DASHBOARD_SESSION_SECRET stanno nel Secret). Vuote = dashboard spenta.
-  KEYCLOAK_ISSUER: ""               # URL del realm, es. https://<host-keycloak>/realms/<realm>
-  KEYCLOAK_CLIENT_ID: ""
+  # Portale /dashboard con login Keycloak, realm dedicato (#168). KEYCLOAK_CLIENT_SECRET e DASHBOARD_SESSION_SECRET stanno nel Secret: servono tutte e cinque
+  # le variabili insieme, altrimenti il servizio non parte (src/config.ts).
+  KEYCLOAK_ISSUER: "https://auth.gazzolaelia.it/realms/pgestione"
+  KEYCLOAK_CLIENT_ID: "fatturazione-portale"   # nome proposto [DA CONFERMARE da Elia], uguale a quello creato in Keycloak (docs/keycloak-mfa.md)
   KEYCLOAK_CLAIM_BUSINESS: "business"
-  DASHBOARD_URL_BASE: ""            # https://gestione.gazzolaelia.it
+  KEYCLOAK_ACR_RICHIESTO: "mfa"
+  KEYCLOAK_AMR_AMMESSI: "otp,hwk"
+  DASHBOARD_URL_BASE: "https://gestione.gazzolaelia.it"

@@ -296,6 +296,21 @@ describe('migrazione 007: DB storico con le etichette vecchie', () => {
     expect(righe).toContain('INFO documenti con totale 0: 2');
   });
 
+  it('rollback 007 rifiutato, senza cambiare nulla, con un documento senza righe e totale diverso da 0', async () => {
+    // d-serr non ha righe nel payload (come i documenti emessi dal codice nuovo): con un totale il rollback lo perderebbe
+    await storico.query(`UPDATE documenti SET totale = 5 WHERE ref = 'd-serr'`);
+    try {
+      const rb = psql(DB_STORICO, 'fatturazione', file('scripts/rilascio/rollback-007.sql'));
+      expect(rb.ok).toBe(false);
+      expect(rb.stderr).toMatch(/rollback 007 rifiutato: 1 documenti/);
+      expect((await storico.query(`SELECT business, totale::text AS t FROM documenti WHERE ref = 'd-serr'`)).rows[0]).toEqual({ business: 'serrandasu.it', t: '5.00' });
+      expect((await storico.query(`SELECT business FROM documenti WHERE ref = 'd-reti'`)).rows[0].business).toBe(RETI);
+      expect((await storico.query(`SELECT pronargs FROM pg_proc WHERE proname = 'riserva_numero'`)).rows).toEqual([{ pronargs: 6 }]);
+    } finally {
+      await storico.query(`UPDATE documenti SET totale = 0 WHERE ref = 'd-serr'`);
+    }
+  });
+
   it('rollback 007: etichette vecchie, tre righe di business tolte, colonna totale tolta, riserva_numero a 5 parametri; poi la 007 si può riapplicare', async () => {
     const rb = psql(DB_STORICO, 'fatturazione', file('scripts/rilascio/rollback-007.sql'));
     expect(rb.ok, rb.stderr).toBe(true);
