@@ -40,6 +40,13 @@ spec:
             matchLabels: {app: gotenberg}
       ports:
         - {protocol: TCP, port: 3000}
+    # Keycloak (accesso al portale sull'indirizzo interno ed eventi per l'archivio su B2, #156): pod nel namespace platform, porta 8080.
+    # Etichetta `app: keycloak` = selettore del Service sul VPS (output di Elia del 2026-12-22). Si applica al rilascio.
+    - to:
+        - podSelector:
+            matchLabels: {app: keycloak}
+      ports:
+        - {protocol: TCP, port: 8080}
     # NetworkPolicy standard non filtra per nome host: api.clickup.com, api.stripe.com, api.gocardless.com
     # sono consentiti come "qualunque IP pubblico su 443". Limite noto; per filtrare per FQDN servirebbe un CNI apposito.
     - to:

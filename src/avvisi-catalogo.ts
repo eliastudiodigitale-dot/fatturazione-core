@@ -124,7 +124,28 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
     },
   },
 
+  export_in_ritardo: {
+    gravita: 'critico',
+    titolo: 'Archivio su B2 fermo da oltre 24 ore: il registro o gli accessi non vengono copiati',
+    soluzione: {
+      dove: 'Mac',
+      passi: [
+        'Il servizio funziona e nel database non si cancella nulla che non sia già copiato. Gli accessi però restano in Keycloak solo 30 giorni: va risolto entro quel termine.',
+        'Nel portale apri Impostazioni > Variabili e premi «Verifica»: le righe «Archivio B2» ed «Eventi Keycloak» dicono cosa non funziona. Il codice preciso è negli avvisi «Archivio su B2» (Gestione > Avvisi).',
+        `Guarda a che punto è ogni copia (sola lettura): ${DA_REPO('scripts/rilascio/verifica-011.sh')}`,
+        `Se l’avviso parla di database ripristinato non riattivare nulla a mano: segui "Dopo un ripristino del database" in ${REPO}/docs/migrazione-011.md.`,
+        'Risolta la causa, la copia riparte da sola entro 5 minuti da dove si era fermata.',
+      ],
+      comando: DA_REPO('scripts/rilascio/verifica-011.sh'),
+    },
+  },
+
   // ---------------------------------------------------------------- errori (solo nel portale)
+  export_config_incompleta: { gravita: 'errore', titolo: 'Archivio su B2 spento: le variabili sono impostate solo in parte o non sono valide (Impostazioni > Variabili, gruppo "Archivio su B2")' },
+  export_fallito: { gravita: 'errore', titolo: 'Archivio su B2: copia del registro non riuscita, si riprova da sola' },
+  export_keycloak_rifiutato: { gravita: 'errore', titolo: 'Archivio su B2: Keycloak rifiuta la lettura degli eventi; controllare lo scope kc-admin-api e il ruolo view-events del client di sola lettura' },
+  export_registro_bloccato: { gravita: 'errore', titolo: 'Archivio su B2: righe del registro non copiate da oltre 24 ore, c’è probabilmente una transazione rimasta aperta nel Postgres (anche di un altro database)' },
+  export_database_ripristinato: { gravita: 'errore', titolo: 'Archivio su B2 fermo: il database sembra ripristinato da un backup (B2 è più avanti); seguire docs/migrazione-011.md, "Dopo un ripristino"' },
   variabili_db_non_lette: { gravita: 'errore', titolo: 'Variabili del portale non lette dal DB: il servizio è partito con i valori dell’ambiente' },
   variabili_scartate: { gravita: 'errore', titolo: 'Valori delle Variabili del portale scartati perché non utilizzabili: vale l’ambiente' },
   rotazione_chiave_errore: { gravita: 'errore', titolo: 'Ri-cifratura della chiave principale non completata: alcuni valori non sono stati convertiti; riprovare dal portale (Impostazioni > Sicurezza)' },
@@ -182,6 +203,10 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
   accesso_tentativi_ripetuti: { gravita: 'errore', titolo: 'Troppi accessi rifiutati: rete bloccata per 15 minuti' },
 
   // ---------------------------------------------------------------- normali (solo nel portale)
+  export_non_configurato: { gravita: 'normale', titolo: 'Archivio su B2 spento: le variabili del gruppo "Archivio su B2" non sono impostate' },
+  export_senza_011: { gravita: 'normale', titolo: 'Archivio su B2 spento: la migrazione 011 non è applicata (docs/migrazione-011.md)' },
+  export_accessi_non_configurati: { gravita: 'normale', titolo: 'Archivio su B2: si copia solo il registro; gli accessi non si esportano finché non sono impostate le variabili KEYCLOAK_EVENTI_* (e KEYCLOAK_ISSUER)' },
+  export_eventi_in_ritardo: { gravita: 'normale', titolo: 'Archivio su B2: copiati eventi di accesso arrivati in Keycloak oltre il margine di un’ora (nei file sono possibili doppioni)' },
   stripe_incasso_su_fattura_gia_pagata: { gravita: 'normale', titolo: 'Incasso Stripe su una fattura già pagata: registrato, stato invariato' },
   gc_incasso_su_fattura_gia_pagata: { gravita: 'normale', titolo: 'Incasso GoCardless su una fattura già pagata: registrato, stato invariato' },
   stripe_evento_account_collegato: { gravita: 'normale', titolo: 'Evento Stripe di un account collegato: ignorato' },

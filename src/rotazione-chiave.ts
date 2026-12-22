@@ -13,6 +13,7 @@ import { leggiFileChiavi } from './chiave-file.js';
 import type { LavoriInVolo } from './ciclo-vita.js';
 import { analizzaCifratura } from './config.js';
 import { inTransazione } from './db.js';
+import { CHIAVE_CONFIGURATO_DAL, ERRORI_CATENA } from './export-registro.js';
 import type { Notificatore } from './notifiche.js';
 
 type Log = Pick<FastifyBaseLogger, 'info' | 'warn' | 'error'>;
@@ -53,13 +54,17 @@ export interface StatoRotazione {
   kid_attivo_file: number;
   /** true = il kid attivo in uso è quello scelto dal portale. */
   scelto_dal_portale: boolean;
-  valori_per_kid: { kid: number; valori: number; chiave_presente: boolean }[];
+  valori_per_kid: { kid: number; valori: number; chiave_presente: boolean; serve_export_fino_al?: string }[];
   /** Valori con un kid diverso dall'attivo (da ri-cifrare). */
   da_ri_cifrare: number;
   /** Kid con valori nel DB ma senza chiave nel file: gravissimo, da risolvere subito. */
   kid_senza_chiave: number[];
-  /** Kid noti, non attivi e senza più valori: si possono togliere dal file. */
+  /** Kid noti, non attivi, senza più valori e non più necessari per i file su B2: si possono togliere dal file. */
   kid_non_piu_usati: number[];
+  /** Kid non attivi che vanno tenuti nel file perché cifrano file dell'archivio su B2 ancora conservati (#161, Object Lock). */
+  kid_trattenuti_export: { kid: number; fino_al: string }[];
+  /** true = non si sa quali chiavi servano per i file su B2: nessuna va tolta. */
+  kid_export_incerto: boolean;
   ricifratura: EsitoRicifratura;
 }
 
@@ -83,6 +88,19 @@ export interface OpzioniRotazione {
   invalida?: () => void;
   /** Valori per lotto (prove). */
   lotto?: number;
+  /** Prove. */
+  ora?: () => Date;
+}
+
+// Stato dell'export su B2: serve a non dichiarare libera una chiave ancora necessaria.
+/** Un kid usato per l'export resta necessario 12 mesi (Object Lock su B2, #156) più questo margine. */
+export const MESI_EXPORT = 12;
+export const MARGINE_EXPORT_GIORNI = 7;
+export function scadenzaChiaveExport(ultimoFile: Date): Date {
+  const d = new Date(ultimoFile);
+  d.setUTCMonth(d.getUTCMonth() + MESI_EXPORT);
+  d.setUTCDate(d.getUTCDate() + MARGINE_EXPORT_GIORNI);
+  return d;
 }
 
 export interface RotazioneChiave {
@@ -118,6 +136,40 @@ export function creaRotazioneChiave(o: OpzioniRotazione): RotazioneChiave {
     return new Map(r.rows.map((x) => [x.kid, x.n]));
   }
 
+  /**
+   * kid -> fino a quando serve per i file su B2 (export_cursore, 011). `incerto` = l'export è stato configurato ma la tabella manca, non ricorda
+   * nessun file o database e B2 non concordano: non si sa quali chiavi servano, quindi nessuna si dichiara libera (fail closed).
+   * Mai configurato e senza la 011 non ce ne sono; ogni altro errore si propaga.
+   */
+  async function trattenutiExport(): Promise<{ kid: Map<number, Date>; incerto: boolean }> {
+    type RigaExport = { chiavi: Record<string, unknown>; sospeso: string | null; sequenza: string; errore: string | null };
+    let righe: RigaExport[] = [];
+    try {
+      righe = (await pool.query<RigaExport>(`SELECT chiavi, in_sospeso->>'kid' AS sospeso, sequenza, ultimo_errore AS errore FROM export_cursore`)).rows;
+    } catch (e) {
+      if (!['42P01', '42703'].includes((e as { code?: string }).code ?? '')) throw e;
+    }
+    const senzaFile = righe.every((r) => Number(r.sequenza) === 0 && r.sospeso === null && Object.keys(r.chiavi).length === 0);
+    const configurato = async () => (await pool.query('SELECT 1 FROM impostazioni WHERE chiave = $1', [CHIAVE_CONFIGURATO_DAL])).rowCount !== 0;
+    const incerto = righe.some((r) => ERRORI_CATENA.includes(r.errore ?? '')) || (senzaFile && (await configurato()));
+    const adesso = (o.ora ?? (() => new Date()))();
+    const out = new Map<number, Date>();
+    const segna = (kid: number, ultimo: Date) => {
+      const fino = scadenzaChiaveExport(ultimo);
+      if (fino > adesso && fino > (out.get(kid) ?? adesso)) out.set(kid, fino);
+    };
+    for (const r of righe) {
+      for (const [kid, quando] of Object.entries(r.chiavi)) {
+        // Data illeggibile: la chiave si tiene (contata da adesso).
+        const d = new Date(String(quando));
+        segna(Number(kid), Number.isNaN(d.getTime()) ? adesso : d);
+      }
+      // Un file caricato e non ancora confermato usa già quella chiave.
+      if (r.sospeso !== null) segna(Number(r.sospeso), adesso);
+    }
+    return { kid: out, incerto };
+  }
+
   async function leggiKidPortale(): Promise<number | undefined> {
     const r = await pool.query<{ valore: unknown }>('SELECT valore FROM impostazioni WHERE chiave = $1', [CHIAVE_KID_ATTIVO]);
     const v = r.rows[0]?.valore;
@@ -148,6 +200,7 @@ export function creaRotazioneChiave(o: OpzioniRotazione): RotazioneChiave {
 
   async function stato(): Promise<StatoRotazione> {
     const per = await contaPerKid();
+    const { kid: archivio, incerto } = await trattenutiExport();
     const disponibili = cif.kidDisponibili();
     const attiva = cif.attiva;
     const senza = cif.verificaKid(per.keys());
@@ -159,10 +212,12 @@ export function creaRotazioneChiave(o: OpzioniRotazione): RotazioneChiave {
       kid_attivo: attiva,
       kid_attivo_file: o.kidFile,
       scelto_dal_portale: kidPortale !== undefined && kidPortale === attiva,
-      valori_per_kid: tutti.map((kid) => ({ kid, valori: per.get(kid) ?? 0, chiave_presente: disponibili.includes(kid) })),
+      valori_per_kid: tutti.map((kid) => ({ kid, valori: per.get(kid) ?? 0, chiave_presente: disponibili.includes(kid), ...(archivio.has(kid) ? { serve_export_fino_al: archivio.get(kid)!.toISOString() } : {}) })),
       da_ri_cifrare: daRicifrare,
       kid_senza_chiave: senza,
-      kid_non_piu_usati: disponibili.filter((k) => k !== attiva && (per.get(k) ?? 0) === 0),
+      kid_non_piu_usati: incerto ? [] : disponibili.filter((k) => k !== attiva && (per.get(k) ?? 0) === 0 && !archivio.has(k)),
+      kid_export_incerto: incerto,
+      kid_trattenuti_export: [...archivio].filter(([k]) => k !== attiva).sort(([a], [b]) => a - b).map(([kid, fino]) => ({ kid, fino_al: fino.toISOString() })),
       ricifratura: { ...esito },
     };
   }
@@ -216,8 +271,14 @@ export function creaRotazioneChiave(o: OpzioniRotazione): RotazioneChiave {
       avvisaSenzaChiave([...senzaChiave].sort((a, b) => a - b));
       if (esito.errori > 0) o.notif.anomalia('rotazione_chiave_errore', { kid, errori: esito.errori, saltati: esito.saltati, causa: 'valori non decifrabili con le chiavi del file (AAD o chiave diverse)' });
       else if (senzaChiave.size === 0) {
-        const liberi = (await stato()).kid_non_piu_usati;
-        o.notif.anomalia('rotazione_chiave_finita', { kid, numero: esito.fatti, dettaglio: liberi.length > 0 ? `ora puoi togliere dal file le chiavi con kid ${liberi.join(', ')}` : 'nessuna chiave da togliere' });
+        const st = await stato();
+        const liberi = st.kid_non_piu_usati;
+        const tieni = st.kid_trattenuti_export.map((x) => x.kid);
+        const dettaglio = [
+          st.kid_export_incerto ? 'non togliere nessuna chiave: lo stato dell’archivio su B2 va prima riallineato' : liberi.length > 0 ? `ora puoi togliere dal file le chiavi con kid ${liberi.join(', ')}` : 'nessuna chiave da togliere',
+          ...(tieni.length > 0 ? [`tieni le chiavi ${tieni.join(', ')}: servono per i file su B2`] : []),
+        ].join('; ');
+        o.notif.anomalia('rotazione_chiave_finita', { kid, numero: esito.fatti, dettaglio });
       }
       log.info({ evento: 'ricifratura_finita', kid, fatti: esito.fatti, saltati: esito.saltati, errori: esito.errori }, 'ri-cifratura completata');
     } catch (e) {

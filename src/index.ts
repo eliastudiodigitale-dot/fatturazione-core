@@ -22,6 +22,7 @@ import { INTERVALLO_FATTURE_SEC, creaScannerFatture } from './fatture-scanner.js
 import { contestoEmissione } from './emissione.js';
 import type { CifraturaRotabile } from './cifratura.js';
 import { creaRotazioneChiave } from './rotazione-chiave.js';
+import { INTERVALLO_EXPORT_SEC, creaExportRegistro } from './export-registro.js';
 
 // Configurazione: l'ambiente serve al pool e come ripiego; sopra si applicano i valori salvati dal portale (Impostazioni > Variabili, #91), che prevalgono.
 // Se il DB non si legge, un valore non vale o la configurazione risultante non si carica, il servizio parte con l'ambiente e avvisa (src/variabili-attive.ts).
@@ -125,6 +126,11 @@ if (clickup && cfg.clickup && cfg.fatture.scannerAttivo) {
   const scannerFatture = creaScannerFatture({ pool, api: clickup, cfg, log: app.log, notif, contesto: contestoEmissione(cfg, transitoProcesso) });
   ogni(INTERVALLO_FATTURE_SEC, 'fatture da assegnare', async () => !blocco.bloccato && scannerFatture.giro());
 } else if (cfg.fatture.scannerAttivo) app.log.warn('FATTURE_SCANNER_ATTIVO acceso ma ClickUp non è configurato: lo scanner delle fatture non parte');
+// Export del registro e degli accessi su B2 (#156): ogni 5 minuti, ogni flusso una volta l'ora. Spento senza variabili o senza la 011. Non dipende dal
+// blocco dei numeri e non tiene transazioni aperte: non rallenta l'emissione.
+const exportRegistro = creaExportRegistro({ pool, cfg, cifratura: configStore.cifraturaInUso, notif, log: app.log, lavori });
+ogni(INTERVALLO_EXPORT_SEC, 'export registro', () => exportRegistro.giro());
+void exportRegistro.giro();
 let ultimoGiorno = '';
 ogni(60, 'riconciliazione', async () => {
   const ora = new Intl.DateTimeFormat('it-IT', { timeZone: 'Europe/Rome', hour: 'numeric', hourCycle: 'h23' }).format(new Date());
@@ -147,6 +153,7 @@ const chiudi = creaArresto({
   ferma: () => {
     pianificatore.ferma();
     rotazioneChiave?.ferma();
+    exportRegistro.ferma();
   },
   chiudiApp: () => app.close(),
   chiudiPool: async () => {

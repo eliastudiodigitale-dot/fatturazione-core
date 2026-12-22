@@ -2,7 +2,7 @@
 // Regole: l'ambiente serve sempre (pool, ripiego); un valore del DB non valido si scarta con un avviso (solo il NOME della chiave); se la
 // configurazione risultante non si carica, si torna per intero all'ambiente con un avviso e una notifica; se il DB non si legge (006 mancante,
 // permesso negato, errore) il servizio parte con l'ambiente. Mai scrivere su process.env. Nei log, nei messaggi e nelle notifiche mai un valore.
-// Le variabili di avvio (PG_*, APP_PG_*, PORT, KEYCLOAK_*, DASHBOARD_*, CIFRATURA_*, N8N_TOKEN, OWNER_TOKEN, ...) non sono nel catalogo: restano solo nell'ambiente.
+// Le variabili di avvio (PG_*, APP_PG_*, PORT, KEYCLOAK_* di login, DASHBOARD_*, CIFRATURA_*, N8N_TOKEN, OWNER_TOKEN, ...) non sono nel catalogo: restano solo nell'ambiente.
 import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import { caricaConfig, type Config } from './config.js';

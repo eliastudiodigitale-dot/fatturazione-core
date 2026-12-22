@@ -83,7 +83,7 @@ COMMENT ON COLUMN export_cursore.ultimo_hash IS 'SHA-256 (64 esadecimali) dell''
 COMMENT ON COLUMN export_cursore.cursore_txid IS 'Solo operazioni: txid dell''ultima riga di audit_log esportata. La retention cancella solo fino a (cursore_txid, cursore_id).';
 COMMENT ON COLUMN export_cursore.cursore_id IS 'Solo operazioni: id dell''ultima riga di audit_log esportata.';
 COMMENT ON COLUMN export_cursore.cursore_ms IS 'Solo accessi e accessi_admin: ora (epoch in millisecondi) dell''ultimo evento esportato.';
-COMMENT ON COLUMN export_cursore.cursore_impronte IS 'Solo accessi e accessi_admin: SHA-256 degli eventi già esportati con ora = cursore_ms (per non ripeterli). Solo hash, mai dati.';
+COMMENT ON COLUMN export_cursore.cursore_impronte IS 'Solo accessi e accessi_admin, per non ripetere gli eventi già esportati: voci di 64 esadecimali. Soglia (ora da cui le voci sono complete), SHA-256 di singoli eventi, riassunti di gruppi (ore, quanti, impronta dell''insieme). Solo ore, conteggi e hash, mai dati.';
 COMMENT ON COLUMN export_cursore.ultimo_successo IS 'Ultima esportazione riuscita (anche senza righe nuove), per l''avviso se l''export salta.';
 COMMENT ON COLUMN export_cursore.ultimo_tentativo IS 'Ultimo tentativo di esportazione.';
 COMMENT ON COLUMN export_cursore.ultimo_errore IS 'Codice breve dell''ultimo errore (a-z, 0-9, _), mai messaggi né dati; NULL se l''ultimo tentativo è riuscito.';

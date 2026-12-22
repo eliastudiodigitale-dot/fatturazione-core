@@ -128,6 +128,12 @@ describe('catalogo', () => {
     // variabili di avvio e di protezione del portale: fuori dal catalogo
     // tolte con i backend ticket e la sincronizzazione CRM (S3-A)
     for (const k of ['APP_PG_PASS', 'KEYCLOAK_CLIENT_SECRET', 'DASHBOARD_SESSION_SECRET', 'N8N_TOKEN', 'OWNER_TOKEN', 'CIFRATURA_CHIAVI', 'TICKET_BACKEND_URL_HEYCIAR', 'TICKET_BACKEND_URL_RETI', 'TICKET_BACKEND_TOKEN_HEYCIAR', 'TICKET_TOKEN_HEYCIAR', 'TICKET_SYNC_MIN', 'TICKET_FONTI', 'CRM_SYNC_CLIENTI_MIN', 'CRM_CREA_CLIENTI', 'CRM_BUSINESS_PREDEFINITO', 'CRM_BUSINESS_ALIAS']) expect(nomi.has(k), k).toBe(false);
+    // le KEYCLOAK_* di login restano solo nell'ambiente; uniche ammesse quelle del client di sola lettura dell'export (#156)
+    expect([...nomi].filter((k) => k.startsWith('KEYCLOAK_')).sort()).toEqual(['KEYCLOAK_EVENTI_CLIENT_ID', 'KEYCLOAK_EVENTI_SECRET', 'KEYCLOAK_EVENTI_URL']);
+    expect(cat.filter((v) => v.gruppo === 'Archivio su B2').map((v) => [v.chiave, v.segreto])).toEqual([
+      ['B2_EXPORT_KEY_ID', false], ['B2_EXPORT_APP_KEY', true], ['B2_EXPORT_BUCKET', false],
+      ['KEYCLOAK_EVENTI_URL', false], ['KEYCLOAK_EVENTI_CLIENT_ID', false], ['KEYCLOAK_EVENTI_SECRET', true],
+    ]);
     expect(cat.find((v) => v.chiave === 'STRIPE_API_KEY')!.segreto).toBe(true);
     expect(cat.find((v) => v.chiave === 'TELEGRAM_CHAT_ID')!.segreto).toBe(false);
   });

@@ -31,7 +31,36 @@ export interface Cifratura {
   kidDi(testo: string): number;
   /** I kid presenti nel DB per cui manca la chiave (ordinati, senza doppioni). */
   verificaKid(kidsPresentiNelDB: Iterable<number>): number[];
+  /**
+   * Cifra un file intero (export su B2, #156, #169) con una chiave derivata da quella attiva: nessuna passphrase separata.
+   * Formato: una riga JSON in chiaro (`v`, i campi di `intestazione`, `kid`, `iv`), "\n", poi testo cifrato e tag GCM.
+   * La riga intera (senza "\n") è l'AAD: non si può cambiare nessun campo senza che la decifratura fallisca.
+   */
+  cifraFile(intestazione: IntestazioneFile, chiaro: Buffer): Buffer;
+  decifraFile(file: Buffer): { intestazione: IntestazioneLetta; chiaro: Buffer };
   readonly attiva: number;
+}
+
+export type IntestazioneFile = Record<string, string | number | null>;
+export type IntestazioneLetta = IntestazioneFile & { v: number; kid: number; iv: string };
+
+const VERSIONE_FILE = 1;
+const MAX_INTESTAZIONE = 4096;
+
+/** Legge la riga in chiaro di un file cifrato, senza chiave e senza verificarne l'autenticità (quella la dà solo decifraFile). */
+export function analizzaFile(file: Buffer): { intestazione: IntestazioneLetta; riga: Buffer; ct: Buffer; tag: Buffer } {
+  const fine = file.indexOf(0x0a);
+  if (fine <= 0 || fine > MAX_INTESTAZIONE || file.length < fine + 1 + TAG_BYTE) throw new ErroreCifratura('formato del file non valido');
+  const riga = file.subarray(0, fine);
+  let h: unknown;
+  try {
+    h = JSON.parse(riga.toString('utf8'));
+  } catch {
+    throw new ErroreCifratura('formato del file non valido');
+  }
+  const i = h as IntestazioneLetta | null;
+  if (!i || typeof i !== 'object' || i.v !== VERSIONE_FILE || typeof i.kid !== 'number' || typeof i.iv !== 'string') throw new ErroreCifratura('formato del file non valido');
+  return { intestazione: i, riga, ct: file.subarray(fine + 1, file.length - TAG_BYTE), tag: file.subarray(file.length - TAG_BYTE) };
 }
 
 const SALT = 'fatturazione-core';
@@ -98,6 +127,7 @@ export function creaCifratura(opz: OpzioniCifratura): Cifratura {
   if (!(opz.chiavi instanceof Map) || opz.chiavi.size === 0) throw new ErroreCifratura('nessuna chiave');
   const cifra = new Map<number, Buffer>();
   const indice = new Map<number, Buffer>();
+  const archivio = new Map<number, Buffer>();
   for (const [kid, master] of opz.chiavi) {
     validaKid(kid);
     if (!Buffer.isBuffer(master) || master.length !== MASTER_BYTE) {
@@ -105,6 +135,7 @@ export function creaCifratura(opz: OpzioniCifratura): Cifratura {
     }
     cifra.set(kid, derivata(master, 'cifra:v1'));
     indice.set(kid, derivata(master, 'indice:v1'));
+    archivio.set(kid, derivata(master, 'export:v1'));
   }
   const attiva = validaKid(opz.attiva);
   if (!cifra.has(attiva)) throw new ErroreCifratura('la chiave attiva non è tra le chiavi');
@@ -175,6 +206,27 @@ export function creaCifratura(opz: OpzioniCifratura): Cifratura {
       return out;
     },
     kidDi,
+    cifraFile(intestazione, chiaro) {
+      const iv = randomBytes(IV_BYTE);
+      const riga = Buffer.from(JSON.stringify({ v: VERSIONE_FILE, ...intestazione, kid: attiva, iv: iv.toString('base64url') }), 'utf8');
+      if (riga.length > MAX_INTESTAZIONE) throw new ErroreCifratura('intestazione troppo lunga');
+      const c = createCipheriv('aes-256-gcm', archivio.get(attiva)!, iv, { authTagLength: TAG_BYTE });
+      c.setAAD(riga);
+      return Buffer.concat([riga, Buffer.from('\n'), c.update(chiaro), c.final(), c.getAuthTag()]);
+    },
+    decifraFile(file) {
+      const { intestazione, riga, ct, tag } = analizzaFile(file);
+      const chiave = archivio.get(intestazione.kid);
+      if (!chiave) throw new ErroreCifratura(`manca la chiave ${validaKid(intestazione.kid)}`);
+      try {
+        const d = createDecipheriv('aes-256-gcm', chiave, daB64url(intestazione.iv), { authTagLength: TAG_BYTE });
+        d.setAAD(riga);
+        d.setAuthTag(tag);
+        return { intestazione, chiaro: Buffer.concat([d.update(ct), d.final()]) };
+      } catch {
+        throw new ErroreCifratura('decifratura fallita');
+      }
+    },
     verificaKid(kidsPresentiNelDB) {
       const mancanti = new Set<number>();
       for (const k of kidsPresentiNelDB) if (!cifra.has(k)) mancanti.add(k);
@@ -214,6 +266,8 @@ export function creaCifraturaRotabile(opz: OpzioniCifratura): CifraturaRotabile 
     indiciTutti: (valore, tipo) => corrente.indiciTutti(valore, tipo),
     kidDi: (testo) => corrente.kidDi(testo),
     verificaKid: (kids) => corrente.verificaKid(kids),
+    cifraFile: (intestazione, chiaro) => corrente.cifraFile(intestazione, chiaro),
+    decifraFile: (file) => corrente.decifraFile(file),
     impostaAttiva(kid) {
       validaKid(kid);
       if (!chiavi.has(kid)) throw new ErroreCifratura('la chiave attiva non è tra le chiavi');

@@ -259,8 +259,8 @@ export function registraBusiness(app: FastifyInstance, deps: DepsOperativo, guar
     if (accessoRecente(req, reply)) return reply; // l'esportazione è un'azione sensibile (#58 D11)
     const f = filtroAudit(req.query);
     const r = await elencoAudit(pool, { ...f, limite: MAX_CSV, offset: 0 }, MAX_CSV);
-    // L'esportazione è un'azione sensibile: si registra con i soli filtri usati (nessun dato esportato). Se la scrittura fallisce, il CSV non esce.
-    const filtri = Object.fromEntries(['chi', 'azione', 'oggetto', 'business', 'da', 'a'].flatMap((k) => (req.query[k]?.trim() ? [[k, req.query[k]!.trim()]] : [])));
+    // L'esportazione è un'azione sensibile: si registrano solo i NOMI dei filtri usati, mai i valori digitati né dati esportati (#59). Se la scrittura fallisce, il CSV non esce.
+    const filtri = ['chi', 'azione', 'oggetto', 'business', 'da', 'a'].filter((k) => req.query[k]?.trim());
     await scriviAudit(pool, { ...autore(req), azione: 'audit.esportato', oggetto: 'audit', dettagli: { filtri } });
     const csv = inCsv(r.voci, [
       { chiave: 'quando', titolo: 'Quando' }, { chiave: 'chi', titolo: 'Chi' }, { chiave: 'ruolo', titolo: 'Ruolo' }, { chiave: 'azione', titolo: 'Azione' },

@@ -231,9 +231,9 @@ describe('Telegram: solo i critici, con la soluzione e il comando', () => {
     expect(m).not.toMatch(/[⚠️🔐]/u);
   });
 
-  it('i cinque critici hanno Telegram, più la sola eccezione voluta delle proforme da approvare (#103); tutti gli altri codici del catalogo e quelli sconosciuti mai', async () => {
+  it('i sei critici hanno Telegram, più la sola eccezione voluta delle proforme da approvare (#103); tutti gli altri codici del catalogo e quelli sconosciuti mai', async () => {
     const critici = Object.entries(CATALOGO).filter(([, v]) => v.gravita === 'critico').map(([k]) => k);
-    expect(critici.sort()).toEqual(['avvio_bloccato', 'chiave_kid_mancante', 'contatore', 'pagamenti_migrazione_006_mancante', 'variabili_ripiego']);
+    expect(critici.sort()).toEqual(['avvio_bloccato', 'chiave_kid_mancante', 'contatore', 'export_in_ritardo', 'pagamenti_migrazione_006_mancante', 'variabili_ripiego']);
     // L'unica voce non critica con Telegram: se ne compare un'altra, va decisa (#103), non aggiunta in silenzio.
     expect(Object.entries(CATALOGO).filter(([, v]) => v.gravita !== 'critico' && v.telegram).map(([k]) => k)).toEqual(['proforme_da_approvare']);
     const { n, inviati } = notificatore();
@@ -241,14 +241,14 @@ describe('Telegram: solo i critici, con la soluzione e il comando', () => {
     n.anomalia('codice_mai_visto', { causa: 'prova' });
     await attendi(n);
     await flush();
-    expect(inviati).toHaveLength(6);
-    expect(inviati.filter((m) => m.startsWith('CRITICO: '))).toHaveLength(5); // i critici portano ancora la soluzione completa
+    expect(inviati).toHaveLength(7);
+    expect(inviati.filter((m) => m.startsWith('CRITICO: '))).toHaveLength(6); // i critici portano ancora la soluzione completa
     expect(inviati.filter((m) => !m.startsWith('CRITICO: '))).toEqual(['Proforme da approvare: 0 proforme in attesa.\nApri il portale: voce Proforme da approvare (#/proforme).']);
     // gli altri sono comunque nel DB, per gravità
     const r = await righe();
     expect(r).toHaveLength(Object.keys(CATALOGO).length + 1);
     expect(r.find((x) => x.codice === 'codice_mai_visto')!.gravita).toBe('errore');
-    expect(r.filter((x) => x.gravita === 'critico')).toHaveLength(5);
+    expect(r.filter((x) => x.gravita === 'critico')).toHaveLength(6);
     expect(r.filter((x) => x.gravita === 'normale').map((x) => x.codice).sort()).toEqual(
       Object.entries(CATALOGO).filter(([, v]) => v.gravita === 'normale').map(([k]) => k).sort(),
     );

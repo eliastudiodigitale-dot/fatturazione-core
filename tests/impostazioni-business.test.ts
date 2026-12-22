@@ -505,7 +505,7 @@ describe('registro attività', () => {
     expect((await chiama('GET', `${P}/audit/export?da=boh`)).statusCode).toBe(400);
   });
 
-  it('l\'esportazione si registra come audit.esportato con i soli filtri usati, senza dati; un rifiuto non scrive nulla', async () => {
+  it('l\'esportazione si registra come audit.esportato con i soli nomi dei filtri usati, senza valori né dati; un rifiuto non scrive nulla', async () => {
     await riempi();
     const { chiama } = await portale();
     expect((await chiama('GET', `${P}/audit/export?da=boh`)).statusCode).toBe(400);
@@ -517,10 +517,10 @@ describe('registro attività', () => {
     const righe = await audit('audit.esportato');
     expect(righe).toHaveLength(1);
     expect(righe[0]).toMatchObject({ chi: 'u-owner', ruolo: 'owner', oggetto: 'audit', rete: '203.0.113.0/24' });
-    expect(righe[0].dettagli).toEqual({ filtri: { azione: 'ticket', da: '2026-11-01' } });
-    expect(JSON.stringify(righe[0].dettagli)).not.toMatch(/heyciar|u-altro/); // nessun dato esportato
-    await chiama('GET', `${P}/audit/export`); // senza filtri: filtri vuoti
-    expect((await audit('audit.esportato'))[1].dettagli).toEqual({ filtri: {} });
+    expect(righe[0].dettagli).toEqual({ filtri: ['azione', 'da'] });
+    expect(JSON.stringify(righe[0].dettagli)).not.toMatch(/ticket|2026|heyciar|u-altro/); // né valori digitati né dati esportati
+    await chiama('GET', `${P}/audit/export`); // senza filtri: elenco vuoto
+    expect((await audit('audit.esportato'))[1].dettagli).toEqual({ filtri: [] });
   });
 
   it('l\'esportazione richiede un accesso recente: auth_time vecchio o assente = 401 con rifai_login, nessun CSV e nessuna riga', async () => {

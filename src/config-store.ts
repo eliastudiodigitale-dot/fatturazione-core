@@ -3,7 +3,7 @@
 // Un segreto non si rilegge mai: l'API mostra solo "impostata il … da …"; leggiPerUso() serve al codice del servizio e non è esposto via API.
 // Nessun valore (nemmeno cifrato) finisce nei messaggi d'errore, nei log o nell'audit.
 import type pg from 'pg';
-import { controlloUrlInterno, type Config } from './config.js';
+import { RE_BUCKET_B2, controlloUrlInterno, type Config } from './config.js';
 import { scriviAudit } from './audit.js';
 import { creaCifraturaRotabile, type Cifratura } from './cifratura.js';
 import { inTransazione } from './db.js';
@@ -75,7 +75,8 @@ const CAMPI_CLICKUP: [string, string][] = [
 /**
  * Chiavi ammesse in Impostazioni > Variabili, con nome della variabile d'ambiente corrispondente (stessi nomi di src/config.ts).
  * Restano fuori di proposito le variabili di avvio, che servono prima che il DB sia raggiungibile o per proteggere il portale stesso:
- * PG_*, APP_PG_*, PORT, KEYCLOAK_*, DASHBOARD_*, N8N_TOKEN, OWNER_TOKEN, CIFRATURA_*, FORZA_BLOCCO, AVVIO_SENZA_CLICKUP.
+ * PG_*, APP_PG_*, PORT, KEYCLOAK_* (quelle di login), DASHBOARD_*, N8N_TOKEN, OWNER_TOKEN, CIFRATURA_*, FORZA_BLOCCO, AVVIO_SENZA_CLICKUP.
+ * Uniche eccezioni tra le KEYCLOAK_*: le tre KEYCLOAK_EVENTI_* del client di sola lettura per l'archivio su B2 (#156).
  * Nessuna variabile per i backend dei ticket né per la sincronizzazione del CRM: clienti e ticket stanno solo in ClickUp (#59, #67, #72).
  */
 export function catalogoVariabili(): VoceCatalogo[] {
@@ -135,6 +136,13 @@ export function catalogoVariabili(): VoceCatalogo[] {
     segreto('BREVO_API_KEY', 'Email (Brevo)', 'Chiave API di Brevo per le email dei documenti', { minLen: 16 }),
     testo('EMAIL_MITTENTE', 'Email (Brevo)', 'Indirizzo da cui partono le email dei documenti (mittente verificato in Brevo)', { maxLen: 254, controllo: controlloEmail }),
     testo('EMAIL_BCC_AMMINISTRAZIONE', 'Email (Brevo)', 'Indirizzo in copia nascosta di ogni email dei documenti', { maxLen: 254, controllo: controlloEmail }),
+    // Export del registro e degli accessi su B2 (#151, #156, #169): con le tre B2 parte il registro; con anche quelle di Keycloak partono gli accessi
+    testo('B2_EXPORT_KEY_ID', 'Archivio su B2', 'keyID della chiave applicativa Backblaze B2 dell’archivio (limitata al solo bucket, senza deleteFiles)', { maxLen: 64, controllo: (x) => (/^[A-Za-z0-9]{10,64}$/.test(x) ? undefined : 'keyID non valido') }),
+    segreto('B2_EXPORT_APP_KEY', 'Archivio su B2', 'applicationKey della chiave B2 dell’archivio', { minLen: 16 }),
+    testo('B2_EXPORT_BUCKET', 'Archivio su B2', 'Nome del bucket B2 dell’archivio (con Object Lock compliance, conservazione di 12 mesi esatti)', { maxLen: 63, controllo: (x) => (RE_BUCKET_B2.test(x) ? undefined : 'nome del bucket non valido') }),
+    testo('KEYCLOAK_EVENTI_URL', 'Archivio su B2', 'Indirizzo interno di Keycloak per leggere gli accessi (solo indirizzi interni del cluster)', { maxLen: 200, controllo: controlloUrlInterno }),
+    testo('KEYCLOAK_EVENTI_CLIENT_ID', 'Archivio su B2', 'Client di sola lettura degli eventi (default gestione-lettura)', { maxLen: 128, controllo: (x) => (/^[A-Za-z0-9._-]+$/.test(x) ? undefined : 'identificativo del client non valido') }),
+    segreto('KEYCLOAK_EVENTI_SECRET', 'Archivio su B2', 'Segreto del client di sola lettura degli eventi'),
   ];
   return v;
 }

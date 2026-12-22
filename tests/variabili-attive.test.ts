@@ -576,7 +576,7 @@ describe('rotte: stato delle integrazioni e servizio', () => {
     expect(r.statusCode).toBe(200);
     const corpo = r.json() as { controllato_il: string; integrazioni: { id: string; esito: string; motivo?: string; origine: string }[] };
     const i = (id: string) => corpo.integrazioni.find((x) => x.id === id)!;
-    expect(corpo.integrazioni.map((x) => x.id)).toEqual(['clickup', 'stripe', 'gocardless', 'telegram', 'brevo']);
+    expect(corpo.integrazioni.map((x) => x.id)).toEqual(['clickup', 'stripe', 'gocardless', 'telegram', 'brevo', 'b2', 'keycloak_eventi']);
     expect(i('clickup')).toMatchObject({ esito: 'ok', origine: 'env' });
     expect(i('stripe')).toMatchObject({ esito: 'ok', origine: 'mista' });
     expect(i('gocardless')).toMatchObject({ esito: 'errore', motivo: 'credenziali rifiutate', origine: 'env' });

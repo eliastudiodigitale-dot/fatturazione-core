@@ -50,6 +50,46 @@ export interface Config {
   /** Chiave di cifratura principale (#54, #58 D7): assente = Impostazioni > Variabili risponde 503 (fail closed), il servizio parte lo stesso. */
   cifratura?: CifraturaConfig;
   riconciliazione: { oraRoma: number; riservatoMaxOre: number };
+  /** Export del registro su B2 (#151, #156, #169): presente con le tre variabili B2 valide. Assente = export spento. */
+  exportRegistro?: ExportRegistroConfig;
+  /** Nomi (mai valori) delle variabili B2 mancanti o non valide quando l'export è configurato a metà: l'avvio non si ferma mai per questo. */
+  exportIncompleto?: string[];
+  /** Con B2 a posto, nomi di ciò che manca per esportare anche gli accessi (flussi accessi e accessi_admin). */
+  exportAccessiMancanti?: string[];
+}
+export interface ExportRegistroConfig {
+  /** Chiave B2 dell'export, distinta da quella del CronJob di backup. */
+  b2: { keyId: string; appKey: string; bucket: string };
+  /** Client di sola lettura (view-events) sull'indirizzo interno di Keycloak (#174); il realm viene da KEYCLOAK_ISSUER. Assente = gli accessi non si esportano. */
+  keycloak?: { url: string; realm: string; clientId: string; secret: string };
+}
+export const KEYCLOAK_EVENTI_CLIENT_ID_DEFAULT = 'gestione-lettura';
+/** Nome di un bucket B2: 6-63 lettere, cifre e trattini. */
+export const RE_BUCKET_B2 = /^[A-Za-z0-9][A-Za-z0-9-]{4,61}[A-Za-z0-9]$/;
+
+function leggiExport(env: Env): Pick<Config, 'exportRegistro' | 'exportIncompleto' | 'exportAccessiMancanti'> {
+  const v = (k: string) => opt(env, k)?.trim() || undefined;
+  const nomiB2 = ['B2_EXPORT_KEY_ID', 'B2_EXPORT_APP_KEY', 'B2_EXPORT_BUCKET'] as const;
+  const nomiKc = ['KEYCLOAK_EVENTI_URL', 'KEYCLOAK_EVENTI_SECRET'] as const;
+  if (![...nomiB2, ...nomiKc, 'KEYCLOAK_EVENTI_CLIENT_ID'].some((k) => v(k))) return {};
+  const mancanti: string[] = nomiB2.filter((k) => !v(k));
+  const bucket = v('B2_EXPORT_BUCKET');
+  if (bucket && !RE_BUCKET_B2.test(bucket)) mancanti.push('B2_EXPORT_BUCKET');
+  if (mancanti.length > 0) return { exportIncompleto: mancanti };
+  const b2 = { keyId: v('B2_EXPORT_KEY_ID')!, appKey: v('B2_EXPORT_APP_KEY')!, bucket: bucket! };
+
+  const senzaAccessi: string[] = nomiKc.filter((k) => !v(k));
+  const url = v('KEYCLOAK_EVENTI_URL');
+  if (url && controlloUrlInterno(url)) senzaAccessi.push('KEYCLOAK_EVENTI_URL');
+  const realm = /\/realms\/([A-Za-z0-9._-]+)\/*$/.exec(v('KEYCLOAK_ISSUER') ?? '')?.[1];
+  if (!realm) senzaAccessi.push('KEYCLOAK_ISSUER');
+  if (senzaAccessi.length > 0) return { exportRegistro: { b2 }, exportAccessiMancanti: senzaAccessi };
+  return {
+    exportRegistro: {
+      b2,
+      keycloak: { url: url!.replace(/\/+$/, ''), realm: realm!, clientId: v('KEYCLOAK_EVENTI_CLIENT_ID') ?? KEYCLOAK_EVENTI_CLIENT_ID_DEFAULT, secret: v('KEYCLOAK_EVENTI_SECRET')! },
+    },
+  };
 }
 
 /**
@@ -409,6 +449,7 @@ export function caricaConfig(env: Env = process.env): Config {
     };
   }
   cfg.cifratura = leggiCifratura(env);
+  Object.assign(cfg, leggiExport(env));
   return cfg;
 }
 
@@ -484,5 +525,6 @@ export function riassuntoConfig(c: Config): Record<string, unknown> {
     pagamentiTipo: c.pagamentiTipo ?? null,
     proforme: { attivo: c.proforme.attivo, liste: c.proforme.liste.length },
     fatture: { scanner: c.fatture.scannerAttivo },
+    exportRegistro: c.exportRegistro ? (c.exportRegistro.keycloak ? true : 'senza_accessi') : c.exportIncompleto ? 'incompleto' : false,
   };
 }

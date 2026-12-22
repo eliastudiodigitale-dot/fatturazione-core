@@ -1,13 +1,15 @@
 // Verifica delle integrazioni (#100): per ognuna una prova in SOLA LETTURA e senza effetti, con tempo massimo breve, e un esito verde/rosso.
 // Nessun reindirizzamento seguito (3xx = non riuscita). Stripe: un endpoint che il servizio usa davvero (fatture), così una chiave ristretta senza altri permessi non dà un falso rosso. Mai valori né corpi di risposta: solo l'esito e un motivo generico scelto qui dentro. Telegram: solo getMe, mai sendMessage. Brevo: GET /v3/account (nessun messaggio spedito).
 // ClickUp: una sola richiesta, nella corsia interattiva, con i metodi che esistono già.
+import { ErroreB2, creaB2 } from './b2.js';
 import type { ClickUpApi } from './clickup.js';
 import { ErroreClickUp, ErroreCodaClickUpPiena } from './clickup.js';
 import type { Config } from './config.js';
 import { URL_BREVO_ACCOUNT } from './email-brevo.js';
+import { ErroreKeycloak, creaKeycloakEventi } from './keycloak-eventi.js';
 import { origineDi, type OrigineVariabile, type StatoVariabili } from './variabili-attive.js';
 
-export type IdIntegrazione = 'clickup' | 'stripe' | 'gocardless' | 'telegram' | 'brevo';
+export type IdIntegrazione = 'clickup' | 'stripe' | 'gocardless' | 'telegram' | 'brevo' | 'b2' | 'keycloak_eventi';
 export type EsitoProva = 'ok' | 'errore' | 'non_configurata' | 'non_verificabile';
 /** Da dove vengono i valori in uso: tutti dal portale, tutti dall'ambiente, misti, oppure nessuno. */
 export type OrigineIntegrazione = OrigineVariabile | 'mista';
@@ -45,8 +47,10 @@ const CHIAVI: Record<IdIntegrazione, string[]> = {
   gocardless: ['GC_API_TOKEN', 'GC_WEBHOOK_SECRET', 'GC_TRIGGER_ACTION'],
   telegram: ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID'],
   brevo: ['BREVO_API_KEY', 'EMAIL_MITTENTE', 'EMAIL_BCC_AMMINISTRAZIONE'],
+  b2: ['B2_EXPORT_KEY_ID', 'B2_EXPORT_APP_KEY', 'B2_EXPORT_BUCKET'],
+  keycloak_eventi: ['KEYCLOAK_EVENTI_URL', 'KEYCLOAK_EVENTI_CLIENT_ID', 'KEYCLOAK_EVENTI_SECRET'],
 };
-const NOMI: Record<IdIntegrazione, string> = { clickup: 'ClickUp', stripe: 'Stripe', gocardless: 'GoCardless', telegram: 'Telegram', brevo: 'Email (Brevo)' };
+const NOMI: Record<IdIntegrazione, string> = { clickup: 'ClickUp', stripe: 'Stripe', gocardless: 'GoCardless', telegram: 'Telegram', brevo: 'Email (Brevo)', b2: 'Archivio B2', keycloak_eventi: 'Eventi Keycloak' };
 
 /** Origine complessiva di un'integrazione, dalle sue chiavi in uso. */
 export function origineIntegrazione(stato: StatoVariabili, id: IdIntegrazione): OrigineIntegrazione {
@@ -76,6 +80,33 @@ async function prova(fetchFn: typeof fetch, url: string, headers: Record<string,
     return r.status >= 200 && r.status < 300 ? { esito: 'ok' } : { esito: 'errore', motivo: motivoHttp(r.status) };
   } catch (e) {
     return { esito: 'errore', motivo: motivoRete(e) };
+  }
+}
+
+/** Motivi generici dei codici di B2 e Keycloak dell'export (mai valori né corpi). */
+const MOTIVI_ARCHIVIO: Record<string, string> = {
+  b2_credenziali: 'credenziali rifiutate',
+  b2_capability: 'alla chiave manca un permesso',
+  b2_chiave_troppo_ampia: 'la chiave può cancellare file (deleteFiles o bypassGovernance): creane una senza',
+  b2_chiave_non_limitata: 'la chiave non è limitata a un solo bucket',
+  b2_bucket_errato: 'il bucket della chiave non è quello indicato',
+  b2_object_lock: 'il bucket deve avere Object Lock in modalità compliance di 12 mesi esatti (365 o 366 giorni, oppure 1 anno): né di meno né di più',
+  b2_retention_non_leggibile: 'la retention del bucket non è leggibile (servono listBuckets e readBucketRetentions)',
+  b2_limite_spesa: 'limite di spesa o di uso di B2 raggiunto',
+  b2_non_disponibile: 'servizio esterno non disponibile',
+  keycloak_credenziali: 'credenziali rifiutate',
+  keycloak_admin_rifiutato: 'token rifiutato dall’API di amministrazione: controlla lo scope kc-admin-api e il ruolo view-events',
+  keycloak_realm: 'realm non trovato',
+  keycloak_non_disponibile: 'non raggiungibile',
+};
+
+async function provaArchivio(f: () => Promise<void>): Promise<Pick<EsitoIntegrazione, 'esito' | 'motivo'>> {
+  try {
+    await f();
+    return { esito: 'ok' };
+  } catch (e) {
+    const codice = e instanceof ErroreB2 || e instanceof ErroreKeycloak ? e.codice : '';
+    return { esito: 'errore', motivo: MOTIVI_ARCHIVIO[codice] ?? 'risposta inattesa' };
   }
 }
 
@@ -141,7 +172,20 @@ export function creaVerificaIntegrazioni(d: DepsVerifica): VerificaIntegrazioni 
       // GET /v3/account: legge solo i dati dell'account, non spedisce nulla. La chiave sta nell'intestazione, mai nell'indirizzo.
       return voce('brevo', await prova(f, URL_BREVO_ACCOUNT, { 'api-key': cfg.email.apiKey }, timeoutMs));
     };
-    const integrazioni = await Promise.all([clickup(), stripe(), gocardless(), telegram(), brevo()]);
+    const archivioB2 = async () => {
+      const c = cfg.exportRegistro;
+      if (!c) return nonConf('b2');
+      // Solo GET: autorizzazione, chiave e retention del bucket.
+      return voce('b2', await provaArchivio(() => creaB2({ ...c.b2, fetchFn: f, timeoutMs }).controlla()));
+    };
+    const eventiKeycloak = async () => {
+      const c = cfg.exportRegistro;
+      const kc = c?.keycloak;
+      if (!kc) return nonConf('keycloak_eventi');
+      // Il token (client credentials) e un evento per elenco: nulla viene scritto, nulla viene tenuto.
+      return voce('keycloak_eventi', await provaArchivio(() => creaKeycloakEventi(kc, { fetchFn: f, timeoutMs }).prova()));
+    };
+    const integrazioni = await Promise.all([clickup(), stripe(), gocardless(), telegram(), brevo(), archivioB2(), eventiKeycloak()]);
     return { controllato_il: new Date().toISOString(), integrazioni };
   }
 

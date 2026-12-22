@@ -48,6 +48,9 @@ export async function inTransazione<T>(pool: pg.Pool, fn: (c: pg.PoolClient) => 
   }
 }
 
+/** Un solo giro di export del registro su B2 alla volta (#156). */
+export const LOCK_EXPORT = 7_302_026_004;
+
 /** Nome dei parametri di sessione letti dalle policy RLS (migrazione 009, in attesa di approvazione: la 008 è il centro avvisi). */
 export const PARAMETRO_BUSINESS = 'app.business';
 export const PARAMETRO_UTENTE = 'app.utente';
