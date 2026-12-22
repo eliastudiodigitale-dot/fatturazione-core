@@ -73,7 +73,7 @@ case "$*" in
     if rotto "tema_$realm"; then tema=keycloak.v2; fi
     if rotto tema_nuovo && [ "$realm" = arch ] && [ "$(cat "$F/immagine")" = "${NUOVA}" ]; then tema=keycloak.v2; fi
     printf '<link href="/resources/ab1cd/login/%s/css/styles.css" rel="stylesheet" />\\n<form action="https://x/realms/%s/login-actions/authenticate">\\n200' "$tema" "$realm" ;;
-  *well-known*) if rotto http; then printf 000; else printf 200; fi ;;
+  *well-known*) if rotto http || { rotto http_nuovo && [[ "$*" == */realms/p-gestione/* ]]; }; then printf 000; else printf 200; fi ;;
   */protocol/openid-connect/token*) cat > "$F/login"; if rotto login; then echo '{"error":"invalid_grant"}'; else echo '{"access_token":"TOKENSEGRETO"}'; fi ;;
   *"-X PUT"*) cat >/dev/null; if rotto put; then printf 403; else echo "$*" >> "$F/assegnati"; printf 204; fi ;;
   *"-X DELETE"*) cat >/dev/null ;;
@@ -90,7 +90,7 @@ while [ $# -gt 0 ]; do case "$1" in -d) db="$2"; shift ;; -c) q+=("$2"); shift ;
 for s in "\${q[@]}"; do
   case "$s" in
     "show server_version_num") cat "$F/pgver" ;;
-    "select name from realm order by name") cat "$F/db/$db" 2>/dev/null ;;
+    "select name from realm order by name") if rotto elenco_prima_volta && [ ! -e "$F/letto" ]; then : > "$F/letto"; exit 1; fi; cat "$F/db/$db" 2>/dev/null ;;
     "select datname"*) ls "$F/db" ;;
     "select rolname"*) echo kcutente ;;
     "select pg_get_userbyid"*) l=c; n=0; rotto icu && l=i; rotto impostazioni && n=2; echo "kcutente|UTF8|en_US.utf8|en_US.utf8|$l|$n" ;;
@@ -340,10 +340,79 @@ describe('verifica', () => {
     expect(r.out).toContain(testo);
   });
 
-  it('segnala un realm sparito', () => {
+  it('segnala per nome un realm sparito e si ferma, anche se ce n’è uno nuovo', () => {
     assegnati();
-    writeFileSync(join(finto, 'db/keycloak'), 'arch\nmaster\n');
-    expect(lancia('verifica').out).toContain('non coincidono');
+    writeFileSync(join(finto, 'db/keycloak'), 'arch\nmaster\np-gestione\n');
+    const r = lancia('verifica', 'PROVATO\n');
+    expect(r.codice, r.out).toBe(1);
+    expect(r.out).toContain("PROBLEMA: mancano dei realm che c'erano prima: heyciar\n");
+    expect(r.out).toContain("Realm nuovi, creati dopo l'aggiornamento: p-gestione");
+    expect(r.out).toContain('STOP');
+    expect(stato()).toContain('VERIFICATA=no');
+  });
+
+  it('un realm nuovo è accettato e si arriva a PROVATO', () => {
+    assegnati();
+    writeFileSync(join(finto, 'temi'), 'arch|heyciar|no\nheyciar||si\nmaster||si\np-gestione||si\n');
+    writeFileSync(join(finto, 'db/keycloak'), 'arch\nheyciar\nmaster\np-gestione\n');
+    const r = lancia('verifica', 'PROVATO\n');
+    expect(r.codice, r.out).toBe(0);
+    expect(r.out).toContain("Realm nuovi, creati dopo l'aggiornamento: p-gestione");
+    expect(r.out).toContain('realm p-gestione: accesso OK');
+    expect(r.out).toContain('ESITO: DA CONTROLLARE A MANO: arch\n');
+    expect(r.out).not.toContain('PROBLEMA');
+    expect(stato()).toContain('VERIFICATA=si');
+  });
+
+  it.each([
+    ['p-gestione|mio|si', 'tema_p-gestione', 'accesso che non va: p-gestione.'],
+    ['p-gestione||si', 'http_nuovo', 'accesso che non va: p-gestione.'],
+    ['p-gestione||no', '', "Realm nuovi con l'accesso NON PROVATO (da controllare quando vuoi): p-gestione"],
+  ])('un realm nuovo con accesso rotto o non provato è solo una nota (%s, %s)', (riga, guasto, testo) => {
+    assegnati();
+    writeFileSync(join(finto, 'temi'), `arch|heyciar|si\nheyciar||si\nmaster||si\n${riga}\n`);
+    writeFileSync(join(finto, 'db/keycloak'), 'arch\nheyciar\nmaster\np-gestione\n');
+    const r = lancia('verifica', '', guasto);
+    expect(r.codice, r.out).toBe(0);
+    expect(r.out).toContain(testo);
+    expect(r.out).not.toContain('PROBLEMA');
+    expect(r.out).not.toContain('PROVATO?');
+    expect(r.out).toContain('ESITO: OK');
+    expect(stato()).toContain('VERIFICATA=si');
+  });
+
+  it.each([
+    ['con un realm nuovo', 'arch\nheyciar\nmaster\np-gestione\n', true],
+    ['senza realm nuovi', 'arch\nheyciar\nmaster\n', false],
+  ])('errori nel log %s: resta un PROBLEMA', (_caso, realm, avviso) => {
+    assegnati();
+    writeFileSync(join(finto, 'db/keycloak'), realm);
+    const r = lancia('verifica', '', 'chiave');
+    expect(r.codice, r.out).toBe(1);
+    expect(r.out).toContain('PROBLEMA: errori nel log');
+    expect(r.out).toContain("STOP: ci sono problemi: incolla l'output. Se Keycloak non funziona: 'ritorna'.");
+    expect(r.out.includes('possono venire da un realm nuovo (p-gestione)')).toBe(avviso);
+    expect(r.out.includes("Incolla l'output PRIMA di lanciare 'ritorna'")).toBe(avviso);
+  });
+
+  it('hotspot sparito con hotspot-staging presente è un PROBLEMA', () => {
+    assegnati();
+    conStato(stato().replace(/^REALM=.*$/m, 'REALM=arch,heyciar,hotspot,hotspot-staging,master'));
+    writeFileSync(join(finto, 'db/keycloak'), 'arch\nheyciar\nhotspot-staging\nmaster\n');
+    const r = lancia('verifica');
+    expect(r.codice, r.out).toBe(1);
+    expect(r.out).toContain("PROBLEMA: mancano dei realm che c'erano prima: hotspot\n");
+    expect(r.out).not.toContain('Realm nuovi');
+  });
+
+  it('nomi simili non sono confusi (hotspot e hotspot-staging)', () => {
+    assegnati();
+    conStato(stato().replace(/^REALM=.*$/m, 'REALM=arch,heyciar,hotspot-staging,master'));
+    writeFileSync(join(finto, 'db/keycloak'), 'arch\nheyciar\nhotspot\nmaster\n');
+    const r = lancia('verifica');
+    expect(r.codice, r.out).toBe(1);
+    expect(r.out).toContain("mancano dei realm che c'erano prima: hotspot-staging\n");
+    expect(r.out).toContain("Realm nuovi, creati dopo l'aggiornamento: hotspot\n");
   });
 });
 
@@ -371,6 +440,28 @@ describe('ritorna', () => {
       expect(ritorna().out).toContain('già stato completato');
     });
 
+    it('prima della conferma avvisa per nome dei realm nuovi che spariranno', () => {
+      writeFileSync(join(finto, 'db/keycloak'), 'arch\nheyciar\nmaster\np-gestione\n');
+      const r = lancia('ritorna', 'no\n');
+      expect(r.codice, r.out).toBe(1);
+      expect(r.out).toMatch(/spariscono dal Keycloak in uso: p-gestione\n[\s\S]*scrivi RITORNA/);
+      expect(file('db/keycloak')).toContain('p-gestione');
+    });
+
+    it('senza realm nuovi non avvisa', () => {
+      writeFileSync(join(finto, 'db/keycloak'), 'arch\nheyciar\nmaster\n');
+      const r = ritorna();
+      expect(r.codice, r.out).toBe(0);
+      expect(r.out).not.toContain('ATTENZIONE: tornando indietro');
+    });
+
+    it('se non legge l’elenco dei realm lo dice e torna indietro lo stesso', () => {
+      const r = ritorna('elenco_prima_volta');
+      expect(r.codice, r.out).toBe(0);
+      expect(r.out).toContain("non riesco a leggere l'elenco dei realm");
+      expect(stato()).toContain('FASE=ritornato');
+    });
+
     it.each(['restore', 'crea'])('guasto %s: rimette il database di prima e riaccende la nuova', (guasto) => {
       const r = ritorna(guasto);
       expect(r.codice, r.out).toBe(1);
@@ -395,8 +486,18 @@ describe('ritorna', () => {
       writeFileSync(join(finto, 'repliche'), '0\n');
       const r = ritorna();
       expect(r.codice, r.out).toBe(0);
+      expect(r.out).toContain('spariscono dal Keycloak in uso: migrato'); // letto dal database messo da parte
       expect(file('db/keycloak')).toBe('arch\nheyciar\nmaster\n');
       expect(database().some((d) => d.startsWith('keycloak_parziale_'))).toBe(true);
+    });
+
+    it('ritorno a metà senza il database messo da parte: l’avviso legge quello in uso e non blocca', () => {
+      writeFileSync(join(casa, 'keycloak-aggiorna/stato'), `${stato().replace('FASE=aggiornato', 'FASE=ritorno_db')}FALLITA=keycloak_fallita_20260101000000\n`);
+      const r = ritorna();
+      expect(r.codice, r.out).toBe(0);
+      expect(r.out).toContain('spariscono dal Keycloak in uso: migrato');
+      expect(r.out).not.toContain("non riesco a leggere l'elenco dei realm");
+      expect(stato()).toContain('FASE=ritornato');
     });
 
     it('se non trova il database giusto, Keycloak resta fermo', () => {

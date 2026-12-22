@@ -20,7 +20,14 @@ Convenzioni:
 
 ## Ordine
 
-1. Prima: passo E (Keycloak 26.8.x) di `docs/sicurezza/vps-2026-12-19.md`. Il passo C (console admin chiusa da internet) è già fatto (2026-12-22). **Prima di creare `p-gestione` chiudi le prove dell'aggiornamento di Keycloak** (passo E4: prove a mano, poi `verifica` e `PROVATO`).
+1. Prima: passo E (Keycloak 26.8.x) di `docs/sicurezza/vps-2026-12-19.md`. Il passo C (console admin chiusa da internet) è già fatto (2026-12-22). `p-gestione` si può creare anche se la `verifica` del passo E4 è ancora aperta (non hai ancora scritto `PROVATO`). In quel caso:
+   - `pulisci` (E6) resta bloccato finché non scrivi `PROVATO`;
+   - `ritorna` (E5) **toglie `p-gestione` dal Keycloak in uso**: rimette il database di prima dell'aggiornamento. Quello aggiornato viene rinominato e sparisce davvero solo con `pulisci`. Lo script avvisa per nome prima di chiedere la conferma;
+   - prima di rilanciare `verifica` o di lanciare `ritorna` va ricopiato lo script sul VPS: quello vecchio in `verifica` segnala il realm nuovo come `PROBLEMA`, e in `ritorna` non avvisa dei realm nuovi (Dove: Mac, con WireGuard acceso):
+
+     ```bash
+     cd /Users/elia/offline/REPO-locali/fatturazione-core && scp scripts/vps/keycloak-aggiorna.sh vps-se:keycloak-aggiorna.sh
+     ```
 2. Passi 0-10 di questa guida: si possono fare subito, prima del rilascio 0.2.0.
 3. Passi 12.1 e 12.1b: prove di Keycloak da solo, prima del rilascio.
 4. Passo 12.2: pulizia delle prove, subito dopo, prima del rilascio.
@@ -41,13 +48,7 @@ cd /Users/elia/offline/REPO-locali/fatturazione-core && echo '10.10.0.1 auth.gaz
 
 Apri `https://auth.gazzolaelia.it/admin/master/console/` ed entra con il tuo utente amministratore. Cosa devi vedere: la console. Lasciala **aperta per tutto il lavoro**; le prove di accesso si fanno in una finestra privata separata.
 
-La riga va tolta a fine lavoro (Dove: Mac):
-
-```bash
-cd /Users/elia/offline/REPO-locali/fatturazione-core && sudo sed -i '' '/ auth\.gazzolaelia\.it$/d' /etc/hosts && grep -c auth.gazzolaelia.it /etc/hosts
-```
-
-Atteso: `0`.
+La riga va tolta solo a fine lavoro, **non adesso**: il comando è al passo 14, in fondo alla guida.
 
 Se la console non si apre pur con WireGuard acceso, ripiego con un tunnel temporaneo. Anche questo richiede WireGuard, perché `ssh vps-se` passa dalla VPN. (Dove: Mac; resta in esecuzione finché lo chiudi con Ctrl+C; chiede la password di `sudo` del VPS):
 
@@ -69,7 +70,7 @@ Qui si crea il **realm**. Il client, che ha lo stesso nome, si crea dopo, al pas
 4. **Realm settings** > **User profile**: apri `email` e metti **Required field** SPENTO, **Save**; poi fai lo stesso con `lastName`. Serve perché di ogni persona teniamo solo il nome di battesimo (#76).
 5. Sempre in **User profile** > **Create attribute**: **Attribute [Name]** `business`, **Multivalued** acceso, **Required field** spento, in **Permission** lascia modificare e vedere **solo Admin** (la casella **User** resta spenta). **Create**. Importante: se l'utente potesse modificarlo, potrebbe darsi da solo altre attività.
 
-Cosa devi vedere: in alto a sinistra `p-gestione`. Poi il controllo dal Mac. Con la riga del passo 0 nel file `hosts` funziona **solo con WireGuard acceso** (senza la riga funziona anche senza VPN, perché le pagine di login sono pubbliche); la riga va tolta a fine lavoro (passo 0).
+Cosa devi vedere: in alto a sinistra `p-gestione`. Poi il controllo dal Mac. Con la riga del passo 0 nel file `hosts` funziona **solo con WireGuard acceso** (senza la riga funziona anche senza VPN, perché le pagine di login sono pubbliche); la riga va tolta a fine lavoro (passo 14).
 
 ```bash
 cd /Users/elia/offline/REPO-locali/fatturazione-core && curl -s https://auth.gazzolaelia.it/realms/p-gestione/.well-known/openid-configuration | head -c 120; echo
@@ -286,11 +287,11 @@ cd /Users/elia/offline/REPO-locali/fatturazione-core && echo "$U&prompt=login&ma
 
 ### 12.2 Pulizia (subito dopo la 12.1 e la 12.1b, prima del rilascio)
 
-Elimina il client `prova-acr`. **Disattiva** l'utente `prova-mfa` (**Users** > `prova-mfa` > **Enabled** OFF): serve ancora per la 12.3, dove lo riattivi. Togli la riga da `/etc/hosts` (passo 0).
+Elimina il client `prova-acr`. **Disattiva** l'utente `prova-mfa` (**Users** > `prova-mfa` > **Enabled** OFF): serve ancora per la 12.3, dove lo riattivi. Togli la riga da `/etc/hosts` (comando al passo 14).
 
 ### 12.3 Sul portale (dopo il rilascio 0.2.0)
 
-Prima riattiva `prova-mfa`, spento al passo 12.2: entra nella console (passo 0), **Users** > `prova-mfa` > **Enabled** ON, poi togli di nuovo la riga dal file `hosts`.
+Prima riattiva `prova-mfa`, spento al passo 12.2: entra nella console (passo 0), **Users** > `prova-mfa` > **Enabled** ON, poi togli di nuovo la riga dal file `hosts` (passo 14).
 
 1. Finestra privata, `https://gestione.gazzolaelia.it/dashboard`, entra come `prova-mfa` (password e OTP): il portale si apre. Con la password sbagliata o senza codice non si entra.
 2. Aspetta più di 5 minuti e apri una pagina: il portale chiede di nuovo il codice (#112, #118). Premi il pulsante, inserisci ciò che Keycloak chiede: torni nel portale. Il servizio accetta il rinnovo solo se avvenuto da meno di 120 secondi.
@@ -299,7 +300,7 @@ Prima riattiva `prova-mfa`, spento al passo 12.2: entra nella console (passo 0),
 
 Attenzione: 5 accessi rifiutati in 10 minuti dalla stessa rete bloccano il callback del portale per 15 minuti.
 
-Finite le prove, elimina l'utente `prova-mfa` dalla console (passo 0) e togli di nuovo la riga dal file `hosts`.
+Finite le prove, elimina l'utente `prova-mfa` dalla console (passo 0) e togli di nuovo la riga dal file `hosts` (passo 14).
 
 ## 13. Se qualcosa va storto
 
@@ -307,3 +308,13 @@ Finite le prove, elimina l'utente `prova-mfa` dalla console (passo 0) e togli di
 - Il portale dice "Accesso non consentito": controlla ruolo (passo 5 e 9), `business` per i non owner, mapper AMR (passo 6.3).
 - Il portale dice "Accesso non disponibile": il servizio non raggiunge Keycloak o il segreto del client è sbagliato. [DA VERIFICARE] al primo rilascio che il pod raggiunga `auth.gazzolaelia.it`: la NetworkPolicy applicata deve consentire l'uscita verso i pod di Traefik sulla porta 8443 (il DNAT del cluster riscrive lì la 443).
 - Copia delle impostazioni del realm, utile come promemoria: **Realm settings** > **Action** > **Partial export**. Non contiene utenti, password, OTP né segreti: il ripristino vero è il backup del database di Keycloak (passo E2 del documento VPS).
+
+## 14. Togliere la riga dal file `hosts`
+
+Si fa per ultimo, quando hai finito di usare la console (e nelle pause tra una prova e l'altra, dove la guida lo dice). Toglie la riga aggiunta al passo 0. (Dove: Mac; chiede la password del Mac):
+
+```bash
+cd /Users/elia/offline/REPO-locali/fatturazione-core && sudo sed -i '' '/ auth\.gazzolaelia\.it$/d' /etc/hosts && grep -c auth.gazzolaelia.it /etc/hosts
+```
+
+Atteso: `0`.

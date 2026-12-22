@@ -61,6 +61,12 @@ sql() { # database, query (nessun segreto nella query)
 elenco_db() { sql postgres "select datname from pg_database where not datistemplate"; }
 elenco_realm() { sql "$1" "select name from realm order by name"; }
 ha_realm_arch() { local r; r=$(elenco_realm "$1") || return 1; grep -q -x arch <<<"$r"; }
+solo_in() { # righe (realm) di $1 che non ci sono in $2: nome intero, non una parte (hotspot non è hotspot-staging)
+  local r
+  while IFS= read -r r; do
+    [ -z "$r" ] || grep -q -x -F -- "$r" <<<"$2" || printf '%s\n' "$r"
+  done <<<"$1"
+}
 rinomina_db() { sql postgres "ALTER DATABASE \"$1\" RENAME TO \"$2\""; }
 
 # Proprietario, codifica, ordinamento e permessi del database: servono per ricrearlo uguale. Se c'è qualcosa che non so ricreare, mi fermo.
@@ -650,19 +656,28 @@ cmd_verifica() {
   [ "$img" = "$NUOVA" ] || { echo "PROBLEMA: non è la $VERSIONE"; problemi=1; }
   ora=$(elenco_realm "$DB") || muori "lettura dei realm fallita"
   prima=$(stato_leggi REALM)
+  # I realm creati dopo l'aggiornamento (nuovi) non dicono nulla sull'aggiornamento: se non vanno sono una nota, mai un PROBLEMA.
+  local spariti nuovi="" nuovi_rotti="" nuovi_np="" np=""
   if [ -z "$prima" ]; then echo "PROBLEMA: non ho l'elenco dei realm di prima"; problemi=1
-  elif [ "$(tr ',' '\n' <<<"$prima")" = "$ora" ]; then echo "Realm presenti come prima: $prima"
-  else echo "PROBLEMA: i realm non coincidono. Prima: $prima. Ora: $(paste -sd, - <<<"$ora")"; problemi=1; fi
+  else
+    spariti=$(solo_in "$(tr ',' '\n' <<<"$prima")" "$ora")
+    nuovi=$(solo_in "$ora" "$(tr ',' '\n' <<<"$prima")")
+    if [ -z "$spariti" ]; then echo "Realm presenti come prima: $prima"
+    else echo "PROBLEMA: mancano dei realm che c'erano prima: $(paste -sd, - <<<"$spariti")"; problemi=1; fi
+    [ -z "$nuovi" ] || echo "Realm nuovi, creati dopo l'aggiornamento: $(paste -sd, - <<<"$nuovi")"
+  fi
   while IFS= read -r r; do
     [ -n "$r" ] || continue
     codice=$(http_realm "${r// /%20}")
     echo "  realm $r: HTTP $codice"
-    [ "$codice" = 200 ] || problemi=1
+    if [ "$codice" = 200 ]; then continue; fi
+    if grep -q -x -F -- "$r" <<<"$nuovi"; then nuovi_rotti="$nuovi_rotti$r"$'\n'; else problemi=1; fi
   done <<<"$ora"
   prova_login || muori "non riesco a provare le pagine di login"
   rotti_prima=$(stato_leggi LOGIN_ROTTI_PRIMA)
   while IFS= read -r r; do
     [ -n "$r" ] || continue
+    if grep -q -x -F -- "${r%:*}" <<<"$nuovi"; then nuovi_rotti="$nuovi_rotti${r%:*}"$'\n'; continue; fi
     case ",$rotti_prima," in
       *",$r,"*) gia="$gia${gia:+,}${r%:*}" ;; # stesso realm e stesso motivo di prima
       *) echo "PROBLEMA: l'accesso al realm ${r%:*} si è rotto (o è rotto in modo diverso) con l'aggiornamento"; problemi=1 ;;
@@ -680,9 +695,17 @@ cmd_verifica() {
   ! grep -q '|no|' <<<"$(filtra_clienti noti "$clienti")" || { echo "PROBLEMA: ci sono programmi senza lo scope: lancia 'permessi'"; problemi=1; }
   ! grep -q '|no|' <<<"$(filtra_clienti altri "$clienti")" || nota="$nota"$'\n'"  Programmi non in elenco senza lo scope: se li usi, lancia 'permessi'."
   avvisa_manifest
+  # Prima dell'eventuale STOP: la nota sui realm nuovi si deve vedere anche quando ci sono altri problemi.
+  [ -z "$nuovi_rotti" ] || echo "NOTA, da controllare: realm nuovi con l'accesso che non va: $(sort -u <<<"${nuovi_rotti%$'\n'}" | paste -sd, -). Non dipende dall'aggiornamento: non serve 'ritorna'."
+  [ -z "$err" ] || [ -z "$nuovi" ] || echo "ATTENZIONE: gli errori nel log possono venire da un realm nuovo ($(paste -sd, - <<<"$nuovi")), che 'ritorna' toglierebbe dal Keycloak in uso. Incolla l'output PRIMA di lanciare 'ritorna'."
   [ "$problemi" = 0 ] || muori "ci sono problemi: incolla l'output. Se Keycloak non funziona: 'ritorna'."
   [ "$(stato_leggi FASE)" != nuova_avviata ] || stato_scrivi FASE aggiornato
-  [ -z "$LOGIN_NON_PROVATI" ] || nota="$nota"$'\n'"  Accessi NON PROVATI (provali a mano): $LOGIN_NON_PROVATI"
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    if grep -q -x -F -- "$r" <<<"$nuovi"; then nuovi_np="$nuovi_np${nuovi_np:+,}$r"; else np="$np${np:+,}$r"; fi
+  done <<<"$(tr ',' '\n' <<<"$LOGIN_NON_PROVATI")"
+  [ -z "$np" ] || nota="$nota"$'\n'"  Accessi NON PROVATI (provali a mano): $np"
+  [ -z "$nuovi_np" ] || nota="$nota"$'\n'"  Realm nuovi con l'accesso NON PROVATO (da controllare quando vuoi): $nuovi_np"
   [ -z "$gia" ] || nota="$nota"$'\n'"  Accessi rotti GIÀ PRIMA dell'aggiornamento (restano da sistemare): $gia"
   echo
   echo "Prove a mano, da fare tu (finestra privata del browser):"
@@ -693,7 +716,7 @@ cmd_verifica() {
   echo "  5. finanze: tema e un'email di prova (tema keycloak-theme-finanze, posta del realm)."
   echo "  6. Anche wisp-api, hr-accessi e archportal: un accesso ciascuno."
   [ -z "$(file_con_immagine_vecchia)" ] || nota="$nota"$'\n'"  C'è un file con la versione vecchia di Keycloak (vedi ATTENZIONE sopra): correggi il file PRIMA di riavviare."
-  da_vedere="$gia${gia:+${LOGIN_NON_PROVATI:+,}}$LOGIN_NON_PROVATI"
+  da_vedere="$gia${gia:+${np:+,}}$np"
   if [ -z "$da_vedere" ]; then
     [ ! -f "$STATO" ] || stato_scrivi VERIFICATA si
     echo "ESITO: OK i controlli automatici sono passati.$nota"
@@ -707,6 +730,21 @@ cmd_verifica() {
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
+# Prima della conferma di 'ritorna': i realm creati dopo il dump spariscono dal Keycloak in uso. Solo un avviso, non blocca mai.
+avvisa_realm_nuovi() { # database in uso, fase
+  local prima ora="" nuovi
+  prima=$(stato_leggi REALM)
+  # Ritorno a metà: il database aggiornato può essere già stato messo da parte.
+  [ "$2" != ritorno_db ] || ora=$(elenco_realm "$(stato_leggi FALLITA)" 2>/dev/null) || ora=""
+  [ -n "$ora" ] || ora=$(elenco_realm "$1") || ora=""
+  if [ -z "$prima" ] || [ -z "$ora" ]; then
+    echo "ATTENZIONE: non riesco a leggere l'elenco dei realm, quindi non so se ne hai creati dopo l'aggiornamento (per esempio p-gestione). Se ci sono, tornando indietro spariscono dal Keycloak in uso."
+    return 0
+  fi
+  nuovi=$(solo_in "$ora" "$(tr ',' '\n' <<<"$prima")")
+  [ -z "$nuovi" ] || echo "ATTENZIONE: tornando indietro questi realm, creati dopo l'aggiornamento, spariscono dal Keycloak in uso: $(paste -sd, - <<<"$nuovi")"
+}
+
 # Dopo un ripristino non riuscito: rimette il database di prima del tentativo. Non cancella nulla. Riesce solo se lì c'è il realm arch.
 rimetti_database() { # db fallita
   local db="$1" fallita="$2" dbs
@@ -760,6 +798,7 @@ cmd_ritorna() {
   if [ "$fase" != ripristinato ]; then
     [ -s "$dump" ] || muori "il dump non c'è o è vuoto: $dump. Non ho fermato né modificato nulla."
     scarica_immagine "$vecchia"
+    avvisa_realm_nuovi "$db" "$fase"
   fi
   printf 'Per tornare indietro scrivi RITORNA: '; IFS= read -r R
   [ "$R" = RITORNA ] || muori "annullato, non ho toccato nulla"
