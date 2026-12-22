@@ -8,7 +8,7 @@ Un "realm" è uno spazio separato dentro Keycloak, con i suoi utenti e le sue re
 https://auth.gazzolaelia.it/realms/pgestione
 ```
 
-Il realm `arch` è di un altro progetto: **non si apre in modifica e non si cambia nulla**.
+Il realm `arch` è di un altro progetto: **questa guida non ci cambia nulla**. L'unica modifica prevista lì è il permesso `kc-admin-api` del passo E del documento VPS (#179).
 
 Convenzioni:
 - I nomi in **grassetto** sono le voci della console, in inglese. Se la tua versione ha un'etichetta un po' diversa, scegli la più simile e segnalalo.
@@ -18,7 +18,7 @@ Convenzioni:
 
 ## Ordine
 
-1. Prima: passo E (Keycloak 26.8.x) e passo C (console admin chiusa da internet) di `docs/sicurezza/vps-2026-12-19.md`.
+1. Prima: passo E (Keycloak 26.8.x) di `docs/sicurezza/vps-2026-12-19.md`. Il passo C (console admin chiusa da internet) è già fatto (2026-12-22).
 2. Passi 0-10 di questa guida: si possono fare subito, prima del rilascio 0.2.0.
 3. Passo 12.1: prova di Keycloak da solo, prima del rilascio.
 4. Passo 12.2: prove sul portale, dopo il rilascio 0.2.0.
@@ -27,9 +27,9 @@ Dopo ogni passo fermati, controlla "cosa devi vedere" e solo poi vai avanti.
 
 ## 0. Entrare nella console di amministrazione
 
-- Cosa fa: apre la console passando dalla VPN WireGuard. Perché: da internet `/admin` e il realm `master` sono chiusi (#174). Rischio: nessuna modifica a Keycloak; si aggiunge una riga al file `hosts` del Mac, da togliere alla fine.
+- Cosa fa: apre la console passando dalla VPN. Servono due cose insieme: **WireGuard acceso** e la riga `10.10.0.1 auth.gazzolaelia.it` nel file `hosts` del Mac. Perché: da internet la console e il realm `master` sono chiusi (#174); senza la riga il browser passa da internet e riceve 403. Rischio: nessuna modifica a Keycloak; la riga si toglie alla fine.
 
-Accendi WireGuard sul Mac. Poi (Dove: Mac; chiede la password del Mac). `10.10.0.1` è l'indirizzo del VPS nella VPN letto al passo C1: se è diverso, cambialo.
+Accendi WireGuard sul Mac. Poi (Dove: Mac; chiede la password del Mac). `10.10.0.1` è l'indirizzo del VPS nella VPN.
 
 ```bash
 cd /Users/elia/offline/REPO-locali/fatturazione-core && echo '10.10.0.1 auth.gazzolaelia.it' | sudo tee -a /etc/hosts
@@ -45,13 +45,13 @@ cd /Users/elia/offline/REPO-locali/fatturazione-core && sudo sed -i '' '/ auth\.
 
 Atteso: `0`.
 
-Se la VPN non funziona, ripiego con un tunnel temporaneo (Dove: Mac; resta in esecuzione finché lo chiudi con Ctrl+C; chiede la password di `sudo` del VPS):
+Se la console non si apre pur con WireGuard acceso, ripiego con un tunnel temporaneo. Anche questo richiede WireGuard, perché `ssh vps-se` passa dalla VPN. (Dove: Mac; resta in esecuzione finché lo chiudi con Ctrl+C; chiede la password di `sudo` del VPS):
 
 ```bash
 cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t -L 18080:127.0.0.1:18080 vps-se "sudo k3s kubectl -n platform port-forward --address 127.0.0.1 svc/keycloak 18080:8080"
 ```
 
-Poi apri `http://127.0.0.1:18080/admin/`. [DA VERIFICARE] Keycloak potrebbe rimandarti all'indirizzo pubblico: in quel caso il tunnel non serve e si torna alla VPN (o si annulla il blocco con il passo C4, temporaneamente).
+Poi apri `http://127.0.0.1:18080/admin/`. [DA VERIFICARE] Keycloak potrebbe rimandarti all'indirizzo pubblico: in quel caso il tunnel non serve e si torna alla riga nel file `hosts` (o si annulla temporaneamente il blocco: passo C del documento VPS).
 
 ## 1. Creare il realm `pgestione`
 
@@ -205,7 +205,8 @@ Per i collaboratori, in futuro: `c02`, `c03`, ...; ruolo `amministrazione` o `as
 
 1. **Clients** > **Create client**: **Client ID** `gestione-lettura`, **Next**. **Client authentication** ON; **Standard flow**, **Implicit flow** e **Direct access grants** OFF; SOLO **Service accounts roles** ON. **Next**, nessun indirizzo, **Save**.
 2. Scheda **Service accounts roles** > **Assign role** > filtro **Filter by clients** > `realm-management` > seleziona SOLO `view-events` > **Assign**. Niente `view-users`, `query-users`, `manage-*` o `realm-admin`. Se li avevi già assegnati, toglili (**Unassign**).
-3. Il **Client secret** (scheda **Credentials**) si inserirà dal portale, in **Impostazioni > Variabili**, quando l'export sarà installato. NON va nel Secret di Kubernetes. Fino ad allora lascialo dov'è. [DA VERIFICARE]: il nome del campo nel portale dipende dal codice dell'export, che questa guida non ha verificato.
+3. Scheda **Client scopes**: tra i **Default** deve esserci `kc-admin-api`; se manca, **Add client scope** > `kc-admin-api` > **Add** > **Default**. Perché: le letture passano dalle API di amministrazione e con la 26.8.x, senza questo permesso, `gestione-lettura` riceve un rifiuto (401). [DA VERIFICARE] che lo scope compaia nel realm nuovo.
+4. Il **Client secret** (scheda **Credentials**) si inserirà dal portale, in **Impostazioni > Variabili**, quando l'export sarà installato. NON va nel Secret di Kubernetes. Fino ad allora lascialo dov'è. [DA VERIFICARE]: il nome del campo nel portale dipende dal codice dell'export, che questa guida non ha verificato.
 
 Le letture degli eventi useranno l'indirizzo interno di Keycloak nel cluster, non quello pubblico, perché `/admin` è chiuso da internet (#174). [DA VERIFICARE] con il rilascio dell'export: serve anche una regola in `k8s/networkpolicy.yaml` che permetta al servizio di raggiungere Keycloak.
 
@@ -295,4 +296,4 @@ Elimina l'utente `prova-mfa` e il client `prova-acr`. Togli la riga da `/etc/hos
 - Non riesci più a entrare in `pgestione`: la console admin sta in `master`, quindi resta accessibile. Lì puoi riportare **Browser flow** a `browser` (passo 4, punto 8), ma finché è così il portale rifiuta tutti i login (manca il secondo livello): è voluto.
 - Il portale dice "Accesso non consentito": controlla ruolo (passo 5 e 9), `business` per i non owner, mapper AMR (passo 6.3).
 - Il portale dice "Accesso non disponibile": il servizio non raggiunge Keycloak o il segreto del client è sbagliato. [DA VERIFICARE] al primo rilascio che il pod raggiunga `auth.gazzolaelia.it` sulla porta 443 con la NetworkPolicy applicata.
-- Copia delle impostazioni del realm, utile come promemoria: **Realm settings** > **Action** > **Partial export**. Non contiene utenti, password, OTP né segreti: il ripristino vero è il backup del database di Keycloak (passo E3 del documento VPS).
+- Copia delle impostazioni del realm, utile come promemoria: **Realm settings** > **Action** > **Partial export**. Non contiene utenti, password, OTP né segreti: il ripristino vero è il backup del database di Keycloak (passo E2 del documento VPS).
