@@ -322,7 +322,7 @@ Controllo all'avvio e dopo ogni ripristino: contatore ≥ massimo numero trovato
 |---|---|
 | **1 — Nucleo** | API (sez. 4), dedupe eventi, worker ClickUp, riconciliazione, health/ready, manifest k8s, test (sez. 11) |
 | **2 — SDI** | Generazione XML FatturaPA e invio via provider API (Openapi o A-Cube; costi da confrontare), **DatiBollo** (bollo su fatture senza IVA sopra 77,47 €), stati `inviato_sdi`/`consegnato`/`scartato`, invio **in ordine di numero** (se la n è ancora `riservata` e la n+1 è pronta, attende fino a un timeout configurabile, es. 10 minuti, poi la n si completa o si annulla con motivazione), bozza → approvazione owner prima dell'invio |
-| **3 — Dashboard** | Realm Keycloak dedicato `pgestione` (#168), ruoli `owner` / `amministrazione` / `assistenza` con elenco business per utente, MFA obbligatorio, controlli lato server su ruolo e business, audit |
+| **3 — Dashboard** | Realm Keycloak dedicato `p-gestione` (#168), ruoli `owner` / `amministrazione` / `assistenza` con elenco business per utente, MFA obbligatorio, controlli lato server su ruolo e business, audit |
 | **Dopo** | Servizio ticket centrale (API unica per i SaaS, messaggi in Postgres, riassunto su ClickUp), CRM su ClickUp con sync verso Brevo e ritorno delle disiscrizioni |
 
 La copia del backup fuori dal VPS e la scelta della destinazione sono ancora da fare, in parallelo alla Fase 1.
@@ -346,7 +346,7 @@ La copia del backup fuori dal VPS e la scelta della destinazione sono ancora da 
 
 ## 12. Punti aperti
 
-- [x] Keycloak: realm dedicato `pgestione`, issuer `https://auth.gazzolaelia.it/realms/pgestione` (#168).
+- [x] Keycloak: realm dedicato `p-gestione`, issuer `https://auth.gazzolaelia.it/realms/p-gestione` (#168).
 - [ ] Rate limit reale ClickUp del workspace (100 o 1000 richieste/minuto).
 - [ ] ID di liste e campi custom ClickUp (documenti, Relationship, `business`, `rata`).
 - [ ] GoCardless: `confirmed` oppure `paid_out` come evento che genera il documento (commercialista).

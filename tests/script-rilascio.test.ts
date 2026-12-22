@@ -309,7 +309,7 @@ describe('k8s/app.yaml per la 0.2.0', () => {
 
   it('ConfigMap più Secret danno una configurazione completa: portale, clienti, flussi automatici spenti', () => {
     const cfg = caricaConfig(env);
-    expect(cfg.dashboard?.issuer).toBe('https://auth.gazzolaelia.it/realms/pgestione');
+    expect(cfg.dashboard?.issuer).toBe('https://auth.gazzolaelia.it/realms/p-gestione');
     expect(cfg.dashboard?.urlBase).toBe('https://gestione.gazzolaelia.it');
     expect(cfg.crm?.clientiListId).toBe('901517949675');
     expect(cfg.proforme?.attivo).toBe(false);

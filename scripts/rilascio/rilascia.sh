@@ -211,7 +211,7 @@ $K -n platform get --raw "/api/v1/namespaces/platform/services/fatturazione-core
 echo
 echo "== Keycloak raggiunto dal pod"
 KC=0
-$K -n platform exec deployment/fatturazione-core -- /nodejs/bin/node -e 'fetch("https://auth.gazzolaelia.it/realms/pgestione/.well-known/openid-configuration",{signal:AbortSignal.timeout(10000)}).then(r=>{console.log("HTTP "+r.status);process.exit(r.ok?0:1)}).catch(()=>{console.log("non raggiungibile");process.exit(1)})' || KC=1
+$K -n platform exec deployment/fatturazione-core -- /nodejs/bin/node -e 'fetch("https://auth.gazzolaelia.it/realms/p-gestione/.well-known/openid-configuration",{signal:AbortSignal.timeout(10000)}).then(r=>{console.log("HTTP "+r.status);process.exit(r.ok?0:1)}).catch(()=>{console.log("non raggiungibile");process.exit(1)})' || KC=1
 if [ "$KC" != 0 ]; then
   echo "ESITO: PARZIALE applica $TAG. Il servizio è attivo, ma il pod NON raggiunge Keycloak: il login del portale non funziona. Non tornare indietro da solo, manda questo output. Configurazione precedente in $B"
   exit 3

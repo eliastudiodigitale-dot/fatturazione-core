@@ -38,7 +38,7 @@ const BUCKET = 'registro-prova';
 const conf = (): Pick<Config, 'exportRegistro'> => ({
   exportRegistro: {
     b2: { keyId: '0012345678ab', appKey: APP_KEY, bucket: BUCKET },
-    keycloak: { url: 'http://keycloak:8080', realm: 'pgestione', clientId: 'gestione-lettura', secret: KC_SECRET },
+    keycloak: { url: 'http://keycloak:8080', realm: 'p-gestione', clientId: 'gestione-lettura', secret: KC_SECRET },
   },
 });
 
@@ -724,8 +724,8 @@ describe('export: spento e avvisi', () => {
 
   it('configurazione dall’ambiente: mai un errore di avvio', () => {
     const tutte = { B2_EXPORT_KEY_ID: 'abc', B2_EXPORT_APP_KEY: 'k', B2_EXPORT_BUCKET: BUCKET, KEYCLOAK_EVENTI_URL: 'http://keycloak:8080', KEYCLOAK_EVENTI_SECRET: 's' };
-    const issuer = { KEYCLOAK_ISSUER: 'https://auth.example.org/realms/pgestione', KEYCLOAK_CLIENT_ID: 'g', KEYCLOAK_CLIENT_SECRET: 'x', DASHBOARD_SESSION_SECRET: 's'.repeat(40), DASHBOARD_URL_BASE: 'https://g.example.org' };
-    expect(cfgTest({ ...tutte, ...issuer }).exportRegistro!.keycloak).toMatchObject({ realm: 'pgestione', clientId: 'gestione-lettura' });
+    const issuer = { KEYCLOAK_ISSUER: 'https://auth.example.org/realms/p-gestione', KEYCLOAK_CLIENT_ID: 'g', KEYCLOAK_CLIENT_SECRET: 'x', DASHBOARD_SESSION_SECRET: 's'.repeat(40), DASHBOARD_URL_BASE: 'https://g.example.org' };
+    expect(cfgTest({ ...tutte, ...issuer }).exportRegistro!.keycloak).toMatchObject({ realm: 'p-gestione', clientId: 'gestione-lettura' });
     expect(cfgTest().exportRegistro).toBeUndefined();
     expect(cfgTest().exportIncompleto).toBeUndefined();
     expect(cfgTest({ ...tutte, ...issuer, B2_EXPORT_APP_KEY: '' }).exportIncompleto).toEqual(['B2_EXPORT_APP_KEY']);

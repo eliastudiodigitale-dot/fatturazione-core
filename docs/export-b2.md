@@ -116,7 +116,7 @@ Poi quelli di Keycloak (con questi partono anche gli accessi):
 | --- | --- |
 | `KEYCLOAK_EVENTI_URL` | `http://keycloak:8080` (indirizzo interno del cluster, non quello pubblico) [DA VERIFICARE al primo controllo] |
 | `KEYCLOAK_EVENTI_CLIENT_ID` | `gestione-lettura` (se lo lasci vuoto vale già questo) |
-| `KEYCLOAK_EVENTI_SECRET` | in Keycloak: realm `pgestione` > **Clients** > `gestione-lettura` > **Credentials** > **Client secret** |
+| `KEYCLOAK_EVENTI_SECRET` | in Keycloak: realm `p-gestione` > **Clients** > `gestione-lettura` > **Credentials** > **Client secret** |
 
 Tra un salvataggio e l'altro può comparire un avviso "variabili impostate solo in parte": è normale finché non li hai messi tutti. Il segreto di Keycloak si copia da una finestra all'altra, mai in chat.
 

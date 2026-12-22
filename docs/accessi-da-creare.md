@@ -19,12 +19,12 @@ Principio comune: un'identità per scopo, minimo privilegio, nessun segreto nel 
 6. **Ruolo proprio per n8n** (punto aperto SPEC 12): n8n oggi usa il superutente `services` e può leggere `fatturazione`. Proposta: n8n parla solo con l'API (token `N8N_TOKEN`), il suo ruolo DB perde ogni accesso a `fatturazione`.
 
 ## Keycloak (namespace `platform`, `https://auth.gazzolaelia.it`; guida in `docs/keycloak-mfa.md`)
-7. **Realm `pgestione`** (#168) con ruoli `owner` / `amministrazione` / `assistenza`, MFA obbligatoria (SPEC 10); guida in `docs/keycloak-mfa.md`.
-8. **Client `fatturazione-portale`** [nome proposto] (confidential, Authorization Code + PKCE) per il portale.
+7. **Realm `p-gestione`** (#168) con ruoli `owner` / `amministrazione` / `assistenza`, MFA obbligatoria (SPEC 10); guida in `docs/keycloak-mfa.md`.
+8. **Client `p-gestione`** (confidential, Authorization Code + PKCE) per il portale. Ha lo stesso nome del realm (#181), ma si crea a parte, in **Clients** dentro il realm.
 9. ~~Client `fatturazione-core` (bearer-only)~~: superato, il portale fa il login Keycloak e tiene una sessione propria; non va creato.
    - **Client `gestione-lettura`** (#156, confidential, solo service account, unico ruolo `view-events`) per l'export degli eventi.
 10. **Client service-account `n8n-fatturazione`** (client credentials) come alternativa futura al `N8N_TOKEN` statico.
-11. **Client service-account `claude-admin`** per un agente che gestisce utenti/ruoli: solo `manage-users`/`view-users` del realm `pgestione`, mai il realm `master`. [DA DECIDERE] se lo vuoi.
+11. **Client service-account `claude-admin`** per un agente che gestisce utenti/ruoli: solo `manage-users`/`view-users` del realm `p-gestione`, mai il realm `master`. [DA DECIDERE] se lo vuoi.
 
 ## Servizi esterni
 12. **ClickUp**: utente/token dedicato "bot fatturazione" (`CLICKUP_TOKEN`), così la quota e l'audit sono separati da n8n e dalla dashboard. [DA VERIFICARE] limite richieste del workspace.

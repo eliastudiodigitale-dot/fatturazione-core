@@ -18,8 +18,8 @@ Stato di partenza: sul VPS gira `fatturazione-core:0.1.4` (namespace `platform`)
 | Cosa | Dove è spiegata |
 |---|---|
 | Keycloak portato alla 26.8.x (passo E) | `docs/sicurezza/vps-2026-12-19.md` |
-| Realm `pgestione`, utenti, client del portale e prova 12.1 | `docs/keycloak-mfa.md`, passi 0-10, 12.1, 12.1b e 12.2 |
-| Nome del client del portale: `fatturazione-portale` | **proposto, da confermare da te**. Se ne scegli un altro, va cambiato anche in `k8s/app.yaml` prima del rilascio |
+| Realm `p-gestione`, utenti, client del portale e prova 12.1 | `docs/keycloak-mfa.md`, passi 0-10, 12.1, 12.1b e 12.2 |
+| Realm e client del portale hanno lo stesso nome, `p-gestione`, ma si creano in due punti diversi della console (#181) | `docs/keycloak-mfa.md`, passo 1 (realm) e passo 6.1 (client) |
 | Versione 0.2.0 in `package.json`, regola di rete verso Keycloak pubblico in `k8s/networkpolicy.yaml` e voci `BREVO_SMTP_*`/`BREVO_MITTENTE_*` tolte dal catalogo (#153), committate e inviate (`git push`, lo fai tu) | finché mancano, il passo 3 si ferma da solo |
 | Docker Desktop acceso sul Mac (per i test e per l'immagine) | |
 | Decidere se la 011 (copia del registro su B2) entra ora o dopo (#170) | `docs/migrazione-011.md` |
@@ -99,7 +99,7 @@ cd /Users/elia/offline/REPO-locali/fatturazione-core && scp scripts/vps/crea-sec
 - **Cosa fa:** aggiunge due valori al Secret esistente, senza toccare gli altri: il segreto del client Keycloak (lo incolli) e il segreto di sessione (premi Invio: lo genera il VPS).
 - **Perché:** senza tutti e due il programma nuovo non parte. **Rischio:** un segreto del client sbagliato fa fallire il login, non la numerazione.
 
-Il segreto del client si legge in Keycloak: realm `pgestione` > Clients > `fatturazione-portale` > Credentials.
+Il segreto del client si legge in Keycloak: realm `p-gestione` > Clients > `p-gestione` > Credentials.
 
 ```
 cd /Users/elia/offline/REPO-locali/fatturazione-core && scp scripts/vps/imposta-chiavi-crm.sh vps-se:/tmp/imposta-chiavi-crm.sh && ssh -t vps-se 'bash /tmp/imposta-chiavi-crm.sh; r=$?; rm -f /tmp/imposta-chiavi-crm.sh; exit $r'
@@ -227,22 +227,18 @@ Chiede di scrivere `SI`.
 
 **Esito atteso:** quattro verifiche `OK`, `salvata in ...`, `{"pronto":true}`, `HTTP 200` per Keycloak, `ESITO: OK applica 0.2.0`. **Cosa incollare:** tutto. **Tornare indietro:** se fallisce, lo script stampa i passi e non li esegue; vedi sotto. Con `ESITO: PARZIALE` il servizio è attivo ma il login del portale non funziona: non tornare indietro da solo, incolla tutto. Un secondo `applica` riusa il primo salvataggio.
 
-## Passo 10B. Proposta, da decidere prima del rilascio: attività nel flusso n8n
+## Passo 10B. Attività nel flusso n8n
 - **Cosa fa:** nel flusso n8n che manda i documenti al servizio sostituisce i vecchi nomi delle attività con i numeri degli spazi ClickUp, poi lo riaccende.
 - **Perché:** dalla 0.2.0 l'attività è il numero dello spazio. **Rischio:** il servizio non controlla l'attività mandata da n8n: un errore di copia può far nascere un documento, con il suo numero, con l'attività sbagliata.
-- **Da decidere:** cosa succede a un progetto **senza attività indicata**. **A (consigliata):** va a visual. **B:** il flusso dà errore e non consuma numeri.
+- **Progetto senza attività indicata** (Business vuoto): va a visual (#182).
 
 Il flusso è spento da prima del 9B. In n8n apri "auto_pro-forma", nodo **Busta per il servizio**. Cerca la riga che inizia con `const C = {` e sostituisci solo questo pezzo:
 
     "businessPredefinito":"gazzolaelia.it","aliasBusiness":{"studio digitale di elia gazzola":"gazzolaelia.it"}
 
-Con la scelta **A** mettici questo (copialo per intero):
+Mettici questo (copialo per intero):
 
     "businessPredefinito":"90158195857","aliasBusiness":{"visual":"90158195857","visual.gazzolaelia.it":"90158195857","reti":"901510121735","reti.gazzolaelia.it":"901510121735","heyciar":"1201170000006998","heyciar.it":"1201170000006998","studio digitale di elia gazzola":"90158195857"}
-
-Con la scelta **B** mettici questo:
-
-    "businessPredefinito":"","aliasBusiness":{"visual":"90158195857","visual.gazzolaelia.it":"90158195857","reti":"901510121735","reti.gazzolaelia.it":"901510121735","heyciar":"1201170000006998","heyciar.it":"1201170000006998","studio digitale di elia gazzola":"90158195857"}
 
 Salva, poi rimetti l'interruttore **Active** su acceso. [DA VERIFICARE] che il nodo sul tuo n8n sia uguale a quello in `n8n/auto-proforma-servizio.json`: se la riga non c'è, lascia il flusso spento, fermati e dillo.
 

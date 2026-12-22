@@ -1,12 +1,14 @@
-# Keycloak: il realm `pgestione` del portale, con MFA obbligatoria (guida passo passo)
+# Keycloak: il realm `p-gestione` del portale, con MFA obbligatoria (guida passo passo)
 
 Per chi: Elia. Si fa a mano nella console di Keycloak. Applica le decisioni #54.5 (solo Keycloak, MFA obbligatoria), #76, #112, #118, #119, #156, #168 e #174.
 
-Un "realm" è uno spazio separato dentro Keycloak, con i suoi utenti e le sue regole. Il portale di fatturazione ne ha uno tutto suo, `pgestione`. L'indirizzo che il servizio userà è:
+Un "realm" è uno spazio separato dentro Keycloak, con i suoi utenti e le sue regole. Il portale di fatturazione ne ha uno tutto suo, `p-gestione`. L'indirizzo che il servizio userà è:
 
 ```
-https://auth.gazzolaelia.it/realms/pgestione
+https://auth.gazzolaelia.it/realms/p-gestione
 ```
+
+Anche il client del portale (l'applicazione registrata dentro il realm) si chiama `p-gestione`. Stesso nome, ma sono due cose create in due punti diversi della console: il realm al passo 1 (selettore in alto a sinistra), il client al passo 6 (voce **Clients**, dentro il realm).
 
 Il realm `arch` è di un altro progetto: **questa guida non ci cambia nulla**. L'unica modifica prevista lì è il permesso `kc-admin-api` del passo E del documento VPS (#179).
 
@@ -18,7 +20,7 @@ Convenzioni:
 
 ## Ordine
 
-1. Prima: passo E (Keycloak 26.8.x) di `docs/sicurezza/vps-2026-12-19.md`. Il passo C (console admin chiusa da internet) è già fatto (2026-12-22). **Prima di creare `pgestione` chiudi le prove dell'aggiornamento di Keycloak** (passo E4: prove a mano, poi `verifica` e `PROVATO`).
+1. Prima: passo E (Keycloak 26.8.x) di `docs/sicurezza/vps-2026-12-19.md`. Il passo C (console admin chiusa da internet) è già fatto (2026-12-22). **Prima di creare `p-gestione` chiudi le prove dell'aggiornamento di Keycloak** (passo E4: prove a mano, poi `verifica` e `PROVATO`).
 2. Passi 0-10 di questa guida: si possono fare subito, prima del rilascio 0.2.0.
 3. Passi 12.1 e 12.1b: prove di Keycloak da solo, prima del rilascio.
 4. Passo 12.2: pulizia delle prove, subito dopo, prima del rilascio.
@@ -55,25 +57,27 @@ cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t -L 18080:127.0.0.
 
 Poi apri `http://127.0.0.1:18080/admin/`. [DA VERIFICARE] Keycloak potrebbe rimandarti all'indirizzo pubblico: in quel caso il tunnel non serve e si torna alla riga nel file `hosts` (o si annulla temporaneamente il blocco: passo C del documento VPS).
 
-## 1. Creare il realm `pgestione`
+## 1. Creare il realm `p-gestione`
 
 - Cosa fa: crea lo spazio del portale. Perché: isola il portale dagli altri progetti (#168). Rischio: basso, è uno spazio nuovo e vuoto. L'unico errore serio è lavorare nel realm sbagliato: controlla sempre il nome in alto a sinistra.
 
+Qui si crea il **realm**. Il client, che ha lo stesso nome, si crea dopo, al passo 6.
+
 1. Selettore del realm (in alto a sinistra) > **Create realm** (in alcune versioni: **Manage realms** > **Create realm**).
-2. **Realm name**: `pgestione` (tutto minuscolo, non si cambia più: fa parte dell'indirizzo). **Enabled** acceso. **Create**.
+2. **Realm name**: `p-gestione` (tutto minuscolo, non si cambia più: fa parte dell'indirizzo). **Enabled** acceso. **Create**.
 3. **Realm settings** > **Login**: **User registration** SPENTO, **Forgot password** SPENTO, **Remember me** SPENTO. Se compare un pulsante per salvare, premilo.
 4. **Realm settings** > **User profile**: apri `email` e metti **Required field** SPENTO, **Save**; poi fai lo stesso con `lastName`. Serve perché di ogni persona teniamo solo il nome di battesimo (#76).
 5. Sempre in **User profile** > **Create attribute**: **Attribute [Name]** `business`, **Multivalued** acceso, **Required field** spento, in **Permission** lascia modificare e vedere **solo Admin** (la casella **User** resta spenta). **Create**. Importante: se l'utente potesse modificarlo, potrebbe darsi da solo altre attività.
 
-Cosa devi vedere: in alto a sinistra `pgestione`. Poi il controllo dal Mac. Con la riga del passo 0 nel file `hosts` funziona **solo con WireGuard acceso** (senza la riga funziona anche senza VPN, perché le pagine di login sono pubbliche); la riga va tolta a fine lavoro (passo 0).
+Cosa devi vedere: in alto a sinistra `p-gestione`. Poi il controllo dal Mac. Con la riga del passo 0 nel file `hosts` funziona **solo con WireGuard acceso** (senza la riga funziona anche senza VPN, perché le pagine di login sono pubbliche); la riga va tolta a fine lavoro (passo 0).
 
 ```bash
-cd /Users/elia/offline/REPO-locali/fatturazione-core && curl -s https://auth.gazzolaelia.it/realms/pgestione/.well-known/openid-configuration | head -c 120; echo
+cd /Users/elia/offline/REPO-locali/fatturazione-core && curl -s https://auth.gazzolaelia.it/realms/p-gestione/.well-known/openid-configuration | head -c 120; echo
 ```
 
-Atteso: un testo che inizia con `{"issuer":"https://auth.gazzolaelia.it/realms/pgestione"`.
+Atteso: un testo che inizia con `{"issuer":"https://auth.gazzolaelia.it/realms/p-gestione"`.
 
-Tutti i passi che seguono si fanno **nel realm `pgestione`**.
+Tutti i passi che seguono si fanno **nel realm `p-gestione`**.
 
 ## 2. Blocco dei tentativi di accesso
 
@@ -95,7 +99,7 @@ Tutti i passi che seguono si fanno **nel realm `pgestione`**.
 
 ## 4. Il percorso di accesso `browser-mfa` (con lo step-up a 5 minuti)
 
-- Cosa fa: definisce cosa chiede Keycloak quando si entra. Livello 1 = password (vale 8 ore). Livello 2 = codice OTP o passkey (vale 5 minuti). Perché: #112 e #119 (OTP rinfrescato ogni 5 minuti). Rischio: un percorso sbagliato blocca il login di `pgestione` (non quello della tua console admin, che sta in `master`, né quello di `arch`).
+- Cosa fa: definisce cosa chiede Keycloak quando si entra. Livello 1 = password (vale 8 ore). Livello 2 = codice OTP o passkey (vale 5 minuti). Perché: #112 e #119 (OTP rinfrescato ogni 5 minuti). Rischio: un percorso sbagliato blocca il login di `p-gestione` (non quello della tua console admin, che sta in `master`, né quello di `arch`).
 
 1. **Authentication** > **Flows** > sulla riga **browser**, i tre puntini > **Duplicate** > nome `browser-mfa`.
 2. Apri `browser-mfa` e arriva a questa struttura, cancellando le voci copiate che non servono:
@@ -134,15 +138,15 @@ Cosa devi vedere: nell'elenco dei flussi, `browser-mfa` indicato come usato dal 
 
 Poi rendili visibili al portale: **Client scopes** > **roles** > **Mappers** > **realm roles** > **Add to ID token** acceso > **Save**. Senza questo il portale risponde che non hai nessun ruolo.
 
-## 6. Il client del portale `fatturazione-portale`
+## 6. Il client del portale `p-gestione`
 
-- Cosa fa: registra il portale in Keycloak ("client" = l'applicazione che chiede il login). Il nome `fatturazione-portale` è quello proposto. Perché: solo il portale, con il suo segreto, può completare il login. Rischio: un indirizzo di ritorno sbagliato fa fallire il login; uno troppo largo (con `*`) lo renderebbe attaccabile.
+- Cosa fa: registra il portale in Keycloak ("client" = l'applicazione che chiede il login). Il client ha lo stesso nome del realm, `p-gestione` (#181). Perché: solo il portale, con il suo segreto, può completare il login. Rischio: un indirizzo di ritorno sbagliato fa fallire il login; uno troppo largo (con `*`) lo renderebbe attaccabile.
 
 ### 6.1 Creazione
 
-**Clients** > **Create client**:
+Qui si crea il **client**, non il realm: controlla che in alto a sinistra ci sia già il realm `p-gestione` (passo 1), poi nel menu **Clients** > **Create client**:
 
-1. **Client type** `OpenID Connect`, **Client ID** `fatturazione-portale`, **Next**.
+1. **Client type** `OpenID Connect`, **Client ID** `p-gestione`, **Next**.
 2. **Client authentication** ON. **Authorization** OFF. In **Authentication flow**: SOLO **Standard flow** ON. **Implicit flow**, **Direct access grants** e **Service accounts roles** OFF. Se c'è la scelta PKCE, `S256`. **Next**.
 3. **Valid redirect URIs**, esattamente: `https://gestione.gazzolaelia.it/dashboard/callback`
 4. **Valid post logout redirect URIs**, esattamente: `https://gestione.gazzolaelia.it/dashboard/login`
@@ -162,7 +166,7 @@ Scheda **Advanced**:
 Scheda **Client scopes**:
 
 1. Tra gli ambiti **Default** devono esserci `acr`, `basic`, `profile`, `email`, `roles`. Se ne manca uno: **Add client scope** > selezionalo > **Add** > **Default**.
-2. Clic su `fatturazione-portale-dedicated` > **Add mapper** > **By configuration** > **Authentication Method Reference (AMR)**: **Name** `amr`, **Add to ID token** acceso. **Save**.
+2. Clic su `p-gestione-dedicated` > **Add mapper** > **By configuration** > **Authentication Method Reference (AMR)**: **Name** `amr`, **Add to ID token** acceso. **Save**.
 3. Di nuovo **Add mapper** > **By configuration** > **User Attribute**: **Name** `business`, **User Attribute** `business`, **Token Claim Name** `business`, **Claim JSON Type** `String`, **Add to ID token** acceso, **Multivalued** acceso. **Save**.
 
 Scheda **Credentials**: qui c'è il **Client secret**. Per ora non copiarlo da nessuna parte: si inserisce al rilascio, con un comando che non lo mostra, come `KEYCLOAK_CLIENT_SECRET`.
@@ -197,7 +201,7 @@ Scheda **Credentials**: qui c'è il **Client secret**. Per ora non copiarlo da n
 2. **Credentials** > **Set password**: una password lunga, generata dal tuo gestore di password; **Temporary** OFF. La digiti solo nel browser.
 3. **Role mapping** > **Assign role** > ruolo `owner`.
 4. L'owner non ha bisogno dell'attributo `business`: vede tutto.
-5. Configura subito il codice OTP di `c01`: in una finestra privata di un browser diverso da quello della console apri `https://auth.gazzolaelia.it/realms/pgestione/account/`, entra come `c01` e inquadra il QR con l'app di autenticazione; poi **chiudi la finestra privata**. Se vieni rifiutato senza vedere il QR, applica il ripiego scritto al passo 4 e riprova. Dopo, se vuoi un secondo metodo: utente > **Details** > **Required user actions** > `Webauthn Register`.
+5. Configura subito il codice OTP di `c01`: in una finestra privata di un browser diverso da quello della console apri `https://auth.gazzolaelia.it/realms/p-gestione/account/`, entra come `c01` e inquadra il QR con l'app di autenticazione; poi **chiudi la finestra privata**. Se vieni rifiutato senza vedere il QR, applica il ripiego scritto al passo 4 e riprova. Dopo, se vuoi un secondo metodo: utente > **Details** > **Required user actions** > `Webauthn Register`.
 
 Per i collaboratori, in futuro: `c02`, `c03`, ...; ruolo `amministrazione` o `assistenza`; nella scheda **Details** (o **Attributes**) il campo `business` con **il numero dello spazio ClickUp** di ogni attività, non il nome (#73): visual `90158195857`, reti `901510121735`, heyciar `1201170000006998`. Senza attività il loro accesso è rifiutato.
 
@@ -218,8 +222,8 @@ Non sono segrete. Le prepara chi scrive il rilascio nella configurazione del clu
 
 | Variabile | Valore |
 | --- | --- |
-| `KEYCLOAK_ISSUER` | `https://auth.gazzolaelia.it/realms/pgestione` |
-| `KEYCLOAK_CLIENT_ID` | `fatturazione-portale` |
+| `KEYCLOAK_ISSUER` | `https://auth.gazzolaelia.it/realms/p-gestione` |
+| `KEYCLOAK_CLIENT_ID` | `p-gestione` |
 | `KEYCLOAK_ACR_RICHIESTO` | `mfa` |
 | `KEYCLOAK_AMR_AMMESSI` | `otp,hwk` |
 | `DASHBOARD_URL_BASE` | `https://gestione.gazzolaelia.it` |
@@ -230,7 +234,7 @@ Il servizio accetta un login solo se l'ID token ha `acr = mfa`, se `amr` contien
 
 ## 12. Prove
 
-### 12.0 Utente e client temporanei (in `pgestione`)
+### 12.0 Utente e client temporanei (in `p-gestione`)
 
 Mai con l'utente owner e mai modificando il client del portale.
 
@@ -244,7 +248,7 @@ Mai con l'utente owner e mai modificando il client del portale.
 1. Genera l'indirizzo di prova (Dove: Mac; tieni aperto questo Terminale):
 
 ```bash
-cd /Users/elia/offline/REPO-locali/fatturazione-core && V=$(openssl rand -hex 32) && C=$(printf %s "$V" | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=') && U="https://auth.gazzolaelia.it/realms/pgestione/protocol/openid-connect/auth?client_id=prova-acr&response_type=code&scope=openid&redirect_uri=http%3A%2F%2F127.0.0.1%3A9999%2Fcb&acr_values=mfa&code_challenge=$C&code_challenge_method=S256&state=prova&nonce=prova" && echo "$U"
+cd /Users/elia/offline/REPO-locali/fatturazione-core && V=$(openssl rand -hex 32) && C=$(printf %s "$V" | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=') && U="https://auth.gazzolaelia.it/realms/p-gestione/protocol/openid-connect/auth?client_id=prova-acr&response_type=code&scope=openid&redirect_uri=http%3A%2F%2F127.0.0.1%3A9999%2Fcb&acr_values=mfa&code_challenge=$C&code_challenge_method=S256&state=prova&nonce=prova" && echo "$U"
 ```
 
 2. Apri l'indirizzo in una finestra privata. Scrivi `prova-mfa` con una password SBAGLIATA 5 volte, poi quella giusta: deve rifiutare ancora. Il messaggio può restare generico ("Invalid username or password"). Aspetta 2 minuti.
@@ -252,7 +256,7 @@ cd /Users/elia/offline/REPO-locali/fatturazione-core && V=$(openssl rand -hex 32
 4. Nello stesso Terminale (Dove: Mac). Incolla il valore quando richiesto; vengono stampati solo `acr`, `amr` e `auth_time`, mai il token:
 
 ```bash
-cd /Users/elia/offline/REPO-locali/fatturazione-core && printf 'Incolla il valore di code: ' && read -r CODE && printf 'grant_type=authorization_code&client_id=prova-acr&code=%s&redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A9999%%2Fcb&code_verifier=%s' "$CODE" "$V" | curl -s -X POST https://auth.gazzolaelia.it/realms/pgestione/protocol/openid-connect/token --data @- | python3 -I -c 'import sys,json,base64
+cd /Users/elia/offline/REPO-locali/fatturazione-core && printf 'Incolla il valore di code: ' && read -r CODE && printf 'grant_type=authorization_code&client_id=prova-acr&code=%s&redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A9999%%2Fcb&code_verifier=%s' "$CODE" "$V" | curl -s -X POST https://auth.gazzolaelia.it/realms/p-gestione/protocol/openid-connect/token --data @- | python3 -I -c 'import sys,json,base64
 d=json.load(sys.stdin)
 t=d.get("id_token")
 if not t:
@@ -264,7 +268,7 @@ else:
 ```
 
    Atteso: `acr` = `mfa`, `amr` che contiene `otp`, `auth_time` un numero. Se non è così, fermati e incollami la riga stampata.
-5. In un browser **diverso** da quello usato al punto 2 (le finestre private dello stesso browser condividono i cookie: rientreresti senza che ti chieda nulla) apri `https://auth.gazzolaelia.it/realms/pgestione/account/` ed entra come `prova-mfa`. Atteso: chiede anche l'OTP.
+5. In un browser **diverso** da quello usato al punto 2 (le finestre private dello stesso browser condividono i cookie: rientreresti senza che ti chieda nulla) apri `https://auth.gazzolaelia.it/realms/p-gestione/account/` ed entra come `prova-mfa`. Atteso: chiede anche l'OTP.
 6. In console: **Events** > **User events**: ci sono `LOGIN_ERROR`, `UPDATE_TOTP`, `LOGIN`.
 
 ### 12.1b Lo step-up chiede solo l'OTP? (#119)
@@ -299,7 +303,7 @@ Finite le prove, elimina l'utente `prova-mfa` dalla console (passo 0) e togli di
 
 ## 13. Se qualcosa va storto
 
-- Non riesci più a entrare in `pgestione`: la console admin sta in `master`, quindi resta accessibile. Lì puoi riportare **Browser flow** a `browser` (passo 4, punto 8), ma finché è così il portale rifiuta tutti i login (manca il secondo livello): è voluto.
+- Non riesci più a entrare in `p-gestione`: la console admin sta in `master`, quindi resta accessibile. Lì puoi riportare **Browser flow** a `browser` (passo 4, punto 8), ma finché è così il portale rifiuta tutti i login (manca il secondo livello): è voluto.
 - Il portale dice "Accesso non consentito": controlla ruolo (passo 5 e 9), `business` per i non owner, mapper AMR (passo 6.3).
 - Il portale dice "Accesso non disponibile": il servizio non raggiunge Keycloak o il segreto del client è sbagliato. [DA VERIFICARE] al primo rilascio che il pod raggiunga `auth.gazzolaelia.it`: la NetworkPolicy applicata deve consentire l'uscita verso i pod di Traefik sulla porta 8443 (il DNAT del cluster riscrive lì la 443).
 - Copia delle impostazioni del realm, utile come promemoria: **Realm settings** > **Action** > **Partial export**. Non contiene utenti, password, OTP né segreti: il ripristino vero è il backup del database di Keycloak (passo E2 del documento VPS).

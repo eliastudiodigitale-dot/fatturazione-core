@@ -153,8 +153,8 @@ data:
   CLICKUP_CLIENTI_CAMPO_BUSINESS_ID: ""   # menu a tendina o etichette con i nomi delle attività
   # Portale /dashboard con login Keycloak, realm dedicato (#168). KEYCLOAK_CLIENT_SECRET e DASHBOARD_SESSION_SECRET stanno nel Secret: servono tutte e cinque
   # le variabili insieme, altrimenti il servizio non parte (src/config.ts).
-  KEYCLOAK_ISSUER: "https://auth.gazzolaelia.it/realms/pgestione"
-  KEYCLOAK_CLIENT_ID: "fatturazione-portale"   # nome proposto [DA CONFERMARE da Elia], uguale a quello creato in Keycloak (docs/keycloak-mfa.md)
+  KEYCLOAK_ISSUER: "https://auth.gazzolaelia.it/realms/p-gestione"
+  KEYCLOAK_CLIENT_ID: "p-gestione"   # stesso nome del realm (#181); il client va creato a parte in Keycloak (docs/keycloak-mfa.md, passo 6)
   KEYCLOAK_CLAIM_BUSINESS: "business"
   KEYCLOAK_ACR_RICHIESTO: "mfa"
   KEYCLOAK_AMR_AMMESSI: "otp,hwk"
