@@ -1,5 +1,6 @@
 // OTP step-up (#112, #118): anche con la sessione attiva via cookie, ogni operazione del portale (letture e azioni) chiede che l'OTP di Keycloak sia stato inserito
-// negli ultimi 5 minuti; altrimenti 401 `otp_richiesto` e il portale apre la riautenticazione (prompt=login, max_age=0). Keycloak finto, Postgres di prova.
+// negli ultimi 5 minuti; altrimenti 401 `otp_richiesto` e il portale apre la riautenticazione: solo OTP (#119), con il login completo (prompt=login, max_age=0)
+// come ripiego. Keycloak finto, Postgres di prova.
 import { createSign, generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
@@ -246,24 +247,39 @@ describe('le azioni senza OTP recente non fanno nulla', () => {
   });
 });
 
-describe('riautenticazione per l’OTP (prompt=login, max_age=0)', () => {
-  async function giro(app: Awaited<ReturnType<typeof portale>>['app'], kc: ReturnType<typeof keycloakFinto>, sessione: string | undefined, claimsExtra: (nonce: string) => Record<string, unknown>, riautentica: boolean) {
-    const login = await app.inject({ method: 'GET', url: `/dashboard/login${riautentica ? '?riautentica=1' : ''}`, headers: sessione ? { cookie: sessione } : {} });
+describe('riautenticazione per l’OTP (solo OTP, login completo come ripiego)', () => {
+  type App = Awaited<ReturnType<typeof portale>>['app'];
+  type Kc = ReturnType<typeof keycloakFinto>;
+  const unisci = (...c: (string | undefined)[]) => c.filter(Boolean).join('; ');
+  const contenuto = (c: string) => JSON.parse(Buffer.from(c.split('=')[1]!.split('.')[0]!, 'base64url').toString('utf8')) as Record<string, unknown>;
+
+  /**
+   * Login e callback. `riautentica`: true = `?riautentica=1`, una stringa = quel valore, false = accesso normale. `cookiePrima` è il cookie di login di un
+   * tentativo precedente; `traLoginECallback` cambia ciò che succede mentre si inserisce il codice (restituisce il cookie di sessione ancora presente).
+   */
+  async function giro(app: App, kc: Kc, sessione: string | undefined, claimsExtra: (nonce: string) => Record<string, unknown>, riautentica: boolean | string, o: { cookiePrima?: string; traLoginECallback?: () => string | undefined } = {}) {
+    const valore = riautentica === true ? '1' : riautentica;
+    const login = await app.inject({ method: 'GET', url: `/dashboard/login${valore === false ? '' : `?riautentica=${valore}`}`, headers: { cookie: unisci(o.cookiePrima, sessione) } });
     expect(login.statusCode).toBe(302);
     const dest = new URL(String(login.headers.location));
     const nonce = dest.searchParams.get('nonce')!;
     kc.stato.risposta = () => ({ id_token: jwt(claimsExtra(nonce)) });
     const cookieLogin = soloValore(cookieDa(login, '__Host-dash_oidc')!);
+    const alCallback = o.traLoginECallback ? o.traLoginECallback() : sessione;
     const cb = await app.inject({
       method: 'GET',
       url: `/dashboard/callback?code=codice1&state=${encodeURIComponent(dest.searchParams.get('state')!)}`,
-      headers: { cookie: [cookieLogin, ...(sessione ? [sessione] : [])].join('; ') },
+      headers: { cookie: unisci(cookieLogin, alCallback) },
     });
     const sess = cookieDa(cb, '__Host-dash_sess');
     return { login, dest, cb, sessione: sess ? soloValore(sess) : undefined, cookieLogin };
   }
+  const RIPIEGO = '/dashboard/login?riautentica=completa';
+  const vecchio = (n: string) => claims(n, { auth_time: adesso() - 600 });
+  /** Cookie di sessione con scadenza scelta (secondi Unix). */
+  const conScadenza = (exp: number) => `__Host-dash_sess=${firma({ sub: 'sub-owner-1', nome: 'Elia Prova', email: null, ruoli: ['owner'], business: null, exp, auth_time: exp - 3600 }, SEGRETO)}`;
 
-  it('giro completo: OTP scaduto, 401; si rifà l’accesso (prompt=login, max_age=0); con il token fresco la stessa richiesta passa', async () => {
+  it('giro completo: OTP scaduto, 401; si rifà solo l’OTP (niente prompt=login); con il token fresco la stessa richiesta passa', async () => {
     const { app, kc } = await portale({});
     const vecchia = cookie(['owner'], 3600);
     const prima = await app.inject({ method: 'GET', url: '/dashboard/api/ticket', headers: { cookie: vecchia } });
@@ -271,8 +287,8 @@ describe('riautenticazione per l’OTP (prompt=login, max_age=0)', () => {
     const { url_login } = prima.json();
     const g = await giro(app, kc, vecchia, (n) => claims(n), true);
     expect(url_login).toBe('/dashboard/login?riautentica=1');
-    expect(g.dest.searchParams.get('prompt')).toBe('login');
-    expect(g.dest.searchParams.get('max_age')).toBe('0');
+    expect(g.dest.searchParams.has('prompt')).toBe(false);
+    expect(g.dest.searchParams.get('max_age')).toBe('28800');
     expect(g.dest.searchParams.get('acr_values')).toBe('mfa');
     expect(g.cb.statusCode).toBe(302);
     expect(g.sessione).toBeDefined();
@@ -286,20 +302,130 @@ describe('riautenticazione per l’OTP (prompt=login, max_age=0)', () => {
     const { app, kc } = await portale({});
     const a = await giro(app, kc, undefined, (n) => claims(n), true);
     const b = await giro(app, kc, undefined, (n) => claims(n), false);
-    const contenuto = (c: string) => JSON.parse(Buffer.from(c.split('=')[1]!.split('.')[0]!, 'base64url').toString('utf8')) as Record<string, unknown>;
     expect(contenuto(a.cookieLogin).r).toBe(1);
     expect(contenuto(b.cookieLogin).r).toBeUndefined();
     await app.close();
   });
 
-  it('Keycloak risponde con un accesso vecchio (OTP non rifatto): rifiutato, nessuna sessione nuova', async () => {
+  it('OTP ancora valido e ?riautentica=1 (due schede): redirect a /dashboard senza andare a Keycloak; con completa invece ci va', async () => {
+    const { app } = await portale({});
+    const r = await app.inject({ method: 'GET', url: '/dashboard/login?riautentica=1', headers: { cookie: cookie(['owner'], 60) } });
+    expect(r.statusCode).toBe(302);
+    expect(r.headers.location).toBe('/dashboard');
+    expect(r.headers['set-cookie']).toBeUndefined();
+    const c = await app.inject({ method: 'GET', url: '/dashboard/login?riautentica=completa', headers: { cookie: cookie(['owner'], 60) } });
+    const u = new URL(String(c.headers.location));
+    expect(u.searchParams.get('prompt')).toBe('login');
+    expect(u.searchParams.get('max_age')).toBe('0');
+    expect(u.searchParams.get('acr_values')).toBe('mfa');
+    await app.close();
+  });
+
+  it('un valore sconosciuto o ripetuto di riautentica vale come il rinnovo: niente prompt, tentativo marcato, stessi controlli', async () => {
+    const { app, kc } = await portale({});
+    for (const valore of ['pippo', '', '1&riautentica=completa']) {
+      const g = await giro(app, kc, cookie(['owner'], 3600), (n) => claims(n, { sub: 'altra-persona' }), valore);
+      expect(g.dest.searchParams.has('prompt'), valore).toBe(false);
+      expect(contenuto(g.cookieLogin), valore).toMatchObject({ r: 1, u: 'sub-owner-1' });
+      expect(contenuto(g.cookieLogin).c, valore).toBeUndefined();
+      expect(g.cb.statusCode, valore).toBe(403);
+    }
+    await app.close();
+  });
+
+  it('Keycloak risponde con un accesso vecchio (OTP non rifatto): un solo ripiego sul login completo, senza avviso né blocco anche ripetendo', async () => {
     const accessi: EventoAccesso[] = [];
     const { app, kc } = await portale({ accessi });
     const vecchia = cookie(['owner'], 3600);
-    const g = await giro(app, kc, vecchia, (n) => claims(n, { auth_time: adesso() - 600 }), true);
-    expect(g.cb.statusCode).toBe(403);
-    expect(g.sessione).toBeUndefined();
-    expect(accessi.map((a) => a.motivo)).toEqual(['mfa_mancante']);
+    let primo!: Awaited<ReturnType<typeof giro>>;
+    // oltre i 5 rifiuti che bloccherebbero l'IP (e sotto il limite di 10 callback al minuto)
+    for (let i = 0; i < 7; i++) {
+      primo = await giro(app, kc, vecchia, vecchio, true);
+      expect(primo.cb.statusCode).toBe(302);
+      expect(primo.cb.headers.location).toBe(RIPIEGO);
+      expect(primo.sessione).toBeUndefined();
+      expect(primo.cb.headers['set-cookie']).toBeUndefined(); // il cookie di login resta: il ripiego ne eredita l'origine
+    }
+    expect(accessi).toEqual([]);
+    const secondo = await giro(app, kc, vecchia, (n) => claims(n), 'completa', { cookiePrima: primo.cookieLogin });
+    expect(secondo.dest.searchParams.get('prompt')).toBe('login');
+    expect(contenuto(secondo.cookieLogin)).toMatchObject({ r: 1, c: 1, u: 'sub-owner-1' });
+    expect(secondo.cb.headers.location).toBe('/dashboard');
+    expect(secondo.sessione).toBeDefined();
+    expect(accessi).toEqual([]);
+    await app.close();
+  });
+
+  it('se fallisce anche il login completo è un rifiuto: 403, avviso, nessun altro ripiego e conta per il blocco', async () => {
+    const accessi: EventoAccesso[] = [];
+    const { app, kc } = await portale({ accessi });
+    const vecchia = cookie(['owner'], 3600);
+    for (let i = 0; i < 5; i++) {
+      const g = await giro(app, kc, vecchia, vecchio, 'completa');
+      expect(g.cb.statusCode).toBe(403);
+      expect(g.sessione).toBeUndefined();
+    }
+    expect(accessi.map((a) => a.motivo)).toEqual(['mfa_mancante', 'mfa_mancante', 'mfa_mancante', 'mfa_mancante', 'mfa_mancante', 'tentativi_ripetuti']);
+    expect((await giro(app, kc, vecchia, (n) => claims(n), 'completa')).cb.statusCode).toBe(429);
+    await app.close();
+  });
+
+  it('auth_time di 119 secondi accettato, di 121 no (orologio fissato)', async () => {
+    const t0 = Date.now();
+    const { app, kc } = await portale({ ora: () => t0 });
+    const eta = (s: number) => (n: string) => claims(n, { auth_time: Math.floor(t0 / 1000) - s });
+    const si = await giro(app, kc, cookie(['owner'], 3600), eta(119), true);
+    expect(si.cb.headers.location).toBe('/dashboard');
+    expect(si.sessione).toBeDefined();
+    const no = await giro(app, kc, cookie(['owner'], 3600), eta(121), true);
+    expect(no.cb.headers.location).toBe(RIPIEGO);
+    expect(no.sessione).toBeUndefined();
+    await app.close();
+  });
+
+  it('errore di Keycloak durante il rinnovo: nessuna sessione', async () => {
+    const { app } = await portale({});
+    const vecchia = cookie(['owner'], 3600);
+    const login = await app.inject({ method: 'GET', url: '/dashboard/login?riautentica=1', headers: { cookie: vecchia } });
+    const stato = new URL(String(login.headers.location)).searchParams.get('state')!;
+    const cb = await app.inject({ method: 'GET', url: `/dashboard/callback?error=login_required&state=${encodeURIComponent(stato)}`, headers: { cookie: unisci(soloValore(cookieDa(login, '__Host-dash_oidc')!), vecchia) } });
+    expect(cb.statusCode).toBe(403);
+    expect(cookieDa(cb, '__Host-dash_sess')).toBeUndefined();
+    await app.close();
+  });
+
+  it('un’altra persona è rifiutata anche se la sessione d’origine scade o sparisce mentre si inserisce il codice, ripiego compreso', async () => {
+    const t0 = Date.now();
+    let ms = t0;
+    const { app, kc } = await portale({ ora: () => ms });
+    const inCorso = conScadenza(Math.floor(t0 / 1000) + 100);
+    const altro = (n: string) => claims(n, { sub: 'altra-persona', auth_time: Math.floor(ms / 1000) });
+    for (const resta of [inCorso, undefined]) {
+      ms = t0;
+      const g = await giro(app, kc, inCorso, altro, true, { traLoginECallback: () => ((ms = t0 + 200_000), resta) });
+      expect(g.cb.statusCode).toBe(403);
+      expect(g.sessione).toBeUndefined();
+    }
+    // ripiego chiesto a sessione ormai scaduta: l'origine viene dal cookie del primo tentativo
+    ms = t0;
+    const primo = await giro(app, kc, inCorso, vecchio, true);
+    ms = t0 + 200_000;
+    const secondo = await giro(app, kc, inCorso, altro, 'completa', { cookiePrima: primo.cookieLogin });
+    expect(contenuto(secondo.cookieLogin)).toMatchObject({ u: 'sub-owner-1', x: Math.floor(t0 / 1000) + 100 });
+    expect(secondo.cb.statusCode).toBe(403);
+    expect(secondo.sessione).toBeUndefined();
+    await app.close();
+  });
+
+  it('il rinnovo non allunga la scadenza anche se la sessione scade mentre si inserisce il codice: la sessione nuova è già scaduta', async () => {
+    const t0 = Date.now();
+    let ms = t0;
+    const { app, kc } = await portale({ ora: () => ms });
+    const exp = Math.floor(t0 / 1000) + 100;
+    const g = await giro(app, kc, conScadenza(exp), (n) => claims(n, { auth_time: Math.floor(ms / 1000) }), true, { traLoginECallback: () => ((ms = t0 + 200_000), undefined) });
+    expect(g.cb.statusCode).toBe(302);
+    expect(contenuto(g.sessione!).exp).toBe(exp);
+    expect((await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: { cookie: g.sessione! } })).statusCode).toBe(401);
     await app.close();
   });
 
@@ -346,6 +472,102 @@ describe('riautenticazione per l’OTP (prompt=login, max_age=0)', () => {
     expect(accessi).toEqual([]);
     await giro(app, kc, undefined, (n) => claims(n), false);
     expect(accessi.map((a) => a.motivo)).toEqual(['login_owner']);
+    await app.close();
+  });
+
+  it('il logout azzera anche il cookie di login: dopo un ripiego e l’uscita, =completa è un accesso nuovo e avvisa', async () => {
+    const accessi: EventoAccesso[] = [];
+    const { app, kc } = await portale({ accessi });
+    const vecchia = cookie(['owner'], 3600);
+    const primo = await giro(app, kc, vecchia, vecchio, true);
+    expect(primo.cb.headers.location).toBe(RIPIEGO);
+    const uscita = await app.inject({ method: 'POST', url: '/dashboard/logout', headers: { cookie: unisci(primo.cookieLogin, vecchia) } });
+    const azzerato = cookieDa(uscita, '__Host-dash_oidc');
+    expect(azzerato).toMatch(/Max-Age=0/);
+    // come il browser: il cookie azzerato non si rimanda più, altrimenti resterebbe quello del primo tentativo
+    const rimasto = /Max-Age=0/.test(azzerato ?? '') ? undefined : primo.cookieLogin;
+    const dopo = await giro(app, kc, undefined, (n) => claims(n), 'completa', { cookiePrima: rimasto });
+    expect(dopo.sessione).toBeDefined();
+    expect(accessi.map((a) => a.motivo)).toEqual(['login_owner']);
+    await app.close();
+  });
+
+  it('il cookie di login non vale come sessione: 401 (mai 500) su tutte le rotte, esenti da OTP comprese', async () => {
+    const { app } = await portale({});
+    for (const [percorso, headers] of [['/dashboard/login', {}], ['/dashboard/login?riautentica=1', { cookie: cookie(['owner'], 3600) }], ['/dashboard/login?riautentica=completa', { cookie: cookie(['owner'], 3600) }]] as const) {
+      const login = await app.inject({ method: 'GET', url: percorso, headers });
+      const valore = soloValore(cookieDa(login, '__Host-dash_oidc')!).split('=')[1]!;
+      const h = { cookie: `__Host-dash_sess=${valore}` };
+      for (const url of [...ROTTE_SENZA_OTP, '/dashboard/api/ticket']) {
+        const r = await app.inject({ method: 'GET', url, headers: h });
+        expect(r.statusCode, `${percorso} ${url}`).toBe(401);
+        expect(r.json()).toEqual({ errore: 'sessione scaduta o assente' });
+      }
+      expect((await app.inject({ method: 'GET', url: '/dashboard', headers: h })).headers.location).toBe('/dashboard/login');
+      expect((await app.inject({ method: 'GET', url: '/dashboard/login?riautentica=1', headers: h })).statusCode).toBe(302);
+    }
+    await app.close();
+  });
+
+  it('il cookie di sessione non vale come cookie di login: il callback risponde 400 (mai 500), senza chiamare Keycloak per una sessione', async () => {
+    const { app, kc } = await portale({});
+    kc.stato.risposta = () => ({ id_token: jwt(claims('x')) });
+    const valore = cookie(['owner'], 60).split('=')[1]!;
+    const cb = await app.inject({ method: 'GET', url: '/dashboard/callback?code=codice1&state=qualsiasi', headers: { cookie: `__Host-dash_oidc=${valore}` } });
+    expect(cb.statusCode).toBe(400);
+    expect(cookieDa(cb, '__Host-dash_sess')).toBeUndefined();
+    // nel ripiego un cookie di sessione messo al posto di quello di login non fa da origine
+    const login = await app.inject({ method: 'GET', url: '/dashboard/login?riautentica=completa', headers: { cookie: `__Host-dash_oidc=${valore}` } });
+    const nuovo = contenuto(soloValore(cookieDa(login, '__Host-dash_oidc')!));
+    expect(nuovo.u).toBeUndefined();
+    expect(nuovo.x).toBeUndefined();
+    await app.close();
+  });
+
+  it('?riautentica=1 o =completa senza sessione d’origine è un accesso nuovo: l’avviso "login owner" parte, senza dati personali', async () => {
+    const accessi: EventoAccesso[] = [];
+    const { app, kc } = await portale({ accessi });
+    for (const valore of ['1', 'completa']) {
+      accessi.length = 0;
+      expect((await giro(app, kc, undefined, (n) => claims(n), valore)).sessione, valore).toBeDefined();
+      expect(accessi, valore).toEqual([{ motivo: 'login_owner', sub: 'sub-owner-1', ruolo: 'owner', ip: '127.0.0.1' }]);
+    }
+    await app.close();
+  });
+
+  it('con la sessione d’origine scaduta al momento di /login l’avviso parte', async () => {
+    const t0 = Date.now();
+    let ms = t0;
+    const accessi: EventoAccesso[] = [];
+    const { app, kc } = await portale({ accessi, ora: () => ms });
+    const scaduta = conScadenza(Math.floor(t0 / 1000) - 10);
+    const fresco = (n: string) => claims(n, { auth_time: Math.floor(ms / 1000) });
+    for (const valore of ['1', 'completa']) {
+      accessi.length = 0;
+      const g = await giro(app, kc, scaduta, fresco, valore);
+      expect(g.sessione, valore).toBeDefined();
+      expect(accessi.map((a) => a.motivo), valore).toEqual(['login_owner']);
+    }
+    // ripiego: l'origine era viva al primo /login ma è scaduta al secondo
+    accessi.length = 0;
+    const inCorso = conScadenza(Math.floor(t0 / 1000) + 100);
+    const primo = await giro(app, kc, inCorso, vecchio, true);
+    ms = t0 + 200_000;
+    const secondo = await giro(app, kc, inCorso, fresco, 'completa', { cookiePrima: primo.cookieLogin });
+    expect(contenuto(secondo.cookieLogin).o).toBeUndefined();
+    expect(secondo.sessione).toBeDefined();
+    expect(accessi.map((a) => a.motivo)).toEqual(['login_owner']);
+    await app.close();
+  });
+
+  it('con la sessione d’origine viva a /login l’avviso non parte, anche se scade mentre si inserisce il codice', async () => {
+    const t0 = Date.now();
+    let ms = t0;
+    const accessi: EventoAccesso[] = [];
+    const { app, kc } = await portale({ accessi, ora: () => ms });
+    const g = await giro(app, kc, conScadenza(Math.floor(t0 / 1000) + 100), (n) => claims(n, { auth_time: Math.floor(ms / 1000) }), true, { traLoginECallback: () => ((ms = t0 + 200_000), undefined) });
+    expect(g.cb.statusCode).toBe(302);
+    expect(accessi).toEqual([]);
     await app.close();
   });
 

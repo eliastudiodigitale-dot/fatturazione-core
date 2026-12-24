@@ -158,9 +158,18 @@ describe('accesso', () => {
     await app.close();
   });
 
-  it('con ?riautentica=1 il login chiede a Keycloak di rifare l\u2019accesso (prompt=login, max_age=0)', async () => {
+  it('con ?riautentica=1 il login è quello normale (niente prompt, max_age della sessione): Keycloak chiede solo l\u2019OTP (#119)', async () => {
     const { app } = await costruisciDash();
     const u = new URL(String((await app.inject({ method: 'GET', url: '/dashboard/login?riautentica=1' })).headers.location));
+    expect(u.searchParams.has('prompt')).toBe(false);
+    expect(u.searchParams.get('max_age')).toBe('28800');
+    expect(u.searchParams.get('acr_values')).toBe('mfa');
+    await app.close();
+  });
+
+  it('con ?riautentica=completa il login chiede a Keycloak di rifare tutto l\u2019accesso (prompt=login, max_age=0)', async () => {
+    const { app } = await costruisciDash();
+    const u = new URL(String((await app.inject({ method: 'GET', url: '/dashboard/login?riautentica=completa' })).headers.location));
     expect(u.searchParams.get('prompt')).toBe('login');
     expect(u.searchParams.get('max_age')).toBe('0');
     expect(u.searchParams.get('acr_values')).toBe('mfa');

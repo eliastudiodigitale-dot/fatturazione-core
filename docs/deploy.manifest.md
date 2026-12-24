@@ -2,7 +2,7 @@
 
 Lo esegue solo Elia, dal Mac. Nessun comando parte da solo: niente CI, niente hook. **Un passo alla volta**: lancia il comando, copia tutto l'output in chat, aspetta la risposta, poi il passo dopo. Se qualcosa non è come l'esito atteso, fermati.
 
-Stato di partenza: sul VPS gira `fatturazione-core:0.1.4` (namespace `platform`). Migrazioni applicate: 001-004 e 006. Da applicare: 005, 007, 008, 010 e, se l'export è pronto, 011.
+Stato di partenza: sul VPS gira `fatturazione-core:0.1.4` (namespace `platform`). Migrazioni applicate: 001-004 e 006. Da applicare: 005, 007, 008 e 010. La 011 non entra in questo rilascio (#170).
 
 **Questa guida e gli script nuovi non sono mai stati eseguiti sul VPS** [DA VERIFICARE]. La prima volta leggi ogni output.
 
@@ -22,7 +22,9 @@ Stato di partenza: sul VPS gira `fatturazione-core:0.1.4` (namespace `platform`)
 | Realm e client del portale hanno lo stesso nome, `p-gestione`, ma si creano in due punti diversi della console (#181) | `docs/keycloak-mfa.md`, passo 1 (realm) e passo 6.1 (client) |
 | Versione 0.2.0 in `package.json`, regola di rete verso Keycloak pubblico in `k8s/networkpolicy.yaml` e voci `BREVO_SMTP_*`/`BREVO_MITTENTE_*` tolte dal catalogo (#153), committate e inviate (`git push`, lo fai tu) | finché mancano, il passo 3 si ferma da solo |
 | Docker Desktop acceso sul Mac (per i test e per l'immagine) | |
-| Decidere se la 011 (copia del registro su B2) entra ora o dopo (#170) | `docs/migrazione-011.md` |
+| La 011 (copia del registro su B2) non entra in questo rilascio (#170): l'export non è pronto e il bucket B2 non esiste ancora | `docs/migrazione-011.md` |
+
+I passi 1, 2, 4, 5 e 6 si possono fare anche prima del passo 3: non dipendono dal commit.
 
 ---
 
@@ -88,6 +90,7 @@ cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/vps/chiave-riser
 ## Passo 5. Segreto per l'avviso del backup offsite
 - **Cosa fa:** salva a parte il token del bot Telegram, usato solo dall'avviso di backup fallito. Lo scrivi tu, non si vede.
 - **Perché:** il token non deve comparire nella riga di comando (#157.6). **Rischio:** basso.
+- **Dove si prende il token:** in Telegram, da @BotFather (`/mybots` > il bot > **API Token**). **Non revocarlo** (niente **Revoke current token**): il servizio in funzione smetterebbe di avvisare.
 
 ```
 cd /Users/elia/offline/REPO-locali/fatturazione-core && scp scripts/vps/crea-secret.sh vps-se:/tmp/crea-secret.sh && ssh -t vps-se 'bash /tmp/crea-secret.sh offsite-telegram; r=$?; rm -f /tmp/crea-secret.sh; exit $r'
@@ -99,7 +102,11 @@ cd /Users/elia/offline/REPO-locali/fatturazione-core && scp scripts/vps/crea-sec
 - **Cosa fa:** aggiunge due valori al Secret esistente, senza toccare gli altri: il segreto del client Keycloak (lo incolli) e il segreto di sessione (premi Invio: lo genera il VPS).
 - **Perché:** senza tutti e due il programma nuovo non parte. **Rischio:** un segreto del client sbagliato fa fallire il login, non la numerazione.
 
-Il segreto del client si legge in Keycloak: realm `p-gestione` > Clients > `p-gestione` > Credentials.
+Il segreto del client si legge in Keycloak: realm `p-gestione` > Clients > `p-gestione` > Credentials. Per aprire la console servono **WireGuard acceso** e la riga in `/etc/hosts`: `docs/keycloak-mfa.md`, passo 0 (la riga si toglie poi col passo 14).
+
+Lo script chiede due valori, uno alla volta:
+1. `KEYCLOAK_CLIENT_SECRET`: incollalo. Qui Invio a vuoto **salta** il valore (resta com'è).
+2. `DASHBOARD_SESSION_SECRET`: premi Invio. Qui Invio **genera** un valore a caso sul VPS.
 
 ```
 cd /Users/elia/offline/REPO-locali/fatturazione-core && scp scripts/vps/imposta-chiavi-crm.sh vps-se:/tmp/imposta-chiavi-crm.sh && ssh -t vps-se 'bash /tmp/imposta-chiavi-crm.sh; r=$?; rm -f /tmp/imposta-chiavi-crm.sh; exit $r'
@@ -139,6 +146,13 @@ cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/documen
 - **Cosa fa:** modifica il database, una migrazione alla volta; ognuna è "tutto o niente".
 - **Perché:** il programma nuovo le richiede. **Rischio:** dalla 007 il programma vecchio non assegna più numeri. Fai il 9 e il 10 di seguito, in un momento senza emissioni.
 - **Esito atteso:** `ESITO: OK ...` a ogni comando. Con `FALLITA` o `KO` fermati e incolla tutto. Non rilanciare una migrazione già riuscita.
+- **`ESITO: SCONOSCIUTO`** vuol dire che non si sa com'è andata: il Job è ancora in corso, il tempo di attesa è finito, lo stato non si legge o è caduto il collegamento. La migrazione può essere riuscita. **Non rilanciarla** e non fare rollback: guarda il Job col comando che lo script stampa (se è caduto il collegamento, ricontrolla prima WireGuard), poi, quando non è più in corso, lancia la verifica della stessa migrazione (`verifica-007.sh`, `-008` o `-010`; per la 005, che non ne ha una, fermati) e incolla tutto. Finché il Job è in corso gli script non lo toccano.
+- **Se il Job resta in corso e non finisce** (per esempio il pod fermo in `Pending`): non forzare nulla e non cancellare il Job. Fermati e incolla l'output di questo comando (sola lettura):
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform get pods -l job-name=fatturazione-migrazione'
+```
+
 - **Cosa incollare:** dopo ogni comando, dall'inizio del Job fino alla riga `ESITO`.
 - **Se ti fermi tra il 9B e il 10** la numerazione resta ferma. Per riprenderla senza rilasciare basta il rollback della 007 (chiede `SI`), **solo se in funzione c'è ancora la 0.1.4** (con un'altra versione accesa lo script si rifiuta). Dopo il rollback riaccendi il flusso n8n delle proforme:
 
@@ -204,7 +218,7 @@ cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/migra.s
 cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/verifica-010.sh
 ```
 
-**9E. 011** (copia del registro su B2). Solo se hai deciso di includerla; altrimenti salta:
+**9E. 011** (copia del registro su B2): **saltare in questo rilascio** (#170: l'export non è pronto, il bucket B2 non esiste). Le istruzioni restano per quando l'export sarà pronto:
 
 ```
 cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/migra.sh 011_export_registro.sql
@@ -263,6 +277,14 @@ cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/verific
 
 Atteso: pod `Running`, `{"pronto":true}`, `ESITO: OK verifica`, nessuna anomalia nuova. **Cosa incollare:** tutto. **Tornare indietro:** non serve (sola lettura).
 
+**Controllo della chiave di cifratura** (sola lettura; `docs/sicurezza/chiave-principale.md`, sezione 1, punto 6):
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform logs deploy/fatturazione-core | grep -E "\"cifraturaOrigine\"|cifratura_da_ambiente|CIFRATURA_FILE"'
+```
+
+Atteso: `"cifraturaOrigine":"file"`. Se vedi altro o nessuna riga, fermati e segui quel punto 6. **Cosa incollare:** le righe stampate.
+
 **12B.** Nel browser apri `https://gestione.gazzolaelia.it/dashboard` ed entra con il tuo utente (password e codice). Segui `docs/keycloak-mfa.md`, passo 12.3. Tutti devono rifare il login. **Cosa incollare:** "entrato" oppure il messaggio di errore.
 
 **12C.** Nel portale: la pagina Avvisi si apre; Impostazioni > Variabili mostra gli esiti verdi delle integrazioni.
@@ -275,8 +297,9 @@ Atteso: pod `Running`, `{"pronto":true}`, `ESITO: OK verifica`, nessuna anomalia
 1. Portale > Impostazioni > Proforme: controlla la lista progetti di ogni attività e premi **Salva**.
 2. Impostazioni > Fatturazione: dati dello studio, logo, testo fiscale.
 3. Spegni il flusso "auto_pro-forma" in n8n.
-4. Impostazioni > Variabili: `PROFORME_FLUSSO_ATTIVO` = sì.
-5. Prova con un progetto di test. Se non va: rimetti `PROFORME_FLUSSO_ATTIVO` = no e riaccendi n8n.
+4. Impostazioni > Variabili, gruppo "Email (Brevo)": `BREVO_API_KEY` (chiave di Brevo), `EMAIL_MITTENTE` (indirizzo mittente verificato in Brevo) e `EMAIL_BCC_AMMINISTRAZIONE` (copia nascosta di ogni email dei documenti). Dopo il riavvio l'esito dell'email deve essere verde.
+5. Impostazioni > Variabili: `PROFORME_FLUSSO_ATTIVO` = sì.
+6. Prova con un progetto di test. Se non va: rimetti `PROFORME_FLUSSO_ATTIVO` = no e riaccendi n8n.
 
 `FATTURE_SCANNER_ATTIVO` resta spento finché non decidi tu. [DA VERIFICARE] che i flussi n8n ancora accesi funzionino con la 0.2.0 (le attività ora hanno il numero dello spazio al posto del nome).
 

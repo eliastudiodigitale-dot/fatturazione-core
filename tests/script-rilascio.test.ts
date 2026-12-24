@@ -56,12 +56,12 @@ describe('scripts/rilascio', () => {
   });
 
   it('verifica_sql vale solo con Job riuscito, almeno un OK e nessun KO', () => {
-    const funzioni = PREAMBOLO.slice(PREAMBOLO.indexOf('job_sql()'));
+    const funzioni = PREAMBOLO.slice(PREAMBOLO.indexOf('ignoto()'));
     writeFileSync(join(DIR, 'job.yaml'), 'file: DA_IMPOSTARE.sql\n');
     const prova = (log: string, riuscito: string) =>
       spawnSync('bash', ['-c', `set -euo pipefail
 D='${DIR}'; LOG=""
-finto() { case "$*" in *" logs "*) printf '%s\\n' "$LOG_FINTO";; *"get job"*) printf '%s' "$RIUSCITO";; esac; }
+finto() { case "$*" in *" logs "*) printf '%s\\n' "$LOG_FINTO";; *"{.status.succeeded}"*) printf '%s' "$RIUSCITO";; *Failed*) echo True;; esac; }
 K=finto
 ${funzioni}
 verifica_sql v.sql >/dev/null`], { env: { ...process.env, LOG_FINTO: log, RIUSCITO: riuscito } }).status;
@@ -69,6 +69,127 @@ verifica_sql v.sql >/dev/null`], { env: { ...process.env, LOG_FINTO: log, RIUSCI
     expect(prova('OK uno\nKO due', '1')).not.toBe(0);
     expect(prova('niente', '1')).not.toBe(0);
     expect(prova('OK tabella', '')).not.toBe(0);
+  });
+
+  /** Corpo remoto vero (di default quello di migra.sh) sopra le funzioni del preambolo, con un kubectl finto. `guasto` = la chiamata che dà errore. */
+  const migrazione = (stato: { attivi?: string; riuscito?: string; fallito?: string; guasto?: string }, corpo = corpiRemoti(leggi('scripts/rilascio/migra.sh'))[0]!) => {
+    writeFileSync(join(DIR, 'job.yaml'), 'file: DA_IMPOSTARE.sql\n');
+    return spawnSync('bash', ['-c', `set -euo pipefail
+D='${DIR}'; LOG=""; F=005_x.sql
+rotto() { [ "$GUASTO" != "$1" ]; }
+finto() { case "$*" in
+  *"{.status.active}"*) rotto attivi || return 1; printf '%s' "$ATTIVI";;
+  *"{.status.succeeded}"*) rotto stato || return 1; printf '%s' "$RIUSCITO";;
+  *Failed*) rotto condizione || return 1; printf '%s' "$FALLITO";;
+  *" logs "*) rotto log || return 1;;
+  *"delete job"*) echo CANCELLATO;;
+  *"apply -f $D/job-"*) rotto avvio || return 1; echo LANCIATO;;
+  *" wait "*) return 1;;
+esac; }
+K=finto
+${PREAMBOLO.slice(PREAMBOLO.indexOf('ignoto()'))}
+${corpo}`], { encoding: 'utf8', env: { ...process.env, ATTIVI: stato.attivi ?? '', RIUSCITO: stato.riuscito ?? '', FALLITO: stato.fallito ?? '', GUASTO: stato.guasto ?? '' } });
+  };
+
+  it('migrazione: OK solo se il Job è riuscito, FALLITA solo se il Job è fallito davvero', () => {
+    const ok = migrazione({ riuscito: '1' });
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stdout).toContain('ESITO: OK 005_x.sql');
+    const ko = migrazione({ fallito: 'True' });
+    expect(ko.status).toBe(1);
+    expect(ko.stdout).toContain('ESITO: FALLITA 005_x.sql');
+    expect(ko.stdout).not.toContain('SCONOSCIUTO');
+  });
+
+  it.each([
+    ['Job non concluso', {}],
+    ['stato illeggibile', { guasto: 'stato' }],
+    ['condizione illeggibile', { guasto: 'condizione' }],
+    ['avvio in errore', { guasto: 'avvio' }],
+  ])('migrazione, %s: ESITO SCONOSCIUTO, uscita 4, mai FALLITA', (_, stato) => {
+    const r = migrazione(stato);
+    expect(r.status, r.stderr).toBe(4);
+    expect(r.stdout).toContain('ESITO: SCONOSCIUTO');
+    expect(r.stdout).toContain('NON rilanciare la migrazione');
+    expect(r.stdout).toContain('scripts/rilascio/verifica-NNN.sh');
+    expect(r.stdout).not.toMatch(/FALLIT|ESITO: OK|non è cambiato|non ho cambiato/i);
+  });
+
+  it('con un Job di migrazione ancora in corso, o se non si sa, non lo si cancella e non si lancia nulla', () => {
+    for (const stato of [{ attivi: '1' }, { guasto: 'attivi' }]) {
+      const r = migrazione(stato);
+      expect(r.status, JSON.stringify(stato)).toBe(4);
+      expect(r.stdout).toContain('ESITO: SCONOSCIUTO');
+      expect(r.stdout).not.toMatch(/CANCELLATO|LANCIATO|FALLIT/);
+    }
+  });
+
+  it('verifica: log illeggibile con Job riuscito è SCONOSCIUTO, non "KO non applicata"', () => {
+    const r = migrazione({ riuscito: '1', guasto: 'log' }, corpiRemoti(leggi('scripts/rilascio/verifica-007.sh'))[0]!);
+    expect(r.status, r.stderr).toBe(4);
+    expect(r.stdout).toContain('ESITO: SCONOSCIUTO');
+    expect(r.stdout).not.toContain('ESITO: KO');
+  });
+
+  /** Corpo remoto vero di "applica" sopra le funzioni del preambolo: immagine, Secret e Job finti. */
+  const applica = (stato: { attivi?: string; log?: string; logRotto?: string }) => {
+    const casa = mkdtempSync(join(DIR, 'applica-'));
+    const d = mkdtempSync(join(DIR, 'applica-d-'));
+    mkdirSync(join(casa, 'rilascio-fatturazione'));
+    writeFileSync(join(casa, 'rilascio-fatturazione/0.2.0.commit'), 'abc\n');
+    writeFileSync(join(d, 'job.yaml'), 'file: DA_IMPOSTARE.sql\n');
+    const corpo = corpiRemoti(leggi('scripts/rilascio/rilascia.sh')).find((c) => c.includes('APPLICATI=0'))!;
+    return spawnSync('bash', ['-c', `set -euo pipefail
+HOME='${casa}'; D='${d}'; LOG=""; TAG=0.2.0; COMMIT=abc; FASE=applica
+sudo() { echo "docker.io/library/fatturazione-core:$TAG"; }
+finto() { case "$*" in
+  *"get secret"*) printf '%s\\n' N8N_TOKEN DASHBOARD_TOKEN OWNER_TOKEN CLICKUP_TOKEN KEYCLOAK_CLIENT_SECRET DASHBOARD_SESSION_SECRET cifratura PG_DB PG_USER PG_PASS APP_PG_USER APP_PG_PASS;;
+  *"{.status.active}"*) printf '%s' "$ATTIVI";;
+  *"{.status.succeeded}"*) printf 1;;
+  *" logs "*) [ "$LOG_ROTTO" != 1 ] || return 1; printf '%s\\n' "$LOG_FINTO";;
+  *"get deployment"*) printf 'fatturazione-core:0.1.4';;
+  *"apply -f $D/app.yaml"*) echo MANIFEST-APPLICATI;;
+esac; }
+K=finto
+${PREAMBOLO.slice(PREAMBOLO.indexOf('ignoto()'))}
+${corpo}`, join(casa, 'finto-remoto')], { encoding: 'utf8', env: { ...process.env, ATTIVI: stato.attivi ?? '', LOG_FINTO: stato.log ?? 'OK x', LOG_ROTTO: stato.logRotto ?? '' } });
+  };
+
+  it.each([
+    ['Job di migrazione ancora in corso', { attivi: '1' }],
+    ['log illeggibile con Job riuscito', { logRotto: '1' }],
+  ])('applica, %s: SCONOSCIUTO senza alcun consiglio di rollback', (_, stato) => {
+    const r = applica(stato);
+    expect(r.status, r.stderr).toBe(20);
+    expect(r.stdout).toContain('ESITO: SCONOSCIUTO');
+    expect(r.stdout).toContain('Non ho cambiato il servizio');
+    expect(r.stdout).toContain('numerazione è FERMA');
+    expect(r.stdout).toContain('Non fare il rollback adesso');
+    expect(r.stdout).toContain('get pods -l job-name=fatturazione-migrazione');
+    expect(r.stdout).not.toMatch(/rollback-007|backup-fresco|Per riprenderla|MANIFEST-APPLICATI/);
+  });
+
+  it('applica, verifica fallita davvero: resta l’avviso di prima con il rollback della 007', () => {
+    const r = applica({ log: 'KO x' });
+    expect(r.status, r.stderr).toBe(20);
+    expect(r.stdout).toContain('rollback-007.sh');
+    expect(r.stdout).not.toContain('SCONOSCIUTO');
+  });
+
+  it('se cade il collegamento ssh il Mac dice SCONOSCIUTO e conserva il codice di uscita; con gli altri esiti non aggiunge nulla', () => {
+    // ssh e scp finti nel PATH: nulla esce dal computer
+    const bin = mkdtempSync(join(DIR, 'ssh-'));
+    writeFileSync(join(bin, 'ssh'), '#!/bin/sh\ncase "$*" in *mktemp*) echo /tmp/finto;; *bash*) exit "$ESITO_SSH";; esac\n', { mode: 0o755 });
+    writeFileSync(join(bin, 'scp'), '#!/bin/sh\n', { mode: 0o755 });
+    const lancia = (esito: string) =>
+      spawnSync('bash', ['-c', `set -euo pipefail\n${LIB}\nCORPO=$(mktemp)\nlancia_remoto\necho DOPO`], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ESITO_SSH: esito, TMPDIR: DIR } });
+    expect(lancia('0')).toMatchObject({ status: 0, stdout: 'DOPO\n' });
+    for (const esito of ['1', '4', '20']) expect(lancia(esito)).toMatchObject({ status: Number(esito), stdout: '' });
+    const caduto = lancia('255');
+    expect(caduto.status).toBe(255);
+    expect(caduto.stdout).toContain('ESITO: SCONOSCIUTO');
+    expect(caduto.stdout).toContain('NON rilanciarlo');
+    expect(caduto.stdout).not.toContain('DOPO');
   });
 
   it('confronta-config stampa solo i nomi, mai i valori', () => {

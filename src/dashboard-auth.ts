@@ -31,12 +31,15 @@ export const MAX_AGE_ACCESSO_S = DURATA_SESSIONE_S;
 /** Tolleranza sull'orologio di Keycloak per un auth_time "nel futuro". */
 const TOLLERANZA_ORARIO_S = 300;
 
-/** Pagina di login che costringe a rifare l'autenticazione (prompt=login&max_age=0), per le azioni sensibili. */
+/**
+ * Pagina di login per rinnovare l'autenticazione delle azioni sensibili: Keycloak (step-up a livelli, #119) chiede solo l'OTP. Il login completo
+ * (prompt=login&max_age=0, password e OTP) è solo il ripiego, con `?riautentica=completa`.
+ */
 export const URL_RIAUTENTICAZIONE = '/dashboard/login?riautentica=1';
 
 /** Finestra dell'OTP (#112): ogni operazione del portale chiede che l'OTP di Keycloak sia stato inserito negli ultimi 5 minuti. Solo costante nel codice, nessuna variabile. */
 export const FINESTRA_OTP_MINUTI = 5;
-/** Alla riautenticazione per l'OTP il nuovo auth_time deve essere di pochi istanti fa (Keycloak con max_age=0 lo rifà adesso): altrimenti è un accesso vecchio riproposto e si rifiuta. */
+/** Alla riautenticazione per l'OTP il nuovo auth_time deve essere di pochi istanti fa (Keycloak lo aggiorna quando rifà l'OTP): altrimenti è un accesso vecchio riproposto e si rifiuta. */
 export const ETA_MASSIMA_RIAUTENTICAZIONE_S = 120;
 
 export interface RispostaRifaiLogin {
@@ -201,9 +204,15 @@ export class ErroreLogin extends Error {
  */
 export class ErroreServizioLogin extends ErroreLogin {}
 
+/**
+ * Nella riautenticazione Keycloak ha restituito un accesso vecchio: l'OTP non è stato rifatto (es. per lui il livello 2 è ancora valido).
+ * Il callback ripiega una volta sul login completo; se fallisce anche quello è un rifiuto.
+ */
+export class ErroreOtpNonRifatto extends ErroreLogin {}
+
 export interface Oidc {
-  /** `riautentica`: prompt=login&max_age=0, per far rifare l'accesso (azioni sensibili). */
-  urlLogin(p: { stato: string; nonce: string; challenge: string; redirectUri: string; riautentica?: boolean }): Promise<string>;
+  /** `completa`: prompt=login&max_age=0, per far rifare tutto l'accesso (password e OTP); solo come ripiego della riautenticazione. */
+  urlLogin(p: { stato: string; nonce: string; challenge: string; redirectUri: string; completa?: boolean }): Promise<string>;
   /** Scambia il codice e restituisce la sessione già verificata. `riautentica`: l'accesso deve essere appena rifatto (auth_time di pochi istanti fa, step-up OTP #112); `scadenzaSessione` (secondi Unix): la sessione che si rinnova non vive oltre quella in corso (massimo 8 ore, #58 D11). */
   completaLogin(p: { code: string; verifier: string; nonce: string; redirectUri: string; riautentica?: boolean; scadenzaSessione?: number }): Promise<Sessione>;
   urlLogout(): Promise<string | undefined>;
@@ -316,8 +325,8 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
     const authTime = claims.auth_time;
     if (typeof authTime !== 'number' || !Number.isFinite(authTime) || adesso - authTime > MAX_AGE_ACCESSO_S) throw new ErroreLogin('mfa mancante', 'mfa_mancante', soggetto);
     if (authTime > adesso + TOLLERANZA_ORARIO_S) throw new ErroreLogin('auth_time nel futuro');
-    // Step-up OTP (#112): con prompt=login&max_age=0 Keycloak rifà password e OTP adesso; un auth_time più vecchio vuol dire che l'OTP non è stato chiesto.
-    if (riautentica && adesso - authTime > ETA_MASSIMA_RIAUTENTICAZIONE_S) throw new ErroreLogin('otp non rifatto', 'mfa_mancante', soggetto);
+    // Step-up OTP (#112, #119): nella riautenticazione Keycloak rifà l'OTP (o, nel ripiego, tutto l'accesso) e aggiorna auth_time; uno più vecchio vuol dire che l'OTP non è stato chiesto.
+    if (riautentica && adesso - authTime > ETA_MASSIMA_RIAUTENTICAZIONE_S) throw new ErroreOtpNonRifatto('otp non rifatto', 'mfa_mancante', soggetto);
 
     if (ruoli.length === 0) throw new ErroreLogin('nessun ruolo della dashboard assegnato', 'ruolo_mancante', soggetto);
     const grezzo = claims[cfg.claimBusiness];
@@ -351,9 +360,9 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
         code_challenge: p.challenge,
         code_challenge_method: 'S256',
         acr_values: cfg.acrRichiesto,
-        max_age: p.riautentica ? '0' : String(MAX_AGE_ACCESSO_S),
+        max_age: p.completa ? '0' : String(MAX_AGE_ACCESSO_S),
       });
-      if (p.riautentica) q.set('prompt', 'login');
+      if (p.completa) q.set('prompt', 'login');
       return `${s.authorization_endpoint}?${q}`;
     },
     async completaLogin(p) {

@@ -121,7 +121,14 @@ avviso_fermo() {
 fine() {
   local r=$?
   if [ "$r" != 0 ] && [ "$r" != 3 ] && [ "$FASE" = applica ]; then
-    [ "$APPLICATI" = 1 ] || avviso_fermo
+    if [ "$APPLICATI" != 1 ]; then
+      # 4 = ESITO SCONOSCIUTO di una verifica: niente consiglio di rollback, che contraddirebbe "NON ... né il rollback".
+      if [ "$r" = 4 ]; then
+        echo "Non ho cambiato il servizio. Se la migrazione 007 è applicata la numerazione è FERMA. Non fare il rollback adesso: incolla tutto questo output."
+      else
+        avviso_fermo
+      fi
+    fi
     r=20
   fi
   rm -rf "$D" "$0"

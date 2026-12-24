@@ -34,23 +34,48 @@ trap '[ -z "$PF" ] || kill "$PF" 2>/dev/null || true; rm -rf "$D" "$0"' EXIT
 sudo -v
 K="sudo k3s kubectl"
 
+# Quando non si sa com'è andata non si dice mai "fallita": si esce da tutto lo script remoto, così nessun chiamante aggiunge un suo verdetto.
+ignoto() {
+  echo "ESITO: SCONOSCIUTO $1"
+  echo "NON rilanciare la migrazione (né il rollback): può essere riuscita o essere ancora in corso. Prima guarda il Job, dal Mac:"
+  echo "  cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform get job fatturazione-migrazione'"
+  echo "Poi, quando il Job non è più in corso, lancia lo script di verifica corrispondente (scripts/rilascio/verifica-NNN.sh)."
+  echo "Per la 005 e per il riallineamento del contatore non c'è: fermati e incolla l'output."
+  echo "Se il Job resta in corso (per esempio il pod fermo in Pending) non forzare nulla: fermati e incolla l'output di questo comando, in sola lettura, dal Mac:"
+  echo "  cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform get pods -l job-name=fatturazione-migrazione'"
+  exit 4
+}
+
 # Job di migrazione col ruolo owner: $1 = file SQL in $D, con accanto job.yaml (k8s/migrazione-job.yaml).
 # Ogni passo che fallisce ferma la funzione: un Job vecchio rimasto "riuscito" non deve mai valere come esito di questo.
+# Esito: 0 riuscito; 1 fallito davvero (o mai lanciato); altrimenti "ignoto" (ESITO: SCONOSCIUTO, uscita 4).
 job_sql() {
   LOG=""
+  LOG_LETTO=1
+  local attivi riuscito fallito
+  # Il Job ha sempre lo stesso nome e più sotto lo si cancella: se è ancora in corso non si tocca (cancellarlo interromperebbe la migrazione).
+  attivi=$($K -n platform get job fatturazione-migrazione --ignore-not-found -o jsonpath='{.status.active}') \
+    || ignoto "non riesco a leggere se c'è un Job di migrazione in corso: non ho lanciato nulla."
+  [ "${attivi:-0}" = 0 ] || ignoto "c'è ancora un Job di migrazione in corso: non l'ho toccato e non ho lanciato nulla."
   $K -n platform create configmap fatturazione-migrazioni --from-file="$D/$1" --dry-run=client -o yaml > "$D/configmap.yaml" || return 1
   $K apply -f "$D/configmap.yaml" || return 1
   $K -n platform delete job fatturazione-migrazione --ignore-not-found || return 1
   sed "s/DA_IMPOSTARE.sql/$1/" "$D/job.yaml" > "$D/job-$1.yaml" || return 1
-  $K -n platform apply -f "$D/job-$1.yaml" || return 1
+  $K -n platform apply -f "$D/job-$1.yaml" || ignoto "l'avvio del Job ha dato errore: non so se è partito."
   $K -n platform wait --for=condition=complete job/fatturazione-migrazione --timeout=120s || true
-  LOG=$($K -n platform logs job/fatturazione-migrazione) || true
+  LOG=$($K -n platform logs job/fatturazione-migrazione) || LOG_LETTO=0
   echo "$LOG"
-  [ "$($K -n platform get job fatturazione-migrazione -o jsonpath='{.status.succeeded}')" = 1 ]
+  riuscito=$($K -n platform get job fatturazione-migrazione -o jsonpath='{.status.succeeded}') || ignoto "non riesco a leggere lo stato del Job."
+  [ "$riuscito" != 1 ] || return 0
+  fallito=$($K -n platform get job fatturazione-migrazione -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}') \
+    || ignoto "non riesco a leggere lo stato del Job."
+  [ "$fallito" = True ] || ignoto "il Job non risulta concluso dopo 120 secondi di attesa."
+  return 1
 }
 # Verifica in sola lettura: vale solo con Job riuscito, almeno un "OK " e nessun "KO ".
 verifica_sql() {
   job_sql "$1" || return 1
+  [ "$LOG_LETTO" = 1 ] || ignoto "il Job di verifica è riuscito ma non riesco a leggerne l'esito: ripeti la verifica."
   grep -q '^OK ' <<<"$LOG" || return 1
   ! grep -q '^KO ' <<<"$LOG"
 }
@@ -66,7 +91,14 @@ metti_file() {
 lancia_remoto() {
   REMOTO=$(ssh "$VPS" mktemp)
   scp -q "$CORPO" "$VPS:$REMOTO"
-  ssh -t "$VPS" "bash '$REMOTO'"
+  local r=0
+  ssh -t "$VPS" "bash '$REMOTO'" || r=$?
+  # 255 = errore di ssh: il collegamento è caduto (o non si è aperto) e lo script sul VPS può essere arrivato ovunque.
+  if [ "$r" = 255 ]; then
+    echo "ESITO: SCONOSCIUTO il collegamento al VPS non ha retto: non so a che punto è lo script remoto."
+    echo "Se stavi lanciando una migrazione o un rollback NON rilanciarlo: prima lancia lo script di verifica corrispondente (scripts/rilascio/verifica-NNN.sh)."
+  fi
+  [ "$r" = 0 ] || return "$r"
   REMOTO="" # lo script remoto si è già cancellato da solo
   rm -f "$CORPO"
   CORPO=""

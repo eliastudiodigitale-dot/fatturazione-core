@@ -90,44 +90,56 @@ Tutti i passi che seguono si fanno **nel realm `p-gestione`**.
 2. **Max login failures** `5`; **Wait increment** `1 Minutes`; **Max wait** `15 Minutes`; **Failure reset time** `12 Hours`. Il resto resta com'è.
 3. **Save**.
 
-## 3. Codice OTP e passkey
+## 3. Codice OTP
 
-- Cosa fa: obbliga ogni utente nuovo a configurare il secondo fattore (app di autenticazione; in più, se vuoi, una passkey o chiave di sicurezza). Perché: MFA obbligatoria (#54.5). Rischio: perdere il telefono senza un secondo metodo; per questo al passo 9 ne registri due.
+- Cosa fa: obbliga ogni utente nuovo a configurare il secondo fattore (il codice OTP di un'app di autenticazione). Perché: MFA obbligatoria (#54.5). Rischio: se perdi il telefono perdi il secondo fattore; l'OTP si reimposta dalla console con l'amministratore di `master` (passo 9).
 
-1. **Authentication** > **Required actions**: **Configure OTP** acceso e anche **Set as default action** acceso. **Webauthn Register** acceso, NON come default.
+1. **Authentication** > **Required actions**: **Configure OTP** acceso e anche **Set as default action** acceso. **Webauthn Register** non serve (la passkey è rinviata, passo 4): non metterlo come default.
 2. **Authentication** > **Policies** > **OTP Policy**: **OTP type** `Time based`, **OTP hash algorithm** `SHA1`, **Number of digits** `6`, **OTP token period** `30`. **Save**.
-3. **Authentication** > **Policies** > **Webauthn Policy**: **User verification requirement** `required`. **Save**.
 
 ## 4. Il percorso di accesso `browser-mfa` (con lo step-up a 5 minuti)
 
-- Cosa fa: definisce cosa chiede Keycloak quando si entra. Livello 1 = password (vale 8 ore). Livello 2 = codice OTP o passkey (vale 5 minuti). Perché: #112 e #119 (OTP rinfrescato ogni 5 minuti). Rischio: un percorso sbagliato blocca il login di `p-gestione` (non quello della tua console admin, che sta in `master`, né quello di `arch`).
+- Cosa fa: definisce cosa chiede Keycloak quando si entra. Livello 1 = password (vale 8 ore). Livello 2 = codice OTP (vale 5 minuti). Perché: #112 e #119 (OTP rinfrescato ogni 5 minuti). Rischio: un percorso sbagliato blocca il login di `p-gestione` (non quello della tua console admin, che sta in `master`, né quello di `arch`).
 
-1. **Authentication** > **Flows** > sulla riga **browser**, i tre puntini > **Duplicate** > nome `browser-mfa`.
-2. Apri `browser-mfa` e arriva a questa struttura, cancellando le voci copiate che non servono:
+Lo schema è **password + OTP**. La passkey è rinviata: con **OTP Form** e **WebAuthn Authenticator** entrambi `Alternative`, un utente senza OTP viene rifiutato con "Invalid username or password" e non vede il QR code. Riaggiungerla richiede uno schema provato prima (con un utente senza OTP).
+
+Il flusso si crea da zero, non si duplica **browser**:
+
+1. **Authentication** > **Flows** > **Create flow**: **Name** `browser-mfa`, **Flow type** **Basic flow**, **Create**.
+2. Arriva a questa struttura. I nomi dei sotto-flussi (`accesso-livelli`, `livello-password`, `livello-otp`, `secondo-fattore`) li scrivi tu. **Kerberos** e **Identity Provider Redirector** non si aggiungono.
 
 ```
 Cookie                                      Alternative
-Identity Provider Redirector                Disabled
-(Kerberos)                                  Disabled
-Accesso con livelli                         Alternative   (sotto-flusso generico)
-   Livello 1 (password)                     Conditional   (sotto-flusso)
+accesso-livelli                             Alternative   (sotto-flusso generico)
+   livello-password                         Conditional   (sotto-flusso)
       Condition - Level of Authentication   Required      (livello 1, Max age 28800)
       Username Password Form                Required
-   Livello 2 (secondo fattore)              Conditional   (sotto-flusso)
+   livello-otp                              Conditional   (sotto-flusso)
       Condition - Level of Authentication   Required      (livello 2, Max age 300)
-      Secondo fattore                       Required      (sotto-flusso generico)
-         OTP Form                           Alternative
-         WebAuthn Authenticator             Alternative
+      secondo-fattore                       Required      (sotto-flusso generico)
+         OTP Form                           Required
+         WebAuthn Authenticator             Disabled
 ```
 
-[DA VERIFICARE]: con **OTP Form** e **WebAuthn Authenticator** entrambi `Alternative`, un utente che non ha ancora un OTP potrebbe non ricevere il QR code ed essere rifiutato. Se succede alla prova 12.1 (punto 3), ripiego (**chiedimi prima**: la passkey è prevista dalla decisione #58 D13): nel sotto-flusso **Secondo fattore** metti **OTP Form** `Required` e **WebAuthn Authenticator** `Disabled` (si rinuncia alla passkey, resta il codice), **poi ripeti la prova**.
+3. Voce per voce, nell'ordine. **Add execution** e **Add sub-flow** in alto aggiungono al primo livello; il **+** sulla riga di un sotto-flusso aggiunge dentro quel sotto-flusso. Il tipo dei sotto-flussi è **Generic** (quello proposto); dopo ogni voce scegli il suo valore nel menu **Requirement**.
 
-3. Si costruisce con **Add sub-flow** (per i sotto-flussi, tipo **Generic**), **Add condition** e **Add step**; la colonna di destra si sceglie dal menu **Requirement** di ogni riga.
+| Voce | Come si aggiunge | **Requirement** |
+| --- | --- | --- |
+| `Cookie` | **Add execution** | `Alternative` |
+| `accesso-livelli` | **Add sub-flow** | `Alternative` |
+| `livello-password` | **+** su `accesso-livelli` > **Add sub-flow** | `Conditional` |
+| `Condition - Level of Authentication` | **+** su `livello-password` > **Add condition** | `Required` |
+| `Username Password Form` | **+** su `livello-password` > **Add step** | `Required` |
+| `livello-otp` | **+** su `accesso-livelli` > **Add sub-flow** | `Conditional` |
+| `Condition - Level of Authentication` | **+** su `livello-otp` > **Add condition** | `Required` |
+| `secondo-fattore` | **+** su `livello-otp` > **Add sub-flow** | `Required` |
+| `OTP Form` | **+** su `secondo-fattore` > **Add step** | `Required` |
+| `WebAuthn Authenticator` | **+** su `secondo-fattore` > **Add step** | `Disabled` |
+
 4. Ingranaggio della condizione del livello 1: **Alias** `livello-1`, **Level of Authentication** `1`, **Max age** `28800`. **Save**.
 5. Ingranaggio della condizione del livello 2: **Alias** `livello-2`, **Level of Authentication** `2`, **Max age** `300`. **Save**.
-6. Ingranaggio di **OTP Form**: **Alias** `otp-mfa`, **Authentication Reference** `otp`, e se c'è **Authentication Reference Max Age** `28800`. **Save**.
-7. Ingranaggio di **WebAuthn Authenticator**: **Alias** `webauthn-mfa`, **Authentication Reference** `hwk`, stessa durata. **Save**. Se il campo "Authentication Reference" non c'è, fermati e segnalalo.
-8. In alto, **Action** > **Bind flow** > **Browser flow** > **Save**. Si può fare perché il realm è tutto del portale: così nessun client resta senza secondo fattore per dimenticanza.
+6. Ingranaggio di **OTP Form**: **Alias** `otp-mfa`, **Authentication Reference** `otp`, e se c'è **Authentication Reference Max Age** `28800`. **Save**. Se il campo "Authentication Reference" non c'è, fermati e segnalalo.
+7. In alto, **Action** > **Bind flow** > **Browser flow** > **Save**. Si può fare perché il realm è tutto del portale: così nessun client resta senza secondo fattore per dimenticanza.
 
 Cosa devi vedere: nell'elenco dei flussi, `browser-mfa` indicato come usato dal **Browser flow**.
 
@@ -137,7 +149,7 @@ Cosa devi vedere: nell'elenco dei flussi, `browser-mfa` indicato come usato dal 
 
 **Realm roles** > **Create role**, tre volte: `owner`, `amministrazione`, `assistenza`.
 
-Poi rendili visibili al portale: **Client scopes** > **roles** > **Mappers** > **realm roles** > **Add to ID token** acceso > **Save**. Senza questo il portale risponde che non hai nessun ruolo.
+Poi rendili visibili al portale. L'elenco **Client scopes** ha più pagine: `roles` (come `profile`) è nella seconda. **Client scopes** > **roles** > **Mappers** > **realm roles** > **Add to ID token** acceso > **Save**. Senza questo il portale risponde che non hai nessun ruolo.
 
 ## 6. Il client del portale `p-gestione`
 
@@ -148,27 +160,25 @@ Poi rendili visibili al portale: **Client scopes** > **roles** > **Mappers** > *
 Qui si crea il **client**, non il realm: controlla che in alto a sinistra ci sia già il realm `p-gestione` (passo 1), poi nel menu **Clients** > **Create client**:
 
 1. **Client type** `OpenID Connect`, **Client ID** `p-gestione`, **Next**.
-2. **Client authentication** ON. **Authorization** OFF. In **Authentication flow**: SOLO **Standard flow** ON. **Implicit flow**, **Direct access grants** e **Service accounts roles** OFF. Se c'è la scelta PKCE, `S256`. **Next**.
+2. **Client authentication** ON. **Authorization** OFF. In **Authentication flow**: SOLO **Standard flow** ON. **Implicit flow**, **Direct access grants** e **Service accounts roles** OFF. Se qui c'è già **PKCE Method**, `S256` (lo ricontrolli al passo 6.2). **Next**.
 3. **Valid redirect URIs**, esattamente: `https://gestione.gazzolaelia.it/dashboard/callback`
 4. **Valid post logout redirect URIs**, esattamente: `https://gestione.gazzolaelia.it/dashboard/login`
 5. **Web origins**: vuoto. **Save**.
 
 ### 6.2 PKCE e livello richiesto
 
-Scheda **Advanced**:
-
-1. **Proof Key for Code Exchange Code Challenge Method**: `S256`.
-2. **ACR to LoA Mapping**: chiave `mfa`, valore `2`.
+1. Scheda **Settings** > **Capability config**: **PKCE Method** `S256` > **Save**. Su 26.8.4 la voce è qui, non in **Advanced** (dove "Proof Key for Code Exchange" non c'è) [riportato da Elia].
+2. Scheda **Advanced**: **ACR to LoA Mapping**: chiave `mfa`, valore `2`.
 3. **Default ACR Values**: `mfa`. **Minimum ACR value**: `mfa` (se il campo c'è).
 4. **Save** (il pulsante della sezione).
 
 ### 6.3 Cosa scrive Keycloak nel "tesserino" di accesso (ID token)
 
-Scheda **Client scopes**:
+Scheda **Client scopes** DEL client (**Clients** > `p-gestione` > **Client scopes**), non la voce **Client scopes** del menu a sinistra:
 
 1. Tra gli ambiti **Default** devono esserci `acr`, `basic`, `profile`, `email`, `roles`. Se ne manca uno: **Add client scope** > selezionalo > **Add** > **Default**.
-2. Clic su `p-gestione-dedicated` > **Add mapper** > **By configuration** > **Authentication Method Reference (AMR)**: **Name** `amr`, **Add to ID token** acceso. **Save**.
-3. Di nuovo **Add mapper** > **By configuration** > **User Attribute**: **Name** `business`, **User Attribute** `business`, **Token Claim Name** `business`, **Claim JSON Type** `String`, **Add to ID token** acceso, **Multivalued** acceso. **Save**.
+2. Clic su `p-gestione-dedicated` > **Configure a new mapper** > **Authentication Method Reference (AMR)**: **Name** `amr`, **Add to ID token** acceso. **Save**. Né `amr` né `business` sono tra i mapper predefiniti (**Add predefined mapper** non serve).
+3. Di nuovo in `p-gestione-dedicated`: **Add mapper** > **By configuration** (la stessa scelta di **Configure a new mapper**) > **User Attribute**: **Name** `business`, **User Attribute** `business`, **Token Claim Name** `business`, **Claim JSON Type** `String`, **Add to ID token** acceso, **Multivalued** acceso. **Save**.
 
 Scheda **Credentials**: qui c'è il **Client secret**. Per ora non copiarlo da nessuna parte: si inserisce al rilascio, con un comando che non lo mostra, come `KEYCLOAK_CLIENT_SECRET`.
 
@@ -196,13 +206,13 @@ Scheda **Credentials**: qui c'è il **Client secret**. Per ora non copiarlo da n
 
 ## 9. Il tuo utente owner
 
-- Cosa fa: crea il tuo accesso al portale. Perché: nome utente non identificativo e solo il nome di battesimo (#76). Rischio: se perdi l'unico secondo fattore, lo azzeri dalla console admin (utente > **Credentials**).
+- Cosa fa: crea il tuo accesso al portale. Perché: nome utente non identificativo e solo il nome di battesimo (#76). Rischio: se perdi il telefono perdi l'unico secondo fattore. Si reimposta l'OTP dalla console, entrando con l'amministratore di `master` (passo 0): realm `p-gestione` > **Users** > l'utente > **Credentials** > elimina la riga dell'OTP; al primo accesso successivo ricompare il QR.
 
 1. **Users** > **Add user** (o **Create new user**): **Username** `c01`, **First name** solo il nome di battesimo. **Email** e **Last name** vuoti. **Required user actions**: `Configure OTP`. **Create**.
 2. **Credentials** > **Set password**: una password lunga, generata dal tuo gestore di password; **Temporary** OFF. La digiti solo nel browser.
 3. **Role mapping** > **Assign role** > ruolo `owner`.
 4. L'owner non ha bisogno dell'attributo `business`: vede tutto.
-5. Configura subito il codice OTP di `c01`: in una finestra privata di un browser diverso da quello della console apri `https://auth.gazzolaelia.it/realms/p-gestione/account/`, entra come `c01` e inquadra il QR con l'app di autenticazione; poi **chiudi la finestra privata**. Se vieni rifiutato senza vedere il QR, applica il ripiego scritto al passo 4 e riprova. Dopo, se vuoi un secondo metodo: utente > **Details** > **Required user actions** > `Webauthn Register`.
+5. Configura subito il codice OTP di `c01`: in una finestra privata di un browser diverso da quello della console apri `https://auth.gazzolaelia.it/realms/p-gestione/account/`, entra come `c01` e inquadra il QR con l'app di autenticazione; poi **chiudi la finestra privata**. Se vieni rifiutato senza vedere il QR, controlla al passo 4 che **OTP Form** sia `Required` e **WebAuthn Authenticator** `Disabled`, poi riprova.
 
 Per i collaboratori, in futuro: `c02`, `c03`, ...; ruolo `amministrazione` o `assistenza`; nella scheda **Details** (o **Attributes**) il campo `business` con **il numero dello spazio ClickUp** di ogni attività, non il nome (#73): visual `90158195857`, reti `901510121735`, heyciar `1201170000006998`. Senza attività il loro accesso è rifiutato.
 
@@ -240,50 +250,95 @@ Il servizio accetta un login solo se l'ID token ha `acr = mfa`, se `amr` contien
 Mai con l'utente owner e mai modificando il client del portale.
 
 1. **Users** > **Add user**: **Username** `prova-mfa`, **First name** `Prova`. **Create**. **Credentials** > **Set password**: casuale, **Temporary** OFF; salvala nel tuo gestore di password, serve ancora per la 12.3. Ruolo `assistenza` e `business` = `90158195857` (servono solo per la prova sul portale).
-2. **Clients** > **Create client**: **Client ID** `prova-acr`; **Client authentication** OFF; solo **Standard flow**; **Valid redirect URIs** `http://127.0.0.1:9999/cb`. **Save**. Poi in **Advanced**: PKCE `S256`, **ACR to LoA Mapping** `mfa` = `2`, **Default ACR Values** `mfa`. In **Client scopes** > `prova-acr-dedicated` aggiungi il mapper AMR (passo 6.3, punto 2).
+2. **Clients** > **Create client**: **Client ID** `prova-acr`; **Client authentication** OFF; solo **Standard flow**; **Valid redirect URIs** `http://127.0.0.1:9999/cb`. **Save**. Poi in **Settings** > **Capability config**: **PKCE Method** `S256` > **Save**; in **Advanced**: **ACR to LoA Mapping** `mfa` = `2`, **Default ACR Values** `mfa`. Nella scheda **Client scopes** del client > `prova-acr-dedicated` aggiungi il mapper AMR (passo 6.3, punto 2).
 
 ### 12.1 Solo Keycloak (prima del rilascio)
 
 - Cosa fa: controlla blocco, secondo fattore e contenuto del tesserino. Rischio: nessuno sul portale; `prova-mfa` resta bloccato per un paio di minuti.
 
-1. Genera l'indirizzo di prova (Dove: Mac; tieni aperto questo Terminale):
+1. Avvia il programma di prova (Dove: Mac; tieni aperto questo Terminale fino alla fine della 12.1b). È un comando unico: stampa l'indirizzo di prova, resta in ascolto su `127.0.0.1:9999`, scambia da solo il codice che Keycloak gli rimanda e stampa solo `acr`, `amr`, `auth_time` e la sua età in secondi. Token e codice non vengono mai stampati. Non serve copiare niente a mano (il codice scade in circa un minuto). Si ferma con Ctrl+C.
 
 ```bash
-cd /Users/elia/offline/REPO-locali/fatturazione-core && V=$(openssl rand -hex 32) && C=$(printf %s "$V" | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=') && U="https://auth.gazzolaelia.it/realms/p-gestione/protocol/openid-connect/auth?client_id=prova-acr&response_type=code&scope=openid&redirect_uri=http%3A%2F%2F127.0.0.1%3A9999%2Fcb&acr_values=mfa&code_challenge=$C&code_challenge_method=S256&state=prova&nonce=prova" && echo "$U"
+cd /Users/elia/offline/REPO-locali/fatturazione-core && python3 -I - <<'EOF'
+import base64, hashlib, json, secrets, subprocess, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+REALM = "https://auth.gazzolaelia.it/realms/p-gestione/protocol/openid-connect"
+RITORNO = "http://127.0.0.1:9999/cb"
+b64 = lambda b: base64.urlsafe_b64encode(b).decode().rstrip("=")
+verifier = secrets.token_urlsafe(48)
+stato = secrets.token_urlsafe(16)
+indirizzo = REALM + "/auth?" + urlencode({
+    "client_id": "prova-acr", "response_type": "code", "scope": "openid", "redirect_uri": RITORNO,
+    "acr_values": "mfa", "code_challenge": b64(hashlib.sha256(verifier.encode()).digest()),
+    "code_challenge_method": "S256", "state": stato, "nonce": secrets.token_urlsafe(16)})
+
+def scambia(code):
+    corpo = urlencode({"grant_type": "authorization_code", "client_id": "prova-acr", "code": code,
+                       "redirect_uri": RITORNO, "code_verifier": verifier})
+    r = subprocess.run(["curl", "-s", "--max-time", "20", "-X", "POST", REALM + "/token", "--data", "@-"],
+                       input=corpo, capture_output=True, text=True)
+    try:
+        d = json.loads(r.stdout)
+        if not d.get("id_token"):
+            return "nessun token: " + str(d.get("error_description") or d.get("error"))
+        p = d["id_token"].split(".")[1]
+        c = json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))
+    except Exception:
+        return "risposta illeggibile (curl uscito con %d)" % r.returncode
+    esito = {k: c.get(k) for k in ("acr", "amr", "auth_time")}
+    if isinstance(c.get("auth_time"), int):
+        esito["eta_secondi"] = int(time.time()) - c["auth_time"]
+    return esito
+
+class Ritorno(BaseHTTPRequestHandler):
+    def log_message(self, *a):  # il log di default stamperebbe il code
+        pass
+    def do_GET(self):
+        u = urlsplit(self.path)
+        q = parse_qs(u.query)
+        if u.path != "/cb" or q.get("state") != [stato]:
+            self.send_response(404)
+            self.end_headers()
+            return
+        print(scambia(q["code"][0]) if "code" in q else "errore di Keycloak: " + q.get("error", ["?"])[0], flush=True)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write("Fatto: guarda il Terminale. Puoi chiudere questa scheda.".encode())
+
+server = ThreadingHTTPServer(("127.0.0.1", 9999), Ritorno)
+print("Apri questo indirizzo (resto in ascolto, Ctrl+C per finire):\n\n" + indirizzo + "\n", flush=True)
+try:
+    server.serve_forever()
+except KeyboardInterrupt:
+    print()
+EOF
 ```
 
-2. Apri l'indirizzo in una finestra privata. Scrivi `prova-mfa` con una password SBAGLIATA 5 volte, poi quella giusta: deve rifiutare ancora. Il messaggio può restare generico ("Invalid username or password"). Aspetta 2 minuti.
-3. Entra con la password giusta. Atteso: ti chiede di configurare l'autenticatore (QR code). Completa. [DA VERIFICARE]: se invece vieni rifiutato senza vedere il QR, applica il ripiego scritto al passo 4 e ripeti. Alla fine il browser va su `127.0.0.1:9999` e dice "connessione rifiutata": è normale. Copia dalla barra degli indirizzi il valore dopo `code=`, fino al primo `&` se c'è. Vale circa un minuto, una volta sola.
-4. Nello stesso Terminale (Dove: Mac). Incolla il valore quando richiesto; vengono stampati solo `acr`, `amr` e `auth_time`, mai il token:
-
-```bash
-cd /Users/elia/offline/REPO-locali/fatturazione-core && printf 'Incolla il valore di code: ' && read -r CODE && printf 'grant_type=authorization_code&client_id=prova-acr&code=%s&redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A9999%%2Fcb&code_verifier=%s' "$CODE" "$V" | curl -s -X POST https://auth.gazzolaelia.it/realms/p-gestione/protocol/openid-connect/token --data @- | python3 -I -c 'import sys,json,base64
-d=json.load(sys.stdin)
-t=d.get("id_token")
-if not t:
-    print("nessun token:", d.get("error_description") or d.get("error"))
-else:
-    p=t.split(".")[1]; p+="="*(-len(p)%4)
-    c=json.loads(base64.urlsafe_b64decode(p))
-    print({k:c.get(k) for k in ("acr","amr","auth_time")})'
-```
-
-   Atteso: `acr` = `mfa`, `amr` che contiene `otp`, `auth_time` un numero. Se non è così, fermati e incollami la riga stampata.
+2. Apri l'indirizzo stampato in una finestra privata. Scrivi `prova-mfa` con una password SBAGLIATA 5 volte, poi quella giusta: deve rifiutare ancora. Il messaggio può restare generico ("Invalid username or password"). Aspetta 2 minuti.
+3. Entra con la password giusta. Se `prova-mfa` non ha ancora l'OTP, ti chiede di configurare l'autenticatore (QR code): completa. Se invece vieni rifiutato senza vedere il QR, controlla al passo 4 che **OTP Form** sia `Required` e **WebAuthn Authenticator** `Disabled`, poi ripeti. Alla fine la pagina dice "Fatto: guarda il Terminale".
+4. Nel Terminale compare una riga come `{'acr': 'mfa', 'amr': ['otp'], 'auth_time': ..., 'eta_secondi': 1}`. Atteso: `acr` = `mfa`, `amr` che contiene `otp`, `auth_time` un numero. Se non è così, fermati e incollami la riga stampata.
 5. In un browser **diverso** da quello usato al punto 2 (le finestre private dello stesso browser condividono i cookie: rientreresti senza che ti chieda nulla) apri `https://auth.gazzolaelia.it/realms/p-gestione/account/` ed entra come `prova-mfa`. Atteso: chiede anche l'OTP.
 6. In console: **Events** > **User events**: ci sono `LOGIN_ERROR`, `UPDATE_TOTP`, `LOGIN`.
 
 ### 12.1b Lo step-up chiede solo l'OTP? (#119)
 
-- Cosa fa: verifica cosa chiede Keycloak dopo 5 minuti. Perché: #119 vorrebbe solo il codice, senza password. Rischio: nessuno.
+- Cosa fa: verifica cosa chiede Keycloak dopo 5 minuti. Perché: #119 vuole solo il codice, senza password. Rischio: nessuno.
 
-1. Nella finestra privata del punto 3, con l'accesso ancora valido, aspetta 6 minuti e riapri lo stesso indirizzo `$U` (ristampalo con `echo "$U"` nello stesso Terminale). Atteso: chiede **solo l'OTP**. Questo dimostra che Keycloak è configurato bene. Poi rilancia il comando del punto 4 di 12.1 con il nuovo `code`: `auth_time` deve essere quello di adesso, non quello del primo accesso. Annota anche questo.
-2. Aspetta altri 6 minuti e apri l'indirizzo che imita quello che il portale manda oggi:
+Esiti provati su Keycloak 26.8.4, realm `p-gestione`, livello 2 con **Max age** 300:
 
-```bash
-cd /Users/elia/offline/REPO-locali/fatturazione-core && echo "$U&prompt=login&max_age=0"
-```
+| Richiesta a Keycloak | Cosa chiede | `auth_time` |
+| --- | --- | --- |
+| senza `prompt` né `max_age`, oltre 5 minuti dall'ultimo codice | solo l'OTP | si aggiorna (età 0-1 secondi) |
+| senza `prompt` né `max_age`, entro 5 minuti | niente | resta quello vecchio |
+| con `prompt=login&max_age=0` | l'accesso completo | |
 
-   Atteso oggi: chiede **anche la password** [DA VERIFICARE]. Il portale, quando rinnova l'OTP, manda proprio queste due richieste (`src/dashboard-auth.ts`): la sola configurazione di Keycloak potrebbe quindi non bastare per #119, e servirebbe una piccola modifica al codice. Annota cosa hai visto nei due casi e incollamelo.
+Il portale, per rinnovare l'OTP, manda la richiesta normale (senza `prompt`, con `max_age=28800`): chiede solo il codice. L'accesso completo (`prompt=login&max_age=0`) è solo il ripiego, usato una volta se Keycloak restituisce un accesso vecchio (`src/dashboard-auth.ts`, `src/dashboard.ts`). La variante con `max_age=28800` non è ancora provata: la prova è al passo 12.3.
+
+Per ripetere la prova: con il programma del 12.1 acceso, aspetta 6 minuti e riapri lo stesso indirizzo nella stessa finestra privata. Atteso: solo il codice, ed `eta_secondi` vicino a zero.
 
 ### 12.2 Pulizia (subito dopo la 12.1 e la 12.1b, prima del rilascio)
 
@@ -294,9 +349,11 @@ Elimina il client `prova-acr`. **Disattiva** l'utente `prova-mfa` (**Users** > `
 Prima riattiva `prova-mfa`, spento al passo 12.2: entra nella console (passo 0), **Users** > `prova-mfa` > **Enabled** ON, poi togli di nuovo la riga dal file `hosts` (passo 14).
 
 1. Finestra privata, `https://gestione.gazzolaelia.it/dashboard`, entra come `prova-mfa` (password e OTP): il portale si apre. Con la password sbagliata o senza codice non si entra.
-2. Aspetta più di 5 minuti e apri una pagina: il portale chiede di nuovo il codice (#112, #118). Premi il pulsante, inserisci ciò che Keycloak chiede: torni nel portale. Il servizio accetta il rinnovo solo se avvenuto da meno di 120 secondi.
-3. Poi entra con `c01` e controlla di vedere tutte le sezioni.
-4. All'uscita Keycloak può chiedere conferma ("Do you want to log out?"): confermi.
+2. Rinnovo dell'OTP: aspetta più di 5 minuti e apri una pagina. Il portale chiede di nuovo il codice (#112, #118); premi il pulsante. Atteso: Keycloak chiede **solo il codice**, senza password, e torni nel portale. È anche la prova della variante con `max_age=28800`, mai provata: se chiede anche la password, o compare un errore, annotalo e incollamelo. Il servizio accetta il rinnovo solo se avvenuto da meno di 120 secondi.
+3. Due schede: apri il portale in due schede, aspetta più di 5 minuti, ricarica entrambe. Inserisci il codice nella prima, poi premi il pulsante nella seconda. Atteso: la seconda torna nel portale senza chiedere nulla.
+4. Blocco delle password (mai provato): esci dal portale e, dalla pagina di accesso, scrivi `prova-mfa` con una password SBAGLIATA 5 volte, poi quella giusta. Atteso: rifiuta ancora (il messaggio può restare generico). Dopo qualche minuto si rientra.
+5. Poi entra con `c01` e controlla di vedere tutte le sezioni.
+6. All'uscita Keycloak può chiedere conferma ("Do you want to log out?"): confermi.
 
 Attenzione: 5 accessi rifiutati in 10 minuti dalla stessa rete bloccano il callback del portale per 15 minuti.
 
@@ -304,7 +361,7 @@ Finite le prove, elimina l'utente `prova-mfa` dalla console (passo 0) e togli di
 
 ## 13. Se qualcosa va storto
 
-- Non riesci più a entrare in `p-gestione`: la console admin sta in `master`, quindi resta accessibile. Lì puoi riportare **Browser flow** a `browser` (passo 4, punto 8), ma finché è così il portale rifiuta tutti i login (manca il secondo livello): è voluto.
+- Non riesci più a entrare in `p-gestione`: la console admin sta in `master`, quindi resta accessibile. Lì puoi riportare **Browser flow** a `browser` (passo 4, punto 7), ma finché è così il portale rifiuta tutti i login (manca il secondo livello): è voluto.
 - Il portale dice "Accesso non consentito": controlla ruolo (passo 5 e 9), `business` per i non owner, mapper AMR (passo 6.3).
 - Il portale dice "Accesso non disponibile": il servizio non raggiunge Keycloak o il segreto del client è sbagliato. [DA VERIFICARE] al primo rilascio che il pod raggiunga `auth.gazzolaelia.it`: la NetworkPolicy applicata deve consentire l'uscita verso i pod di Traefik sulla porta 8443 (il DNAT del cluster riscrive lì la 443).
 - Copia delle impostazioni del realm, utile come promemoria: **Realm settings** > **Action** > **Partial export**. Non contiene utenti, password, OTP né segreti: il ripristino vero è il backup del database di Keycloak (passo E2 del documento VPS).
