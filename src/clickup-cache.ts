@@ -224,7 +224,8 @@ export function creaPortaleClickUp(api: ClickUpApi, cache: CacheClickUp) {
     try {
       return await f();
     } catch (e) {
-      if (clickUpNonDisponibile(e)) throw new ErroreClickUpNonDisponibile();
+      // La causa resta leggibile (es. coda piena) per chi la vuole nell'avviso: la risposta non cambia.
+      if (clickUpNonDisponibile(e)) throw Object.assign(new ErroreClickUpNonDisponibile(), { cause: e });
       throw e;
     }
   };

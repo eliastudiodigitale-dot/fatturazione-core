@@ -4,11 +4,15 @@
 // permesso fattureScrive, attività consentita, e blocco del servizio rispettato come per POST /v1/documenti (#4).
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { DepsOperativo } from './dashboard-api.js';
-import { businessSchema, consenti, ctx, obj, testo, testoOVuoto, type Guardie } from './api-comune.js';
+import { attivitaConsentita, businessSchema, consenti, ctx, obj, testo, testoOVuoto, type Guardie } from './api-comune.js';
 import { schemaBusta, schemaCliente } from './busta.js';
 import { scriviAudit, type VoceAudit } from './audit.js';
 import { inTransazione } from './db.js';
-import { contestoEmissione, convertiProforma, emettiDaPortale, type DatiConversione, type NuovoDocumento } from './emissione.js';
+import { contestoEmissione, convertiProforma, emettiDaPortale, refPortale, rifiutaSeConvertita, type DatiConversione, type NuovoDocumento } from './emissione.js';
+import { ErroreStato, perRef } from './documenti.js';
+import { creaControlloFatture } from './fattura-controllo.js';
+import { opDaPortale } from './fattura-sdi.js';
+import type { Ambito } from './sql.js';
 import { richiediAccessoRecente, richiediOtpRecente } from './dashboard-auth.js';
 import { CODICI_MOTIVO_ANNULLO, NOTA_ANNULLO_MAX, annullaProformaDalPortale, notaAnnulloValida, type MotivoAnnullo } from './proforma-annullo.js';
 import { METODI_PORTALE, annullaPagata, impostaScadenza, registraPagamentoDaPortale, statoDocumento, type Metodo } from './pagamenti.js';
@@ -53,6 +57,23 @@ export function registraFatture(app: FastifyInstance, deps: DepsOperativo, guard
   const { pool, blocco } = deps;
   const ctxEmissione = contestoEmissione(deps.cfg, deps.transito);
   const P = '/dashboard/api/documenti';
+  // Numeri di fattura in ClickUp contro il contatore, prima di riservare (#4, #117). Senza ClickUp configurato non c'è.
+  const controlloFatture = deps.clickup && deps.cfg.clickup ? creaControlloFatture({ pool, notif: deps.notif, cu: deps.cfg.clickup, ops: opDaPortale(deps.clickup) }) : undefined;
+
+  /** Conversione: si controlla solo se sta per nascere un numero; ogni altro caso lo decide (e lo spiega) `convertiProforma`. */
+  const controllaConversione = async (ambito: Ambito, ref: string): Promise<void> => {
+    if (!controlloFatture) return;
+    const p = await perRef(pool, ref);
+    if (!p || p.tipo !== 'proforma' || p.stato === 'annullato') return;
+    if (ambito.business !== null && (p.business === null || !ambito.business.includes(p.business))) return;
+    try {
+      await rifiutaSeConvertita(pool, p);
+    } catch (e) {
+      if (e instanceof ErroreStato) return;
+      throw e;
+    }
+    await controlloFatture({ taskProforma: p.clickup_task_id });
+  };
 
   /** Fail closed (#4): se il servizio è bloccato, o non si sa, non si emette. */
   const nonBloccato = () => (!blocco || blocco.bloccato ? { errore: 'servizio in modalità bloccata: nessuna emissione consentita', codice: 'servizio_bloccato' } : undefined);
@@ -62,6 +83,11 @@ export function registraFatture(app: FastifyInstance, deps: DepsOperativo, guard
     consenti(p.fattureScrive, 'emettere documenti');
     const bloccato = nonBloccato();
     if (bloccato) return reply.code(503).send(bloccato);
+    // Fuori dalla transazione (chiama ClickUp). Un ritentativo con lo stesso id_richiesta ritrova il documento e non si controlla.
+    if (controlloFatture && req.body.tipo === 'fattura') {
+      attivitaConsentita(ambito, req.body.business);
+      if (!(await perRef(pool, refPortale(req.body.id_richiesta, 'fattura')))) await controlloFatture();
+    }
     const r = await inTransazione(pool, async (c) => {
       const esito = await emettiDaPortale(c, ambito, req.body, ctxEmissione);
       // Solo se il documento è nuovo: un ritentativo con lo stesso id_richiesta non lascia altre righe nel registro.
@@ -83,6 +109,7 @@ export function registraFatture(app: FastifyInstance, deps: DepsOperativo, guard
     consenti(p.fattureScrive, 'emettere documenti');
     const bloccato = nonBloccato();
     if (bloccato) return reply.code(503).send(bloccato);
+    await controllaConversione(ambito, req.params.ref);
     const r = await convertiProforma(pool, ambito, req.params.ref, req.body ?? undefined, ctxEmissione, (c, e) => scriviAudit(c, voce(req, 'documento.convertito', e.documento, e.business, { proforma: req.params.ref })));
     r.conserva();
     const d = r.documento;

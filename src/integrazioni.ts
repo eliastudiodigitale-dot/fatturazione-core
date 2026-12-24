@@ -1,6 +1,7 @@
 // Verifica delle integrazioni (#100): per ognuna una prova in SOLA LETTURA e senza effetti, con tempo massimo breve, e un esito verde/rosso.
 // Nessun reindirizzamento seguito (3xx = non riuscita). Stripe: un endpoint che il servizio usa davvero (fatture), così una chiave ristretta senza altri permessi non dà un falso rosso. Mai valori né corpi di risposta: solo l'esito e un motivo generico scelto qui dentro. Telegram: solo getMe, mai sendMessage. Brevo: GET /v3/account (nessun messaggio spedito).
 // ClickUp: una sola richiesta, nella corsia interattiva, con i metodi che esistono già.
+import Stripe from 'stripe';
 import { ErroreB2, creaB2 } from './b2.js';
 import type { ClickUpApi } from './clickup.js';
 import { ErroreClickUp, ErroreCodaClickUpPiena } from './clickup.js';
@@ -148,7 +149,8 @@ export function creaVerificaIntegrazioni(d: DepsVerifica): VerificaIntegrazioni 
     };
     const stripe = async () => {
       if (!cfg.stripe) return nonConf('stripe');
-      const headers: Record<string, string> = { Authorization: `Bearer ${cfg.stripe.apiKey}` };
+      // La versione dell'API va indicata: la si prende dall'SDK, come le chiamate del servizio.
+      const headers: Record<string, string> = { Authorization: `Bearer ${cfg.stripe.apiKey}`, 'Stripe-Version': Stripe.API_VERSION };
       // La chiave di organizzazione chiede l'account su cui leggere (Stripe-Context, #37): si usa il primo della mappa.
       if (cfg.stripe.chiaveOrganizzazione) {
         const account = Object.keys(cfg.stripe.businessPerAccount)[0];

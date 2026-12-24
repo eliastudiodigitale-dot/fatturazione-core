@@ -22,7 +22,7 @@ import { mezzanotteRoma } from './api-crm.js';
 import { controllaBusta, type Busta } from './busta.js';
 import { businessAttivo } from './business.js';
 import { norm } from './business-clickup.js';
-import { ErroreClickUp, chiaveDocumento, chiaviIn, contieneChiave, type CampoLista, type ClickUpApi, type TaskCrm, type TaskDettaglio, type ValoreCampo } from './clickup.js';
+import { ErroreClickUp, chiaveDocumento, chiaviIn, contieneChiave, type CampoLista, type ClickUpApi, type StatoLista, type TaskCrm, type TaskDettaglio, type ValoreCampo } from './clickup.js';
 import { ErroreClickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
 import type { CampiClickUp, Config } from './config.js';
 import { ErroreCrm } from './crm-ops.js';
@@ -40,6 +40,8 @@ import { fatturaDiProforma } from './sql.js';
 /** Stati della task in ClickUp (#111.1): li imposta il servizio (o, da ClickUp, l'automazione al clic). Il confronto ignora maiuscole e punteggiatura. */
 export const STATO_PAGATA = 'pagata';
 export const STATO_COMPLETATO = 'completato';
+/** Nomi dello stato "fattura fatta": "completato" e "complete" (lo stato chiuso della lista). Valgono entrambi, in lettura e in scrittura. */
+export const STATI_COMPLETATO = [STATO_COMPLETATO, 'complete'] as const;
 
 // ---------------------------------------------------------------- operazioni su ClickUp (portale o corsia background)
 
@@ -49,6 +51,7 @@ export interface OpClickUp {
   campiLista(lista: string): Promise<CampoLista[]>;
   impostaCampo(taskId: string, lista: string, campoId: string, valore: ValoreCampo): Promise<void>;
   impostaStato(taskId: string, lista: string, stato: string): Promise<void>;
+  statiLista(lista: string): Promise<StatoLista[]>;
   /** Tutte le task della lista dei documenti con i campi (anche chiuse e archiviate), per il controllo del contatore e delle date (#117, #113). */
   taskLista(lista: string): Promise<TaskCrm[]>;
 }
@@ -58,6 +61,7 @@ export const opDaPortale = (p: PortaleClickUp): OpClickUp => ({
   campiLista: (l) => p.campiLista(l),
   impostaCampo: (id, lista, campo, valore) => p.impostaCampo(id, lista, campo, valore),
   impostaStato: (id, lista, stato) => p.aggiorna(id, lista, { stato }),
+  statiLista: (l) => p.statiLista(l),
   taskLista: (l) => p.taskDocumenti(l),
 });
 
@@ -66,6 +70,7 @@ export const opDaApi = (api: ClickUpApi): OpClickUp => ({
   campiLista: (l) => api.campiLista(l),
   impostaCampo: (id, _lista, campo, valore) => api.impostaCampo(id, campo, valore),
   impostaStato: (id, _lista, stato) => api.aggiornaTask(id, { stato }),
+  statiLista: (l) => api.statiLista(l),
   taskLista: (l) => api.elencaTaskCrm(l),
 });
 
@@ -155,7 +160,7 @@ function dopoRiserva(deps: DepsFattura, e: unknown, numero: string, taskId: stri
   if (e instanceof ErroreCrm) return e;
   if (e instanceof ErroreClickUp && e.status === 400) {
     deps.log.warn({ evento: 'fattura_clickup_rifiuta', status: 400 }, 'fattura: ClickUp ha rifiutato un valore');
-    return ko(422, 'clickup_ha_rifiutato', `ClickUp ha rifiutato un valore sulla task (lo stato "${STATO_COMPLETATO}" o un campo della lista). Il numero ${numero} è riservato: controlla la lista "proforme e fatture" e riprova, riprende dallo stesso numero.`, extra);
+    return ko(422, 'clickup_ha_rifiutato', `ClickUp ha rifiutato un valore sulla task (lo stato "${STATI_COMPLETATO.join('" o "')}" o un campo della lista). Il numero ${numero} è riservato: controlla la lista "proforme e fatture" e riprova, riprende dallo stesso numero.`, extra);
   }
   if (e instanceof ErroreClickUpNonDisponibile || e instanceof ErroreClickUp) {
     deps.log.warn({ evento: 'fattura_clickup_non_disponibile', task: taskId }, 'fattura: ClickUp non disponibile dopo la riserva');
@@ -369,7 +374,7 @@ async function leggiListaDocumenti(deps: DepsFattura, lista: string, cu: NonNull
 }
 
 /** Il contatore del DB contro i numeri di fattura dell'anno già presenti in ClickUp (#117): se ClickUp ha un numero più alto si ferma e si avvisa. */
-async function controllaContatore(deps: DepsFattura, anno: number, inClickUp: FatturaInClickUp[]): Promise<void> {
+export async function controllaContatore(deps: Pick<DepsFattura, 'pool' | 'notif'>, anno: number, inClickUp: FatturaInClickUp[]): Promise<void> {
   const r = await deps.pool.query<{ ultimo: number }>(`SELECT ultimo FROM contatori WHERE anno = $1 AND tipo = 'fattura'`, [anno]);
   const ultimo = r.rows[0]?.ultimo ?? 0;
   let massimo = 0;
@@ -517,8 +522,11 @@ export async function segnaInviataSdi(deps: DepsFattura, proformaRef: string, ch
       const chiaveF = chiaveDocumento('fattura', doc.anno, doc.numero);
       const attuale = testoCampo(task, cu.campi.chiave);
       if (!contieneChiave(attuale, chiaveF)) await scrivi(cu.campi.chiave, `${attuale} ${chiaveF}`.trim());
-      if (statoTask(task) !== norm(STATO_COMPLETATO)) {
-        await deps.ops.impostaStato(id, lista, STATO_COMPLETATO);
+      if (!STATI_COMPLETATO.some((n) => norm(n) === statoTask(task))) {
+        // Si scrive il nome che la lista ha davvero; se non ne ha nessuno, ClickUp rifiuta e si riprende con lo stesso numero.
+        const stati = await deps.ops.statiLista(lista);
+        const nome = STATI_COMPLETATO.map((n) => stati.find((s) => norm(s.nome) === norm(n))?.nome).find((n) => n !== undefined);
+        await deps.ops.impostaStato(id, lista, nome ?? STATO_COMPLETATO);
         scritture++;
       }
       if (nrNellaTask === '' || Number(nrNellaTask) !== doc.numero) await scrivi(c.numero.id!, doc.numero);

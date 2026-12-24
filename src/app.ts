@@ -8,6 +8,10 @@ import { avvisiBusta, controllaBusta, schemaBusta, type Busta } from './busta.js
 import { cambiaStato, elenco, ErroreStato, perRef, riepilogo, storico, vistaLeggera } from './documenti.js';
 import { contestoEmissione, controllaRifProforma, rifiutaSeConvertita, riservaBusta } from './emissione.js';
 import { businessAttivo } from './business.js';
+import { conLockDocumento } from './lock-documento.js';
+import { rifiutaSeFatturataInClickUp } from './proforma-annullo.js';
+import { creaControlloFatture } from './fattura-controllo.js';
+import { opDaPortale } from './fattura-sdi.js';
 import type { ArchivioTransito } from './transito.js';
 import type { Stato } from './stati.js';
 import type { Eventi } from './eventi.js';
@@ -182,6 +186,9 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
     return { pronto: true };
   });
 
+  const notif: Notificatore = deps.notif ?? { anomalia() {} };
+  const controlloFatture = deps.clickup && cfg.clickup ? creaControlloFatture({ pool, notif, cu: cfg.clickup, ops: opDaPortale(deps.clickup) }) : undefined;
+
   // --- API documenti
   app.post<{ Body: Busta }>(
     '/v1/documenti',
@@ -211,6 +218,9 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
       }
       // Attività valida (#4): per la fonte n8n/clickup no, manda ancora l'alias vecchio (lo aggiornerà Elia); per le altre sì.
       if (b.fonte !== 'clickup' && !(await businessAttivo(pool, b.business))) return reply.code(400).send({ errore: 'attività sconosciuta o archiviata', codice: 'business_non_valido' });
+      // Numero nuovo di fattura: prima il confronto con ClickUp (#4, #117). Una ref già riservata resta idempotente.
+      if (controlloFatture && b.tipo === 'fattura' && !(await perRef(pool, b.ref)))
+        await controlloFatture({ taskProforma: b.rif_proforma ? (await perRef(pool, b.rif_proforma))?.clickup_task_id : undefined });
       const esito = await riservaBusta(pool, b, ctxEmissione);
       // Stessa ref = stesso documento. Se i dati sono diversi non si sovrascrive nulla: lo si dice al chiamante.
       if (!esito.ok) {
@@ -310,12 +320,32 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
         if (d0.tipo !== 'proforma' || d0.fonte !== 'clickup' || d0.stato !== 'riservato')
           return reply.code(403).send({ errore: 'n8n può annullare solo proforme proprie non ancora create in ClickUp' });
       }
-      // Stessa regola del portale: una proforma già convertita in fattura non si annulla, controllato sotto il lock della proforma e nella stessa transazione.
-      const d = await cambiaStato(pool, req.params.ref, 'annullato', {
-        noteAnnullo: req.body.motivo,
-        dettaglio: { da: req.chiamante },
-        dopo: (c, doc) => (doc.tipo === 'proforma' ? rifiutaSeConvertita(c, doc) : Promise.resolve()),
-      });
+      // Stesse regole del portale: una proforma già convertita in fattura non si annulla (nel DB, sotto il lock e nella stessa transazione),
+      // né se la fattura è solo in ClickUp. Una proforma senza task (il NO di n8n) non tocca ClickUp.
+      const annulla = () =>
+        conLockDocumento(pool, req.params.ref, async () => {
+          const prima = await perRef(pool, req.params.ref);
+          // Riletto sotto il lock: se nell'attesa il worker ha creato la task, per n8n non è più annullabile.
+          if (req.chiamante === 'n8n' && prima && prima.stato !== 'riservato') throw new ErroreCrm(403, 'n8n può annullare solo proforme proprie non ancora create in ClickUp');
+          if (prima?.tipo === 'proforma' && prima.stato !== 'annullato') await rifiutaSeFatturataInClickUp({ cfg, portale: deps.clickup, log: req.log }, prima);
+          return cambiaStato(pool, req.params.ref, 'annullato', {
+            noteAnnullo: req.body.motivo,
+            dettaglio: { da: req.chiamante },
+            dopo: (c, doc) => (doc.tipo === 'proforma' ? rifiutaSeConvertita(c, doc) : Promise.resolve()),
+          });
+        });
+      // Il nodo di n8n ignora gli errori e non ritenta: un 409 perderebbe l'annullo. Se il documento è occupato (worker) si aspetta il lock, entro il
+      // tempo massimo della sua richiesta (20 s); saltarlo lascerebbe una task orfana creata dal worker.
+      let d;
+      for (let tentativo = 0; ; tentativo++) {
+        try {
+          d = await annulla();
+          break;
+        } catch (e) {
+          if (req.chiamante !== 'n8n' || tentativo >= 30 || !(e instanceof ErroreCrm && e.extra?.codice === 'documento_in_lavorazione')) throw e;
+          await new Promise((ok) => setTimeout(ok, 500));
+        }
+      }
       ctxEmissione.transito.togli(d.ref); // annullato: non va più in ClickUp
       req.log.info({ ref: d.ref, stato: d.stato }, 'annullo');
       return vistaLeggera(d);
@@ -323,7 +353,6 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
   );
 
   // --- CRM e ticket: letture vuote finché non sono su ClickUp (#59, #74, S3)
-  const notif: Notificatore = deps.notif ?? { anomalia() {} };
   registraLetture(app, { pool }, '/v1', [autentica(tutti)], () => AMBITO_TOTALE);
   const sla = deps.sla ?? new SlaStore(pool);
   if (cfg.dashboard)

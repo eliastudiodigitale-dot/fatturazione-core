@@ -1,6 +1,7 @@
 // Variabili attive (#91, #99, #100): i valori del portale prevalgono all'avvio, il servizio si riavvia da solo dopo un salvataggio, la pagina mostra
 // l'esito delle integrazioni. Postgres reale (Docker di prova) per lo store e le rotte; orologi finti per il riavvio; client finti per le integrazioni.
 // Tutti i valori sono di PROVA (non sono segreti); le chiavi di cifratura sono casuali a ogni esecuzione.
+import Stripe from 'stripe';
 import { randomBytes } from 'node:crypto';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { caricaConfig } from '../src/config.js';
@@ -667,6 +668,8 @@ describe('rotte: stato delle integrazioni e servizio', () => {
     const v = await creaVerificaIntegrazioni({ cfg: conMappa, stato: statoVuoto(), fetchFn: f })();
     expect(v.integrazioni.find((x) => x.id === 'stripe')?.esito).toBe('ok');
     expect(intestazioni.find((h) => h['Stripe-Context'])?.['Stripe-Context']).toBe('acct_1ABC');
+    // La versione dell'API è quella dell'SDK, come nelle chiamate del servizio.
+    expect(intestazioni.find((h) => h['Stripe-Context'])?.['Stripe-Version']).toBe(Stripe.API_VERSION);
     const senzaMappa = cfgTest({ ...ENV_DASH, STRIPE_API_KEY: 'sk_org_prova_organizzazione' });
     const w = await creaVerificaIntegrazioni({ cfg: senzaMappa, stato: statoVuoto(), fetchFn: f })();
     expect(w.integrazioni.find((x) => x.id === 'stripe')).toMatchObject({ esito: 'non_verificabile' });

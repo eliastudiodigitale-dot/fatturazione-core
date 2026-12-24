@@ -7,7 +7,8 @@ import { ErroreTotale, riserva, type Documento, type Payload } from './documenti
 import { businessAttivo } from './business.js';
 import { ArchivioTransito, transitoProcesso, type DatiDocumento } from './transito.js';
 import { avvisaMigrazioneMancante, oggiRoma, registraPagamento, traduciErrorePagamenti, ErroreMigrazioneMancante } from './pagamenti.js';
-import { Rifiuto, type Elaboratore } from './eventi.js';
+import { verificaPrimaDiRiservare, type ControlloFatture } from './fattura-controllo.js';
+import { Rifiuto, type Elaboratore, type Giro } from './eventi.js';
 import type { Notificatore } from './notifiche.js';
 
 /** Riga in centesimi già al netto degli sconti. */
@@ -170,13 +171,17 @@ export function elaboratoreStripe(deps: {
   chiaveOrganizzazione?: boolean;
   /** Archivio in RAM per cliente e righe fino alla creazione della task; se manca si usa quello del processo. */
   transito?: ArchivioTransito;
+  /** Numeri di fattura in ClickUp contro il contatore, prima di riservare (#4, #117). Manca = ClickUp non configurato. */
+  controlloFatture?: ControlloFatture;
 }): Elaboratore {
   const transito = deps.transito ?? transitoProcesso;
   const euro = (c: number) => c / 100;
   /** Riserva il numero e, se il documento è una fattura (#15), registra l'incasso nella stessa transazione: o c'è tutto o niente, e un ritentativo non duplica (riferimento_esterno). */
-  async function riservaEIncassa(r: { ref: string; business: string; payload: Payload; dati: DatiDocumento }, incasso: { riferimento: string; importo: number; secondi?: number; evento: string }) {
+  async function riservaEIncassa(r: { ref: string; business: string; payload: Payload; dati: DatiDocumento }, incasso: { riferimento: string; importo: number; secondi?: number; evento: string }, giro?: Giro) {
     // Attività valida (#4): un id sconosciuto o archiviato non crea documenti; l'evento si ritenta dopo la correzione.
     if (!(await businessAttivo(deps.pool, r.business))) throw new Rifiuto('stripe_business_non_attivo', { evento: incasso.evento, attivita: r.business, azione: 'attività sconosciuta o archiviata: controllare STRIPE_BUSINESS_PER_ACCOUNT o metadata.business' });
+    // Prima di un numero nuovo (mai per una ref già riservata): se ClickUp non torna col contatore l'evento resta in coda.
+    if (deps.tipo === 'fattura') await verificaPrimaDiRiservare(deps.pool, r.ref, deps.controlloFatture, { evento: incasso.evento }, giro);
     let esito;
     let daCreare = false;
     try {
@@ -203,7 +208,7 @@ export function elaboratoreStripe(deps: {
     else if (esito?.inserito && !esito.aggiornato) deps.notif.anomalia('stripe_incasso_su_fattura_gia_pagata', { evento: incasso.evento, riferimento: incasso.riferimento });
   }
 
-  return async (raw) => {
+  return async (raw, giro) => {
     const ev = raw as { id: string; type: string; created?: number; livemode?: boolean; account?: string; context?: string; data: { object: Obj } };
     const o = ev.data.object;
     const ctx = ev.context;
@@ -262,6 +267,7 @@ export function elaboratoreStripe(deps: {
           dati: datiDaInvoice(o, righe),
         },
         { riferimento: `stripe:${o.id}`, importo: euro(o.amount_paid), secondi: numeroOnullo(o.status_transitions?.paid_at) ?? numeroOnullo(ev.created), evento: ev.id },
+        giro,
       );
       return 'fatto';
     }
@@ -284,6 +290,7 @@ export function elaboratoreStripe(deps: {
           dati: datiDaPagamento(o, cliente),
         },
         { riferimento: `stripe:${o.id}`, importo: euro(o.amount_received), secondi: numeroOnullo(ev.created), evento: ev.id },
+        giro,
       );
       return 'fatto';
     }

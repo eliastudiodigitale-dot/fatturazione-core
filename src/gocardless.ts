@@ -7,6 +7,7 @@ import { ErroreTotale, riserva, type Documento } from './documenti.js';
 import { businessAttivo } from './business.js';
 import { ArchivioTransito, transitoProcesso, type DatiDocumento } from './transito.js';
 import { ErroreMigrazioneMancante, avvisaMigrazioneMancante, giornoValido, oggiRoma, registraPagamento, traduciErrorePagamenti } from './pagamenti.js';
+import { verificaPrimaDiRiservare, type ControlloFatture } from './fattura-controllo.js';
 import { Rifiuto, type Elaboratore } from './eventi.js';
 import type { Notificatore } from './notifiche.js';
 
@@ -100,9 +101,9 @@ export async function rileggiDatiGc(api: GcApi, d: Pick<Documento, 'payload'>): 
   return datiDaGc(p, await api.cliente(m.links.customer));
 }
 
-export function elaboratoreGc(deps: { pool: pg.Pool; api: GcApi; tipo: Tipo; trigger: GcTrigger; notif: Notificatore; businessPredefinito?: string; transito?: ArchivioTransito }): Elaboratore {
+export function elaboratoreGc(deps: { pool: pg.Pool; api: GcApi; tipo: Tipo; trigger: GcTrigger; notif: Notificatore; businessPredefinito?: string; transito?: ArchivioTransito; /** Come per Stripe (#4, #117). */ controlloFatture?: ControlloFatture }): Elaboratore {
   const transito = deps.transito ?? transitoProcesso;
-  return async (raw) => {
+  return async (raw, giro) => {
     const ev = raw as Obj;
     if (CORREZIONI[ev.resource_type]?.includes(ev.action)) {
       const pid = ev.links?.payment ?? null;
@@ -133,6 +134,7 @@ export function elaboratoreGc(deps: { pool: pg.Pool; api: GcApi; tipo: Tipo; tri
     if (!(await businessAttivo(deps.pool, business))) throw new Rifiuto('gc_business_non_attivo', { pagamento: pid, attivita: business, azione: 'attività sconosciuta o archiviata: controllare metadata.business o GC_BUSINESS_PREDEFINITO' });
     // Lo stato "pagata" si segna solo all'incasso reale, cioè al versamento (paid_out, #26): con un altro trigger (es. confirmed) il denaro non è ancora arrivato
     // e la fattura resta non pagata. Documento e incasso nella stessa transazione: un ritentativo (o la riconciliazione) non duplica niente (riferimento_esterno).
+    if (deps.tipo === 'fattura') await verificaPrimaDiRiservare(deps.pool, refGc(pid, deps.tipo), deps.controlloFatture, { evento: String(ev.id), pagamento: pid }, giro);
     let esito;
     let daCreare = false;
     try {

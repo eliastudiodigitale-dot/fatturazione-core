@@ -5,10 +5,11 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import type pg from 'pg';
 import { ErroreClickUp, type CampoLista } from '../src/clickup.js';
 import { firma } from '../src/dashboard-auth.js';
+import { provaLockDocumento } from '../src/lock-documento.js';
 import { CODICI_MOTIVO_ANNULLO, MOTIVI_ANNULLO } from '../src/proforma-annullo.js';
 import { refProforma, refProformaVersione } from '../src/proforma-approvazione.js';
 import { FATTURA_SDI } from '../src/ui/fattura-sdi.js';
-import { ClickUpFinto, admin, cfgConListe, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
+import { AUTH, ClickUpFinto, admin, bustaClickup, cfgConListe, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
 
 const pool = poolApp();
 afterAll(async () => {
@@ -247,9 +248,10 @@ describe('annullo: DB, ClickUp, registro', () => {
     expect(commenti(m, taskId)).toHaveLength(1);
   });
 
-  it('ClickUp giù: l\'annullo nel DB resta, la risposta lo dice, avviso senza dati; ripetendo con ClickUp su si completa una volta sola', async () => {
+  it('ClickUp che non scrive: l\'annullo nel DB resta, la risposta lo dice, avviso senza dati; ripetendo con ClickUp su si completa una volta sola', async () => {
     const { m, d, taskId } = await approvata();
-    m.finto.giu = true;
+    // La lettura riesce, la scrittura dello stato no (se non si legge la task l'annullo si rifiuta: vedi sotto).
+    m.finto.faiFallire = (op, arg) => (op === 'aggiorna' && arg.taskId === taskId ? new ErroreClickUp(0, 'ClickUp giù') : undefined);
     const r = await annulla(m, d.ref, { motivo: 'cliente_sbagliato', nota: NOTA_ANN });
     expect(r.statusCode).toBe(200);
     expect(r.json()).toMatchObject({ stato: 'annullato', clickup: 'non_aggiornato', clickup_problemi: ['clickup_non_disponibile'] });
@@ -258,7 +260,7 @@ describe('annullo: DB, ClickUp, registro', () => {
     const av = m.notif.lista.filter((x) => x.codice === 'proforma_annullo_clickup_non_aggiornato');
     expect(av).toHaveLength(1);
     expect(JSON.stringify(av)).not.toMatch(/NOTA|Rossi|Bianchi|Villa/);
-    m.finto.giu = false;
+    m.finto.faiFallire = undefined;
     const bis = await annulla(m, d.ref, { motivo: 'altro' });
     expect(bis.json()).toMatchObject({ gia_annullata: true, clickup: 'ok' });
     expect(statoTask(m, taskId)).toBe('annullata');
@@ -268,6 +270,134 @@ describe('annullo: DB, ClickUp, registro', () => {
     expect(ter.json()).toMatchObject({ gia_annullata: true, clickup: 'ok' });
     expect(commenti(m, taskId)).toHaveLength(1); // il commento c'è già: nessun doppione
     expect(m.finto.aggiornamenti.filter((x) => x.taskId === taskId)).toHaveLength(1);
+  });
+
+  it('fattura già sulla task (nr-fattura, casella fattura o stato completato): 409, nessuna scrittura nel DB né in ClickUp', async () => {
+    for (const fai of [
+      (m: Montato, t: string) => m.finto.impostaCampo(t, 'campo-nr-f', 9),
+      (m: Montato, t: string) => m.finto.impostaCampo(t, 'campo-flag-f', true),
+      (m: Montato, t: string) => m.finto.aggiornaTask(t, { stato: 'completato' }),
+      (m: Montato, t: string) => m.finto.aggiornaTask(t, { stato: 'complete' }),
+    ]) {
+      await svuota();
+      const { m, d, taskId } = await approvata();
+      await fai(m, taskId);
+      const prima = [m.finto.campiImpostati.length, m.finto.aggiornamenti.length, m.finto.commentiAggiunti.length];
+      const r = await annulla(m, d.ref);
+      expect(r.statusCode).toBe(409);
+      expect(r.json().codice).toBe('fattura_gia_in_clickup');
+      expect((await documenti())[0]).toMatchObject({ stato: 'creato', note_annullo: null });
+      expect([m.finto.campiImpostati.length, m.finto.aggiornamenti.length, m.finto.commentiAggiunti.length]).toEqual(prima);
+      await m.app.close();
+    }
+  });
+
+  const annullaV1 = (m: Montato, ref: string, headers: Record<string, string> = AUTH.owner) =>
+    m.app.inject({ method: 'POST', url: `/v1/documenti/${encodeURIComponent(ref)}/annulla`, headers, payload: { motivo: 'importo errato' } });
+
+  it('/v1/documenti/:ref/annulla: stesso controllo del portale (409 con la fattura in ClickUp, 502 se la task non si legge), senza scritture in ClickUp', async () => {
+    const { m, d, taskId } = await approvata();
+    await m.finto.impostaCampo(taskId, 'campo-nr-f', 9);
+    const r = await annullaV1(m, d.ref);
+    expect(r.statusCode).toBe(409);
+    expect(r.json().codice).toBe('fattura_gia_in_clickup');
+    m.finto.giu = true;
+    const r2 = await annullaV1(m, d.ref);
+    expect(r2.statusCode).toBe(502);
+    expect(r2.json().codice).toBe('clickup_non_disponibile');
+    expect((await documenti())[0]).toMatchObject({ stato: 'creato', note_annullo: null });
+    m.finto.giu = false;
+    await m.finto.impostaCampo(taskId, 'campo-nr-f', '');
+    const scritture = m.finto.aggiornamenti.length;
+    expect((await annullaV1(m, d.ref)).statusCode).toBe(200);
+    expect((await documenti())[0]).toMatchObject({ stato: 'annullato' });
+    expect(m.finto.aggiornamenti.length).toBe(scritture);
+    await m.app.close();
+  });
+
+  it('/v1 con il token n8n: una proforma non ancora in ClickUp si annulla anche con ClickUp giù, senza chiamarlo', async () => {
+    const m = await monta();
+    const creata = await m.app.inject({ method: 'POST', url: '/v1/documenti', headers: AUTH.n8n, payload: bustaClickup('n1', { tipo: 'proforma' }) });
+    expect(creata.statusCode).toBe(200);
+    m.finto.giu = true;
+    const prima = m.finto.chiamate;
+    const r = await annullaV1(m, creata.json().ref, AUTH.n8n);
+    expect(r.statusCode).toBe(200);
+    expect(r.json().stato).toBe('annullato');
+    expect(m.finto.chiamate).toBe(prima);
+    await m.app.close();
+  });
+
+  it.each([
+    ['portale', (m: Montato, ref: string) => annulla(m, ref)],
+    ['/v1', (m: Montato, ref: string) => annullaV1(m, ref)],
+  ] as const)('task cancellata in ClickUp (404): si annulla lo stesso (%s)', async (via, fai) => {
+    const { m, d, taskId } = await approvata();
+    m.finto.task.delete(taskId);
+    const r = await fai(m, d.ref);
+    expect(r.statusCode, r.body).toBe(200);
+    expect((await documenti())[0]).toMatchObject({ stato: 'annullato' });
+    if (via === 'portale') expect(r.json()).toMatchObject({ clickup: 'non_aggiornato', clickup_problemi: ['task_non_trovata'] });
+    await m.app.close();
+  });
+
+  it('"Riprova ClickUp" con la task cancellata: 200 con task_non_trovata, non 502', async () => {
+    const { m, d, taskId } = await approvata();
+    expect((await annulla(m, d.ref)).statusCode).toBe(200);
+    m.finto.task.delete(taskId);
+    const r = await annulla(m, d.ref);
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json()).toMatchObject({ gia_annullata: true, clickup: 'non_aggiornato', clickup_problemi: ['task_non_trovata'] });
+    await m.app.close();
+  });
+
+  it('campo nr-fattura doppio nella lista: 422 campi_fattura_mancanti e nulla cambia', async () => {
+    const { m, d } = await approvata();
+    const campiLista = m.finto.campiLista.bind(m.finto);
+    m.finto.campiLista = async (lista) => [...(await campiLista(lista)), campo('altro-nr-f', 'nr-fattura', 'number'), campo('altro-nr-f2', 'nr-fattura', 'number')];
+    const senzaId = await costruisci({ pool, cfg: cfgConListe({ ...ENV, CLICKUP_CAMPO_NUMERO_FATTURA_ID: '' }, LISTE), clickup: m.finto, sbloccato: true });
+    const r = await annullaV1(senzaId as unknown as Montato, d.ref);
+    expect(r.statusCode, r.body).toBe(422);
+    expect(r.json()).toMatchObject({ codice: 'campi_fattura_mancanti', mancanti: ['nr-fattura'] });
+    expect((await documenti())[0]).toMatchObject({ stato: 'creato', note_annullo: null });
+    await senzaId.app.close();
+    await m.app.close();
+  });
+
+  it('/v1 con il token n8n mentre il worker tiene il documento: aspetta il lock invece di rispondere 409', async () => {
+    const m = await monta();
+    const creata = await m.app.inject({ method: 'POST', url: '/v1/documenti', headers: AUTH.n8n, payload: bustaClickup('n2', { tipo: 'proforma' }) });
+    const ref = creata.json().ref as string;
+    // Come il worker: lock del DB senza la fila in-process.
+    const occupa = async () => {
+      const lock = (await provaLockDocumento(pool, ref))!;
+      return () => void lock.rilascia();
+    };
+    let libera = await occupa();
+    expect((await annullaV1(m, ref)).statusCode).toBe(409); // l'owner riprova da sé
+    setTimeout(libera, 700);
+    const r = await annullaV1(m, ref, AUTH.n8n);
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json().stato).toBe('annullato');
+    await m.app.close();
+  });
+
+  it('task che non si legge: 502 e nulla cambia', async () => {
+    const { m, d } = await approvata();
+    m.finto.giu = true;
+    const r = await annulla(m, d.ref);
+    expect(r.statusCode).toBe(502);
+    expect(r.json().codice).toBe('clickup_non_disponibile');
+    expect((await documenti())[0]).toMatchObject({ stato: 'creato', note_annullo: null });
+  });
+
+  it('"Riprova ClickUp" non scrive "annullata" sopra una task che nel frattempo ha una fattura', async () => {
+    const { m, d, taskId } = await approvata();
+    expect((await annulla(m, d.ref)).statusCode).toBe(200);
+    await m.finto.impostaCampo(taskId, 'campo-nr-f', 9);
+    await m.finto.aggiornaTask(taskId, { stato: 'completato' });
+    expect((await annulla(m, d.ref)).statusCode).toBe(409);
+    expect(statoTask(m, taskId)).toBe('completato');
   });
 
   it('stato "annullata" non esiste in ClickUp (400): annullo nel DB, commento scritto, problema stato_annullata_mancante e avviso', async () => {

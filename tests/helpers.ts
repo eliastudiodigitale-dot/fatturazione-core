@@ -8,7 +8,7 @@ import { creaApp, opzioniLogger, type DepsApp } from '../src/app.js';
 import { creaEventi, type Elaboratore } from '../src/eventi.js';
 import type { Notificatore } from '../src/notifiche.js';
 import type { ClienteEmail } from '../src/email-brevo.js';
-import { ErroreClickUp, leggiChiave, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type MembroClickUp, type ModificaTask, type NuovaTask, type Priorita, type ListaSpazio, type SpazioClickUp, type StatoLista, type TaskCrm, type TaskDettaglio, type TaskInfo } from '../src/clickup.js';
+import { ErroreClickUp, chiaviIn, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type MembroClickUp, type ModificaTask, type NuovaTask, type Priorita, type ListaSpazio, type SpazioClickUp, type StatoLista, type TaskCrm, type TaskDettaglio, type TaskInfo } from '../src/clickup.js';
 import type { StripeApi } from '../src/stripe.js';
 import { creaStratoPortale } from '../src/clickup-cache.js';
 import { transitoProcesso } from '../src/transito.js';
@@ -442,8 +442,9 @@ export class ClickUpFinto implements ClickUpApi {
       .filter(([, v]) => v.lista === listId)
       .filter(([, v]) => (filtri.campi ?? []).every((c) => String(v.t?.campi.find((x) => x.id === c.campoId)?.value) === String(c.valore)))
       .map(([id, v]) => {
-        const k = v.chiave ? leggiChiave(v.chiave) : undefined;
-        return { id, chiave: v.chiave, numeri: k ? [k] : (v.numeri ?? []) };
+        // Come infoTask: i numeri della chiave più quelli dei campi, senza doppioni.
+        const k = v.chiave ? chiaviIn(v.chiave) : [];
+        return { id, chiave: v.chiave, numeri: [...k, ...(v.numeri ?? []).filter((n) => !k.some((x) => x.tipo === n.tipo && x.numero === n.numero))] };
       });
   }
 }

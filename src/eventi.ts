@@ -5,7 +5,9 @@ import type { Notificatore } from './notifiche.js';
 
 /** 'fatto' marca l'evento come elaborato; 'riprova' lo lascia in coda per il giro successivo. */
 export type Esito = 'fatto' | 'riprova';
-export type Elaboratore = (raw: unknown) => Promise<Esito>;
+/** Memoria di un solo giro di `riprendi()`: ciò che basta leggere una volta per tutti gli eventi del giro. */
+export type Giro = Map<unknown, unknown>;
+export type Elaboratore = (raw: unknown, giro?: Giro) => Promise<Esito>;
 
 /** Errore "fail closed": non si emette e si avvisa (dati mancanti o incoerenti). */
 export class Rifiuto extends Error {
@@ -46,13 +48,13 @@ export function creaEventi(
    * in parallelo esaurirebbero il pool e bloccherebbero anche le API. Una alla volta basta: sono eventi leggeri.
    */
   let coda: Promise<unknown> = Promise.resolve();
-  function elabora(id: string): Promise<Esito | 'occupato'> {
-    const p = coda.then(() => elaboraOra(id));
+  function elabora(id: string, giro?: Giro): Promise<Esito | 'occupato'> {
+    const p = coda.then(() => elaboraOra(id, giro));
     coda = p.catch(() => undefined);
     return p;
   }
 
-  async function elaboraOra(id: string): Promise<Esito | 'occupato'> {
+  async function elaboraOra(id: string, giro?: Giro): Promise<Esito | 'occupato'> {
     if (bloccato()) return 'riprova'; // modalità bloccata: nessuna riserva, l'evento resta in coda
     const c = await pool.connect();
     try {
@@ -78,7 +80,7 @@ export function creaEventi(
         }
         let esito: Esito;
         try {
-          esito = await fn(ev.raw);
+          esito = await fn(ev.raw, giro);
         } catch (e) {
           if (e instanceof Rifiuto) notif.anomalia(e.codice, { fonte: ev.fonte, evento: ev.evento_id, ...e.dettagli });
           else log.error({ fonte: ev.fonte, evento: ev.evento_id, err: (e as Error).message }, 'elaborazione evento fallita');
@@ -106,7 +108,8 @@ export function creaEventi(
       [limite, GIORNI_FINESTRA_EVENTI],
     );
     let fatti = 0;
-    for (const { id } of r.rows) if ((await elabora(id)) === 'fatto') fatti++;
+    const giro: Giro = new Map();
+    for (const { id } of r.rows) if ((await elabora(id, giro)) === 'fatto') fatti++;
     return fatti;
   }
 

@@ -749,6 +749,20 @@ describe('scanner delle fatture (casella fattura vera in ClickUp)', () => {
     expect(INTERVALLO_FATTURE_SEC).toBe(300);
   });
 
+  it('stato della fattura fatta: si scrive "complete" se è il nome nella lista, e una task già "complete" non cambia stato', async () => {
+    const a = await prepara({ id: 'a' });
+    const b = await prepara({ finto: a.finto, id: 'b' });
+    for (const lista of a.finto.campiPerLista.keys()) a.finto.statiPerLista.set(lista, [{ nome: 'pf inviata', tipo: 'custom' }, { nome: 'pagata', tipo: 'done' }, { nome: 'complete', tipo: 'closed' }] as never);
+    const m = await monta({ finto: a.finto });
+    expect((await sdi(m, a.ref)).statusCode).toBe(200);
+    expect(statoFinale(a.finto, a.taskId)).toBe('complete');
+    await a.finto.aggiornaTask(b.taskId, { stato: 'complete' });
+    const prima = a.finto.aggiornamenti.length;
+    expect((await sdi(m, b.ref)).statusCode).toBe(200);
+    expect(a.finto.aggiornamenti.length).toBe(prima);
+    await m.app.close();
+  });
+
   it('assegna il numero alla task cliccata come dal portale (data oggi, stato completato) e al giro dopo non fa nulla', async () => {
     const a = await prepara({ id: 'a' });
     const b = await prepara({ finto: a.finto, id: 'b' }); // non cliccata

@@ -10,7 +10,7 @@ export interface TaskInfo {
   id: string;
   /** Chiave scritta dal servizio: una o più `<tipo>|<anno>|<numero>` separate da spazio (proforma e poi fattura sulla stessa task). */
   chiave: string | null;
-  /** Numeri che la task occupa: dalla chiave, oppure dai campi storici (Anno + nr-fattura/nr-proforma + checkbox). */
+  /** Numeri che la task occupa: quelli della chiave più quelli dei campi (Anno + nr-fattura/nr-proforma + checkbox), senza doppioni. */
   numeri: NumeroDoc[];
 }
 
@@ -270,21 +270,26 @@ export function infoTask(t: RawTask, campi: CampiClickUp): TaskInfo {
   const ch = val(campi.chiave);
   const chiave = typeof ch === 'string' && ch !== '' ? ch : null;
   const daChiave = chiave ? chiaviIn(chiave) : [];
-  if (daChiave.length) return { id: t.id, chiave, numeri: daChiave };
-  const numeri: NumeroDoc[] = [];
+  // La chiave non esclude i campi: sulla task di una proforma può esserci una fattura scritta a mano (nr-fattura) che la chiave non ha.
+  const numeri: NumeroDoc[] = [...daChiave];
   // Anno dal campo Anno; se manca, dalla data del documento o della fattura (le task storiche non sempre lo hanno).
+  // Per la fattura vale prima d-fattura: la task può essere di una proforma dell'anno prima (#31).
   const annoDa = (v: unknown) => {
     const ms = intero(v);
     return ms ? Number(new Intl.DateTimeFormat('en', { timeZone: 'Europe/Rome', year: 'numeric' }).format(new Date(ms))) : undefined;
   };
-  const anno = intero(val(campi.anno)) ?? annoDa(val(campi.dataDocumento)) ?? annoDa(val(campi.dataFattura));
-  if (anno) {
-    for (const tipo of ['fattura', 'proforma'] as const) {
-      const n = intero(val(campi.numero[tipo]));
-      // Con il checkbox configurato serve che sia spuntato; senza checkbox basta il numero.
-      const flagOk = campi.flag[tipo] ? vero(val(campi.flag[tipo])) : true;
-      if (n && flagOk) numeri.push({ tipo, anno, numero: n });
-    }
+  const annoCampo = intero(val(campi.anno));
+  for (const tipo of ['fattura', 'proforma'] as const) {
+    const anno =
+      tipo === 'fattura'
+        ? (annoDa(val(campi.dataFattura)) ?? annoCampo ?? annoDa(val(campi.dataDocumento)))
+        : (annoCampo ?? annoDa(val(campi.dataDocumento)) ?? annoDa(val(campi.dataFattura)));
+    const n = intero(val(campi.numero[tipo]));
+    // Con il checkbox configurato serve che sia spuntato; senza checkbox basta il numero.
+    // Differenza voluta da fattureInClickUp (src/fattura-sdi.ts), che conta nr-fattura anche senza casella: là si decide se riservare, qui non si allarga il blocco all'avvio.
+    const flagOk = campi.flag[tipo] ? vero(val(campi.flag[tipo])) : true;
+    // Stesso numero già nella chiave: è lo stesso documento e l'anno è quello della chiave.
+    if (anno && n && flagOk && !daChiave.some((k) => k.tipo === tipo && k.numero === n)) numeri.push({ tipo, anno, numero: n });
   }
   return { id: t.id, chiave, numeri };
 }

@@ -1,3 +1,5 @@
+import { creaControlloFatture } from './fattura-controllo.js';
+import { opDaApi } from './fattura-sdi.js';
 import { caricaConfig, riassuntoConfig } from './config.js';
 import { creaPool } from './db.js';
 import { caricaConfigAttiva } from './variabili-attive.js';
@@ -42,9 +44,12 @@ const stripe = cfg.stripe ? creaStripe(cfg.stripe.apiKey, cfg.stripe.webhookSecr
 const gc = cfg.gocardless ? creaGc(cfg.gocardless.apiUrl, cfg.gocardless.apiToken) : undefined;
 const clickup = cfg.clickup ? creaClickUp({ token: cfg.clickup.token, apiUrl: cfg.clickup.apiUrl, rpm: cfg.clickup.rpm, raffica: cfg.clickup.raffica, campi: cfg.clickup.campi }) : undefined;
 
+// Numeri di fattura in ClickUp contro il contatore, prima di riservare per un pagamento (#4, #117).
+const controlloFatture = clickup && cfg.clickup ? creaControlloFatture({ pool, notif, cu: cfg.clickup, ops: opDaApi(clickup) }) : undefined;
+
 const elaboratori: Record<string, Elaboratore> = {};
-if (stripe && cfg.pagamentiTipo) elaboratori.stripe = elaboratoreStripe({ pool, api: stripe, tipo: cfg.pagamentiTipo, log: boot, notif, livemode: cfg.stripe!.livemode, businessPredefinito: cfg.stripe!.businessPredefinito, businessPerAccount: cfg.stripe!.businessPerAccount, chiaveOrganizzazione: cfg.stripe!.chiaveOrganizzazione });
-if (gc && cfg.gocardless && cfg.pagamentiTipo) elaboratori.gocardless = elaboratoreGc({ pool, api: gc, tipo: cfg.pagamentiTipo, trigger: cfg.gocardless.trigger, notif, businessPredefinito: cfg.gocardless.businessPredefinito });
+if (stripe && cfg.pagamentiTipo) elaboratori.stripe = elaboratoreStripe({ pool, api: stripe, tipo: cfg.pagamentiTipo, log: boot, notif, livemode: cfg.stripe!.livemode, businessPredefinito: cfg.stripe!.businessPredefinito, businessPerAccount: cfg.stripe!.businessPerAccount, chiaveOrganizzazione: cfg.stripe!.chiaveOrganizzazione, controlloFatture });
+if (gc && cfg.gocardless && cfg.pagamentiTipo) elaboratori.gocardless = elaboratoreGc({ pool, api: gc, tipo: cfg.pagamentiTipo, trigger: cfg.gocardless.trigger, notif, businessPredefinito: cfg.gocardless.businessPredefinito, controlloFatture });
 const eventi = creaEventi(pool, boot, notif, elaboratori, () => blocco.bloccato);
 
 // CRM e ticket non sono nel DB (#59, #74): nessuna sincronizzazione con ClickUp né con i backend dei business. Torneranno su ClickUp (S3, #72).

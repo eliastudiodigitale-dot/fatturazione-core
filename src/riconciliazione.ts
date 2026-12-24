@@ -87,8 +87,13 @@ export async function riconcilia(deps: DepsRiconciliazione): Promise<Rapporto> {
       for (const lista of listeUniche(cu.cfg.listId)) {
         for (const t of await cu.api.elencaTask(lista)) {
           const ks = t.chiave ? chiaviIn(t.chiave) : [];
-          if (ks.length) for (const n of ks) { const k = chiaveDocumento(n.tipo, n.anno, n.numero); perChiave.set(k, [...(perChiave.get(k) ?? []), t.id]); }
-          else for (const n of t.numeri) { const k = chiaveDocumento(n.tipo, n.anno, n.numero); aMano.set(k, [...(aMano.get(k) ?? []), t.id]); }
+          const diChiave = ks.map((n) => chiaveDocumento(n.tipo, n.anno, n.numero));
+          for (const k of diChiave) perChiave.set(k, [...(perChiave.get(k) ?? []), t.id]);
+          // Ciò che i campi hanno in più della chiave è scritto a mano (es. nr-fattura sulla task di una proforma).
+          for (const n of t.numeri) {
+            const k = chiaveDocumento(n.tipo, n.anno, n.numero);
+            if (!diChiave.includes(k)) aMano.set(k, [...(aMano.get(k) ?? []), t.id]);
+          }
         }
       }
       for (const [k, ids] of perChiave) if (ids.length > 1) R.taskDoppie.push(`${k}: ${ids.join(',')}`);

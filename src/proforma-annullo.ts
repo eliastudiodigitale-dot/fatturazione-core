@@ -14,11 +14,13 @@
 import type pg from 'pg';
 import { scriviAudit, type VoceAudit } from './audit.js';
 import { norm } from './business-clickup.js';
-import { ErroreClickUp } from './clickup.js';
+import { ErroreClickUp, type TaskDettaglio } from './clickup.js';
 import { clickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
 import type { Config } from './config.js';
 import { ErroreStato, perRef, vistaLeggera, type Documento } from './documenti.js';
+import { ErroreCrm } from './crm-ops.js';
 import { annullaProforma } from './emissione.js';
+import { STATI_COMPLETATO, scopriCampiFattura, testoCampo } from './fattura-sdi.js';
 import { conLockDocumento } from './lock-documento.js';
 import type { Notificatore } from './notifiche.js';
 import { oggiRoma } from './pagamenti.js';
@@ -64,6 +66,42 @@ export interface DepsAnnullo {
   log: { warn(o: object, msg: string): void };
   /** Per le prove. */
   ora?: () => Date;
+}
+
+/** Stati della task di una fattura già fatta: "completato" (lo scrive il servizio) e "complete" (stato chiuso della lista). */
+const STATI_FATTURATA = STATI_COMPLETATO.map(norm);
+
+/**
+ * Prima di toccare DB o ClickUp: se sulla task c'è già una fattura (nr-fattura, casella fattura o stato completato), anche fatta a mano, la proforma non si annulla.
+ * Se la task non si legge non si annulla (#4). Senza ClickUp configurato o senza task non c'è nulla da controllare.
+ */
+export async function rifiutaSeFatturataInClickUp(deps: Pick<DepsAnnullo, 'cfg' | 'portale' | 'log'>, d: Documento): Promise<void> {
+  const cu = deps.cfg.clickup;
+  const portale = deps.portale;
+  if (!cu || !portale || !d.clickup_task_id) return;
+  const nonLetta = (e: unknown) => {
+    deps.log.warn({ evento: 'proforma_annullo_clickup', passo: 'controllo', ...(e instanceof ErroreClickUp ? { status: e.status } : {}) }, 'annullo proforma: task non letta');
+    return new ErroreCrm(502, 'La task in ClickUp non si legge: proforma non annullata.', { codice: 'clickup_non_disponibile' });
+  };
+  let t: TaskDettaglio;
+  try {
+    t = await portale.taskDiretta(d.clickup_task_id);
+  } catch (e) {
+    // Task cancellata in ClickUp (404): non c'è nessuna fattura da proteggere; il passo ClickUp dirà `task_non_trovata`.
+    if (e instanceof ErroreClickUp && e.status === 404) return;
+    throw nonLetta(e);
+  }
+  let c: ReturnType<typeof scopriCampiFattura>;
+  try {
+    c = scopriCampiFattura(await portale.campiLista(t.lista ?? cu.listId.proforma), cu.campi);
+  } catch (e) {
+    throw nonLetta(e);
+  }
+  const mancanti = [...(c.numero.id ? [] : ['nr-fattura']), ...(c.flag.id ? [] : ['fattura'])];
+  if (mancanti.length)
+    throw new ErroreCrm(422, `Nella lista "proforme e fatture" mancano (o sono doppi) i campi ${mancanti.join(', ')}: proforma non annullata.`, { codice: 'campi_fattura_mancanti', mancanti });
+  const fatturata = testoCampo(t, c.numero.id) !== '' || vero(testoCampo(t, c.flag.id)) || STATI_FATTURATA.includes(norm(t.stato.nome));
+  if (fatturata) throw new ErroreCrm(409, 'In ClickUp la task ha già una fattura: la proforma non si annulla.', { codice: 'fattura_gia_in_clickup' });
 }
 
 /** Problemi del passo ClickUp (solo codici): vanno nella risposta e nell'avviso, mai valori. */
@@ -193,6 +231,9 @@ export async function annullaProformaDalPortale(
     let gia = false;
     let documento: ReturnType<typeof vistaLeggera> | undefined;
     const prima = await perRef(deps.pool, ref);
+    const visibile = prima && (chi.ambito.business === null || (prima.business !== null && chi.ambito.business.includes(prima.business)));
+    // Vale anche per "Riprova ClickUp": scriverebbe "annullata" sopra una fattura.
+    if (visibile && prima.tipo === 'proforma') await rifiutaSeFatturataInClickUp(deps, prima);
     if (prima?.stato === 'annullato' && prima.tipo === 'proforma') {
       // Visibile solo a chi ne ha diritto: stessa regola dell'annullo (404 altrimenti).
       if (chi.ambito.business !== null && (prima.business === null || !chi.ambito.business.includes(prima.business))) throw new ErroreStato(404, 'documento non trovato');
