@@ -1,7 +1,7 @@
 // Scoperta dei campi delle liste ClickUp per nome (#86: variabili nuove solo se indispensabili). Gli id si leggono da `campiLista` (cache di 3 minuti
 // nello strato ClickUp), mai dal codice. Le variabili già esistenti (CLICKUP_CLIENTI_CAMPO_*, CLICKUP_CAMPO_CLIENTE_ID) restano come sovrascrittura.
 // Qui non si scrive nei log: sono solo nomi di campi e id, niente valori.
-import type { CrmConfig } from './config.js';
+import type { CampiClickUp, CrmConfig, TipoLista } from './config.js';
 import type { CampoLista, ClickUpApi } from './clickup.js';
 import { norm } from './business-clickup.js';
 
@@ -273,9 +273,12 @@ export interface Trovato {
   problema?: 'mancante' | 'ambiguo' | 'tipo';
 }
 
-/** Il campo di una lista: l'id già configurato (variabile CLICKUP_CAMPO_*) vale di più, altrimenti il nome (senza maiuscole né punteggiatura, #86). Nel dubbio non se ne sceglie uno. */
+/**
+ * Il campo di una lista: l'id già configurato (variabile CLICKUP_CAMPO_*) vale di più, altrimenti il nome (senza maiuscole né punteggiatura, #86). Nel dubbio non se ne
+ * sceglie uno. Un id configurato che la lista non ha più è `mancante` (#192): nessun ripiego silenzioso, chi lo usa si ferma o avvisa.
+ */
 export function trova(campi: CampoLista[], nomi: string[], tipi: Tipi, configurato?: string): Trovato {
-  if (configurato) return { id: configurato };
+  if (configurato) return campi.some((c) => c.id === configurato) ? { id: configurato } : { problema: 'mancante' };
   const cercati = nomi.map(norm);
   const t = campi.filter((c) => cercati.includes(norm(c.name)));
   if (t.length === 0) return { problema: 'mancante' };
@@ -301,4 +304,67 @@ export function campoTipoDoc(campi: CampoLista[], tipo: 'proforma' | 'fattura'):
   if (!campo || campo.type !== 'drop_down') return { id: t.id, valore: tipo };
   const voce = campo.options.find((o) => norm(o.name) === norm(tipo))?.id;
   return voce ? { id: t.id, valore: voce } : undefined;
+}
+
+// ------------------------------------------------------------------ id configurati (CLICKUP_CAMPO_*) contro i campi veri della lista (#192)
+
+/**
+ * Campi della numerazione configurati che la lista non ha più: solo nomi, mai id né valori. Se non è vuoto non si legge né si scrive nessun numero (#4): un campo
+ * sparito non vuol dire "nessun numero". `tipi` sono i documenti che stanno in quella lista.
+ */
+export function campiNumerazioneAssenti(campiLista: CampoLista[], c: CampiClickUp, tipi: readonly TipoLista[]): string[] {
+  const attesi: [string, string | undefined][] = [
+    ['Chiave documento', c.chiave],
+    ['Anno', c.anno],
+    ...tipi.flatMap((t): [string, string | undefined][] => [
+      [`nr-${t}`, c.numero[t]],
+      [t === 'fattura' ? 'fattura' : 'pro-forma', c.flag[t]],
+    ]),
+  ];
+  const presenti = new Set(campiLista.map((x) => x.id));
+  return attesi.filter(([, id]) => id && !presenti.has(id)).map(([nome]) => nome);
+}
+
+type Facoltativo = { nome: string; per?: [string[], Tipi]; leggi: (c: CampiClickUp) => string | undefined; metti: (c: CampiClickUp, id: string | undefined) => void };
+const semplice = (nome: string, k: 'dataDocumento' | 'dataFattura' | 'email' | 'ragione' | 'progetto' | 'cliente' | 'pagata' | 'dataIncasso' | 'area' | 'metodo' | 'rata', per?: [string[], Tipi]): Facoltativo => ({
+  nome,
+  per,
+  leggi: (c) => c[k],
+  metti: (c, id) => (c[k] = id),
+});
+const totale = (t: TipoLista): Facoltativo => ({ nome: `t-${t}`, per: [[`t-${t}`], T_IMPORTO], leggi: (c) => c.totale[t], metti: (c, id) => (c.totale = { ...c.totale, [t]: id }) });
+const FACOLTATIVI: Facoltativo[] = [
+  totale('fattura'),
+  totale('proforma'),
+  semplice('d-documento', 'dataDocumento', [['d-documento'], T_DATA]),
+  semplice('d-fattura', 'dataFattura', [['d-fattura'], T_DATA]),
+  semplice('emailcliente', 'email', [['emailcliente'], ['email', 'short_text', 'text']]),
+  semplice('ragione', 'ragione', [['ragione'], ['short_text', 'text']]),
+  semplice('progetto-rif', 'progetto', [NOMI_CAMPO_PROGETTO_DOCUMENTI, TIPI_RELAZIONE]),
+  semplice('cliente-rif', 'cliente', [NOMI_CAMPO_CLIENTE_DOCUMENTI, TIPI_RELAZIONE]),
+  semplice('pagata', 'pagata', [['pagata'], T_FLAG]),
+  semplice('d-incasso', 'dataIncasso', [['d-incasso'], T_DATA]),
+  semplice('AREA', 'area'),
+  semplice('metodo-pag', 'metodo', [['metodo-pag'], ['drop_down']]),
+  semplice('rata', 'rata'),
+];
+
+/**
+ * Id facoltativi configurati che la lista non ha più: si usa il campo con lo stesso nome se è uno solo e del tipo atteso, altrimenti si salta. Non blocca niente;
+ * `ripiegati` e `saltati` (solo nomi) sono da avvisare. Numeri e chiave restano com'erano: per quelli c'è `campiNumerazioneAssenti`.
+ */
+export function campiFacoltativiVerificati(campiLista: CampoLista[], c: CampiClickUp, solo?: readonly string[]): { campi: CampiClickUp; ripiegati: string[]; saltati: string[] } {
+  const campi: CampiClickUp = { ...c };
+  const ripiegati: string[] = [];
+  const saltati: string[] = [];
+  const presenti = new Set(campiLista.map((x) => x.id));
+  for (const f of FACOLTATIVI) {
+    if (solo && !solo.includes(f.nome)) continue;
+    const id = f.leggi(c);
+    if (!id || presenti.has(id)) continue;
+    const nuovo = f.per ? trova(campiLista, f.per[0], f.per[1]).id : undefined;
+    f.metti(campi, nuovo);
+    (nuovo ? ripiegati : saltati).push(f.nome);
+  }
+  return { campi, ripiegati, saltati };
 }

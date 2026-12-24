@@ -24,6 +24,8 @@ export interface Soluzione {
 export interface VoceCatalogo {
   gravita: Gravita;
   titolo: string;
+  /** Titolo compilato con i dettagli dell'avviso (letti dal suo testo); se non si riesce vale `titolo`. */
+  titoloDa?: (testo: string) => string | undefined;
   soluzione?: Soluzione;
   /**
    * Eccezione voluta (#103): un avviso non critico che va anche su Telegram, con un messaggio suo (breve, senza soluzione). `testo` riceve i dettagli
@@ -47,6 +49,16 @@ const riallineaDa = (testo: string): string | undefined => {
   return m ? DA_REPO(`scripts/rilascio/riallinea.sh ${m[1]} ${m[2]} ${m[3]}`) : undefined;
 };
 
+/** blocco_campi_numerazione: il testo finisce con "campi: <ruoli>; lista: <nome letto da ClickUp>" (src/blocco.ts). */
+const titoloCampi = (testo: string): string | undefined => {
+  const m = /campi: ([^;]+); lista: (.+)$/.exec(testo);
+  return m ? `Servizio fermo: in ClickUp ${m[1]!.includes(',') ? 'mancano i campi' : 'manca il campo'} «${m[1]}» nella lista «${m[2]}»` : undefined;
+};
+const ESPLORA = 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && node scripts/clickup/esplora-struttura.ts --uscita /Users/elia/clickup-struttura';
+/** Invio a GitHub nel formato del CLAUDE.md: è testo per Elia, il servizio non lo esegue. */
+const INVIA =
+  'B=$(git branch --show-current); echo "commit da inviare:"; git log --oneline @{u}..HEAD; S=$(git diff --name-only @{u}..HEAD | grep -ciE \'\\.env|secret|\\.key|\\.pem|credential|token\'); if [ "$S" = 0 ]; then git push origin "$B"; else echo "STOP: file sensibili, non pusho"; fi';
+
 export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
   // ---------------------------------------------------------------- critici (anche su Telegram, con la soluzione)
   contatore: {
@@ -62,6 +74,26 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
       ],
       comando: DA_REPO('scripts/rilascio/verifica.sh'),
       comandoDa: riallineaDa,
+    },
+  },
+  blocco_campi_numerazione: {
+    gravita: 'critico',
+    titolo: 'Servizio fermo: in ClickUp mancano campi della numerazione',
+    titoloDa: titoloCampi,
+    soluzione: {
+      dove: 'Mac',
+      passi: [
+        'Nessun numero viene emesso né consumato. Finché è fermo il portale non risponde (readyz 503): si risolve da ClickUp e, se serve, dal Mac.',
+        'In ClickUp apri la lista indicata nel dettaglio. Se il campo esiste ancora ma è stato tolto dalla lista, rimetti quello stesso campo (non crearne uno nuovo): il servizio si sblocca da solo in pochi minuti e non serve altro.',
+        'Se è stato cancellato, ripristinalo se ClickUp lo consente: l’id resta e il servizio si sblocca da solo. Se devi ricrearlo, l’id cambia: servono anche i passi seguenti.',
+        `Leggi il nuovo id (sola lettura, chiede il token ClickUp nascosto): ${DA_REPO(ESPLORA)}`,
+        'Scrivi il nuovo id in k8s/app.yaml nella variabile del campo: Chiave documento = CLICKUP_CAMPO_CHIAVE_ID, Anno = CLICKUP_CAMPO_ANNO_ID, nr-fattura = CLICKUP_CAMPO_NUMERO_FATTURA_ID, nr-proforma = CLICKUP_CAMPO_NUMERO_PROFORMA_ID, fattura = CLICKUP_CAMPO_FLAG_FATTURA_ID, pro-forma = CLICKUP_CAMPO_FLAG_PROFORMA_ID.',
+        `Registra la modifica: ${DA_REPO('git add k8s/app.yaml && git commit -m "Id di un campo ClickUp aggiornato" -- k8s/app.yaml')}`,
+        `Invia a GitHub (se trova file sensibili si ferma): ${DA_REPO(INVIA)}`,
+        `Applica e riavvia: ${DA_REPO('scripts/rilascio/correggi-config.sh')}. Se si ferma perché l’immagine è diversa da quella in esecuzione, non forzare e incolla l’output.`,
+        `Controlla (sola lettura): ${DA_REPO('scripts/rilascio/verifica.sh')}`,
+      ],
+      comando: DA_REPO('scripts/rilascio/verifica.sh'),
     },
   },
   avvio_bloccato: {
@@ -194,8 +226,15 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
   nota_credito_migrazione_010_mancante: { gravita: 'errore', titolo: 'Migrazione 010 mancante: le note di credito non si possono emettere (nessun numero consumato); applicarla col Job (docs/migrazione-010.md)' },
   nota_credito_bloccata: { gravita: 'errore', titolo: 'Nota di credito non emessa: nella lista "proforme e fatture" mancano o sono doppi alcuni campi (tipo-doc, nr-nota, t-nota, d-nota, nota-fatt, cliente-rif) o la voce nota-credito di tipo-doc; nessun numero consumato' },
   fattura_pagata_senza_data_incasso: { gravita: 'errore', titolo: 'Fattura: la task è segnata pagata ma la data di incasso è vuota, quindi nel DB la fattura non risulta pagata: da registrare dal portale' },
+  migrazione_012_mancante: { gravita: 'errore', titolo: 'Migrazione 012 mancante: l’attività dei documenti non si aggiorna nel database da ClickUp (a schermo si vede comunque); applicarla col Job (docs/migrazione-012.md)' },
+  documento_diverso_in_clickup: { gravita: 'errore', titolo: 'ClickUp: numero, data o totale di un documento non coincidono con quelli registrati; nel database non è stato cambiato nulla' },
+  allineamento_frenato: { gravita: 'errore', titolo: 'ClickUp: la lettura trova molte meno task del solito; documenti non aggiornati finché non tornano' },
+  clickup_documenti_da_sistemare: { gravita: 'normale', titolo: 'ClickUp: ci sono documenti da sistemare (elenco in Fatturazione)' },
+  documento_business_sconosciuto: { gravita: 'errore', titolo: 'Documento rifiutato: l’attività inviata non è tra quelle registrate; nessun numero consumato' },
   clickup_task_doppie: { gravita: 'errore', titolo: 'ClickUp: più task con la stessa chiave documento' },
   clickup_documento_rifiutato: { gravita: 'errore', titolo: 'ClickUp ha rifiutato la task del documento: lista o campi da controllare' },
+  clickup_campi_numerazione_mancanti: { gravita: 'errore', titolo: 'Campi della numerazione non trovati in ClickUp: documento non scritto' },
+  clickup_campo_configurato_mancante: { gravita: 'errore', titolo: 'Un campo configurato non esiste più nella lista di ClickUp' },
   clickup_campo_business_mancante: { gravita: 'errore', titolo: 'ClickUp: la lista non ha il campo Business' },
   clickup_business_voce_mancante: { gravita: 'errore', titolo: 'ClickUp: manca la voce del campo Business per l’attività' },
   pagamento_cliente_non_collegato: { gravita: 'errore', titolo: 'Pagamento Stripe o GoCardless senza scheda cliente collegata (non trovata in modo sicuro o non creabile): da collegare a mano in ClickUp' },
@@ -239,6 +278,12 @@ export function testoAvviso(codice: string, dettagli: Record<string, unknown>): 
   return (righe.length ? `${titolo}. ${righe.join('; ')}` : titolo).slice(0, MAX_TESTO);
 }
 
+/** Il titolo da mostrare per un avviso con questo testo (portale e Telegram). */
+export function titoloDi(codice: string, testo = ''): string {
+  const v = voceDi(codice);
+  return v.titoloDa?.(testo) ?? v.titolo;
+}
+
 /** Soluzione come la vede il portale: i passi e il comando (compilato dal testo dell'avviso, se il catalogo sa farlo). */
 export function soluzioneDi(codice: string, testo = ''): { dove: Soluzione['dove']; passi: string[]; comando?: string } | undefined {
   const s = voceDi(codice).soluzione;
@@ -261,7 +306,7 @@ export function messaggioTelegram(codice: string, dettagli: Record<string, unkno
   const righeDett = Object.entries(dettagliAnonimi(dettagli))
     .filter(([, x]) => x !== null && x !== '')
     .map(([k, x]) => `${k}: ${x}`);
-  const testa = `${ETICHETTA_GRAVITA[v.gravita].toUpperCase()}: ${v.titolo}`;
+  const testa = `${ETICHETTA_GRAVITA[v.gravita].toUpperCase()}: ${titoloDi(codice, testo)}`;
   const corpo: string[] = [];
   if (sol) {
     corpo.push('', `Dove: ${sol.dove}`, 'Cosa fare:', ...sol.passi.map((p, i) => `${i + 1}. ${p}`));

@@ -1,6 +1,6 @@
 import type { Interrogabile } from './db.js';
 import { NON_PAGATA, SCADUTA } from './pagamenti.js';
-import { Condizioni, IN_FATTURATO, TOT_DOC, TOT_FIRMATO, businessEffettivi, type Ambito } from './sql.js';
+import { Condizioni, ATTIVITA_DOC, DA_VERIFICARE, IN_FATTURATO, TOT_DOC, TOT_FIRMATO, businessDocumenti, type Ambito } from './sql.js';
 
 // CRM e ticket non sono nel DB (#59, #74): i KPI di ticket e clienti tornano a zero (stessa forma di prima) finché non saranno letti
 // da ClickUp (S3, #72). Restano calcolati dal DB solo i KPI dei documenti (fatturato, pagamenti). I clienti attivi e i primi clienti per fatturato non si
@@ -24,9 +24,9 @@ const num = (v: unknown): number => Number(v ?? 0);
 const euro = (v: unknown): number => Math.round(Number(v ?? 0) * 100) / 100;
 
 /** Condizioni sui documenti (alias d): solo fatture/proforme dell'ambito. */
-function perDocumenti(ambito: Ambito, f: FiltroKpi) {
+async function perDocumenti(pool: Interrogabile, ambito: Ambito, f: FiltroKpi) {
   const c = new Condizioni();
-  const b = businessEffettivi(ambito, f.business);
+  const b = await businessDocumenti(pool, ambito, f.business);
   if (b !== null) c.aggiungi('d.business = ANY(?)', b);
   c.fissa(`d.stato <> 'annullato'`);
   const da = `${c.parametro(f.da.toISOString())}::timestamptz`;
@@ -93,10 +93,10 @@ export async function kpiClienti(_pool: Interrogabile, _ambito: Ambito, _f: Filt
 /** Fatturato per attività nel periodo. Solo per chi vede gli importi. Gli importi sono la somma delle righe, prima del bollo. */
 export async function kpiFatturato(pool: Interrogabile, ambito: Ambito, f: FiltroKpi) {
   if (!ambito.soldi) return null;
-  const { c, da, a } = perDocumenti(ambito, f);
+  const { c, da, a } = await perDocumenti(pool, ambito, f);
   c.fissa(`d.data_riserva >= ${da} AND d.data_riserva < ${a}`);
   const per = await pool.query(
-    `SELECT COALESCE(d.business, '(senza attività)') AS business,
+    `SELECT COALESCE(${ATTIVITA_DOC}, '${DA_VERIFICARE}') AS business,
             count(*) FILTER (WHERE d.tipo = 'fattura')::int AS fatture,
             COALESCE(sum(${TOT_FIRMATO}) FILTER (WHERE ${IN_FATTURATO}), 0) AS fatturato,
             COALESCE(sum(${TOT_DOC}) FILTER (WHERE d.tipo = 'fattura'), 0) AS fatturato_lordo,
@@ -168,7 +168,7 @@ export async function perBusiness(pool: Interrogabile, ambito: Ambito, f: Filtro
     if (!mappa.has(nome)) mappa.set(nome, { business: nome, backlog: 0, sla_scaduti: 0, arrivati: 0, risolti: 0, prima_risposta_media_ore: null, clienti: 0, fatture: ambito.soldi ? 0 : null, fatturato: ambito.soldi ? 0 : null });
     return mappa.get(nome)!;
   };
-  for (const b of ambito.business ?? []) riga(b); // le attività dell'ambito compaiono anche senza documenti
+  for (const b of (await businessDocumenti(pool, ambito)) ?? []) riga(b); // le attività dell'ambito compaiono anche senza documenti
   for (const x of fat?.per_business ?? []) Object.assign(riga(x.business), { fatture: x.fatture, fatturato: x.fatturato });
   return [...mappa.values()].sort((p, q) => String(p.business).localeCompare(String(q.business)));
 }
@@ -186,7 +186,7 @@ export async function serie(pool: Interrogabile, ambito: Ambito, f: FiltroKpi, g
 
   const raggruppa = (col: string) => `to_char(date_trunc('${u}', ${col} AT TIME ZONE 'Europe/Rome'), 'YYYY-MM-DD')`;
   if (ambito.soldi) {
-    const d = perDocumenti(ambito, f);
+    const d = await perDocumenti(pool, ambito, f);
     d.c.fissa(`${IN_FATTURATO} AND d.data_riserva >= ${d.da} AND d.data_riserva < ${d.a}`);
     const fat = await pool.query(`SELECT ${raggruppa('d.data_riserva')} AS p, sum(${TOT_FIRMATO}) AS n FROM documenti d ${d.c.where} GROUP BY 1`, d.c.params);
     for (const x of fat.rows) if (punti.has(x.p)) punti.get(x.p)!.fatturato = euro(x.n);

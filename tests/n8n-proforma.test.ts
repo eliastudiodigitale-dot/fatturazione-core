@@ -123,7 +123,7 @@ describe('flusso auto_pro-forma adattato', () => {
   it('busta -> servizio -> calc-nr -> proforma: il numero del PDF e della task è quello del servizio, con la chiave', async () => {
     const [{ json: b }] = esegui(js('Busta per il servizio'), { 'Code in JavaScript': [pack], 'Get a task': [contatto] });
     expect(b.errori).toEqual([]);
-    expect(b.busta).toMatchObject({ ref: '86c0proj1|proforma|unica', auto_versione: true, business: 'gazzolaelia.it', righe: [{ descrizione: 'Render Villa Bianchi', importo: 1150 }] });
+    expect(b.busta).toMatchObject({ ref: '86c0proj1|proforma|unica', auto_versione: true, business: '90158195857', righe: [{ descrizione: 'Render Villa Bianchi', importo: 1150 }] });
     expect(b.busta.cliente).toMatchObject({ ragione_sociale: 'Bianchi Arredi Srl', partita_iva: '04567890123', codice_destinatario: 'M5UXCR1', indirizzo: { via: 'Via Treviso 10', cap: '31033', citta: 'Castelfranco Veneto', provincia: 'TV' } });
 
     const { app } = await costruisci({ pool });

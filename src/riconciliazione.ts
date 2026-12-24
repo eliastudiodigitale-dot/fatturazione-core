@@ -1,4 +1,5 @@
 import type { Config, Tipo } from './config.js';
+import { campiNumerazioneAssenti } from './clickup-campi.js';
 import type { Documento } from './documenti.js';
 import { cambiaStato } from './documenti.js';
 import type { Eventi } from './eventi.js';
@@ -41,10 +42,10 @@ export async function riconcilia(deps: DepsRiconciliazione): Promise<Rapporto> {
   const cont = (await pool.query<{ anno: number; tipo: Tipo; ultimo: number }>('SELECT anno, tipo, ultimo FROM contatori')).rows;
   for (const c of cont) {
     // I buchi si cercano dal primo numero emesso dal servizio: quelli prima sono i numeri a mano (riallineamento),
-    // che stanno in ClickUp e nel cassetto fiscale, non qui.
+    // che stanno in ClickUp e nel cassetto fiscale, non qui. Lo storico importato (#189) non sposta quel primo numero.
     const r = await pool.query<{ n: number }>(
       `SELECT g AS n FROM generate_series(
-         (SELECT min(numero) FROM documenti WHERE anno = $1 AND tipo = $2), $3::int) g
+         (SELECT min(numero) FROM documenti WHERE anno = $1 AND tipo = $2 AND fonte <> 'storico'), $3::int) g
        WHERE NOT EXISTS (SELECT 1 FROM documenti d WHERE d.anno = $1 AND d.tipo = $2 AND d.numero = g) LIMIT 50`,
       [c.anno, c.tipo, c.ultimo],
     );
@@ -84,6 +85,18 @@ export async function riconcilia(deps: DepsRiconciliazione): Promise<Rapporto> {
     const esito = await conLockClickUp(pool, async () => {
       const perChiave = new Map<string, string[]>(); // task create dal servizio
       const aMano = new Map<string, string[]>(); // task storiche: numeri scritti a mano
+      // Un campo della numerazione sparito dalla lista non vuol dire "nessun numero": il confronto salta, niente allineamenti né task rigenerate (#4, #192).
+      const campi = cu.api.campiConfigurati;
+      if (campi) {
+        for (const lista of listeUniche(cu.cfg.listId)) {
+          const tipi = (['fattura', 'proforma'] as const).filter((t) => cu.cfg.listId[t] === lista);
+          const assenti = campiNumerazioneAssenti(await cu.api.campiLista(lista), campi, tipi);
+          if (assenti.length) {
+            R.errori.push(`clickup: campi della numerazione non trovati (${assenti.join(', ')}), confronto saltato`);
+            return;
+          }
+        }
+      }
       for (const lista of listeUniche(cu.cfg.listId)) {
         for (const t of await cu.api.elencaTask(lista)) {
           const ks = t.chiave ? chiaviIn(t.chiave) : [];
@@ -97,17 +110,19 @@ export async function riconcilia(deps: DepsRiconciliazione): Promise<Rapporto> {
         }
       }
       for (const [k, ids] of perChiave) if (ids.length > 1) R.taskDoppie.push(`${k}: ${ids.join(',')}`);
+      const docs = (await pool.query<Documento>(`SELECT * FROM documenti WHERE stato IN ('riservato','creato','inviato_sdi','consegnato','annullato') ORDER BY id`)).rows;
+      // I documenti importati dallo storico (#189) vengono dai numeri scritti a mano: niente collisioni, allineamenti o task rigenerate.
+      const storici = new Set(docs.filter((d) => d.fonte === 'storico').map((d) => chiaveDocumento(d.tipo, d.anno, d.numero)));
       for (const [k, ids] of aMano) {
         if (ids.length > 1) R.doppiStorici.push(`${k}: ${ids.join(',')}`);
         // Un numero usato a mano E dal servizio: doppione fiscale. Non si corregge da soli.
-        if (perChiave.has(k)) R.collisioni.push(k);
+        if (perChiave.has(k) && !storici.has(k)) R.collisioni.push(k);
       }
-
-      const docs = (await pool.query<Documento>(`SELECT * FROM documenti WHERE stato IN ('riservato','creato','inviato_sdi','consegnato','annullato') ORDER BY id`)).rows;
       const noti = new Set<string>();
       for (const d of docs) {
         const k = chiaveDocumento(d.tipo, d.anno, d.numero);
         noti.add(k);
+        if (d.fonte === 'storico') continue;
         const ids = perChiave.get(k) ?? [];
         // Documenti con lista propria (dati_fonte.clickup.list_id_documenti) non sono nelle liste di default: si salta il confronto.
         const listaPropria = Boolean((d.payload.dati_fonte as { clickup?: { list_id_documenti?: string } } | undefined)?.clickup?.list_id_documenti);

@@ -495,7 +495,8 @@ describe('registro attività', () => {
     expect(pericolosa).toContain(`;"'=HYPERLINK(""http://x.example"")";`);
     expect(pericolosa).toContain(";'+cmd;");
     expect(pericolosa).toContain(";'-1+1;");
-    expect(pericolosa).toContain(";'@SUM(A1);");
+    // un'attività che non è nella tabella non esce mai com'è scritta (#187)
+    expect(pericolosa).toContain(';Da verificare;');
     expect(pericolosa).toContain(';10.9.9.0/24;');
     // nessuna cella inizia con un carattere di formula (si guarda ogni cella non quotata e quelle quotate)
     for (const riga of righe.slice(1)) for (const cella of riga.split(';')) expect(cella.replace(/^"/, '')).not.toMatch(/^[=+\-@]/);

@@ -215,10 +215,13 @@ function coloreBiz(nome){
 function nomeBiz(id){
   var m=S.opz&&S.opz.nomi_business;
   if(id==null||id==='')return '';
-  if(!m||typeof m!=='object'||!Object.prototype.hasOwnProperty.call(m,id))return String(id);
-  var n=m[id];
-  return typeof n==='string'&&n!==''?n:String(id);
+  var n=m&&typeof m==='object'&&Object.prototype.hasOwnProperty.call(m,id)?m[id]:null;
+  if(typeof n==='string'&&n!=='')return n;
+  // Senza nome resta l'id dello spazio; qualunque altra cosa è un'etichetta vecchia e non si mostra (#187).
+  return /^[0-9]+$/.test(String(id))?String(id):'Da verificare';
 }
+/** Attività di un documento: il servizio manda null quando non è nella tabella delle attività. */
+function bizDoc(id){return id?nomeBiz(id):'Da verificare';}
 /** Aggiunge nomi {id: nome} alla mappa del portale (le risposte di più rotte si uniscono; un id già noto non si perde). */
 function uniNomiBiz(nuovi){
   if(!nuovi||typeof nuovi!=='object')return;
@@ -480,7 +483,7 @@ function menuWs(ancora){
   var voci=[{titolo:'Attività'},{testo:'Tutte le attività',icona:'livelli',on:!S.business,fn:function(){impostaBusiness('');}}].concat(bus.map(function(b){return {testo:nomeBiz(b),punto:b,on:S.business===b,fn:function(){impostaBusiness(b);}};}));
   popover(ancora,vociMenu(voci));
 }
-function impostaBusiness(b){S.business=b;setPref('business',b);aggiornaBadge();carica();}
+function impostaBusiness(b){if(b==='Da verificare')return;S.business=b;setPref('business',b);aggiornaBadge();carica();}
 function menuUtente(ancora){
   var tema=pref('tema','auto');
   popover(ancora,vociMenu([

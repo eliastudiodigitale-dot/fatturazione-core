@@ -1,7 +1,9 @@
 // Fattura scritta a mano sulla task di una proforma (caso reale: chiave proforma 17, nr-fattura 9, contatore 8): l'avvio si blocca e nessuna strada
 // riserva un numero di fattura finché il contatore non è riallineato. Postgres reale; ClickUp finto. Dati FINTI.
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { controlloContatori } from '../src/blocco.js';
+import { readFileSync } from 'node:fs';
+import { controlloContatori, type CampiAssenti } from '../src/blocco.js';
+import { campiFacoltativiVerificati, campiNumerazioneAssenti, trova } from '../src/clickup-campi.js';
 import { ErroreCodaClickUpPiena, infoTask } from '../src/clickup.js';
 import { firma } from '../src/dashboard-auth.js';
 import { creaControlloFatture } from '../src/fattura-controllo.js';
@@ -9,7 +11,7 @@ import { opDaApi } from '../src/fattura-sdi.js';
 import { elaboratoreGc, type GcApi } from '../src/gocardless.js';
 import { riconcilia } from '../src/riconciliazione.js';
 import { creaStripe, elaboratoreStripe, type StripeApi } from '../src/stripe.js';
-import { AUTH, ClickUpFinto, admin, bustaClickup, cfgTest, costruisci, logMuto, notificheFinte, poolApp, svuota } from './helpers.js';
+import { AUTH, CAMPI_CONFIGURATI, ClickUpFinto, admin, bustaClickup, cfgTest, costruisci, logMuto, notificheFinte, poolApp, svuota } from './helpers.js';
 import { ENV_TEST } from './setup/env.js';
 
 const pool = poolApp();
@@ -310,5 +312,64 @@ describe('pagamenti Stripe e GoCardless', () => {
     expect(await m.invia('gocardless', gcEvento)).toBe('riprova');
     expect((await documenti()).map((d) => d.numero)).toEqual([1]);
     await m.app.close();
+  });
+});
+
+describe('id configurati contro i campi veri della lista (#192)', () => {
+  const campo = (id: string, name: string, type: string) => ({ id, name, type, options: [] });
+  const senza = (id: string) => CAMPI_CONFIGURATI.filter((c) => c.id !== id);
+  const conCampi = (finto: ClickUpFinto) => Object.assign(finto, { campiConfigurati: cfg.clickup!.campi });
+
+  it('avvio: un campo della numerazione sparito blocca con il motivo, anche se il contatore tornerebbe', async () => {
+    await contatori(9);
+    const finto = conCampi(casoReale());
+    expect(await controlloContatori(pool, { api: finto, listId })).toEqual([]);
+    finto.opzioni = senza('campo-nr-f');
+    const p = await controlloContatori(pool, { api: finto, listId });
+    expect(p).toEqual([expect.stringContaining('nr-fattura')]);
+    // Per l'avviso critico: il nome della lista si legge da ClickUp; se non si legge vale l'id.
+    for (const [nomeLista, atteso] of [[async () => 'Nome letto', 'Nome letto'], [async () => Promise.reject(new Error('giù')), listId.fattura]] as const) {
+      const assenti: CampiAssenti[] = [];
+      await controlloContatori(pool, { api: Object.assign(finto, { nomeLista }), listId }, assenti);
+      expect(assenti).toEqual([{ lista: atteso, campi: ['nr-fattura'] }]);
+    }
+    finto.opzioni = senza('campo-email'); // facoltativo: non blocca
+    expect(await controlloContatori(pool, { api: finto, listId })).toEqual([]);
+  });
+
+  it('prima della riserva: casella fattura sparita = 502 e nessun numero', async () => {
+    await contatori(9);
+    const finto = casoReale();
+    finto.opzioni = senza('campo-flag-f');
+    const notif = notificheFinte();
+    await expect(controlloDi(finto, notif)()).rejects.toMatchObject({ codice: 502 });
+    expect(notif.lista[0]!.dettagli).toEqual({ causa: 'campi_numerazione_mancanti' });
+    expect(await ultimoFattura()).toBe(9);
+  });
+
+  it('facoltativi: ripiego sul solo campo con lo stesso nome e del tipo giusto, altrimenti saltato; trova non usa un id sparito', () => {
+    const c = cfg.clickup!.campi;
+    const lista = [...senza('campo-tot-p').filter((x) => x.id !== 'campo-ragione'), campo('nuovo', 't-proforma', 'currency')];
+    const v = campiFacoltativiVerificati(lista, c);
+    expect(v.campi.totale.proforma).toBe('nuovo');
+    expect(v.campi.ragione).toBeUndefined();
+    expect([v.ripiegati, v.saltati]).toEqual([['t-proforma'], ['ragione']]);
+    expect(trova(lista, ['ragione'], ['short_text'], 'campo-ragione')).toEqual({ problema: 'mancante' });
+  });
+
+  it('la configurazione di produzione sta tutta nella struttura reale di "proforme e fatture": nessun blocco indebito', () => {
+    const yaml = readFileSync(new URL('../k8s/app.yaml', import.meta.url), 'utf8');
+    const id = (k: string) => new RegExp(`${k}: "([^"]*)"`).exec(yaml)?.[1] || undefined;
+    const lista = readFileSync(new URL('../docs/clickup/struttura-2026-12-16.md', import.meta.url), 'utf8').split('##### Lista proforme e fatture')[1]!.split('#### cartella')[0]!;
+    const veri = [...lista.matchAll(/^\| ([0-9a-f-]{36}) \| ([^|]+?) \| (\w+) \|/gm)].map((m) => campo(m[1]!, m[2]!, m[3]!));
+    const prod = {
+      chiave: id('CLICKUP_CAMPO_CHIAVE_ID')!,
+      anno: id('CLICKUP_CAMPO_ANNO_ID'),
+      numero: { fattura: id('CLICKUP_CAMPO_NUMERO_FATTURA_ID'), proforma: id('CLICKUP_CAMPO_NUMERO_PROFORMA_ID') },
+      flag: { fattura: id('CLICKUP_CAMPO_FLAG_FATTURA_ID'), proforma: id('CLICKUP_CAMPO_FLAG_PROFORMA_ID') },
+      totale: {},
+    };
+    expect(Object.values(prod.numero).concat(Object.values(prod.flag), prod.chiave, prod.anno).every(Boolean)).toBe(true);
+    expect(campiNumerazioneAssenti(veri, prod, ['fattura', 'proforma'])).toEqual([]);
   });
 });

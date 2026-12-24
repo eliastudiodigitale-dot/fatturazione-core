@@ -1,7 +1,7 @@
 // Funzioni di servizio del portale: conteggi delle viste dei ticket (vuoti, S3), ricerca globale, risposte rapide.
 import type { Interrogabile } from './db.js';
 import { ErroreCrm } from './crm-ops.js';
-import { TOT_DOC, businessEffettivi, perIlike, type Ambito } from './sql.js';
+import { ATTIVITA_DOC, TOT_DOC, businessDocumenti, perIlike, type Ambito } from './sql.js';
 
 /** Numeri accanto alle viste dei ticket: tutti a zero, i ticket non sono nel DB (#74) e saranno su ClickUp (S3, #72). */
 export async function conteggiViste(_pool: Interrogabile, _ambito: Ambito, _chi: string, _business?: string[]) {
@@ -13,10 +13,10 @@ export async function cerca(pool: Interrogabile, ambito: Ambito, q: string, busi
   const testo = q.trim();
   if (testo.length < 2) return { ticket: [], clienti: [], documenti: [] };
   const like = perIlike(testo);
-  const b = businessEffettivi(ambito, business);
+  const b = await businessDocumenti(pool, ambito, business);
   const d = ambito.soldi
     ? await pool.query(
-        `SELECT d.ref, d.tipo, d.numero, d.anno, d.stato, d.business, ${TOT_DOC} AS totale
+        `SELECT d.ref, d.tipo, d.numero, d.anno, d.stato, ${ATTIVITA_DOC} AS business, ${TOT_DOC} AS totale
            FROM documenti d
           WHERE ($1::text[] IS NULL OR d.business = ANY($1::text[]))
             AND (d.ref ILIKE $2 OR (d.numero::text || '/' || d.anno::text) ILIKE $2)

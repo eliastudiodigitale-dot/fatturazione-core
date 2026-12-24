@@ -17,7 +17,7 @@ import { norm } from './business-clickup.js';
 import { ErroreClickUp, type TaskDettaglio } from './clickup.js';
 import { clickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
 import type { Config } from './config.js';
-import { ErroreStato, perRef, vistaLeggera, type Documento } from './documenti.js';
+import { ErroreStato, perRef, vistaLeggera, type Documento, rifiutaStorico } from './documenti.js';
 import { ErroreCrm } from './crm-ops.js';
 import { annullaProforma } from './emissione.js';
 import { STATI_COMPLETATO, scopriCampiFattura, testoCampo } from './fattura-sdi.js';
@@ -232,6 +232,8 @@ export async function annullaProformaDalPortale(
     let documento: ReturnType<typeof vistaLeggera> | undefined;
     const prima = await perRef(deps.pool, ref);
     const visibile = prima && (chi.ambito.business === null || (prima.business !== null && chi.ambito.business.includes(prima.business)));
+    // Prima di ogni passo, "Riprova ClickUp" compreso: lo storico non scrive mai in ClickUp (#189).
+    if (visibile) rifiutaStorico(prima);
     // Vale anche per "Riprova ClickUp": scriverebbe "annullata" sopra una fattura.
     if (visibile && prima.tipo === 'proforma') await rifiutaSeFatturataInClickUp(deps, prima);
     if (prima?.stato === 'annullato' && prima.tipo === 'proforma') {

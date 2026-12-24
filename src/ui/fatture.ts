@@ -57,7 +57,7 @@ function fatture(){
     f.righe.forEach(function(x){
       corpo.appendChild(E('tr',{class:'cl'+(x.stato==='annullato'?' ann':''),on:{click:function(){dettaglioDocumento(x.ref);}}},[
         E('td',{class:'nb'},E('b',null,E('button',{type:'button',class:'rl',text:(x.tipo==='fattura'?'Fattura ':x.tipo==='nota_credito'?'Nota di credito ':'Proforma ')+x.numero+'/'+x.anno,on:{click:function(ev){ev.stopPropagation();dettaglioDocumento(x.ref);}}}))),E('td',null,fat_cellaCliente(x,d.clienti_stato)),E('td',{class:'mut',text:giorno(x.data_riserva)}),
-        E('td',{text:nomeBiz(x.business)}),E('td',null,tag(x.fonte)),E('td',null,E('span',{class:'dot '+(x.stato==='annullato'?'rosso':x.stato==='consegnato'?'verde':x.stato==='inviato_sdi'?'blu':''),text:DOCST[x.stato]||x.stato})),
+        E('td',{text:bizDoc(x.business)}),E('td',null,tag(x.fonte)),E('td',null,fat_stato(x,x.stato==='annullato'?'rosso':x.stato==='consegnato'?'verde':x.stato==='inviato_sdi'?'blu':'')),
         E('td',{class:'nb'},fat_cellaPagamento(x)),
         E('td',{class:'n num',text:euro2(Number(x.totale))})
       ]));
@@ -66,9 +66,9 @@ function fatture(){
     var pn=E('div',{class:'card sp0'},[
       E('div',{class:'fbar'},[q,qc,
         fchip('Tipo',[['fattura','Fatture'],['proforma','Proforme'],['nota_credito','Note di credito']],f.tipo,function(v){f.tipo=v;rifai();}),
-        fchip('Stato',Object.keys(DOCST).map(function(k){return [k,DOCST[k]];}),f.stato,function(v){f.stato=v;rifai();}),
+        fchip('Stato',Object.keys(DOCST).map(function(k){return [k,DOCST[k]];}).concat((d.stati_clickup||[]).map(function(n){return ['cu:'+n,n];})),f.stato,function(v){f.stato=v;rifai();}),
         fchip('Pagamento',FAT_PAGAMENTO_OPZ,f.pagamento,function(v){f.pagamento=v;rifai();}),
-        fchip('Origine',[['stripe','Stripe'],['gocardless','GoCardless'],['clickup','ClickUp'],['dashboard','Portale'],['n8n','n8n']],f.fonte,function(v){f.fonte=v;rifai();}),
+        fchip('Origine',[['stripe','Stripe'],['gocardless','GoCardless'],['clickup','ClickUp'],['dashboard','Portale'],['n8n','n8n'],['storico','Storico']],f.fonte,function(v){f.fonte=v;rifai();}),
         fchip('Anno',anni,f.anno,function(v){f.anno=v||String(new Date().getFullYear());rifai();}),
         altri,
         (f.da||f.a)?chipRimovibile('Periodo',etichettaDate(f.da,f.a),function(){f.da=f.a='';rifai();}):null,
@@ -80,10 +80,46 @@ function fatture(){
     ]);
     if(!f.righe.length)pn.appendChild(vuoto('Nessun documento con questi filtri','I documenti compaiono quando Stripe, GoCardless, n8n o il portale li emettono.','fatture'));
     if(f.righe.length<d.totale)pn.appendChild(E('div',{class:'more'},btn('Carica altri ('+num(d.totale-f.righe.length)+')',function(){f.offset=f.righe.length;carica();},'sm')));
+    var sistemare=fat_daSistemare(d.da_sistemare);if(sistemare)pg.appendChild(sistemare);
     pg.appendChild(E('div',{class:'col'},[pn,E('div',{class:'card'},[E('div',{class:'h',text:'Importi per mese'+(f.anno?', '+f.anno:'')}),E('div',{class:'b'},colonneMesi(mesi))])]));
     S.tasti=null;
     if(R.sub)dettaglioDocumento(R.sub);
+    if(d.aggiornamento)fat_attendiClickUp();
   });
+}
+/**
+ * La pagina è già a schermo con i dati del DB: quando la lettura di ClickUp finisce si ricarica, ma solo se non si sta facendo altro
+ * (dettaglio o finestra aperti, un campo in uso, altre righe già caricate).
+ */
+function fat_attendiClickUp(){
+  var giro=S.giroFatture=(S.giroFatture||0)+1;
+  api('/documenti-aggiornamento').then(function(){
+    var a=document.activeElement;
+    if(giro!==S.giroFatture||rotta().sez!=='fatture'||rotta().sub||!$('#modale').hidden||!$('#dettaglio').hidden||S.f.offset||(a&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)))return;
+    carica();
+  }).catch(function(){});
+}
+/** Stato mostrato (#191): quello di ClickUp per i documenti con la task; con ClickUp non raggiungibile "Non verificato" e l'ora dell'ultima lettura. */
+function fat_stato(x,tono){
+  var c=x.clickup;
+  if(!c)return E('span',{class:'dot '+tono,text:DOCST[x.stato]||x.stato});
+  if(c.verificato)return E('span',{class:'dot',text:c.stato});
+  return E('span',{class:'mut',text:'Non verificato'+(c.letto_il?' · ultima lettura '+data(c.letto_il):'')});
+}
+function fat_link(url){return E('a',{href:url,target:'_blank',rel:'noopener noreferrer',text:'Apri in ClickUp'});}
+/** Un documento dello storico ancora aperto si gestisce in ClickUp: al posto dei pulsanti il collegamento. */
+function fat_apriStorico(d){
+  if(d.fonte!=='storico'||!d.clickup||d.stato==='annullato')return null;
+  var aperto=d.tipo==='proforma'?d.stato==='creato'&&!d.fattura_collegata&&!d.clickup.fatturata:d.tipo==='fattura'&&!d.data_pagamento;
+  return aperto?E('div',null,fat_link(d.clickup.url)):null;
+}
+/** Documenti di ClickUp che non si possono prendere così come sono (solo owner). Nomi letti da ClickUp, non salvati. */
+function fat_daSistemare(voci){
+  if(!voci||!voci.length)return null;
+  return E('div',{class:'card'},[E('div',{class:'h',text:'Da sistemare in ClickUp ('+voci.length+')'}),E('div',{class:'b'},voci.map(function(v){
+    var nome=(v.tipo==='fattura'?'Fattura ':v.tipo==='proforma'?'Proforma ':'')+(v.numero!=null?v.numero+(v.anno?'/'+v.anno:'')+' · ':'');
+    return E('div',{class:'row w'},[E('span',{text:nome+[v.documento,v.cliente].filter(Boolean).join(' · ')}),E('span',{class:'mut',text:v.motivo}),fat_link(v.url)]);
+  }))]);
 }
 /** Cella "Cliente" dell'elenco: il nome letto da ClickUp, "non disponibile" se ClickUp non risponde, altrimenti un trattino (per il lettore di schermo: "Nessun cliente"). Mai dal DB. */
 function fat_cellaCliente(x,stato){
@@ -122,10 +158,11 @@ function dettaglioDocumento(ref){
   return api('/documenti/'+enc(ref)).then(function(d){
     // Del documento il DB ha solo numero, data, stato, totale e attività (#84); il cliente (nome, P.IVA, email) è letto da ClickUp e non è salvato; le righe non ci sono.
     var corpo=E('div',{class:'col'},[
-      E('div',{class:'row w'},[E('span',{class:'dot '+(d.stato==='annullato'?'rosso':'verde'),text:DOCST[d.stato]||d.stato}),fat_tagPagamento(d.stato_pagamento),tag(d.business?nomeBiz(d.business):'-','blu'),tag(d.fonte)]),
+      E('div',{class:'row w'},[fat_stato(d,d.stato==='annullato'?'rosso':'verde'),fat_tagPagamento(d.stato_pagamento),tag(bizDoc(d.business),'blu'),tag(d.fonte)]),
       kv([['Riferimento',d.ref],['Data',data(d.data_riserva)],['Totale (prima del bollo)',euro2(Number(d.totale))],
         fat_collegata(d.fattura_collegata),nc_collegata(d.nota_credito_collegata),d.note_annullo?['Annullo',sdi_annulloTesto(d.note_annullo)]:null]),
       fat_cliente(d),
+      fat_apriStorico(d),
       fat_blocco(d),
       sdi_blocco(d),
       sdi_copiaBlocco(d),

@@ -43,7 +43,7 @@ function daEmettere(task, C) {
   const clienti = valoreCampo(campoPerNome(task, C.campi.cliente)) ?? [];
   if (clienti.length !== 1) return { ...base, ok: false, errore: `"${C.campi.cliente[0]}" deve collegare esattamente un contatto (ora: ${clienti.length})` };
   const listaId = task.list?.id ?? '';
-  // Attività: menu "Business" del progetto se compilato (con alias, es. STUDIO DIGITALE -> gazzolaelia.it), altrimenti quella della lista.
+  // Attività: menu "Business" del progetto se compilato (con alias, es. STUDIO DIGITALE -> id dello spazio ClickUp), altrimenti quella della lista.
   const dalMenu = valoreCampo(campoPerNome(task, C.campi.attivita));
   const alias = dalMenu ? C.aliasBusiness[String(dalMenu).toLowerCase().trim()] : undefined;
   // Menu compilato ma non riconosciuto = errore (mai l'attività della lista al suo posto, in silenzio).

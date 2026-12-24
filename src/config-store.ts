@@ -59,10 +59,9 @@ const testo = (chiave: string, gruppo: string, descrizione: string, extra: Parti
 const intero = (chiave: string, gruppo: string, descrizione: string, min: number, max: number): VoceCatalogo => ({ chiave, gruppo, descrizione, segreto: false, tipo: 'intero', min, max });
 const segreto = (chiave: string, gruppo: string, descrizione: string, extra: Partial<VoceCatalogo> = {}): VoceCatalogo => ({ chiave, gruppo, descrizione, segreto: true, tipo: 'testo', ...extra });
 
+// I campi della numerazione (Chiave documento, Anno, numero e casella di fattura e proforma) non sono nel catalogo: valgono solo da k8s/app.yaml, così
+// si correggono anche a servizio bloccato. Un valore salvato in passato per quei nomi resta nel DB e non si legge.
 const CAMPI_CLICKUP: [string, string][] = [
-  ['CLICKUP_CAMPO_CHIAVE_ID', 'Chiave documento'], ['CLICKUP_CAMPO_ANNO_ID', 'Anno'],
-  ['CLICKUP_CAMPO_NUMERO_FATTURA_ID', 'Numero fattura'], ['CLICKUP_CAMPO_NUMERO_PROFORMA_ID', 'Numero proforma'],
-  ['CLICKUP_CAMPO_FLAG_FATTURA_ID', 'Flag fattura'], ['CLICKUP_CAMPO_FLAG_PROFORMA_ID', 'Flag proforma'],
   ['CLICKUP_CAMPO_TOTALE_FATTURA_ID', 'Totale fattura'], ['CLICKUP_CAMPO_TOTALE_PROFORMA_ID', 'Totale proforma'],
   ['CLICKUP_CAMPO_DATA_DOCUMENTO_ID', 'Data documento'], ['CLICKUP_CAMPO_DATA_FATTURA_ID', 'Data fattura'],
   ['CLICKUP_CAMPO_EMAIL_ID', 'Email'], ['CLICKUP_CAMPO_RAGIONE_ID', 'Ragione sociale'], ['CLICKUP_CAMPO_PROGETTO_ID', 'Progetto'],

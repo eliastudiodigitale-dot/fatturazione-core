@@ -102,6 +102,21 @@ describe('variabili attive: overlay all’avvio', () => {
     expect(righe.rowCount).toBe(6); // le righe restano, nessuno le cancella
   });
 
+  it('i campi della numerazione non sono nel catalogo: un valore già salvato si ignora, le altre variabili restano', async () => {
+    const nomi = ['CHIAVE', 'ANNO', 'NUMERO_FATTURA', 'NUMERO_PROFORMA', 'FLAG_FATTURA', 'FLAG_PROFORMA'].map((x) => `CLICKUP_CAMPO_${x}_ID`);
+    for (const n of nomi) expect(catalogoVariabili().map((v) => v.chiave)).not.toContain(n);
+    for (const n of nomi) await admin.query(`INSERT INTO impostazioni (chiave, valore, aggiornato_da) VALUES ($1, '"id-salvato-dal-portale"', 'u:a')`, [n]);
+    await store().set('CLICKUP_RPM', 77, ATTORE);
+    const r = await carica();
+    expect([r.stato.ripiego, r.stato.letturaDb]).toEqual([false, true]);
+    expect([...r.stato.daDb]).toEqual(['CLICKUP_RPM']);
+    expect([...r.stato.scartate]).toEqual([]);
+    expect(r.notif.lista).toEqual([]);
+    expect(r.cfg.clickup!.campi).toEqual(r.cfgEnv.clickup!.campi);
+    expect(JSON.stringify(r.cfg.clickup!.campi)).not.toContain('id-salvato-dal-portale');
+    expect((await store().elenco()).map((v) => v.chiave)).not.toContain(nomi[0]);
+  });
+
   it('booleani e testi arrivano come testo dell’ambiente (STRIPE_LIVEMODE, enum, mappa degli account)', async () => {
     const s = store();
     await s.set('STRIPE_LIVEMODE', false, ATTORE);

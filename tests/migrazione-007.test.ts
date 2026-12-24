@@ -67,14 +67,13 @@ describe('migrazione 007: schema del DB di prova (001-007)', () => {
     await expect(pool.query(`SELECT * FROM riserva_numero('x', 'fattura', 'clickup', 'b', '{}'::jsonb)`)).rejects.toThrow(/does not exist/);
   });
 
-  it('fatturazione_app non riceve UPDATE nuovi: totale e business non si modificano dall\'app (nessun altro cambio di grant)', async () => {
+  it('fatturazione_app non riceve UPDATE nuovi oltre a business (012): il totale non si modifica dall\'app', async () => {
     const r = await admin.query(
       `SELECT column_name FROM information_schema.column_privileges WHERE grantee = 'fatturazione_app' AND table_name = 'documenti' AND privilege_type = 'UPDATE' ORDER BY column_name`,
     );
-    expect(r.rows.map((x) => x.column_name)).toEqual(['clickup_task_id', 'data_pagamento', 'metodo_pagamento', 'note_annullo', 'pagato_registrato_da', 'scadenza', 'stato']);
+    expect(r.rows.map((x) => x.column_name)).toEqual(['business', 'clickup_task_id', 'data_pagamento', 'metodo_pagamento', 'note_annullo', 'pagato_registrato_da', 'scadenza', 'stato']);
     await riserva(pool, { ref: 'g1', tipo: 'fattura', fonte: 'clickup', business: RETI, payload: { cliente: {}, righe: [{ descrizione: 'r', importo: 5 }] } });
     await expect(pool.query(`UPDATE documenti SET totale = 1`)).rejects.toThrow(/permission denied/);
-    await expect(pool.query(`UPDATE documenti SET business = 'x'`)).rejects.toThrow(/permission denied/);
   });
 
   it('il trigger documenti_no_delete (001) c\'è ancora e blocca il DELETE, anche per l\'owner', async () => {

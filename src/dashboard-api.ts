@@ -31,6 +31,8 @@ import type { ConfigStore } from './config-store.js';
 import type { VerificaIntegrazioni } from './integrazioni.js';
 import type { Riavvio } from './riavvio.js';
 import type { StatoVariabili } from './variabili-attive.js';
+import { urlTask, type Allineamento } from './allineamento-clickup.js';
+import { etichetteIgnote, senzaEtichette } from './sql.js';
 import { dettaglioDocumento, elencoDocumenti, riepilogoMensile, type FiltroDocumenti } from './fatture.js';
 import { STATI_PAGAMENTO, giornoValido, type StatoPagamento } from './pagamenti.js';
 import { pianiAmmessi } from './ticket.js';
@@ -62,6 +64,8 @@ export interface DepsOperativo {
   clickup?: PortaleClickUp;
   /** Cliente dei documenti (S3-D) e clienti del CRM (S3-B): le istanze create da registraDashboard, così documenti e CRM condividono la stessa mappa. */
   clientiDocumenti?: ClientiDocumenti;
+  /** Aggiornamento automatico da ClickUp (#191): stato mostrato, documenti inseriti e da sistemare. Senza, valgono i dati del DB. */
+  allineamento?: Allineamento;
   clientiCrm?: ClientiCrm;
   /** Scrittura di clienti e referenti su ClickUp (S3-C). Senza, le rotte di scrittura rispondono 501 come prima. */
   clientiScrittura?: ClientiScrittura;
@@ -150,12 +154,19 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
     const [sla, attive] = await Promise.all([d.sla.get(), businessAttivi(pool)]);
     return [...new Set([...Object.keys(sla.business), ...attive])].sort();
   };
+  /** La pagina SLA mostra solo le attività della tabella `business` (#187); le regole su altre etichette restano nel DB, non mostrate. */
+  const soloNote = async (x: ImpostazioniSla): Promise<ImpostazioniSla> => {
+    const note = new Set((await pool.query<{ id: string }>('SELECT id FROM business')).rows.map((r) => r.id));
+    return { ...x, business: x.business.filter((b) => note.has(b.business)) };
+  };
   /** Piani ammessi per attività (con "nessuno"), per i menu dei ticket e dei clienti. */
   app.get(`${P}/piani-sla`, { preHandler: lettura }, async (req) => {
     const sla = await d.sla.get();
     // Ognuno vede solo le attività del suo ambito (l'owner tutte).
     const { ambito } = ctx(req);
-    const visibile = (b: string) => ambito.business === null || ambito.business.includes(b);
+    // Solo attività della tabella `business`: una regola rimasta su un'etichetta vecchia non esce (#187).
+    const note = new Set((await pool.query<{ id: string }>('SELECT id FROM business')).rows.map((x) => x.id));
+    const visibile = (b: string) => note.has(b) && (ambito.business === null || ambito.business.includes(b));
     // Menu e filtri: solo le attività attive (#187); le regole SLA rimaste su altre etichette non ne aggiungono.
     const business = (await businessAttivi(pool)).filter(visibile);
     return {
@@ -172,7 +183,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
   const schemaCoppia = obj({ prima_risposta_ore: schemaOre(720), risoluzione_ore: schemaOre(2160) }, ['prima_risposta_ore', 'risoluzione_ore']);
   app.get(`${P}/impostazioni/sla`, { preHandler: lettura }, async (req) => {
     consenti(ctx(req).p.impostazioni, 'vedere le impostazioni');
-    return impostazioniSla(pool, await attivitaConfigurate());
+    return soloNote(await impostazioniSla(pool, await attivitaConfigurate()));
   });
   app.put<{ Body: ImpostazioniSla }>(
     `${P}/impostazioni/sla`,
@@ -210,7 +221,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
         throw e;
       }
       req.log.info({ chi }, 'impostazioni SLA aggiornate');
-      return impostazioniSla(pool, await attivitaConfigurate());
+      return soloNote(await impostazioniSla(pool, await attivitaConfigurate()));
     },
   );
 
@@ -233,7 +244,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
       const giorni = req.query.giorni ? (Number(req.query.giorni) as 7 | 30 | 90) : 30;
       // Ticket da ClickUp (una lettura in cache): se ClickUp non risponde la home resta com'era, con i ticket vuoti, e non si rompe.
       const ticket = d.ticket?.attivo ? await ticketPerHome(d.ticket, ambito, business, giorni, app.log) : undefined;
-      return cruscotto(pool, ambito, { ticket, chi, business: lista(req.query.business), riservatoMaxOre: cfg.riconciliazione.riservatoMaxOre, giorni: req.query.giorni ? (Number(req.query.giorni) as 7 | 30 | 90) : undefined, anni_confronto: req.query.anni ? Number(req.query.anni) : undefined });
+      return cruscotto(pool, ambito, { clickup: d.allineamento?.esclusioni(), ticket, chi, business: lista(req.query.business), riservatoMaxOre: cfg.riconciliazione.riservatoMaxOre, giorni: req.query.giorni ? (Number(req.query.giorni) as 7 | 30 | 90) : undefined, anni_confronto: req.query.anni ? Number(req.query.anni) : undefined });
     },
   );
 
@@ -281,9 +292,23 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
       limite: numero(q.limite, 'limite'), offset: numero(q.offset, 'offset'), daFatturare: booleano(q.da_fatturare, 'da_fatturare'),
     };
   };
-  app.get<{ Querystring: Q }>(`${P}/documenti`, { preHandler: lettura }, async (req) => elencoDocumenti(pool, ctx(req).ambito, filtroDocumenti(req.query), false, clienti));
+  app.get<{ Querystring: Q }>(`${P}/documenti`, { preHandler: lettura }, async (req) => {
+    const { ambito, p } = ctx(req);
+    const al = d.allineamento;
+    // Si risponde subito con i dati del DB: la lettura di ClickUp va avanti da sola e la pagina si aggiorna quando finisce.
+    const aggiornamento = al?.allApertura() ?? false;
+    const r = await elencoDocumenti(pool, ambito, filtroDocumenti(req.query), false, clienti, al);
+    if (!al || !p.impostazioniFatturazione) return { ...r, aggiornamento };
+    // I nomi delle task sono testo libero: le attività che non sono in tabella non escono (#187).
+    const sistemare = al.daSistemare().map((e) => ({ tipo: e.tipo, numero: e.numero, anno: e.anno, motivo: e.motivo, documento: e.documento, cliente: e.cliente, url: urlTask(e.task_id) }));
+    return { ...r, aggiornamento, da_sistemare: senzaEtichette(sistemare, await etichetteIgnote(pool)) };
+  });
+  app.get(`${P}/documenti-aggiornamento`, { preHandler: lettura }, async () => {
+    await d.allineamento?.attendi();
+    return {};
+  });
   app.get<{ Params: { ref: string } }>(`${P}/documenti/:ref`, { preHandler: lettura }, async (req, reply) => {
-    const x = await dettaglioDocumento(pool, ctx(req).ambito, req.params.ref, clienti);
+    const x = await dettaglioDocumento(pool, ctx(req).ambito, req.params.ref, clienti, d.allineamento);
     if (!x) return reply.code(404).send({ errore: 'documento non trovato' });
     return x;
   });
@@ -297,8 +322,8 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
     const q = req.query;
     let csv: string;
     if (req.params.cosa === 'documenti') {
-      const r = await elencoDocumenti(pool, ambito, filtroDocumenti(q), true, clienti);
-      csv = inCsv(r.documenti, [
+      const r = await elencoDocumenti(pool, ambito, filtroDocumenti(q), true, clienti, d.allineamento);
+      csv = inCsv(r.documenti.map((x) => (x.clickup ? { ...x, stato: x.clickup.verificato ? x.clickup.stato : 'Non verificato' } : x)), [
         { chiave: 'ref', titolo: 'Rif' }, { chiave: 'tipo', titolo: 'Tipo' }, { chiave: 'anno', titolo: 'Anno' }, { chiave: 'numero', titolo: 'Numero' }, { chiave: 'data_riserva', titolo: 'Data' },
         { chiave: 'stato', titolo: 'Stato' }, { chiave: 'business', titolo: 'Attività' }, { chiave: 'totale', titolo: 'Importo' },
         { chiave: 'data_pagamento', titolo: 'Pagata il' }, { chiave: 'scadenza', titolo: 'Scadenza' }, { chiave: 'metodo_pagamento', titolo: 'Metodo' },

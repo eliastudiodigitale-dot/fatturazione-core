@@ -50,12 +50,15 @@ interface Voce {
   valore: unknown;
   peso: number;
   letto: number;
+  /** Rilettura chiesta dal portale: non è più fresca, ma resta utilizzabile se ClickUp non risponde. */
+  scaduta?: boolean;
   /** Solo per gli elenchi. */
   elenco?: { perId: Map<string, { id: string; modificata: Date | null }>; ultimaModifica: number; completoIl: number };
 }
 interface InVolo {
   promessa: Promise<Letto<unknown>>;
   invalidata: boolean;
+  avviata: number;
 }
 
 const MARGINE_INCREMENTALE_MS = 60_000;
@@ -63,6 +66,7 @@ const MARGINE_INCREMENTALE_MS = 60_000;
 export class CacheClickUp {
   private readonly voci = new Map<string, Voce>();
   private readonly involo = new Map<string, InVolo>();
+  private readonly forzate = new Map<string, number>();
   private peso = 0;
   private readonly ttl: number;
   private readonly maxVecchio: number;
@@ -127,6 +131,22 @@ export class CacheClickUp {
     const tutte = new Set([...this.voci.keys(), ...this.involo.keys()]);
     for (const k of tutte) if (k.startsWith(prefisso)) this.invalida(k);
   }
+  /**
+   * Le voci con questo prefisso si rileggono alla prossima richiesta ("Aggiorna"). Ripetuta entro `minimoMs`, o con la rilettura precedente ancora in volo,
+   * non fa nulla: le richieste si uniscono a quella. Il dato resta come ripiego se ClickUp non risponde.
+   */
+  rinfresca(prefisso: string, minimoMs: number): void {
+    const adesso = this.ora();
+    const ultima = this.forzate.get(prefisso);
+    if (ultima !== undefined && (adesso - ultima < minimoMs || [...this.involo].some(([k, v]) => k.startsWith(prefisso) && v.avviata >= ultima))) return;
+    this.forzate.set(prefisso, adesso);
+    for (const [k, v] of this.voci) if (k.startsWith(prefisso)) v.scaduta = true;
+    for (const [k, v] of this.involo) {
+      if (!k.startsWith(prefisso)) continue;
+      v.invalidata = true; // letta prima della richiesta: non si salva e non si riusa
+      this.involo.delete(k);
+    }
+  }
   svuota(): void {
     this.invalida(...new Set([...this.voci.keys(), ...this.involo.keys()]));
   }
@@ -172,7 +192,7 @@ export class CacheClickUp {
   private risolvi<T>(chiave: string, carica: (vecchia: Voce | undefined, adesso: number) => Promise<{ valore: T; peso: number; letto: number; elenco?: Voce['elenco'] }>): Promise<Letto<T>> {
     const adesso = this.ora();
     const v = this.voci.get(chiave);
-    if (v && adesso - v.letto < this.ttl) {
+    if (v && !v.scaduta && adesso - v.letto < this.ttl) {
       // Usata di recente: in fondo alla mappa.
       this.voci.delete(chiave);
       this.voci.set(chiave, v);
@@ -181,7 +201,7 @@ export class CacheClickUp {
     const incorso = this.involo.get(chiave);
     if (incorso) return incorso.promessa as Promise<Letto<T>>;
 
-    const stato: InVolo = { promessa: undefined as never, invalidata: false };
+    const stato: InVolo = { promessa: undefined as never, invalidata: false, avviata: adesso };
     const inizio = this.ora();
     stato.promessa = (async (): Promise<Letto<unknown>> => {
       try {
@@ -212,6 +232,8 @@ export class CacheClickUp {
 const kTask = (id: string) => `task:${id}`;
 const kCommenti = (id: string) => `commenti:${id}`;
 const kLista = (lista: string) => `lista:${lista}:`;
+/** Tra due riletture forzate della stessa lista: protegge le 40 richieste al minuto. */
+const MIN_RINFRESCO_MS = 10_000;
 
 /**
  * Letture e scritture di ClickUp per il portale. Le richieste passano in corsia interattiva; le letture usano la cache;
@@ -264,6 +286,8 @@ export function creaPortaleClickUp(api: ClickUpApi, cache: CacheClickUp) {
      */
     elencoCompleto: (lista: string, filtri: Pick<FiltriTask, 'campi' | 'soloPadri'> = {}): Promise<Letto<TaskCrm[]>> =>
       cache.leggi(`${kLista(lista)}completo:${JSON.stringify([filtri.campi ?? [], filtri.soloPadri === true])}`, () => ia.elencaTaskCrm(lista, { ...filtri, archiviate: false })),
+    /** "Aggiorna" del portale: gli elenchi della lista si rileggono da ClickUp alla prossima richiesta, non dopo i 3 minuti. */
+    rinfrescaLista: (lista: string): void => cache.rinfresca(kLista(lista), MIN_RINFRESCO_MS),
     /**
      * Task della lista che portano la chiave documento (`<tipo>|<anno>|<numero>`, #16): sempre da ClickUp, mai in cache, perché serve a non creare doppioni
      * dopo un timeout o un crash a metà (approvazione delle proforme, #110). Solo l'errore 502 chiaro.

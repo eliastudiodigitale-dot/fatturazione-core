@@ -27,14 +27,14 @@ import { ErroreClickUpNonDisponibile, type PortaleClickUp } from './clickup-cach
 import type { CampiClickUp, Config } from './config.js';
 import { ErroreCrm } from './crm-ops.js';
 import { inTransazione, type Interrogabile } from './db.js';
-import { cambiaStato, perRef, refConversione, type Documento } from './documenti.js';
+import { cambiaStato, perRef, refConversione, rifiutaStorico, type Documento } from './documenti.js';
 import { riservaBusta, type ContestoEmissione } from './emissione.js';
 import { conLockDocumento } from './lock-documento.js';
 import type { Notificatore } from './notifiche.js';
 import { giornoValido, oggiRoma, registraPagamento, traduciErrorePagamenti } from './pagamenti.js';
 import { STATO_PF_INVIATA, numeroDocumento, type Richiedente } from './proforma-approvazione.js';
 import { vero } from './proforme-da-approvare.js';
-import { T_DATA, T_FLAG, T_IMPORTO, T_NUMERO, campoTipoDoc, trova, type Tipi, type Trovato } from './clickup-campi.js';
+import { T_DATA, T_FLAG, T_IMPORTO, T_NUMERO, campiNumerazioneAssenti, campoTipoDoc, trova, type Tipi, type Trovato } from './clickup-campi.js';
 import { fatturaDiProforma } from './sql.js';
 
 /** Stati della task in ClickUp (#111.1): li imposta il servizio (o, da ClickUp, l'automazione al clic). Il confronto ignora maiuscole e punteggiatura. */
@@ -182,6 +182,7 @@ async function caricaProforma(deps: DepsFattura, chi: ChiFattura, ref: string): 
   const p = await perRef(deps.pool, ref);
   if (!p || (chi.ambito.business !== null && (p.business === null || !chi.ambito.business.includes(p.business)))) throw ko(404, 'documento_non_trovato', 'documento non trovato');
   if (p.tipo !== 'proforma') throw ko(400, 'non_proforma', 'Questo passo vale solo per una proforma.');
+  rifiutaStorico(p);
   if (p.stato === 'annullato') throw ko(409, 'proforma_annullata', 'La proforma è annullata: non si può segnare né pagata né inviata allo SDI.');
   if (p.stato !== 'creato') throw ko(409, 'proforma_non_approvata', 'La proforma non è ancora stata approvata: prima si approva e si crea il documento in ClickUp.');
   if (!p.clickup_task_id) throw ko(409, 'task_mancante', 'La proforma non ha ancora la task in "proforme e fatture".');
@@ -434,7 +435,8 @@ export async function segnaInviataSdi(deps: DepsFattura, proformaRef: string, ch
 
     const { cu, task, lista, campiLista } = await leggiContesto(deps, p);
     const c = scopriCampiFattura(campiLista, cu.campi);
-    const mancanti = inutilizzabili(c, ['flag', 'numero', 'totale', 'data']);
+    // Anche Anno e Chiave documento devono esserci: senza, i numeri già usati non si vedono (#192).
+    const mancanti = [...new Set([...campiNumerazioneAssenti(campiLista, cu.campi, ['fattura']), ...inutilizzabili(c, ['flag', 'numero', 'totale', 'data'])])];
     if (mancanti.length) throw ko(422, 'campi_fattura_mancanti', `Nella lista "proforme e fatture" mancano i campi ${mancanti.join(', ')} (o sono doppi o di tipo diverso): controlla i campi in ClickUp. Nessun numero consumato.`, { mancanti });
     controllaImporti(p, task, c);
     // tipo-doc = "fattura" sulla task (#132): se il campo manca o non ha la voce non si blocca, si avvisa soltanto (il numero conta più del campo).

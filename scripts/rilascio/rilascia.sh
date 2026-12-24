@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Rilascio manuale di fatturazione-core (lo lancia solo Elia, dal Mac). Senza registry (decisione #23). Guida: docs/deploy.manifest.md.
-#   scripts/rilascio/rilascia.sh 0.2.1 prepara     test e build dal contenuto di HEAD, immagine per il VPS, import in k3s e protezione. Non cambia il servizio in funzione.
-#   scripts/rilascio/rilascia.sh 0.2.1 controlla   stesso commit, immagini (nuova e in funzione) presenti e protette, Secret presenti. Sola lettura.
-#   scripts/rilascio/rilascia.sh 0.2.1 applica     verifica le migrazioni 005, 007, 008, 010, salva la configurazione attuale, applica i manifest, attende /readyz.
-# Rilascio di solo codice: il database non si tocca e il ritorno è solo l'immagine precedente.
+#   scripts/rilascio/rilascia.sh 0.2.2 prepara     test e build dal contenuto di HEAD, immagine per il VPS, import in k3s e protezione. Non cambia il servizio in funzione.
+#   scripts/rilascio/rilascia.sh 0.2.2 controlla   stesso commit, immagini (nuova e in funzione) presenti e protette, Secret presenti. Sola lettura.
+#   scripts/rilascio/rilascia.sh 0.2.2 applica     verifica le migrazioni 005, 007, 008, 010, 012, salva la configurazione attuale, applica i manifest, attende /readyz.
+# Questo script non tocca il database (la 012 si applica prima, a parte) e il ritorno è solo l'immagine precedente.
 # Le immagini si proteggono (io.cri-containerd.pinned): sopra il 70% di disco il kubelet cancella quelle non in uso.
 # Si usano solo i file del commit HEAD, che deve essere uguale a origin/main: i file non tracciati non contano. In caso di errore stampa i passi di ritorno
 # e NON li esegue. Il VPS chiede la password di sudo (#172).
@@ -112,11 +112,12 @@ nuovo_remoto
 printf 'TAG=%s COMMIT=%s FASE=%s\n' "$TAG" "$COMMIT" "$FASE" >> "$CORPO"
 for f in app networkpolicy ingress ingress-crm; do metti_file "$f.yaml" < "$S/k8s/$f.yaml"; done
 metti_file job.yaml < "$S/k8s/migrazione-job.yaml"
+metti_file conta_storico.sql < "$S/scripts/rilascio/conta-storico.sql"
 # Il controllo 7 di verifica-007 pretende heyciar archiviato e reti/visual attivi: era lo stato subito dopo la migrazione, ma le attività si accendono e
 # si spengono dal portale (#187). Qui si toglie quel controllo e resta ciò che garantisce lo schema.
 sed '/UNION ALL SELECT 7,/,/= ARRAY\[/d' "$S/scripts/rilascio/verifica-007.sql" > "$CARTELLA_TMP/verifica_007.sql"
 metti_file verifica_007.sql < "$CARTELLA_TMP/verifica_007.sql"
-for n in 008 010; do metti_file "verifica_$n.sql" < "$S/scripts/rilascio/verifica-$n.sql"; done
+for n in 008 010 012; do metti_file "verifica_$n.sql" < "$S/scripts/rilascio/verifica-$n.sql"; done
 # La 005 non ha uno script di verifica proprio: si controlla qui, in sola lettura, che le sue tabelle ci siano.
 metti_file verifica_005.sql <<'SQL'
 SET TRANSACTION READ ONLY;
@@ -177,7 +178,7 @@ richiedi fatturazione-secrets PG_DB PG_USER PG_PASS APP_PG_USER APP_PG_PASS
 [ "$MANCA" = 0 ] || { echo "STOP: mancano dei Secret. Non ho cambiato nulla."; exit 1; }
 if [ "$FASE" = controlla ]; then echo "ESITO: OK controlla $TAG (commit, immagini protette e Secret)"; exit 0; fi
 
-for n in 005 007 008 010; do
+for n in 005 007 008 010 012; do
   echo "== verifica migrazione $n"
   verifica_sql "verifica_$n.sql" || { echo "STOP: la migrazione $n non risulta applicata e verificata. Non ho cambiato il servizio."; exit 1; }
 done
@@ -216,21 +217,33 @@ PREC="${PREC##*/}"
 richiedi_immagine "${PREC##*:}" "È la versione a cui tornare in caso di problemi."
 
 ritorno() {
+  local n
+  echo
+  echo "== IL RILASCIO NON È RIUSCITO. Non ho annullato nulla. Manda questo output e NON andare avanti."
+  echo "Controllo se l'aggiornamento da ClickUp ha già inserito righe (sola lettura)..."
+  n=$(conta_storico) || n=""
+  if [ "$n" != 0 ]; then avviso_storico "$n"; return 0; fi
   cat <<RITORNO
-
-== IL RILASCIO NON È RIUSCITO. Non ho annullato nulla. Manda questo output e NON andare avanti.
-Il database non è cambiato: per tornare indietro si rimette solo l'immagine di prima ($PREC). Tutto dal Mac.
-1) Prima guarda perché non parte (sola lettura):
+Per ora nessuna riga importata. Il database resta com'è (la 012 va bene anche con la versione di prima): per tornare indietro si rimette solo l'immagine di prima ($PREC).
+Tutto dal Mac, un passo alla volta e in quest'ordine.
+a) Guarda perché non parte (sola lettura):
    cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform logs deployment/fatturazione-core --tail=50'
-   Se vedi "modalità bloccata" o "controllo contatori", NON tornare indietro: vedi "Se è fermo per la numerazione" in docs/deploy.manifest.md.
-2) Solo altrimenti:
-   cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform set image deployment/fatturazione-core app=$PREC && sudo k3s kubectl -n platform rollout status deployment/fatturazione-core --timeout=300s && sudo k3s kubectl -n platform get deployment fatturazione-core -o wide'
+   Se vedi "modalità bloccata" o "controllo contatori", fermati qui: vedi "Se è fermo per la numerazione" in docs/deploy.manifest.md.
+b) Solo altrimenti ferma il servizio, così non può importare nulla mentre controlli:
+   cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform scale deployment/fatturazione-core --replicas=0 && sudo k3s kubectl -n platform get deployment fatturazione-core'
+c) A servizio fermo, controlla le righe importate (sola lettura):
+   cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/conta-storico.sh
+d) Solo con "ESITO: OK nessuna riga importata" rimetti l'immagine di prima:
+   cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform set image deployment/fatturazione-core app=$PREC'
+   Con righe importate o controllo non riuscito NON farlo: segui quello che stampa il controllo.
+e) Riaccendi:
+   cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform scale deployment/fatturazione-core --replicas=1 && sudo k3s kubectl -n platform rollout status deployment/fatturazione-core --timeout=300s && sudo k3s kubectl -n platform get deployment fatturazione-core -o wide'
    Atteso: READY 1/1 con l'immagine $PREC.
 RITORNO
 }
 
 # Blocco dei numeri (src/index.ts): il servizio parte ma resta "non pronto". Conta l'ultimo messaggio sul tema negli ultimi $1 secondi.
-# BLOCCO = numeri | forza | controllo | altro | nessuno | ignoto (log non leggibile).
+# BLOCCO = campi | numeri | forza | controllo | altro | nessuno | ignoto (log non leggibile).
 COPPIA='contatore 20[0-9]{2}\|(fattura|proforma|nota_credito) = [0-9]+ < massimo trovato [0-9]+'
 RIGA=""
 leggi_blocco() {
@@ -243,6 +256,7 @@ leggi_blocco() {
     *"servizio sbloccato"*) ;;
     *"controllo contatori fallito"*) BLOCCO=controllo ;;
     *'"motivo":"FORZA_BLOCCO"'*) BLOCCO=forza ;;
+    *"campi della numerazione non trovati"*) BLOCCO=campi ;;
     *) if grep -qE "$COPPIA" <<<"$RIGA"; then BLOCCO=numeri; else BLOCCO=altro; fi ;;
   esac
 }
@@ -252,6 +266,10 @@ non_pronto() {
   local anno tipo massimo
   leggi_blocco "$((SECONDS - INIZIO + 5))"
   case "$BLOCCO" in
+    campi)
+      echo "== FERMO: un campo della numerazione configurato non c'è più nella lista di ClickUp. Non riallineare e non tornare indietro: incolla tutto, compresa questa riga:"
+      echo "$RIGA"
+      ;;
     numeri)
       echo
       echo "== FERMO PER LA NUMERAZIONE. La $TAG è installata ma non assegna numeri: il contatore è indietro rispetto a un numero già presente."
@@ -291,7 +309,7 @@ attendi_pronto() {
   for ((i = 0; i < 20; i++)); do
     if $K -n platform rollout status deployment/fatturazione-core --timeout=15s > "$D/rollout" 2>&1; then cat "$D/rollout"; return 0; fi
     leggi_blocco "$((SECONDS - INIZIO + 5))"
-    case "$BLOCCO" in numeri | forza | altro) break ;; esac
+    case "$BLOCCO" in campi | numeri | forza | altro) break ;; esac
   done
   cat "$D/rollout"
   return 1

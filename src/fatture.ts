@@ -1,10 +1,11 @@
 // Sezione Fatturazione del portale (#46): letture filtrabili (le scritture stanno in api-fatture.ts e pagamenti.ts). Chi non vede gli importi (ruolo assistenza) non ha questa sezione.
+import type { Allineamento, VistaClickUp } from './allineamento-clickup.js';
 import type { Interrogabile } from './db.js';
 import type { Tipo } from './config.js';
 import { ErroreCrm, nonDisponibile } from './crm-ops.js';
 import type { ClientiDocumenti, SchedaCliente, StatoClienti } from './clienti-documenti.js';
 import { COLONNE_PAGAMENTO, STATO_PAGAMENTO, type StatoPagamento } from './pagamenti.js';
-import { TOT_DOC, TOT_FIRMATO, NOTA_DI_FATTURA, Condizioni, businessEffettivi, fatturaDiProforma, limiteOffset, perIlike, type Ambito } from './sql.js';
+import { TOT_DOC, TOT_FIRMATO, NOTA_DI_FATTURA, Condizioni, ATTIVITA_DOC, DA_VERIFICARE, businessDocumenti, fatturaDiProforma, limiteOffset, perIlike, type Ambito } from './sql.js';
 
 export interface FiltroDocumenti {
   tipo?: string[];
@@ -45,11 +46,12 @@ const ORDINI = {
 /**
  * Per le proforme: la fattura nata dalla conversione (#31) come { ref, numero, anno, stato }, altrimenti null (anche per le fatture).
  * Il legame non è nel DB come riferimento al cliente o alla proforma (#74, #83): è il ref della conversione dal portale o la stessa task ClickUp (fatturaDiProforma).
- * Sulla stessa attività della proforma, quindi non rivela mai documenti di altre attività; le fatture annullate non contano.
+ * Proforma e fattura sono legate dalla task anche con attività diverse (import dello storico, #189); a chi non è owner si mostra solo quella della stessa attività
+ * della proforma, quindi non si rivela mai un documento di un'altra attività. Le fatture annullate non contano.
  * Senza indice sulla task è una scansione per ogni proforma restituita: va bene per una pagina di elenco o un dettaglio, non per l'esportazione (dove non si calcola).
  */
-const FATTURA_COLLEGATA = `(SELECT jsonb_build_object('ref', f.ref, 'numero', f.numero, 'anno', f.anno, 'stato', f.stato) FROM documenti f
-   WHERE d.tipo = 'proforma' AND ${fatturaDiProforma('d', 'f')} AND f.business IS NOT DISTINCT FROM d.business ORDER BY f.id LIMIT 1)`;
+const fatturaCollegata = (ambito: Ambito) => `(SELECT jsonb_build_object('ref', f.ref, 'numero', f.numero, 'anno', f.anno, 'stato', f.stato) FROM documenti f
+   WHERE d.tipo = 'proforma' AND ${fatturaDiProforma('d', 'f')}${ambito.business === null ? '' : ' AND f.business IS NOT DISTINCT FROM d.business'} ORDER BY f.id LIMIT 1)`;
 
 function richiedi(ambito: Ambito) {
   if (!ambito.soldi) throw new ErroreCrm(403, 'la sezione Fatturazione non è disponibile per questo ruolo');
@@ -60,18 +62,45 @@ function richiedi(ambito: Ambito) {
  * `clienti` (S3-D) dà il nome del cliente alle righe della pagina, letto da ClickUp senza salvarlo, e risolve il filtro per cliente;
  * senza, il filtro per cliente non è disponibile (501) e le righe hanno `cliente: null` e `clienti_stato: 'non_disponibile'`.
  */
-export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: FiltroDocumenti, esporta = false, clienti?: ClientiDocumenti) {
+/**
+ * Ciò che ClickUp dice del documento, per lo schermo (#191): `clickup` (stato, verificato, ora della lettura, pulsanti non più validi, collegamento) e
+ * l'attività del campo Business anche quando il DB non è ancora aggiornato (senza la 012). Gli annullati restano come nel DB.
+ */
+function conClickUp<T extends Record<string, unknown>>(x: T, ambito: Ambito, al?: Allineamento): T & { clickup?: VistaClickUp } {
+  const task = x.clickup_task_id as string | null;
+  if (!al || !task) return x;
+  const attivita = al.attivita(task);
+  const business = attivita !== null && (ambito.business === null || ambito.business.includes(attivita)) ? attivita : x.business;
+  const vista = x.stato === 'annullato' ? undefined : al.vista(task);
+  return { ...x, business, ...(vista ? { clickup: vista } : {}) };
+}
+
+/** `al` (#191): lo stato mostrato e il filtro Stato seguono ClickUp; i valori `cu:<nome>` del filtro sono gli stati di ClickUp. */
+export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: FiltroDocumenti, esporta = false, clienti?: ClientiDocumenti, al?: Allineamento) {
   richiedi(ambito);
   const cond = new Condizioni();
-  const b = businessEffettivi(ambito, f.business);
+  const b = await businessDocumenti(pool, ambito, f.business);
   if (b !== null) cond.aggiungi('d.business = ANY(?)', b);
   if (f.tipo?.length) cond.aggiungi('d.tipo = ANY(?)', f.tipo);
-  if (f.stato?.length) cond.aggiungi('d.stato = ANY(?)', f.stato);
+  const noti = al?.statiNoti() ?? [];
+  if (f.stato?.length) {
+    const delDb = f.stato.filter((s) => !s.startsWith('cu:'));
+    const diClickUp = new Set(f.stato.filter((s) => s.startsWith('cu:')).map((s) => s.slice(3)));
+    const parti: string[] = [];
+    // Lo stato del DB vale per i documenti che non hanno uno stato letto in ClickUp (e per gli annullati).
+    if (delDb.length) parti.push(`(d.stato = ANY(${cond.parametro(delDb)}::text[]) AND (d.stato = 'annullato' OR d.clickup_task_id IS NULL OR d.clickup_task_id <> ALL(${cond.parametro(noti.map(([id]) => id))}::text[])))`);
+    if (diClickUp.size) parti.push(`(d.stato <> 'annullato' AND d.clickup_task_id = ANY(${cond.parametro(noti.filter(([, n]) => diClickUp.has(n)).map(([id]) => id))}::text[]))`);
+    cond.fissa(`(${parti.join(' OR ')})`);
+  }
   if (f.fonte?.length) cond.aggiungi('d.fonte = ANY(?)', f.fonte);
   if (f.anno) cond.aggiungi('d.anno = ?', f.anno);
   if (f.daFatturare) {
-    // Stessa regola di sdi_daFatturare in src/ui/fattura-sdi.ts, calcolata nel DB: la fattura collegata è la prima non annullata (FATTURA_COLLEGATA).
-    cond.fissa(`(d.tipo = 'proforma' AND d.stato = 'creato' AND d.clickup_task_id IS NOT NULL AND COALESCE(${FATTURA_COLLEGATA}->>'stato', 'nessuna') IN ('nessuna', 'riservato', 'creato'))`);
+    // Stessa regola di sdi_daFatturare in src/ui/fattura-sdi.ts, calcolata nel DB: conta la prima fattura non annullata della proforma. Lo storico non si tocca (#189).
+    cond.fissa(`(d.tipo = 'proforma' AND d.fonte <> 'storico' AND d.stato = 'creato' AND d.clickup_task_id IS NOT NULL
+      AND COALESCE((SELECT f.stato FROM documenti f WHERE ${fatturaDiProforma('d', 'f')} ORDER BY f.id LIMIT 1), 'nessuna') IN ('nessuna', 'riservato', 'creato'))`);
+    // Già fatturata o annullata in ClickUp: non è da fatturare, salvo una fattura del servizio rimasta a metà (si riprende).
+    const no = al?.esclusioni().nonDaFatturare ?? [];
+    if (no.length) cond.fissa(`(d.clickup_task_id <> ALL(${cond.parametro(no)}::text[]) OR EXISTS (SELECT 1 FROM documenti f WHERE ${fatturaDiProforma('d', 'f')} AND f.stato IN ('riservato', 'creato')))`);
   }
   if (f.da) cond.aggiungi('d.data_riserva >= ?::timestamptz', f.da);
   if (f.a) cond.aggiungi('d.data_riserva < ?::timestamptz', f.a);
@@ -95,8 +124,8 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
   const { limite, offset } = esporta ? { limite: 5000, offset: 0 } : limiteOffset(f.limite, f.offset);
   // Il cliente non è nel DB (#84, #92): si legge da ClickUp solo per le righe della pagina (sotto), mai per riga.
   const r = await pool.query(
-    `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.data_riserva, d.clickup_task_id, ${COLONNE_PAGAMENTO},
-            ${esporta ? 'NULL::jsonb' : FATTURA_COLLEGATA} AS fattura_collegata, ${TOT_DOC} AS totale, count(*) OVER()::int AS n_totale,
+    `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, ${esporta ? `COALESCE(${ATTIVITA_DOC}, '${DA_VERIFICARE}')` : ATTIVITA_DOC} AS business, d.data_riserva, d.clickup_task_id, ${COLONNE_PAGAMENTO},
+            ${esporta ? 'NULL::jsonb' : fatturaCollegata(ambito)} AS fattura_collegata, ${TOT_DOC} AS totale, count(*) OVER()::int AS n_totale,
             COALESCE(sum(${TOT_FIRMATO}) FILTER (WHERE d.stato <> 'annullato') OVER(), 0) AS somma_totale
        FROM documenti d ${cond.where} ORDER BY ${ORDINI[f.ordine ?? 'recenti']} LIMIT ${cond.parametro(limite)} OFFSET ${cond.parametro(offset)}`,
     cond.params,
@@ -108,7 +137,7 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
     somma: Number(righe[0]?.somma_totale ?? 0),
   };
   const pulite = righe.map(({ n_totale: _n, somma_totale: _s, ...resto }) => resto);
-  if (esporta) return { ...base, documenti: pulite };
+  if (esporta) return { ...base, documenti: pulite.map((x) => conClickUp(x, ambito, al)) };
   const letti: { stato: StatoClienti; nomi: Map<string, string> } = clienti
     ? await clienti.nomi(pulite.map((x) => x.clickup_task_id).filter((t): t is string => Boolean(t)))
     : { stato: 'non_disponibile', nomi: new Map() };
@@ -116,19 +145,20 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
     ...base,
     /** `ok` o `non_disponibile` (ClickUp non risponde o non è configurato): le righe hanno comunque tutti i dati del DB. */
     clienti_stato: letti.stato,
-    documenti: pulite.map((x) => ({ ...x, cliente: (x.clickup_task_id && letti.nomi.get(x.clickup_task_id)) || null })),
+    ...(al ? { stati_clickup: [...new Set(noti.map(([, n]) => n))].sort() } : {}),
+    documenti: pulite.map((x) => ({ ...conClickUp(x, ambito, al), cliente: (x.clickup_task_id && letti.nomi.get(x.clickup_task_id)) || null })),
   };
 }
 
 /** Dettaglio di un documento; `clienti` (S3-D) aggiunge `scheda_cliente` (nome, P.IVA, email letti da ClickUp, mai salvati) e `cliente_stato`. */
-export async function dettaglioDocumento(pool: Interrogabile, ambito: Ambito, ref: string, clienti?: ClientiDocumenti) {
+export async function dettaglioDocumento(pool: Interrogabile, ambito: Ambito, ref: string, clienti?: ClientiDocumenti, al?: Allineamento) {
   richiedi(ambito);
   const cond = new Condizioni();
   cond.aggiungi('d.ref = ?', ref);
-  const b = businessEffettivi(ambito);
+  const b = await businessDocumenti(pool, ambito);
   if (b !== null) cond.aggiungi('d.business = ANY(?)', b);
   const r = await pool.query(
-    `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.data_riserva, d.clickup_task_id, d.note_annullo, ${COLONNE_PAGAMENTO}, ${FATTURA_COLLEGATA} AS fattura_collegata, ${NOTA_DI_FATTURA} AS nota_credito_collegata, ${TOT_DOC} AS totale FROM documenti d ${cond.where}`,
+    `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, ${ATTIVITA_DOC} AS business, d.data_riserva, d.clickup_task_id, d.note_annullo, ${COLONNE_PAGAMENTO}, ${fatturaCollegata(ambito)} AS fattura_collegata, ${NOTA_DI_FATTURA} AS nota_credito_collegata, ${TOT_DOC} AS totale FROM documenti d ${cond.where}`,
     cond.params,
   );
   const d = r.rows[0] as Record<string, unknown> | undefined;
@@ -148,7 +178,7 @@ export async function dettaglioDocumento(pool: Interrogabile, ambito: Ambito, re
     : taskId
       ? await clienti.scheda(taskId, d.tipo as Tipo)
       : { stato: 'ok', scheda: null };
-  return { ...d, storico: storico.rows, pagamenti: pagamenti.rows, scheda_cliente: cliente.scheda, cliente_stato: cliente.stato };
+  return { ...conClickUp(d, ambito, al), storico: storico.rows, pagamenti: pagamenti.rows, scheda_cliente: cliente.scheda, cliente_stato: cliente.stato };
 }
 
 /** Totali per mese e tipo, per la barra di riepilogo della sezione (non annullati). */
@@ -156,7 +186,7 @@ export async function riepilogoMensile(pool: Interrogabile, ambito: Ambito, f: P
   richiedi(ambito);
   const cond = new Condizioni();
   cond.fissa(`d.stato <> 'annullato'`);
-  const b = businessEffettivi(ambito, f.business);
+  const b = await businessDocumenti(pool, ambito, f.business);
   if (b !== null) cond.aggiungi('d.business = ANY(?)', b);
   cond.aggiungi('d.anno = ?', f.anno ?? new Date().getFullYear());
   const r = await pool.query(

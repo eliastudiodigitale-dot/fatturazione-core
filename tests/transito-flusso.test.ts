@@ -150,11 +150,12 @@ describe('POST /v1/documenti: controllo dell attività per fonte', () => {
     await app.close();
   });
 
-  it('fonte clickup (n8n) con alias vecchio: non si controlla sul DB, il documento si riserva', async () => {
+  it('fonte clickup (n8n) con alias vecchio: 422, nessun documento (#192)', async () => {
     const { app } = await costruisci({ pool });
     const r = await app.inject({ method: 'POST', url: '/v1/documenti', headers: AUTH.n8n, payload: { ...bustaClickup('p8'), business: 'reti.gazzolaelia.it' } });
-    expect(r.statusCode).toBe(200);
-    expect(await nDoc()).toBe(1);
+    expect(r.statusCode).toBe(422);
+    expect(r.json().codice).toBe('business_non_valido');
+    expect(await nDoc()).toBe(0);
     await app.close();
   });
 
@@ -192,6 +193,7 @@ describe('worker: task già esistente senza dati in RAM', () => {
     await riservaTest(pool, { ref: 'p1|fattura|unica', tipo: 'fattura', fonte: 'clickup', business: BUS, payload: { righe: [{ importo: 10 }], dati_fonte: { clickup: { task_progetto_id: 'p1', campo_relationship_id: 'campo-rel' } } } });
     const anno = new Date().getFullYear();
     const api = new ClickUpFinto();
+    api.opzioni = [...api.opzioni, { id: 'campo-cliente', name: 'cliente-rif', type: 'tasks', options: [] }];
     await api.creaTask('lista-fatture', { nome: 'x', descrizione: '', campi: [{ id: 'campo-chiave', value: `fattura|${anno}|1` }] });
     const cfg = cfgTest({ CLICKUP_CAMPO_CLIENTE_ID: 'campo-cliente' }).clickup!;
     const d = { ...depsW(api, { transito: nuovoArchivio() }), cfg };

@@ -19,6 +19,7 @@
 //     relazioni nota-fatt (verso la fattura) e cliente-rif (copiato dalla fattura); per ultimo lo stato "complete" (#142);
 //   4 DB: stato 'creato'.
 // Se ClickUp cade dopo la riserva il numero resta (#6) e il clic successivo riprende da lì. Il worker non tocca le note (src/worker.ts): le completa solo questo file.
+import { campiNumerazioneAssenti } from './clickup-campi.js';
 import type pg from 'pg';
 import { scriviAudit } from './audit.js';
 import { mezzanotteRoma } from './api-crm.js';
@@ -30,7 +31,7 @@ import { ErroreClickUpNonDisponibile, clickUpNonDisponibile, type PortaleClickUp
 import type { Config } from './config.js';
 import { ErroreCrm } from './crm-ops.js';
 import { inTransazione } from './db.js';
-import { cambiaStato, perRef, refNotaCredito, type Documento } from './documenti.js';
+import { cambiaStato, perRef, refNotaCredito, type Documento, rifiutaStorico } from './documenti.js';
 import { riservaBusta, type ContestoEmissione } from './emissione.js';
 import { T_DATA, T_IMPORTO, T_NUMERO, TIPI_RELAZIONE, scopriCampoClienteDocumenti, trova } from './clickup-campi.js';
 import { conLockDocumento } from './lock-documento.js';
@@ -128,6 +129,7 @@ async function caricaFattura(pool: pg.Pool, chi: Pick<Richiedente, 'ambito'>, re
   if (!f || (chi.ambito.business !== null && (f.business === null || !chi.ambito.business.includes(f.business)))) throw ko(404, 'documento_non_trovato', 'documento non trovato');
   if (f.tipo === 'nota_credito') throw ko(400, 'non_fattura', 'Una nota di credito non si storna: si emette solo sulle fatture.');
   if (f.tipo !== 'fattura') throw ko(400, 'non_fattura', 'La nota di credito si emette solo su una fattura: una proforma si annulla.');
+  rifiutaStorico(f); // nota di credito su una fattura importata: per ora no (#189)
   if (!(STATI_FATTURA_CON_NOTA as readonly string[]).includes(f.stato))
     throw ko(409, 'fattura_non_inviata', 'La nota di credito si emette solo su una fattura già inviata allo SDI: questa non lo è ancora.');
   if (!f.clickup_task_id) throw ko(409, 'task_mancante', 'La fattura non ha la task in "proforme e fatture": non si può collegare la nota.');
@@ -241,6 +243,8 @@ export async function emettiNotaCredito(deps: DepsNota, chi: Richiedente, fattur
       if (!portaChiave) throw ko(409, 'task_non_corrisponde', `La task non porta la chiave della fattura ${numeroDocumento(f)}: la nota non si emette.`);
       campiLista = await deps.portale.campiLista(lista);
       campi = await scopriCampiNota(deps.portale, lista, cu, campiLista);
+      // La nota legge e scrive la Chiave documento: se quella configurata è sparita dalla lista, nessun numero (#192). Il campo Anno non lo usa.
+      if (campiNumerazioneAssenti(campiLista, cu.campi, []).includes('Chiave documento')) campi.mancanti.push('Chiave documento');
       business = await businessDiAttivita(deps.portale, campiLista, f.business!);
     } catch (e) {
       throw guastoPrima(deps, e);

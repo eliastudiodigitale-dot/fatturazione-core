@@ -56,6 +56,8 @@ const campo = (id: string, name: string, type: string): CampoLista => ({ id, nam
 const campoTipoDoc = (): CampoLista => ({ id: 'campo-tipo-doc', name: 'tipo-doc', type: 'drop_down', options: [{ id: 'v-pf', name: 'proforma' }, { id: 'v-ft', name: 'fattura' }, { id: 'v-nc', name: 'nota-credito' }] });
 const CAMPI_DOC = (o: { senzaDataFattura?: boolean; doppioNumero?: boolean } = {}): CampoLista[] => [
   campo('campo-chiave', 'Chiave documento', 'short_text'),
+  campo('campo-anno', 'Anno', 'number'),
+  campo('campo-data', 'd-documento', 'date'),
   campo('campo-nr-f', 'nr-fattura', 'number'),
   campo('campo-flag-f', 'fattura', 'checkbox'),
   campo('campo-tot-f', 't-fattura', 'currency'),
@@ -142,6 +144,19 @@ async function tuttoIlDb(): Promise<string> {
   for (const t of ['documenti', 'storico', 'eventi_ricevuti', 'audit_log', 'avvisi', 'impostazioni', 'contatori', 'pagamenti']) s += JSON.stringify((await admin.query(`SELECT * FROM ${t}`)).rows);
   return s;
 }
+
+describe('campi della numerazione (#192)', () => {
+  it.each(['campo-anno', 'campo-chiave'])('%s sparito dalla lista: 422, nessun numero', async (id) => {
+    const { finto, ref } = await prepara({ campiDoc: CAMPI_DOC().filter((c) => c.id !== id) });
+    const m = await monta({ finto });
+    const r = await sdi(m, ref);
+    expect(r.statusCode).toBe(422);
+    expect(r.json().codice).toBe('campi_fattura_mancanti');
+    expect(await fatture()).toEqual([]);
+    expect(await contatoreFattura()).toBeUndefined();
+    await m.app.close();
+  });
+});
 
 describe('permessi e guardie', () => {
   it('senza sessione 401, assistenza 403, senza CSRF 403, attività diversa 404: ClickUp mai toccato e nessun numero', async () => {

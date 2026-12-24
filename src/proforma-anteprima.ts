@@ -1,6 +1,6 @@
 // Anteprima della proforma (P2, #103, #105): l'HTML del documento generato in RAM per un progetto dell'elenco "Proforme da approvare".
 // Passi: (1) il progetto deve essere nell'elenco da approvare; (2) dati dello studio completi, altrimenti niente (fail closed, #4); (3) il progetto e le sue
-// sottotask chiuse si rileggono da ClickUp al momento, senza cache; (4) righe e totali come in n8n, con fail closed su "Firmato per" e valorepf (#105.4);
+// sottotask si rileggono da ClickUp al momento, senza cache; (4) righe dalle sottotask "done" e totale da valorepf (#193), con fail closed (#105.4);
 // (5) i dati del cliente dalla scheda in CLIENTI, letta al momento; (6) htmlProforma.
 // Niente viene salvato: né nel DB, né nei log, né su disco, né in cache (#59, #74, #97). Nei log e negli avvisi finiscono solo codici di problema e id di
 // task, mai nomi, importi o altri dati del cliente. Il numero è quello provvisorio dell'elenco (B1, B2…): il numero reale lo assegna l'approvazione (P3).
@@ -11,7 +11,7 @@ import { campiAffidabili as campiClienteAffidabili, scopriCampiCliente, type Chi
 import { ErroreClickUp, type TaskDettaglio } from './clickup.js';
 import type { PortaleClickUp } from './clickup-cache.js';
 import { htmlProforma, type ClienteProforma } from './proforma-html.js';
-import { figliDiretti, ProblemaProforma, righeETotali, sottotaskChiuse, MAX_SOTTOTASK_LIVELLO2, type CodiceProblemaProforma, type Livello2, type RisultatoRighe } from './proforma-righe.js';
+import { figliDiretti, ProblemaProforma, righeETotali, sottotaskSecondoLivello, totaliProgetto, MAX_SOTTOTASK_LIVELLO2, type CodiceProblemaProforma, type Livello2, type RisultatoRighe } from './proforma-righe.js';
 import { leggiProformeDaApprovare, scopriCampiProgetto, selezionaProgetti, type CampiProgetto, type FonteProforme } from './proforme-da-approvare.js';
 import { ETICHETTE_STUDIO, leggiStudio } from './studio.js';
 
@@ -24,7 +24,8 @@ export type CodiceAnteprima =
   | 'cliente_non_leggibile'
   | 'cliente_campi_non_affidabili';
 
-export type EsitoAnteprima = { ok: true; html: string } | { ok: false; stato: 404 | 409 | 422; codice: CodiceAnteprima; messaggio: string; mancanti?: string[] };
+/** `avviso`: non blocca e non sta nel documento. */
+export type EsitoAnteprima = { ok: true; html: string; avviso?: string } | { ok: false; stato: 404 | 409 | 422; codice: CodiceAnteprima; messaggio: string; mancanti?: string[] };
 
 export const MESSAGGI: Record<CodiceAnteprima, { stato: 404 | 409 | 422; testo: string }> = {
   flusso_non_attivo: { stato: 409, testo: 'Il flusso proforme è spento o non configurato (Impostazioni > Variabili).' },
@@ -32,16 +33,17 @@ export const MESSAGGI: Record<CodiceAnteprima, { stato: 404 | 409 | 422; testo: 
   non_piu_da_approvare: { stato: 409, testo: 'Il progetto non risulta più da approvare in ClickUp (casella tolta o proforma già creata): aggiorna l’elenco.' },
   studio_incompleto: { stato: 409, testo: 'I dati dello studio non sono completi: compilali in Impostazioni > Fatturazione.' },
   firmato_per_mancante: { stato: 422, testo: 'Nel progetto il campo «Firmato per» è vuoto o zero: compilalo in ClickUp e riprova.' },
-  valorepf_campo_mancante: { stato: 422, testo: 'Il progetto ha sottotask chiuse ma la lista non ha un campo «valorepf» (o ce n’è più d’uno): controlla i campi della lista in ClickUp.' },
-  valorepf_mancante: { stato: 422, testo: 'Una sottotask chiusa del progetto non ha il valore «valorepf»: compilalo in ClickUp e riprova.' },
+  valorepf_campo_mancante: { stato: 422, testo: 'La lista non ha il campo «valorepf» (o ce n’è più d’uno): controllalo in ClickUp.' },
+  valorepf_mancante: { stato: 422, testo: 'Nel progetto «valorepf» è vuoto, zero o non leggibile: controllalo in ClickUp.' },
+  totali_non_leggibili: { stato: 422, testo: 'Preventivo, Sconto appl., Extra o spese: campo mancante nella lista o valore non numerico. Controlla in ClickUp.' },
   campi_sottotask_non_letti: { stato: 422, testo: 'ClickUp non ha mandato i campi di una sottotask: non si può sapere se ha «Firmato per», quindi non si genera l’anteprima.' },
-  troppe_sottotask: { stato: 422, testo: `Il progetto ha troppe sottotask chiuse (massimo ${MAX_SOTTOTASK_LIVELLO2}): non si genera l’anteprima.` },
+  troppe_sottotask: { stato: 422, testo: `Il progetto ha troppe sottotask (massimo ${MAX_SOTTOTASK_LIVELLO2}): non si genera l’anteprima.` },
   cliente_non_leggibile: { stato: 422, testo: 'La scheda del cliente collegata al progetto non si legge (non trovata o non nella lista CLIENTI).' },
   cliente_campi_non_affidabili: { stato: 422, testo: 'Nella lista CLIENTI mancano, o sono ambigui, campi necessari (Azienda, P.iva, Indirizzo): controlla la lista in ClickUp.' },
 };
 
 /** Problemi dei dati (non della richiesta): vanno anche nel centro avvisi, con il solo id della task. */
-export const DA_AVVISARE = new Set<CodiceAnteprima>(['firmato_per_mancante', 'valorepf_campo_mancante', 'valorepf_mancante', 'campi_sottotask_non_letti', 'troppe_sottotask', 'cliente_non_leggibile', 'cliente_campi_non_affidabili']);
+export const DA_AVVISARE = new Set<CodiceAnteprima>(['firmato_per_mancante', 'valorepf_campo_mancante', 'valorepf_mancante', 'totali_non_leggibili', 'campi_sottotask_non_letti', 'troppe_sottotask', 'cliente_non_leggibile', 'cliente_campi_non_affidabili']);
 
 export interface DepsAnteprima {
   portale: PortaleClickUp;
@@ -53,6 +55,8 @@ export interface DepsAnteprima {
   /** Per le prove. */
   ora?: () => Date;
 }
+
+export const AVVISO_SOMMA = 'La somma delle righe non coincide con il «Firmato per» del progetto.';
 
 const rifiuta = (codice: CodiceAnteprima, mancanti?: string[]): EsitoAnteprima => ({ ok: false, stato: MESSAGGI[codice].stato, codice, messaggio: MESSAGGI[codice].testo, ...(mancanti ? { mancanti } : {}) });
 export const testoCampo = (v: string | string[] | null | undefined): string => (typeof v === 'string' ? v.trim() : '');
@@ -109,18 +113,19 @@ export async function leggiCliente(portale: PortaleClickUp, crm: Config['crm'], 
 }
 
 /**
- * Righe e totali del progetto: le sottotask chiuse di 2° livello si rileggono una per una da ClickUp (campi, descrizione e figli propri), senza cache.
- * Lancia ProblemaProforma (fail closed su "Firmato per" e valorepf, #105.4); i guasti di ClickUp risalgono come eccezioni.
+ * Righe e totali del progetto: le sottotask di 2° livello si rileggono una per una da ClickUp (campi, descrizione e figli propri), senza cache.
+ * Lancia ProblemaProforma (fail closed, #105.4); i guasti di ClickUp risalgono come eccezioni.
  */
-export async function leggiRighe(portale: PortaleClickUp, progetto: TaskDettaglio, ids: CampiProgetto['ids']): Promise<RisultatoRighe> {
-  const chiuse = sottotaskChiuse(progetto);
-  if (chiuse.length > MAX_SOTTOTASK_LIVELLO2) throw new ProblemaProforma('troppe_sottotask');
+export async function leggiRighe(portale: PortaleClickUp, progetto: TaskDettaglio, { ids, doppi }: Pick<CampiProgetto, 'ids' | 'doppi'>): Promise<RisultatoRighe> {
+  totaliProgetto(progetto, ids, doppi);
+  const sotto = sottotaskSecondoLivello(progetto);
+  if (sotto.length > MAX_SOTTOTASK_LIVELLO2) throw new ProblemaProforma('troppe_sottotask');
   const livello2: Livello2[] = [];
-  for (const c of chiuse) {
+  for (const c of sotto) {
     const task = await portale.taskDiretta(c.id);
-    livello2.push({ task, figli: figliDiretti(progetto, task) });
+    if (!task.archiviata) livello2.push({ task, figli: figliDiretti(progetto, task) });
   }
-  return righeETotali(progetto, livello2, ids);
+  return righeETotali(progetto, livello2, ids, doppi);
 }
 
 /**
@@ -141,7 +146,8 @@ export async function anteprimaProforma(deps: DepsAnteprima, taskId: string, o: 
   const voce = elenco.proforme.find((p) => p.task_id === taskId);
   const lista = voce ? cfg.proforme.liste.find((l) => l.attivita === voce.attivita) : undefined;
   if (!voce || !lista) return rifiuta('non_in_elenco');
-  const ids = scopriCampiProgetto(await portale.campiLista(lista.lista)).ids;
+  const campi = scopriCampiProgetto(await portale.campiLista(lista.lista));
+  const { ids } = campi;
 
   const segnala = (codice: CodiceAnteprima): EsitoAnteprima => {
     if (DA_AVVISARE.has(codice)) deps.notif.anomalia('proforma_anteprima_bloccata', { codice, task: taskId, attivita: lista.attivita });
@@ -154,11 +160,12 @@ export async function anteprimaProforma(deps: DepsAnteprima, taskId: string, o: 
   if (!ammesso) return rifiuta('non_piu_da_approvare');
 
   try {
-    // 3. Sottotask chiuse di 2° livello, ciascuna riletta per intero; righe e totali come in n8n.
-    const { righe, totali } = await leggiRighe(portale, progetto, ids);
+    // 3. Sottotask di 2° livello, ciascuna riletta per intero; righe dalle "done", totale da valorepf.
+    const { righe, totali, sommaNonCoincide } = await leggiRighe(portale, progetto, campi);
     // 4. Il cliente dalla sua scheda.
     const { cliente } = await leggiCliente(portale, cfg.crm, ammesso.clienteId);
-    return { ok: true, html: htmlProforma({ studio: studio.dati, logo: studio.logo, cliente, righe, totali, numero: voce.numero, anteprima: true, data: ora() }, { nonce: o.nonce }) };
+    const html = htmlProforma({ studio: studio.dati, logo: studio.logo, cliente, righe, totali, numero: voce.numero, anteprima: true, data: ora() }, { nonce: o.nonce });
+    return { ok: true, html, ...(sommaNonCoincide ? { avviso: AVVISO_SOMMA } : {}) };
   } catch (e) {
     if (e instanceof ProblemaProforma || e instanceof ProblemaCliente) return segnala(e.codice);
     throw e;

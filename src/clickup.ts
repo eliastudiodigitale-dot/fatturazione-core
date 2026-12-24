@@ -157,6 +157,10 @@ export interface CampoLista {
 
 /** Ciò che il servizio usa di ClickUp. Nei test si sostituisce con un finto. */
 export interface ClickUpApi {
+  /** Gli id dei campi configurati con cui il client legge numeri e chiavi: il controllo all'avvio li confronta con i campi veri della lista (#192). Assente nei finti. */
+  readonly campiConfigurati?: CampiClickUp;
+  /** Nome della lista letto da ClickUp, per gli avvisi. Assente nei finti. */
+  nomeLista?(listId: string): Promise<string>;
   cercaPerChiave(listId: string, chiave: string): Promise<string[]>;
   creaTask(listId: string, t: NuovaTask): Promise<string>;
   collegaProgetto(taskId: string, campoRelationshipId: string, taskProgettoId: string): Promise<void>;
@@ -714,6 +718,7 @@ export function creaClickUp(o: {
     }
 
     return {
+      campiConfigurati: o.campi,
       async cercaPerChiave(listId, chiave) {
         // Il campo può contenere più chiavi (proforma + fattura): si cerca tra le task con il campo compilato.
         const filtro = encodeURIComponent(JSON.stringify([{ field_id: o.campi.chiave, operator: 'IS NOT NULL' }]));
@@ -783,6 +788,10 @@ export function creaClickUp(o: {
         const campi = r.fields.map((x) => ({ id: x.id, name: x.name, type: x.type, options: (x.type_config?.options ?? []).map((op) => ({ id: op.id, name: op.name })) }));
         cacheCampi.set(listId, { v: campi, fino: oraCache() + TTL_CAMPI_MS });
         return campi;
+      },
+      async nomeLista(listId) {
+        const r = (await rich('GET', `/list/${encodeURIComponent(listId)}`)) as { name?: string };
+        return r.name || listId;
       },
       async statiLista(listId) {
         const c = cacheStati.get(listId);

@@ -122,7 +122,8 @@ describe('colore delle attività (puntoBiz)', () => {
     expect(String(p.a.class).split(' ')).toContain('bz');
     const cerchio = p.k.find((x) => x.tag === 'circle')!;
     expect(cerchio.a).toMatchObject({ fill: '#2f6fed', stroke: 'currentColor' });
-    expect(p.k.find((x) => x.tag === 'title')?.txt).toBe('a.it');
+    // senza un nome noto il testo non è mai l'etichetta grezza (#187)
+    expect(p.k.find((x) => x.tag === 'title')?.txt).toBe('Da verificare');
     expect(JSON.stringify(p.a)).not.toMatch(/style/);
   });
   it('senza colore (o senza mappa) tiene il pallino automatico bz cN, con titolo e aria-hidden', () => {
@@ -130,7 +131,7 @@ describe('colore delle attività (puntoBiz)', () => {
       const p = costruisci(opz)('a.it')!;
       expect(p.tag).toBe('i');
       expect(p.a.class).toMatch(/^bz c[0-7]$/);
-      expect(p.a).toMatchObject({ title: 'a.it', 'aria-hidden': 'true' });
+      expect(p.a).toMatchObject({ title: 'Da verificare', 'aria-hidden': 'true' });
     }
   });
   it('un colore non valido è ignorato (nessun valore finisce in un attributo)', () => {
@@ -170,12 +171,12 @@ describe('nome visibile delle attività (nomeBiz, #159)', () => {
     const f = compila<{ nomeBiz: (id: unknown) => string; uniNomiBiz: (m: unknown) => void }>(['nomeBiz', 'uniNomiBiz'], '{nomeBiz:nomeBiz,uniNomiBiz:uniNomiBiz}', { S });
     return { S, ...f };
   };
-  it('il nome letto da ClickUp, altrimenti l\'id; vuoto per id mancante', () => {
+  it('il nome letto da ClickUp, altrimenti l\'id numerico, mai un\'etichetta grezza (#187); vuoto per id mancante', () => {
     const { nomeBiz } = crea({ nomi_business: { '901510121735': 'reti', vuoto: '' } });
     expect(nomeBiz('901510121735')).toBe('reti');
-    expect(nomeBiz('altro')).toBe('altro');
-    expect(nomeBiz('vuoto')).toBe('vuoto');
-    expect(nomeBiz('constructor')).toBe('constructor'); // niente prototipo
+    expect(nomeBiz('altro')).toBe('Da verificare');
+    expect(nomeBiz('vuoto')).toBe('Da verificare');
+    expect(nomeBiz('constructor')).toBe('Da verificare'); // niente prototipo
     expect(nomeBiz('')).toBe('');
     expect(nomeBiz(null)).toBe('');
     expect(crea(undefined).nomeBiz('1')).toBe('1');
@@ -187,8 +188,8 @@ describe('nome visibile delle attività (nomeBiz, #159)', () => {
     uniNomiBiz(null);
     expect(nomeBiz('a')).toBe('A');
     expect(nomeBiz('b')).toBe('B');
-    expect(nomeBiz('c')).toBe('c');
-    expect(nomeBiz('d')).toBe('d');
+    expect(nomeBiz('c')).toBe('Da verificare');
+    expect(nomeBiz('d')).toBe('Da verificare');
     const senza = crea(undefined);
     senza.uniNomiBiz({ z: 'Z' });
     expect(senza.nomeBiz('z')).toBe('Z');

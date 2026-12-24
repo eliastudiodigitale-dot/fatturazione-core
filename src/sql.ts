@@ -1,4 +1,5 @@
 // Piccoli attrezzi per costruire query con filtri senza concatenare mai valori nel testo SQL.
+import type { Interrogabile } from './db.js';
 
 /** Condizioni WHERE con parametri posizionali: ogni `?` nel frammento diventa il parametro appena aggiunto ($N). */
 export class Condizioni {
@@ -40,6 +41,43 @@ export function businessEffettivi(a: Ambito, richiesti?: string[]): string[] | n
   if (!chiesti?.length) return a.business;
   if (a.business === null) return chiesti;
   return chiesti.filter((b) => a.business!.includes(b));
+}
+
+/** Attività del documento (alias d) solo se è nella tabella `business`, altrimenti null: le vecchie etichette non escono mai da una risposta (#187). */
+export const ATTIVITA_DOC = `(SELECT bz.id FROM business bz WHERE bz.id = d.business)`;
+/** Etichetta mostrata (CSV, KPI, registro, avvisi) al posto di un'attività che non è nella tabella `business`. */
+export const DA_VERIFICARE = 'Da verificare';
+
+/** `businessEffettivi` per i documenti: chi non è owner vede solo le attività che sono anche nella tabella `business` (un'etichetta vecchia non vale come ambito). */
+export async function businessDocumenti(db: Interrogabile, ambito: Ambito, richiesti?: string[]): Promise<string[] | null> {
+  const b = businessEffettivi(ambito, richiesti);
+  if (ambito.business === null || b === null) return b;
+  const r = await db.query<{ id: string }>('SELECT id FROM business WHERE id = ANY($1::text[])', [b]);
+  return r.rows.map((x) => x.id);
+}
+
+/** Attività usate nel DB (documenti, registro, regole SLA) che non sono nella tabella `business`: le etichette da non mostrare. Nessun nome scritto nel codice. */
+export async function etichetteIgnote(db: Interrogabile): Promise<string[]> {
+  const r = await db.query<{ b: string }>(
+    `SELECT x.b FROM (SELECT business AS b FROM documenti UNION SELECT business FROM audit_log UNION SELECT business FROM sla_business) x
+      WHERE x.b IS NOT NULL AND x.b <> '*' AND x.b <> $1 AND NOT EXISTS (SELECT 1 FROM business bz WHERE bz.id = x.b)`,
+    [DA_VERIFICARE],
+  );
+  return r.rows.map((x) => x.b);
+}
+
+/** Sostituisce quelle etichette dentro un valore qualunque (testo libero del registro e degli avvisi): solo come parola intera, non dentro host o indirizzi email. */
+export function senzaEtichette<T>(x: T, etichette: string[]): T {
+  if (etichette.length === 0) return x;
+  const alternative = [...etichette].sort((a, b) => b.length - a.length).map((e) => e.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const re = new RegExp(`(?<![@\\w.-])(?:${alternative.join('|')})(?![\\w-]|\\.\\w)`, 'gi');
+  const giro = (v: unknown): unknown => {
+    if (typeof v === 'string') return v.replace(re, DA_VERIFICARE);
+    if (Array.isArray(v)) return v.map(giro);
+    if (v === null || typeof v !== 'object' || v instanceof Date) return v;
+    return Object.fromEntries(Object.entries(v).map(([k, w]) => [giro(k), giro(w)]));
+  };
+  return giro(x) as T;
 }
 
 /** Testo da cercare con ILIKE: % e _ vanno trattati come caratteri normali. */

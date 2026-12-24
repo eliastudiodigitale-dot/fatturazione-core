@@ -3,7 +3,7 @@
 // (la 006 rifiuta il resto) e i dettagli non contengono mai segreti, password, token né valori cifrati.
 import { isIPv4, isIPv6 } from 'node:net';
 import type { Interrogabile } from './db.js';
-import { Condizioni, limiteOffset, perIlike } from './sql.js';
+import { Condizioni, DA_VERIFICARE, limiteOffset, perIlike, etichetteIgnote, senzaEtichette } from './sql.js';
 
 export class ErroreAudit extends Error {}
 
@@ -136,11 +136,16 @@ export async function elencoAudit(db: Interrogabile, f: FiltroAudit, max = 200) 
   const [tot, righe] = await Promise.all([
     db.query<{ n: number }>(`SELECT count(*)::int AS n FROM audit_log a ${dove}`, paramsFiltri),
     db.query(
-      `SELECT a.id, a.quando, a.chi, a.ruolo, a.azione, a.oggetto, a.business, a.dettagli, a.rete::text AS rete
+      `SELECT a.id, a.quando, a.chi, a.ruolo, a.azione, a.oggetto,
+              CASE WHEN a.business IS NULL OR EXISTS (SELECT 1 FROM business bz WHERE bz.id = a.business) THEN a.business ELSE '${DA_VERIFICARE}' END AS business,
+              a.dettagli, a.rete::text AS rete
          FROM audit_log a ${dove}
         ORDER BY a.quando DESC, a.id DESC LIMIT ${c.parametro(limite)} OFFSET ${c.parametro(offset)}`,
       c.params,
     ),
   ]);
-  return { totale: tot.rows[0]!.n, limite, offset, voci: righe.rows as Record<string, unknown>[] };
+  // Le vecchie etichette delle attività restano nel registro (append-only) ma non escono (#187).
+  const ignote = await etichetteIgnote(db);
+  const voci = (righe.rows as Record<string, unknown>[]).map((v) => ({ ...v, oggetto: senzaEtichette(v.oggetto, ignote), dettagli: senzaEtichette(v.dettagli, ignote) }));
+  return { totale: tot.rows[0]!.n, limite, offset, voci };
 }

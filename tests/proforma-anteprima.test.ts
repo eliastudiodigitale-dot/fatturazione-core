@@ -54,7 +54,7 @@ const CAMPI_CLIENTI = (): CampoLista[] => [
   campo('c-sdi', 'sdi', 'short_text'), campo('c-pec', 'pec', 'short_text'), campo('cc-tel', 'telefono', 'phone'), campo('c-cel', 'cellulare', 'phone'),
   campo('cc-email', 'email lavoro', 'email'), campo('cc-business', 'Business', 'drop_down', ['visual', 'reti', 'heyciar']),
 ];
-const CHIUSA = { nome: 'complete', tipo: 'closed' };
+const CHIUSA = { nome: 'done', tipo: 'done' };
 
 // Dati del cliente e del lavoro: nomi, importi e indirizzi che non devono finire in log, DB, avvisi, cache.
 const SENSIBILI = ['Render Villa Bianchi', 'Mario Rossi Srl', 'Via Rossi 7', '09876543217', 'mario@rossi.example', 'CELL-DA-NON-MOSTRARE', 'Fase uno', 'Dettaglio A', 'cli-rossi', 'DESCRIZIONE-RISERVATA'];
@@ -82,20 +82,20 @@ function scenario() {
   finto.campiPerLista.set(LISTA, CAMPI());
   finto.campiPerLista.set(CLIENTI, CAMPI_CLIENTI());
   const t = (n: string) => String(new Date(n).getTime());
-  finto.aggiungiCrm(LISTA, { id: 'p2', nome: 'Altro lavoro', campi: { 'f-pf': 'true', 'f-pub': 'b', 'f-firm': '500', 'f-inv': t('2026-12-11T09:00:00Z') }, relazioni: { 'f-cli': [{ id: 'cli-bianchi', nome: 'Bianchi SRL' }] } });
+  finto.aggiungiCrm(LISTA, { id: 'p2', nome: 'Altro lavoro', campi: { 'f-pf': 'true', 'f-pub': 'b', 'f-firm': '500', 'f-vpf': '500', 'f-inv': t('2026-12-11T09:00:00Z') }, relazioni: { 'f-cli': [{ id: 'cli-bianchi', nome: 'Bianchi SRL' }] } });
   finto.aggiungiCrm(LISTA, {
     id: 'p1',
     nome: 'Render Villa Bianchi',
     descrizione: 'DESCRIZIONE-RISERVATA del progetto',
-    campi: { 'f-pf': 'true', 'f-pub': 'a', 'f-firm': '1000', 'f-sc': '100', 'f-ex': '50', 'f-sp': '20', 'f-prev': '900', 'f-inv': t('2026-12-10T09:00:00Z'), 'f-mail': 'mario@rossi.example' },
+    campi: { 'f-pf': 'true', 'f-pub': 'a', 'f-firm': '1000', 'f-vpf': '970', 'f-sc': '100', 'f-ex': '50', 'f-sp': '20', 'f-prev': '900', 'f-inv': t('2026-12-10T09:00:00Z'), 'f-mail': 'mario@rossi.example' },
     relazioni: { 'f-cli': [{ id: 'cli-rossi', nome: 'Mario Rossi Srl' }] },
   });
   // sottotask: due chiuse (una con figli), una aperta
-  finto.aggiungiCrm(LISTA, { id: 's1', nome: 'Fase uno <b>', descrizione: 'Prima fase\nsu due righe', parent: 'p1', stato: CHIUSA, campi: { 'f-vpf': '300' } });
-  finto.aggiungiCrm(LISTA, { id: 's2', nome: 'Fase aperta', parent: 'p1', campi: { 'f-vpf': '999' } });
-  finto.aggiungiCrm(LISTA, { id: 's3', nome: 'Fase tre', parent: 'p1', stato: CHIUSA, campi: { 'f-vpf': '200,50' } });
-  finto.aggiungiCrm(LISTA, { id: 'c1', nome: 'Dettaglio A', descrizione: 'riga <i>dettaglio</i>', parent: 's1', campi: { 'f-firm': '120' } });
-  finto.aggiungiCrm(LISTA, { id: 'c2', nome: 'Dettaglio zero', parent: 's1', campi: { 'f-firm': '0' } });
+  finto.aggiungiCrm(LISTA, { id: 's1', nome: 'Fase uno <b>', descrizione: 'Prima fase\nsu due righe', parent: 'p1', stato: CHIUSA, campi: { 'f-firm': '300' } });
+  finto.aggiungiCrm(LISTA, { id: 's2', nome: 'Fase aperta', parent: 'p1', campi: { 'f-firm': '999' } });
+  finto.aggiungiCrm(LISTA, { id: 's3', nome: 'Fase tre', parent: 'p1', stato: CHIUSA, campi: { 'f-firm': '200,50' } });
+  finto.aggiungiCrm(LISTA, { id: 'c1', nome: 'Dettaglio A', descrizione: 'riga <i>dettaglio</i>', parent: 's1', stato: CHIUSA, campi: { 'f-firm': '120' } });
+  finto.aggiungiCrm(LISTA, { id: 'c2', nome: 'Dettaglio zero', parent: 's1', stato: CHIUSA, campi: { 'f-firm': '0' } });
   finto.aggiungiCrm(LISTA, { id: 'altro', nome: 'Non pronto', campi: { 'f-pf': 'false', 'f-pub': 'c', 'f-firm': '300' }, relazioni: { 'f-cli': [{ id: 'cli-x', nome: 'Studio Verdi' }] } });
   // schede cliente (lista CLIENTI)
   finto.aggiungiCrm(CLIENTI, {
@@ -161,7 +161,7 @@ describe('permessi', () => {
 });
 
 describe('documento', () => {
-  it('HTML con studio, logo, cliente, righe a livelli e totali; il totale è quello dell’elenco (formula n8n)', async () => {
+  it('HTML con studio, logo, cliente, righe a livelli e totali; il totale è valorepf, lo stesso dell’elenco', async () => {
     const finto = scenario();
     const { app: a } = await ok({ clickup: finto });
     const elenco = (await a.inject({ method: 'GET', url: URL, headers: OWNER })).json();
@@ -180,7 +180,7 @@ describe('documento', () => {
     expect(h).toContain('rossi@pec.example | ABCDEFG');
     expect(h).toContain('+39 02 111111');
     expect(h).not.toContain('CELL-DA-NON-MOSTRARE');
-    // righe: progetto (con descrizione), 2° livello chiuse (Fase uno con il suo dettaglio, Fase tre), non la aperta né il dettaglio a zero
+    // righe: progetto (con descrizione), 2° livello "done" (Fase uno, Fase tre), non la aperta; il dettaglio non "done" non compare
     const ordine = ['Render Villa Bianchi', 'DESCRIZIONE-RISERVATA del progetto', 'Fase uno &lt;b&gt;', 'Prima fase\nsu due righe', 'Dettaglio A', 'riga &lt;i&gt;dettaglio&lt;/i&gt;', 'Fase tre'].map((x) => h.indexOf(x));
     expect(ordine.every((i) => i >= 0)).toBe(true);
     expect([...ordine].sort((x, y) => x - y)).toEqual(ordine);
@@ -236,14 +236,18 @@ describe('documento', () => {
     expect((await a.inject({ method: 'GET', url: ANT('p1'), headers: OWNER })).body).toContain('<div class="right">Mario Rossi</div>');
     await a.close();
   });
-  it('nessun valorepf nella lista e nessuna sottotask chiusa: l’anteprima esce (valorepf serve solo alle sottotask)', async () => {
+  it('avviso non bloccante sulla somma delle righe: fuori dal documento, da un indirizzo a parte', async () => {
     const finto = scenario();
-    finto.campiPerLista.set(LISTA, CAMPI().filter((c) => c.id !== 'f-vpf'));
-    for (const id of ['s1', 's3']) modifica(finto, LISTA, id, (t) => (t.stato = { nome: 'open', tipo: 'open' }));
     const { app: a } = await ok({ clickup: finto });
-    const r = await a.inject({ method: 'GET', url: ANT('p1'), headers: OWNER });
+    const avviso = async () => (await a.inject({ method: 'GET', url: `${ANT('p1')}/avviso`, headers: OWNER })).json().avviso as string | null;
+    const r = await a.inject({ method: 'GET', url: ANT('p1'), headers: OWNER }); // 300 + 120 + 200,50 != 1000
     expect(r.statusCode).toBe(200);
-    expect(r.body).not.toContain('Fase uno');
+    expect(r.body).not.toContain('non coincide');
+    expect(await avviso()).toContain('non coincide');
+    sostituisci(finto, LISTA, 's1', { 'f-firm': '679,50' });
+    await a.inject({ method: 'GET', url: ANT('p1'), headers: OWNER });
+    expect(await avviso()).toBeNull();
+    expect((await a.inject({ method: 'GET', url: `${ANT('p1')}/avviso`, headers: AMM })).statusCode).toBe(403);
     await a.close();
   });
 });
@@ -379,30 +383,45 @@ describe('fail closed su Firmato per, valorepf e scheda cliente (#105.4)', () =>
     modifica(finto, LISTA, 'p1', (t) => (t.campi['f-firm'] = '0'));
     expect((await problema(finto)).r.json().errore).toBe('firmato_per_mancante');
   });
-  it('valorepf vuoto su una sottotask chiusa: 422 valorepf_mancante', async () => {
-    const finto = scenario();
-    modifica(finto, LISTA, 's3', (t) => (t.campi['f-vpf'] = null));
-    const { r, notif } = await problema(finto);
-    expect(r.statusCode).toBe(422);
-    expect(r.json().errore).toBe('valorepf_mancante');
-    expect(notif.lista.map((x) => (x.dettagli as { codice: string }).codice)).toEqual(['valorepf_mancante']);
+  it('valorepf del progetto vuoto, zero o non numerico: 422 valorepf_mancante senza leggere le sottotask', async () => {
+    for (const v of [null, '', '0', '-1', '12abc']) {
+      const finto = scenario();
+      modifica(finto, LISTA, 'p1', (t) => (t.campi['f-vpf'] = v));
+      const lette = contaLetture(finto);
+      const { r, notif } = await problema(finto);
+      expect(r.statusCode, String(v)).toBe(422);
+      expect(r.json().errore).toBe('valorepf_mancante');
+      expect(notif.lista.map((x) => (x.dettagli as { codice: string }).codice)).toEqual(['valorepf_mancante']);
+      expect(lette).toEqual(['p1']);
+    }
   });
-  it('campo valorepf assente dalla lista con sottotask chiuse: 422 valorepf_campo_mancante (anche con due campi dello stesso nome)', async () => {
+  it('campo valorepf assente dalla lista o doppio: 422 valorepf_campo_mancante; un campo dei totali assente: 422 totali_non_leggibili', async () => {
     const finto = scenario();
     finto.campiPerLista.set(LISTA, CAMPI().filter((c) => c.id !== 'f-vpf'));
     expect((await problema(finto)).r.json().errore).toBe('valorepf_campo_mancante');
     const doppio = scenario();
     doppio.campiPerLista.set(LISTA, [...CAMPI(), campo('f-vpf2', 'valorepf', 'formula')]);
     expect((await problema(doppio)).r.json().errore).toBe('valorepf_campo_mancante');
+    const senza = scenario();
+    senza.campiPerLista.set(LISTA, CAMPI().filter((c) => c.id !== 'f-prev'));
+    expect((await problema(senza)).r.json().errore).toBe('totali_non_leggibili');
+    for (const [id, nome] of [['f-sc', 'Sconto appl.'], ['f-ex', 'Extra'], ['f-sp', 'spese']] as const) {
+      const assente = scenario();
+      assente.campiPerLista.set(LISTA, CAMPI().filter((c) => c.id !== id));
+      expect((await problema(assente)).r.statusCode, id).toBe(200);
+      const due = scenario();
+      due.campiPerLista.set(LISTA, [...CAMPI(), campo(`${id}2`, nome, 'currency')]);
+      expect((await problema(due)).r.json().errore, id).toBe('totali_non_leggibili');
+    }
   });
   it('una sottotask di 3° livello arrivata senza nessun campo: 422 campi_sottotask_non_letti', async () => {
     const finto = scenario();
-    modifica(finto, LISTA, 'c2', (t) => (t.campi = {}));
+    modifica(finto, LISTA, 'c2', (t) => (t.campi = {})); // è "done": senza campi non si sa se ha «Firmato per»
     expect((await problema(finto)).r.json().errore).toBe('campi_sottotask_non_letti');
   });
-  it(`più di ${MAX_SOTTOTASK_LIVELLO2} sottotask chiuse: 422 troppe_sottotask, senza leggerle una per una`, async () => {
+  it(`più di ${MAX_SOTTOTASK_LIVELLO2} sottotask, anche non "done": 422 troppe_sottotask, senza leggerle una per una`, async () => {
     const finto = scenario();
-    for (let i = 0; i < MAX_SOTTOTASK_LIVELLO2; i++) finto.aggiungiCrm(LISTA, { id: `z${i}`, nome: `Z${i}`, parent: 'p1', stato: CHIUSA, campi: { 'f-vpf': '1' } });
+    for (let i = 0; i < MAX_SOTTOTASK_LIVELLO2; i++) finto.aggiungiCrm(LISTA, { id: `z${i}`, nome: `Z${i}`, parent: 'p1', campi: { 'f-firm': '1' } });
     const lette = contaLetture(finto);
     expect((await problema(finto)).r.json().errore).toBe('troppe_sottotask');
     expect(lette).toEqual(['p1']);
@@ -486,9 +505,9 @@ describe('ClickUp, cache, log e DB', () => {
     const lette = contaLetture(finto);
     const { app: a, cache } = await ok({ clickup: finto });
     await a.inject({ method: 'GET', url: ANT('p1'), headers: OWNER });
-    expect(lette).toEqual(['p1', 's1', 's3', 'cli-rossi']);
+    expect(lette).toEqual(['p1', 's1', 's2', 's3', 'cli-rossi']);
     await a.inject({ method: 'GET', url: ANT('p1'), headers: OWNER });
-    expect(lette).toHaveLength(8); // di nuovo: nessuna cache
+    expect(lette).toHaveLength(10); // di nuovo: nessuna cache
     for (const id of ['p1', 's1', 's3', 'c1', 'cli-rossi']) expect(cache!.sbircia(`task:${id}`), id).toBeUndefined();
     expect(finto.perCategoria.background).toBe(0);
     await a.close();

@@ -223,7 +223,7 @@ describe('pagina Proforme da approvare', () => {
     const t = monta({ risposta: { ...BASE, totale: 2, proforme: [riga('B1'), riga('B2', { cliente: null, totale: 0, problemi: ['email_mancante', 'totale_zero', 'business_non_riconosciuto'] })] } });
     await t.f.proformePagina!();
     const r = t.radice();
-    expect(t.richieste).toEqual(['/dashboard/api/proforme/da-approvare', '/dashboard/api/proforme/bozze', '/dashboard/api/proforme/da-inviare']);
+    expect(t.richieste).toEqual(['/dashboard/api/proforme/da-approvare?fresco=1', '/dashboard/api/proforme/bozze?fresco=1', '/dashboard/api/proforme/da-inviare?fresco=1']);
     expect(perTag(r, 'h1')[0]!.textContent).toBe('Proforme da approvare');
     const tab = perTag(r, 'table')[0]!;
     expect(perTag(tab, 'caption')[0]!.textContent).toBe('Proforme da approvare');
@@ -236,7 +236,7 @@ describe('pagina Proforme da approvare', () => {
     expect(a!.slice(0, 5)).toEqual(['B1', 'Progetto B1', 'Cliente B1', '970,00 €', 'visual']);
     expect(a![5]).toBe('Nessuno');
     expect(b![2]).toBe('non letto da ClickUp');
-    expect(b![5]).toBe('Email mancante Totale zero Business non riconosciuto');
+    expect(b![5]).toBe('Email mancante valorepf mancante Business non riconosciuto');
     expect(t.stato.menu).toBe(1);
     expect(t.S.badge.proforme).toBe(2);
     expect(t.annunci).toEqual(['2 proforme da approvare']);
@@ -551,7 +551,7 @@ describe('Approvate da inviare e Invia email (P4)', () => {
     const b = perTag(tab, 'button');
     expect(b.map((x) => x.getAttribute('aria-label'))).toEqual(['Invia email della proforma 16/2026', 'Invia email della proforma 17/2026']);
     expect(b[0]!.getAttribute('aria-haspopup')).toBe('dialog');
-    expect(t.richieste).toEqual(['/dashboard/api/proforme/da-approvare', '/dashboard/api/proforme/bozze', '/dashboard/api/proforme/da-inviare']);
+    expect(t.richieste).toEqual(['/dashboard/api/proforme/da-approvare?fresco=1', '/dashboard/api/proforme/bozze?fresco=1', '/dashboard/api/proforme/da-inviare?fresco=1']);
     expect(t.chiamate).toEqual([]);
   });
 
@@ -703,11 +703,11 @@ describe('Bozze da creare (#123, #131)', () => {
     const riga1 = perTag(tab, 'tr')[1]!.textContent;
     expect(riga1).toContain('Lavoro b1');
     expect(riga1).toContain('Cliente b1');
-    expect(riga1).toContain('sulle sottotask');
+    expect(riga1).toContain('mancante');
     expect(perTag(tab, 'tr')[2]!.textContent).toContain('Email mancante'); // il problema è scritto a parole
     expect(crea(t, 'b1').disabled).toBe(false);
     expect(crea(t, 'b2').disabled).toBe(false);
-    expect(t.richieste).toContain('/dashboard/api/proforme/bozze');
+    expect(t.richieste).toContain('/dashboard/api/proforme/bozze?fresco=1');
     expect(t.chiamate).toEqual([]); // aprire la pagina non scrive
   });
 

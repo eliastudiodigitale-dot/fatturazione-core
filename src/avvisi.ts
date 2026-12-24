@@ -2,8 +2,8 @@
 // Nel DB solo codici, testi già ripuliti (nessuna email, nessun nome, #59) e identificativi tecnici. Se la 008 non è applicata (42P01) il chiamante ripiega sui log.
 import { createHash } from 'node:crypto';
 import type { Interrogabile } from './db.js';
-import { GRAVITA, soluzioneDi, voceDi, type Gravita } from './avvisi-catalogo.js';
-import { Condizioni, limiteOffset } from './sql.js';
+import { GRAVITA, soluzioneDi, titoloDi, type Gravita } from './avvisi-catalogo.js';
+import { Condizioni, limiteOffset, DA_VERIFICARE, etichetteIgnote, senzaEtichette } from './sql.js';
 
 /** Retention: gli avvisi con `ultimo_il` oltre questi giorni si cancellano (il trigger della 008 non ne ammette altri). */
 export const GIORNI_CONSERVAZIONE = 90;
@@ -90,14 +90,13 @@ interface RigaDb {
 
 /** Un avviso come lo vede il portale: la gravità e il titolo vengono dal catalogo, la soluzione anche (compilata dal testo, se serve). */
 export function avvisoPerPortale(r: RigaDb) {
-  const v = voceDi(r.codice);
   return {
     id: Number(r.id),
     creato_il: r.creato_il,
     ultimo_il: r.ultimo_il,
     gravita: r.gravita,
     codice: r.codice,
-    titolo: v.titolo,
+    titolo: titoloDi(r.codice, r.testo),
     testo: r.testo,
     business: r.business,
     ripetizioni: r.ripetizioni,
@@ -119,14 +118,16 @@ export async function elencoAvvisi(db: Interrogabile, f: FiltroAvvisi) {
   const [tot, righe, massimo] = await Promise.all([
     db.query<{ n: number }>(`SELECT count(*)::int AS n FROM avvisi ${dove}`, paramsFiltri),
     db.query<RigaDb>(
-      `SELECT id, creato_il, ultimo_il, gravita, codice, testo, business, ripetizioni, letto_il, letto_da
+      `SELECT id, creato_il, ultimo_il, gravita, codice, testo,
+              CASE WHEN avvisi.business IS NULL OR EXISTS (SELECT 1 FROM business bz WHERE bz.id = avvisi.business) THEN avvisi.business ELSE '${DA_VERIFICARE}' END AS business,
+              ripetizioni, letto_il, letto_da
          FROM avvisi ${dove} ORDER BY ultimo_il DESC, id DESC LIMIT ${c.parametro(limite)} OFFSET ${c.parametro(offset)}`,
       c.params,
     ),
     db.query<{ m: string }>(`SELECT COALESCE(max(id), 0)::text AS m FROM avvisi`),
   ]);
   // id_massimo: l'id più alto esistente (senza filtri) quando la lista è stata letta; la pagina lo rimanda a "segna tutti" per non toccare gli avvisi arrivati dopo.
-  return { totale: tot.rows[0]!.n, limite, offset, id_massimo: Number(massimo.rows[0]!.m), voci: righe.rows.map(avvisoPerPortale) };
+  return { totale: tot.rows[0]!.n, limite, offset, id_massimo: Number(massimo.rows[0]!.m), voci: senzaEtichette(righe.rows.map(avvisoPerPortale), await etichetteIgnote(db)) };
 }
 
 /** Quanti avvisi non letti ci sono, e quanti tra questi sono critici (campanella del portale). */

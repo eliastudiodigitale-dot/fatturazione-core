@@ -1,6 +1,8 @@
 import type pg from 'pg';
 import type { Tipo, TipoLista } from './config.js';
 import { listeUniche, type ClickUpApi } from './clickup.js';
+import { campiNumerazioneAssenti } from './clickup-campi.js';
+import type { Notificatore } from './notifiche.js';
 
 /**
  * Modalità bloccata (SPEC 7): finché è attiva /readyz risponde 503 e nessuna riserva è consentita.
@@ -26,6 +28,21 @@ export class Blocco {
   }
 }
 
+/** Campi della numerazione che una lista non ha più: nome della lista letto da ClickUp (l'id se non si legge) e ruoli dei campi. */
+export interface CampiAssenti {
+  lista: string;
+  campi: string[];
+}
+
+/**
+ * Avvisi di un blocco (#101, #192): i campi spariti hanno il loro avviso critico, perché riallineare il contatore non c'entra; il resto è il contatore.
+ * La riga di problema dei campi resta solo nel motivo del blocco (log e riepilogo).
+ */
+export function avvisaBlocco(notif: Pick<Notificatore, 'anomalia'>, problemi: string[], assenti: CampiAssenti[]) {
+  for (const a of assenti) notif.anomalia('blocco_campi_numerazione', { campi: a.campi.join(', '), lista: a.lista });
+  for (const p of problemi) if (!p.includes('campi della numerazione non trovati')) notif.anomalia('contatore', { dettaglio: p });
+}
+
 /**
  * Contatore >= massimo numero in documenti e >= massimo numero trovato in ClickUp, per ogni (anno, tipo).
  * Richiede SELECT su contatori (migrazione 003). Mai correzioni automatiche: si segnala e basta.
@@ -33,6 +50,8 @@ export class Blocco {
 export async function controlloContatori(
   pool: pg.Pool,
   clickup?: { api: ClickUpApi; listId: Record<TipoLista, string> },
+  /** Riempito con le liste a cui mancano campi della numerazione. */
+  campiAssenti: CampiAssenti[] = [],
 ): Promise<string[]> {
   const problemi: string[] = [];
   const cont = new Map<string, number>();
@@ -46,7 +65,19 @@ export async function controlloContatori(
   if (clickup) {
     // Anche le task create a mano prima del servizio (numeri nei campi Anno / nr-fattura / nr-proforma):
     // se il contatore è indietro rispetto a loro, il servizio resta bloccato invece di riemettere numeri già usati.
+    const campi = clickup.api.campiConfigurati;
     for (const lista of listeUniche(clickup.listId)) {
+      // Un campo della numerazione sparito dalla lista (ricreato con un altro id) non vuol dire "nessun numero": si resta bloccati (#4, #192).
+      if (campi) {
+        const tipi = (['fattura', 'proforma'] as const).filter((t) => clickup.listId[t] === lista);
+        const assenti = campiNumerazioneAssenti(await clickup.api.campiLista(lista), campi, tipi);
+        if (assenti.length) {
+          problemi.push(`lista ${lista}: campi della numerazione non trovati in ClickUp (${assenti.join(', ')}): controllare gli id CLICKUP_CAMPO_*`);
+          const nome = await clickup.api.nomeLista?.(lista).catch(() => undefined);
+          campiAssenti.push({ lista: nome ?? lista, campi: assenti });
+          continue;
+        }
+      }
       for (const t of await clickup.api.elencaTask(lista)) for (const c of t.numeri) su(`${c.anno}|${c.tipo}`, c.numero);
     }
   }

@@ -1,0 +1,12 @@
+-- 012: l'attività di un documento si può aggiornare (decisioni #187, #191, #54.7).
+-- BOZZA, NON APPLICATA sul VPS: la approva e la applica Elia col Job di migrazione (#54.7).
+-- Eseguire come ruolo owner `fatturazione` sul DB `fatturazione`, una sola transazione (psql -1): per questo il file non contiene BEGIN/COMMIT.
+--
+-- COSA FA: solo il permesso di UPDATE sulla colonna `business` di `documenti` al ruolo del servizio, perché l'attività segua il campo Business di ClickUp.
+-- Nessuna colonna, tabella o funzione nuova; numero, data, totale, tipo e anno restano non modificabili; niente DELETE.
+--
+-- PREREQUISITI: 001-008, 010. Ripeterla non cambia nulla (GRANT è idempotente).
+-- Senza la 012 il servizio funziona lo stesso: l'attività di ClickUp si vede a schermo ma nel DB resta quella di prima, con un avviso.
+--
+-- VERIFICA: scripts/rilascio/verifica-012.sh. Ritorno indietro: scripts/rilascio/rollback-012.sh. Guida: docs/migrazione-012.md.
+GRANT UPDATE (business) ON documenti TO fatturazione_app;

@@ -1,7 +1,7 @@
-// Rilascio 0.2.1 (solo codice): controlli su manifest, script di rilascio e guida. Nessuno script di rilascio viene lanciato e nulla esce dal computer:
+// Rilascio 0.2.2: controlli su manifest, script di rilascio e guida. Nessuno script di rilascio viene lanciato e nulla esce dal computer:
 // si controlla la sintassi (bash -n), si provano in locale i pezzi puri (awk, funzioni di verifica con un kubectl finto) e si carica la ConfigMap con caricaConfig.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -31,7 +31,7 @@ describe('scripts/rilascio', () => {
     for (const f of ['rilascia.sh', 'confronta-config.sh', 'backup-fresco.sh', 'offsite.sh', 'migra.sh', 'riallinea.sh', 'verifica.sh', 'log-backup.sh', 'documenti.sh', 'annulla.sh', 'correggi-config.sh']) {
       expect(SU_LIBRERIA).toContain(f);
     }
-    for (const n of ['006', '007', '008', '010']) expect(SU_LIBRERIA).toEqual(expect.arrayContaining([`verifica-${n}.sh`, `rollback-${n}.sh`]));
+    for (const n of ['006', '007', '008', '010', '012']) expect(SU_LIBRERIA).toEqual(expect.arrayContaining([`verifica-${n}.sh`, `rollback-${n}.sh`]));
   });
 
   it.each(SU_LIBRERIA)('%s: lo script che gira sul VPS è sintatticamente valido e usa solo "sudo k3s kubectl"', (f) => {
@@ -163,12 +163,12 @@ esac; }`;
     const casa = mkdtempSync(join(DIR, 'applica-'));
     const d = mkdtempSync(join(DIR, 'applica-d-'));
     mkdirSync(join(casa, 'rilascio-fatturazione'));
-    writeFileSync(join(casa, 'rilascio-fatturazione/0.2.1.commit'), 'abc\n');
+    writeFileSync(join(casa, 'rilascio-fatturazione/0.2.2.commit'), 'abc\n');
     writeFileSync(join(d, 'job.yaml'), 'file: DA_IMPOSTARE.sql\n');
     const corpo = corpiRemoti(RILASCIA).find((c) => c.includes('APPLICATI=0'))!;
-    const presenti = stato.presenti ?? ['0.2.1', '0.2.0'];
+    const presenti = stato.presenti ?? ['0.2.2', '0.2.0'];
     return spawnSync('bash', ['-c', `set -euo pipefail
-HOME='${casa}'; D='${d}'; LOG=""; TAG=0.2.1; COMMIT=abc; FASE=applica
+HOME='${casa}'; D='${d}'; LOG=""; TAG=0.2.2; COMMIT=abc; FASE=applica
 ${SUDO}
 finto() { case "$*" in
   *"get secret"*) printf '%s\\n' N8N_TOKEN DASHBOARD_TOKEN OWNER_TOKEN CLICKUP_TOKEN KEYCLOAK_CLIENT_SECRET DASHBOARD_SESSION_SECRET cifratura PG_DB PG_USER PG_PASS APP_PG_USER APP_PG_PASS;;
@@ -190,7 +190,7 @@ ${corpo}`, join(casa, 'finto-remoto')], {
       env: {
         ...process.env,
         ATTIVI: stato.attivi ?? '',
-        LOG_FINTO: stato.log ?? 'OK x',
+        LOG_FINTO: stato.log ?? 'OK x\nstorico=0',
         LOG_ROTTO: stato.logRotto ?? '',
         PRESENTI: presenti.join(' '),
         CRICTL: crictl(presenti, stato.nonProtette ?? []),
@@ -202,17 +202,36 @@ ${corpo}`, join(casa, 'finto-remoto')], {
     });
   };
 
+  it.each([
+    ['ci sono righe importate', 'OK x\nstorico=3', /nel database ci sono 3 righe importate/],
+    ['il controllo non riesce', 'OK x', /non sono riuscito a controllare/],
+  ])('ritorno, se %s: non si propone l’immagine precedente e si dice come fermare il servizio', (_, log, atteso) => {
+    const r = applica({ rollout: 'ko', log, servizio: '' });
+    expect(r.status, r.stderr).toBe(20);
+    expect(r.stdout).toMatch(atteso);
+    expect(r.stdout).not.toMatch(/set image/);
+    expect(r.stdout).toContain('scale deployment/fatturazione-core --replicas=0');
+    expect(r.stdout).toContain('webhook di Stripe e GoCardless');
+    expect(r.stdout).toContain('--replicas=1');
+  });
+
+  it('conta-storico.sh: sola lettura', () => {
+    const sql = leggi('scripts/rilascio/conta-storico.sql');
+    expect(sql).toContain('SET TRANSACTION READ ONLY');
+    expect(sql).not.toMatch(/\b(INSERT|UPDATE|DELETE|TRUNCATE|DROP|ALTER)\b/);
+  });
+
   it('applica riuscita: verifiche, manifest, pronto', () => {
     const r = applica();
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(r.stdout).toContain('MANIFEST-APPLICATI');
-    expect(r.stdout).toContain('ESITO: OK applica 0.2.1');
+    expect(r.stdout).toContain('ESITO: OK applica 0.2.2');
   });
 
   it.each([
-    ['nuova non protetta', { nonProtette: ['0.2.1'] }, /0\.2\.1 non è protetta\. Rifai la fase prepara/],
+    ['nuova non protetta', { nonProtette: ['0.2.2'] }, /0\.2\.2 non è protetta\. Rifai la fase prepara/],
     ['in funzione non protetta', { nonProtette: ['0.2.0'] }, /0\.2\.0 non è protetta[\s\S]*images label docker\.io\/library\/fatturazione-core:0\.2\.0 io\.cri-containerd\.pinned=pinned/],
-    ['in funzione assente', { presenti: ['0.2.1'] }, /0\.2\.0 non presente in k3s/],
+    ['in funzione assente', { presenti: ['0.2.2'] }, /0\.2\.0 non presente in k3s/],
   ] as [string, Stato, RegExp][])('immagine %s: STOP prima dei manifest', (_, stato, atteso) => {
     const r = applica(stato);
     expect(r.status, r.stderr).toBe(20);
@@ -235,6 +254,7 @@ ${corpo}`, join(casa, 'finto-remoto')], {
   it.each([
     ['controllo dei contatori fallito', riga('controllo contatori fallito: resto bloccato'), 'IL CONTROLLO DEI CONTATORI NON RIESCE'],
     ['FORZA_BLOCCO', BLOCCATA('FORZA_BLOCCO'), 'FERMO PER FORZA_BLOCCO'],
+    ['campo di ClickUp sparito', BLOCCATA('lista 1: campi della numerazione non trovati in ClickUp (Anno): controllare gli id; contatore 2026|fattura = 9 < massimo trovato 12'), 'un campo della numerazione configurato'],
     ['altro motivo', BLOCCATA('ClickUp non configurato'), 'SERVIZIO BLOCCATO per un altro motivo'],
   ])('fermo, %s: né riallineo né ritorno', (_, servizio, atteso) => {
     const r = applica({ rollout: 'ko', servizio });
@@ -249,8 +269,12 @@ ${corpo}`, join(casa, 'finto-remoto')], {
   ])('ritorno, se %s: solo l’immagine precedente, presa dal salvataggio', (_, servizio) => {
     const r = applica({ rollout: 'ko', servizio });
     expect(r.status, r.stderr).toBe(20);
-    expect(r.stdout).toContain('set image deployment/fatturazione-core app=fatturazione-core:0.2.0 &&');
-    expect(r.stdout).not.toMatch(/9\.9\.9|rollback|delete ingress|--replicas|riallinea/);
+    expect(r.stdout).toContain("set image deployment/fatturazione-core app=fatturazione-core:0.2.0'");
+    expect(r.stdout).not.toMatch(/9\.9\.9|rollback|delete ingress|riallinea/);
+    // ordine: log, fermo, conteggio a servizio fermo, immagine, riaccensione
+    const passi = ['logs deployment/fatturazione-core', '--replicas=0', 'scripts/rilascio/conta-storico.sh', 'set image', '--replicas=1', 'rollout status'].map((x) => r.stdout.lastIndexOf(x));
+    expect(passi.every((p) => p >= 0)).toBe(true);
+    expect(passi).toEqual([...passi].sort((a, b) => a - b));
   });
 
   /** Corpo remoto vero di "prepara": import, protezione e marcatore. */
@@ -342,7 +366,10 @@ ${corpo}`], { encoding: 'utf8', env: { ...process.env, PRESENTI: v, CRICTL: cric
   });
 
   it('rilascia.sh non nomina il rollback del database, non cancella ingress e non ferma repliche', () => {
-    expect(leggi('scripts/rilascio/rilascia.sh')).not.toMatch(/rollback-0|rollback_0|delete ingress|rollout undo|--replicas/);
+    const t = leggi('scripts/rilascio/rilascia.sh');
+    expect(t).not.toMatch(/rollback-0|rollback_0|delete ingress|rollout undo/);
+    // le repliche si nominano solo nei passi stampati per Elia (heredoc RITORNO), mai nel codice che gira
+    expect(t.replace(/cat <<RITORNO\n[\s\S]*?\nRITORNO\n/, '')).not.toContain('--replicas');
   });
 
   it('il salvataggio della versione precedente non viene mai sovrascritto dalla nuova', () => {
@@ -465,7 +492,7 @@ ${corpo}`], { encoding: 'utf8', env: { ...process.env, IMMAGINE: immagine, REPLI
       expect(prova(img!, rep!).stdout).toContain('JOB-LANCIATO');
     }
     // ogni altra immagine è rifiutata anche a servizio spento
-    for (const [img, rep] of [['fatturazione-core:0.2.0', '1'], ['', '1'], ['fatturazione-core:0.2.1', '0'], ['fatturazione-core:0.2.1', '1'], ['docker.io/library/fatturazione-core:0.1.40', '0']]) {
+    for (const [img, rep] of [['fatturazione-core:0.2.0', '1'], ['', '1'], ['fatturazione-core:0.2.2', '0'], ['fatturazione-core:0.2.2', '1'], ['docker.io/library/fatturazione-core:0.1.40', '0']]) {
       const r = prova(img!, rep!);
       expect(r.status).toBe(1);
       expect(r.stdout).toMatch(/^STOP:/);
@@ -477,11 +504,24 @@ ${corpo}`], { encoding: 'utf8', env: { ...process.env, IMMAGINE: immagine, REPLI
     const comando = /ssh -t vps-se '(P=\$\(sed [^']*)'/.exec(leggi('docs/deploy.manifest.md'))![1]!;
     const casa = mkdtempSync(join(DIR, 'ritorno-'));
     mkdirSync(join(casa, 'rilascio-fatturazione'));
-    writeFileSync(join(casa, 'rilascio-fatturazione/0.2.1.backup'), `${casa}\n`);
+    writeFileSync(join(casa, 'rilascio-fatturazione/0.2.2.backup'), `${casa}\n`);
     writeFileSync(join(casa, 'deployment.yaml'), '    a: {"image":"fatturazione-core:9.9.9"}\n        image: docker.io/library/fatturazione-core:0.2.0\n');
     const r = spawnSync('bash', ['-c', `sudo() { echo "$*"; }\n${comando}`], { encoding: 'utf8', env: { ...process.env, HOME: casa } });
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout.split('\n')[0]).toBe('k3s kubectl -n platform set image deployment/fatturazione-core app=fatturazione-core:0.2.0');
+  });
+
+  it('la guida torna indietro in quest’ordine: log, fermo, conteggio, immagine, riaccensione', () => {
+    const t = leggi('docs/deploy.manifest.md');
+    const parte = t.slice(t.indexOf('## Ritorno alla versione di prima'), t.indexOf('## Lezioni'));
+    const comandi = [...parte.matchAll(/```\n([\s\S]*?)```/g)].map((m) => m[1]!);
+    expect(comandi).toHaveLength(5);
+    ['logs deployment/', '--replicas=0', 'conta-storico.sh', 'set image', '--replicas=1'].forEach((x, i) => expect(comandi[i]).toContain(x));
+    expect(comandi[4]).toContain('rollout status');
+  });
+
+  it.each(SCRIPT.filter((f) => f !== 'lib-remoto.sh'))('%s si lancia a mano: è eseguibile', (f) => {
+    expect(statSync(new URL(`../scripts/rilascio/${f}`, import.meta.url)).mode & 0o111).toBe(0o111);
   });
 
   it('verifica-011.sh pretende almeno un OK; gli script delle chiavi non scrivono il segreto su file', () => {
@@ -508,11 +548,11 @@ const DATI = Object.fromEntries(
   [...APP.slice(APP.indexOf('kind: ConfigMap')).matchAll(/^ {2}([A-Z][A-Z0-9_]*): "([^"]*)"/gm)].map((m) => [m[1]!, m[2]!]),
 );
 
-describe('controlli statici di rilascia.sh 0.2.1 sul repo (lo script non viene eseguito)', () => {
-  it('package.json e package-lock.json hanno la versione 0.2.1', () => {
-    expect(JSON.parse(leggi('package.json')).version).toBe('0.2.1');
+describe('controlli statici di rilascia.sh 0.2.2 sul repo (lo script non viene eseguito)', () => {
+  it('package.json e package-lock.json hanno la versione 0.2.2', () => {
+    expect(JSON.parse(leggi('package.json')).version).toBe('0.2.2');
     const lock = JSON.parse(leggi('package-lock.json'));
-    expect([lock.version, lock.packages[''].version]).toEqual(['0.2.1', '0.2.1']);
+    expect([lock.version, lock.packages[''].version]).toEqual(['0.2.2', '0.2.2']);
   });
 
   it('il catalogo delle Variabili non ha più BREVO_SMTP_* né BREVO_MITTENTE_* (#153); BREVO_API_KEY resta', () => {
@@ -530,7 +570,7 @@ describe('controlli statici di rilascia.sh 0.2.1 sul repo (lo script non viene e
   });
 });
 
-describe('k8s/app.yaml per la 0.2.1', () => {
+describe('k8s/app.yaml per la 0.2.2', () => {
   const finto = 'x'.repeat(40);
   const env = {
     ...DATI,
@@ -550,8 +590,8 @@ describe('k8s/app.yaml per la 0.2.1', () => {
     DASHBOARD_SESSION_SECRET: finto,
   };
 
-  it('immagine 0.2.1', () => {
-    expect(APP).toMatch(/^ +image: fatturazione-core:0\.2\.1( |$)/m);
+  it('immagine 0.2.2', () => {
+    expect(APP).toMatch(/^ +image: fatturazione-core:0\.2\.2( |$)/m);
   });
 
   it('ConfigMap più Secret danno una configurazione completa: portale, clienti, flussi automatici spenti', () => {
@@ -604,16 +644,21 @@ describe('docs/deploy.manifest.md', () => {
     for (const c of citati) expect(existsSync(new URL(`../${c}`, import.meta.url)), c).toBe(true);
   });
 
-  it('ordine: push, prepara, controlla, documenti, backup, applica, verifica', () => {
+  it('ordine: push, prepara, controlla, documenti, backup, migrazione 012, applica, verifica', () => {
     const t = blocchi.join('\n');
-    const passi = ['push origin', 'rilascia.sh 0.2.1 prepara', 'rilascia.sh 0.2.1 controlla', 'documenti.sh', 'backup-fresco.sh', 'rilascia.sh 0.2.1 applica', 'verifica.sh'];
+    const passi = ['push origin', 'rilascia.sh 0.2.2 prepara', 'rilascia.sh 0.2.2 controlla', 'documenti.sh', 'backup-fresco.sh', 'migra.sh 012_attivita_documenti.sql', 'rilascia.sh 0.2.2 applica', 'verifica.sh'];
     const posizioni = passi.map((p) => t.indexOf(p));
     expect(posizioni.every((p) => p >= 0)).toBe(true);
     expect(posizioni).toEqual([...posizioni].sort((a, b) => a - b));
   });
 
-  it('solo codice: nessuna migrazione né rollback del database; la guida 0.2.0 è segnata come storico', () => {
-    expect(blocchi.join('\n')).not.toMatch(/migra\.sh|rollback-0|delete ingress|--replicas/);
+  it('una sola migrazione (012), nessun rollback del database, backup obbligatorio; la guida 0.2.0 è segnata come storico', () => {
+    expect(blocchi.join('\n').match(/migra\.sh \S+/g)).toEqual(['migra.sh 012_attivita_documenti.sql']);
+    expect(blocchi.join('\n')).not.toMatch(/rollback-0|delete ingress/);
+    // il servizio si ferma solo nel caso "righe già importate"
+    expect(GUIDA.slice(0, GUIDA.indexOf('## Ritorno alla versione di prima'))).not.toContain('--replicas');
+    expect(GUIDA).toContain('Backup fresco (obbligatorio)');
+    expect(GUIDA).toContain('Le righe inserite non si cancellano');
     expect(leggi('docs/rilascio-0.2.0.md').split('\n')[0]).toMatch(/STORICO, NON ESEGUIRE/);
   });
 });

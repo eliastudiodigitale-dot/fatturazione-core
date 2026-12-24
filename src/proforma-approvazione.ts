@@ -23,7 +23,7 @@ import { mezzanotteRoma } from './api-crm.js';
 import { ErroreClickUp, chiaveDocumento, type CampoLista, type NuovaTask, type TaskDettaglio } from './clickup.js';
 import { ErroreClickUpNonDisponibile, clickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
 import { businessDiAttivita, norm } from './business-clickup.js';
-import { TIPI_RELAZIONE, campoTipoDoc } from './clickup-campi.js';
+import { TIPI_RELAZIONE, campiFacoltativiVerificati, campiNumerazioneAssenti, campoTipoDoc } from './clickup-campi.js';
 import type { Config, ListaProgetti } from './config.js';
 import { ErroreCrm } from './crm-ops.js';
 import { inTransazione, type Interrogabile } from './db.js';
@@ -260,7 +260,7 @@ export async function leggiDati(deps: DepsApprovazione, p: ProgettoLetto, taskId
   const clienteId = p.progetto.relazioni[p.campi.ids.cliente!]?.[0]?.id;
   if (!clienteId) throw ko(422, 'cliente_non_leggibile', MESSAGGI.cliente_non_leggibile.testo);
   try {
-    const { righe, totali } = await leggiRighe(deps.portale, p.progetto, p.campi.ids);
+    const { righe, totali } = await leggiRighe(deps.portale, p.progetto, p.campi);
     const { cliente, email } = await leggiCliente(deps.portale, deps.cfg.crm, clienteId, { conEmail: o.conEmail });
     if (!cliente.ragioneSociale) throw new ProblemaCliente('cliente_non_leggibile');
     return { righe, totali, cliente, clienteId, email: email.trim() };
@@ -350,7 +350,16 @@ export async function approvaProforma(deps: DepsApprovazione, taskId: string, ch
 
     // Campi collegati per nome, PRIMA della riserva: senza non si approva (fail closed) e nessun numero si consuma.
     const campiDoc = await portale.campiLista(cu.listId.proforma);
-    const rel = scopriRelazioni(campiDoc, p.campiLista, cu.campi);
+    // Id configurati contro i campi veri della lista (#192): senza quelli della numerazione non si approva, gli altri si ripiegano o si saltano con un avviso.
+    const assenti = campiNumerazioneAssenti(campiDoc, cu.campi, ['proforma']);
+    if (assenti.length) {
+      deps.notif.anomalia('clickup_campi_numerazione_mancanti', { task: taskId, dettaglio: assenti.join(', '), azione: 'controllare i campi della lista dei documenti e gli id CLICKUP_CAMPO_*' });
+      throw ko(422, 'campi_numerazione_mancanti', `In "proforme e fatture" non si trovano i campi ${assenti.join(', ')}: controllali in ClickUp. Nessun numero consumato.`, { mancanti: assenti });
+    }
+    const verificati = campiFacoltativiVerificati(campiDoc, cu.campi, ['t-proforma', 'd-documento', 'ragione', 'progetto-rif', 'cliente-rif']);
+    const sostituiti = [...verificati.ripiegati, ...verificati.saltati];
+    if (sostituiti.length) deps.notif.anomalia('clickup_campo_configurato_mancante', { dettaglio: sostituiti.join(', '), azione: 'controllare gli id CLICKUP_CAMPO_*' });
+    const rel = scopriRelazioni(campiDoc, p.campiLista, verificati.campi);
     if (rel.mancanti.length) {
       deps.notif.anomalia('proforma_approvazione_bloccata', { codice: 'relazioni_mancanti', task: taskId, attivita: p.lista.attivita });
       throw ko(422, 'relazioni_mancanti', `Mancano nelle liste i campi collegati ${rel.mancanti.join(', ')} (o sono doppi o di tipo diverso da una relazione): controlla i campi in ClickUp. Nessun numero consumato.`, { mancanti: rel.mancanti });
@@ -359,10 +368,9 @@ export async function approvaProforma(deps: DepsApprovazione, taskId: string, ch
     const dati = await leggiDati(deps, p, taskId, { conEmail: !d });
     // Senza email del cliente la proforma non si potrebbe inviare (P4): non si consuma un numero (#44).
     if (!d && !EMAIL_VALIDA.test(dati.email)) throw ko(422, 'email_cliente_mancante', 'Nella scheda del cliente manca l’email di lavoro (o non è valida): compilala in ClickUp. Senza, la proforma non si potrebbe inviare e non si consuma nessun numero.');
-    const totale = dati.totali.totale;
-    if (!(totale > 0)) throw ko(422, 'totale_zero', 'Il totale della proforma è zero: controlla «Firmato per», sconto, extra e spese del progetto. Nessun numero consumato.');
+    const totale = dati.totali.totale; // valorepf del progetto, già positivo (#193): la stessa cifra va nel PDF, nel DB e in t-proforma
     if (d && Number(d.totale).toFixed(2) !== totale.toFixed(2)) {
-      throw ko(409, 'totale_cambiato', `Il totale del progetto è cambiato dopo l'assegnazione del numero ${numeroDocumento(d)}: riporta il totale com'era, oppure annulla quella proforma dal portale.`);
+      throw ko(409, 'totale_cambiato', `Il totale del progetto è cambiato dopo l'assegnazione del numero ${numeroDocumento(d)}: riporta «valorepf» com'era, oppure annulla quella proforma dal portale.`);
     }
 
     // Attività del Business sulla task: se manca il campo o la voce la task nasce lo stesso e si avvisa (come il worker).
@@ -374,6 +382,16 @@ export async function approvaProforma(deps: DepsApprovazione, taskId: string, ch
     if (!tipoDoc) deps.notif.anomalia('documento_tipo_doc_non_scritto', { task: taskId, documento: 'proforma', azione: 'aggiungere alla lista "proforme e fatture" il campo tipo-doc con le voci proforma, fattura e nota-credito' });
 
     const nuovo = !d;
+    // Prima del numero: con il servizio dei PDF giù non si riserva nulla. La ripresa di un numero già assegnato non passa di qui.
+    if (!d) {
+      try {
+        await deps.pdf.pronto();
+      } catch (e) {
+        if (!(e instanceof ErroreGotenberg)) throw e;
+        deps.log.warn({ evento: 'proforma_pdf_non_disponibile', motivo: e.motivo }, 'proforma: il servizio dei PDF non risponde');
+        throw ko(502, 'pdf_non_disponibile', 'Il servizio dei PDF non risponde: riprova tra poco. Nessun numero consumato.');
+      }
+    }
     if (!d) d = await riserva(deps, chi, p, taskId, ref, versione, dati, totale, rel);
     const numero = numeroDocumento(d);
 

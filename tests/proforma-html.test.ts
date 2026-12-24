@@ -2,8 +2,8 @@
 import { describe, expect, it } from 'vitest';
 import type { TaskCrm, TaskDettaglio } from '../src/clickup.js';
 import { escapeHtml, euro, htmlProforma, type ModelloProforma } from '../src/proforma-html.js';
-import { ProblemaProforma, MAX_SOTTOTASK_LIVELLO2, figliDiretti, righeETotali, sottotaskChiuse, statoChiuso, type Livello2 } from '../src/proforma-righe.js';
-import { totaleProforma } from '../src/proforme-da-approvare.js';
+import { ProblemaProforma, MAX_SOTTOTASK_LIVELLO2, figliDiretti, righeETotali, sottotaskSecondoLivello, eDone, type Livello2 } from '../src/proforma-righe.js';
+import { importoDi, numeroStretto } from '../src/proforme-da-approvare.js';
 
 const PNG = `data:image/png;base64,${Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('finto')]).toString('base64')}`;
 const STUDIO = {
@@ -160,46 +160,63 @@ const task = (id: string, o: Partial<TaskCrm & { descrizione: string }> = {}): T
   relazioni: {},
   ...o,
 });
-const chiusa = { nome: 'complete', tipo: 'closed' };
+const chiusa = { nome: 'done', tipo: 'done' };
 const dettaglio = (t: TaskCrm, sottotask: TaskCrm[] = [], descrizione = ''): TaskDettaglio => ({ ...t, descrizione, lista: 'L', archiviata: false, sottotask });
 const progetto = (campi: Record<string, string | null>, sottotask: TaskCrm[] = []) => dettaglio(task('P', { nome: 'Progetto', campi }), sottotask, 'Descrizione del progetto');
 
-describe('stato chiuso (come isDoneStatus di n8n)', () => {
-  it('tipo closed, oppure nome done/complete/completed/closed senza distinguere le maiuscole', () => {
-    expect(statoChiuso({ stato: { nome: 'qualsiasi', tipo: 'closed' } })).toBe(true);
-    for (const n of ['done', 'Complete', 'COMPLETED', 'closed']) expect(statoChiuso({ stato: { nome: n, tipo: 'custom' } })).toBe(true);
-    for (const n of ['in progress', 'to do', 'doneness', '']) expect(statoChiuso({ stato: { nome: n, tipo: 'open' } })).toBe(false);
+describe('stato "done" (il nome, non il tipo)', () => {
+  it('vale solo il nome "done", senza badare a maiuscole e spazi', () => {
+    for (const n of ['done', 'Done', ' DONE ']) expect(eDone({ stato: { nome: n, tipo: 'custom' } }), n).toBe(true);
+    for (const n of ['complete', 'completo', 'mandata pf', 'da fatturare', 'da creare pf', 'archiviato', '']) expect(eDone({ stato: { nome: n, tipo: 'done' } }), n).toBe(false);
   });
 });
 
+describe('numeri di ClickUp', () => {
+  it('punto decimale o scritto all’italiana, 2 decimali; il resto è null', () => {
+    expect(numeroStretto('970')).toBe(970);
+    expect(numeroStretto(1234.567)).toBe(1234.57);
+    expect(numeroStretto('970.0000000001')).toBe(970);
+    expect(numeroStretto('1.005')).toBe(1.01);
+    expect(numeroStretto('1.234,56')).toBe(1234.56);
+    expect(numeroStretto('€ 0,44')).toBe(0.44);
+    for (const v of ['12abc', 'abc', '', '  ', '1,234.56', '1.234.567', null, undefined, ['5']]) expect(numeroStretto(v), String(v)).toBeNull();
+    for (const v of ['0', '0,00', '-5', '12abc', '']) expect(importoDi(v), v).toBeNull();
+  });
+});
+
+const BASE = { 'f-firm': '1000', 'f-vpf': '970', 'f-sc': '100', 'f-ex': '50', 'f-sp': '20', 'f-prev': '900' };
+const codice = (f: () => unknown) => {
+  try {
+    f();
+    return 'nessuno';
+  } catch (e) {
+    return (e as ProblemaProforma).codice;
+  }
+};
+
 describe('righe e totali', () => {
-  it('solo il progetto: una riga con Firmato per, totale con la formula dell’elenco (stessa di totaleProforma)', () => {
-    const p = progetto({ 'f-firm': '1000', 'f-sc': '100', 'f-ex': '50', 'f-sp': '20', 'f-prev': '900' });
-    const r = righeETotali(p, [], IDS);
+  it('solo il progetto: una riga con Firmato per, totale = valorepf, nessun avviso', () => {
+    const r = righeETotali(progetto(BASE), [], IDS);
     expect(r.righe).toEqual([{ tipo: 'progetto', titolo: 'Progetto', descrizione: 'Descrizione del progetto', importo: 1000 }]);
     expect(r.totali).toEqual({ preventivo: 900, firmatoPer: 1000, extra: 50, spese: 20, sconto: 100, totale: 970 });
-    expect(r.totali.totale).toBe(totaleProforma(1000, 100, 50, 20));
+    expect(r.sommaNonCoincide).toBe(false);
   });
-  it('totale come n8n: mai sotto zero; importi "717,80" e "1.234,56" letti come in n8n; campi facoltativi assenti = 0', () => {
-    expect(righeETotali(progetto({ 'f-firm': '100', 'f-sc': '500' }), [], IDS).totali.totale).toBe(0);
-    expect(righeETotali(progetto({ 'f-firm': '717,80' }), [], IDS).totali).toMatchObject({ firmatoPer: 717.8, totale: 717.8, extra: 0, spese: 0, sconto: 0, preventivo: 0 });
-    expect(righeETotali(progetto({ 'f-firm': '1.234,56', 'f-ex': '€ 0,44' }), [], IDS).totali.totale).toBe(1235);
-    // con Firmato per positivo il totale coincide con quello dell'elenco anche con sconto negativo (quirk di n8n)
-    const t = righeETotali(progetto({ 'f-firm': '200', 'f-sc': '-30', 'f-ex': '10' }), [], IDS).totali;
-    expect(t.totale).toBe(totaleProforma(200, -30, 10, 0));
+  it('il totale non si ricalcola: è valorepf, arrotondato a 2 decimali; voci vuote = 0', () => {
+    expect(righeETotali(progetto({ 'f-firm': '1000', 'f-vpf': '123.456' }), [], IDS).totali).toMatchObject({ totale: 123.46, extra: 0, spese: 0, sconto: 0, preventivo: 0 });
   });
-  it('sottotask: di 2° livello solo se chiuse, con il valorepf; di 3° livello solo con Firmato per > 0; ordine come ClickUp', () => {
-    const s1 = task('s1', { nome: 'Fase 1', stato: chiusa, parent: 'P', campi: { 'f-vpf': '300', 'f-firm': null } });
-    const s2 = task('s2', { nome: 'Fase 2 aperta', parent: 'P', campi: { 'f-vpf': '999' } });
-    const s3 = task('s3', { nome: 'Fase 3', stato: { nome: 'Done', tipo: 'custom' }, parent: 'P', campi: { 'f-vpf': '200,50' } });
-    const c1 = task('c1', { nome: 'Dettaglio A', parent: 's1', campi: { 'f-firm': '120' } });
-    const c2 = task('c2', { nome: 'Dettaglio B', parent: 's1', campi: { 'f-firm': '0' } });
-    const c3 = task('c3', { nome: 'Dettaglio C', parent: 's1', campi: { 'f-firm': null } });
-    const p = progetto({ 'f-firm': '1000' }, [s1, s2, s3]);
-    const chiuse = sottotaskChiuse(p);
-    expect(chiuse.map((x) => x.id)).toEqual(['s1', 's3']);
+  it('righe solo "done" con Firmato per > 0, riga per riga, importo = Firmato per; la somma diversa dà solo l’avviso', () => {
+    const s1 = task('s1', { nome: 'Fase 1', stato: chiusa, parent: 'P', campi: { 'f-firm': '300' } });
+    const s2 = task('s2', { nome: 'Fase 2 aperta', stato: { nome: 'mandata pf', tipo: 'done' }, parent: 'P', campi: { 'f-firm': '999' } });
+    const s3 = task('s3', { nome: 'Fase 3', stato: chiusa, parent: 'P', campi: { 'f-firm': '12abc' } });
+    const c1 = task('c1', { nome: 'Dettaglio A', stato: chiusa, parent: 's1', campi: { 'f-firm': '120' } });
+    const c2 = task('c2', { nome: 'Dettaglio B', stato: chiusa, parent: 's1', campi: { 'f-firm': '0,00' } });
+    const c3 = task('c3', { nome: 'Dettaglio C', parent: 's1', campi: { 'f-firm': '50' } });
+    const c4 = task('c4', { nome: 'Sotto la aperta', stato: chiusa, parent: 's2', campi: { 'f-firm': '80' } });
+    const p = progetto(BASE, [s1, s2, s3]);
+    expect(sottotaskSecondoLivello(p).map((x) => x.id)).toEqual(['s1', 's2', 's3']);
     const l2: Livello2[] = [
       { task: dettaglio(s1, [c1, c2, c3], 'desc s1'), figli: figliDiretti(p, dettaglio(s1, [c1, c2, c3])) },
+      { task: dettaglio(s2), figli: [c4] },
       { task: dettaglio(s3), figli: [] },
     ];
     const r = righeETotali(p, l2, IDS);
@@ -207,20 +224,21 @@ describe('righe e totali', () => {
       ['progetto', 'Progetto', 1000],
       ['sottotask', 'Fase 1', 300],
       ['subsottotask', 'Dettaglio A', 120],
-      ['sottotask', 'Fase 3', 200.5],
+      ['subsottotask', 'Sotto la aperta', 80],
     ]);
     expect(r.righe[1]!.descrizione).toBe('desc s1');
-    // il totale non somma le righe: viene da Firmato per (come in n8n)
-    expect(r.totali.totale).toBe(1000);
+    expect(r.totali.totale).toBe(970);
+    expect(r.sommaNonCoincide).toBe(true);
+    expect(righeETotali(progetto({ ...BASE, 'f-firm': '500' }, [s1, s2, s3]), l2, IDS).sommaNonCoincide).toBe(false);
   });
   it('le sottotask archiviate non entrano; i figli diretti si uniscono da progetto e sottotask senza doppioni', () => {
-    const s1 = task('s1', { stato: chiusa, parent: 'P', campi: { 'f-vpf': '1' } });
-    const arch = task('s4', { stato: chiusa, parent: 'P', archiviata: true, campi: { 'f-vpf': '1' } });
+    const s1 = task('s1', { parent: 'P' });
+    const arch = task('s4', { parent: 'P', archiviata: true });
     const nipote = task('n1', { parent: 's1', campi: { 'f-firm': '5' } });
     const nipoteDoppio = { ...nipote, nome: 'più recente' };
     const altroLivello = task('x', { parent: 'n1', campi: { 'f-firm': '9' } });
-    const p = progetto({ 'f-firm': '10' }, [s1, arch, nipote, altroLivello]);
-    expect(sottotaskChiuse(p).map((x) => x.id)).toEqual(['s1']);
+    const p = progetto(BASE, [s1, arch, nipote, altroLivello]);
+    expect(sottotaskSecondoLivello(p).map((x) => x.id)).toEqual(['s1']);
     const f = figliDiretti(p, dettaglio(s1, [nipoteDoppio]));
     expect(f.map((x) => [x.id, x.nome])).toEqual([['n1', 'più recente']]); // il nipote non è figlio diretto; quello letto dalla sottotask vince
   });
@@ -235,26 +253,22 @@ describe('righe e totali', () => {
       }
     }
   });
-  it('fail closed: valorepf mancante su una sottotask chiusa, campo valorepf assente dalla lista, campi della sottotask non letti, troppe sottotask', () => {
-    const codice = (f: () => unknown) => {
-      try {
-        f();
-      } catch (e) {
-        return (e as ProblemaProforma).codice;
-      }
-      return 'nessuno';
-    };
-    const p = progetto({ 'f-firm': '100' });
-    const l = (campi: Record<string, string | null>, figli: TaskCrm[] = []): Livello2 => ({ task: dettaglio(task('s', { stato: chiusa, parent: 'P', campi })), figli });
-    expect(codice(() => righeETotali(p, [l({ 'f-vpf': null })], IDS))).toBe('valorepf_mancante');
-    expect(codice(() => righeETotali(p, [l({ 'f-vpf': '  ' })], IDS))).toBe('valorepf_mancante');
-    expect(codice(() => righeETotali(p, [l({ 'f-vpf': '0' })], IDS))).toBe('nessuno'); // zero scritto = valorizzato (riga con trattino)
-    const { valorepf: _v, ...senzaCampo } = IDS;
-    expect(codice(() => righeETotali(p, [l({ 'f-vpf': '5' })], senzaCampo))).toBe('valorepf_campo_mancante');
-    expect(codice(() => righeETotali(p, [], senzaCampo))).toBe('nessuno'); // nessuna sottotask chiusa: valorepf non serve
-    expect(codice(() => righeETotali(p, [l({ 'f-vpf': '5' }, [task('c', { parent: 's', campi: {} })])], IDS))).toBe('campi_sottotask_non_letti');
-    const molte = Array.from({ length: MAX_SOTTOTASK_LIVELLO2 + 1 }, () => l({ 'f-vpf': '1' }));
-    expect(codice(() => righeETotali(p, molte, IDS))).toBe('troppe_sottotask');
+  it('fail closed: valorepf, campi dei totali, campi della sottotask non letti, troppe sottotask', () => {
+    for (const v of [null, '  ', '0', '-3', 'abc']) expect(codice(() => righeETotali(progetto({ ...BASE, 'f-vpf': v }), [], IDS)), String(v)).toBe('valorepf_mancante');
+    const { valorepf: _v, ...senzaValorepf } = IDS;
+    expect(codice(() => righeETotali(progetto(BASE), [], senzaValorepf))).toBe('valorepf_campo_mancante');
+    expect(codice(() => righeETotali(progetto(BASE), [], { ...IDS, preventivo: undefined }))).toBe('totali_non_leggibili');
+    // Extra, spese e sconto senza campo non si stampano: valgono zero. Doppi: si blocca.
+    for (const k of ['sconto', 'extra', 'spese'] as const) {
+      expect(righeETotali(progetto(BASE), [], { ...IDS, [k]: undefined }).totali[k], k).toBe(0);
+      expect(codice(() => righeETotali(progetto(BASE), [], { ...IDS, [k]: undefined }, [k])), k).toBe('totali_non_leggibili');
+    }
+    expect(codice(() => righeETotali(progetto({ ...BASE, 'f-ex': '1x' }), [], IDS))).toBe('totali_non_leggibili');
+    const l = (nome: string): Livello2 => ({ task: dettaglio(task('s', { parent: 'P', stato: { nome, tipo: 'done' }, campi: {} })), figli: [] });
+    expect(codice(() => righeETotali(progetto(BASE), [l('done')], IDS))).toBe('campi_sottotask_non_letti');
+    expect(codice(() => righeETotali(progetto(BASE), [l('open')], IDS))).toBe('nessuno'); // non "done": non sarebbe comunque una riga
+    const molte = Array.from({ length: MAX_SOTTOTASK_LIVELLO2 + 1 }, () => l('open'));
+    expect(codice(() => righeETotali(progetto(BASE), molte, IDS))).toBe('troppe_sottotask');
   });
   it('i codici di problema non contengono valori né nomi', () => {
     const p = progetto({ 'f-firm': null });

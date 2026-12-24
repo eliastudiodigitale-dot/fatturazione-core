@@ -62,7 +62,7 @@ function scenario() {
     id: 'b1',
     nome: 'Render Villa Bianchi',
     stato: DA_CREARE,
-    campi: { 'f-pub': 'a', 'f-firm': '1000', 'f-sc': '100', 'f-ex': '50', 'f-sp': '20', 'f-mail': 'mario@rossi.example' },
+    campi: { 'f-pub': 'a', 'f-firm': '1000', 'f-vpf': '970', 'f-sc': '100', 'f-ex': '50', 'f-sp': '20', 'f-mail': 'mario@rossi.example' },
     relazioni: { 'f-cli': [{ id: 'cli-rossi', nome: 'Mario Rossi' }] },
   });
   finto.aggiungiCrm(LISTA, { id: 'b2', nome: 'Lavoro Verdi', stato: { nome: 'Da Creare PF', tipo: 'done' }, campi: { 'f-pub': 'b', 'f-firm': '500', 'f-vpf': '480' }, relazioni: { 'f-cli': [{ id: 'cli-bianchi', nome: 'Bianchi SRL' }] } });
@@ -131,8 +131,8 @@ describe('elenco', () => {
     const j = r.json();
     expect(j).toMatchObject({ attivo: true, configurato: true, totale: 2, vecchio: false });
     expect(j.bozze).toEqual([
-      { task_id: 'b2', progetto: 'Lavoro Verdi', cliente: 'Bianchi SRL', firmato_per: 500, valorepf: 480, totale: 500, attivita: VISUAL, attivita_nome: 'visual', stato: 'da_creare', creabile: true, problemi: ['email_mancante'] },
-      { task_id: 'b1', progetto: 'Render Villa Bianchi', cliente: 'Mario Rossi', firmato_per: 1000, valorepf: null, totale: 970, attivita: VISUAL, attivita_nome: 'visual', stato: 'da_creare', creabile: true, problemi: [] },
+      { task_id: 'b2', progetto: 'Lavoro Verdi', cliente: 'Bianchi SRL', firmato_per: 500, valorepf: 480, totale: 480, attivita: VISUAL, attivita_nome: 'visual', stato: 'da_creare', creabile: true, problemi: ['email_mancante'] },
+      { task_id: 'b1', progetto: 'Render Villa Bianchi', cliente: 'Mario Rossi', firmato_per: 1000, valorepf: 970, totale: 970, attivita: VISUAL, attivita_nome: 'visual', stato: 'da_creare', creabile: true, problemi: [] },
     ]);
     expect(j.liste).toEqual([expect.objectContaining({ attivita: VISUAL, lista: LISTA, stato: 'ok', business: 'ok', trovate: 2 })]);
     expect(JSON.stringify(j)).not.toContain('cli-rossi'); // nessun id di cliente verso il browser

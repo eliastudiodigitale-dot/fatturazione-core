@@ -44,6 +44,8 @@ export interface DepsApp {
   transito?: ArchivioTransito;
   /** Strato ClickUp del portale (corsia interattiva + cache, #59, #65). Senza ClickUp configurato manca e il portale funziona come prima. */
   clickup?: PortaleClickUp;
+  /** Aggiornamento automatico da ClickUp (#191): creato e pianificato da src/index.ts. */
+  allineamento?: DepsDashboard['allineamento'];
   /** Variabili attive (#91, #100): store condiviso, stato delle variabili in uso, riavvio automatico e verifica delle integrazioni. Opzionali: senza, il portale funziona come prima. */
   variabili?: Pick<DepsDashboard, 'configStore' | 'statoVariabili' | 'riavvio' | 'verificaIntegrazioni' | 'rotazioneChiave'>;
 }
@@ -216,8 +218,12 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
         b.versione = scelta.versione;
         delete b.auto_versione;
       }
-      // Attività valida (#4): per la fonte n8n/clickup no, manda ancora l'alias vecchio (lo aggiornerà Elia); per le altre sì.
-      if (b.fonte !== 'clickup' && !(await businessAttivo(pool, b.business))) return reply.code(400).send({ errore: 'attività sconosciuta o archiviata', codice: 'business_non_valido' });
+      // Attività valida (#4, #187): vale per tutte le fonti, n8n compreso (manda l'id dello spazio ClickUp). Nessun numero consumato.
+      if (!(await businessAttivo(pool, b.business))) {
+        if (b.fonte !== 'clickup') return reply.code(400).send({ errore: 'attività sconosciuta o archiviata', codice: 'business_non_valido' });
+        deps.notif?.anomalia('documento_business_sconosciuto', { tipo: b.tipo });
+        return reply.code(422).send({ errore: 'attività sconosciuta o archiviata: serve l’id dello spazio ClickUp di un’attività registrata in Impostazioni > Business', codice: 'business_non_valido' });
+      }
       // Numero nuovo di fattura: prima il confronto con ClickUp (#4, #117). Una ref già riservata resta idempotente.
       if (controlloFatture && b.tipo === 'fattura' && !(await perRef(pool, b.ref)))
         await controlloFatture({ taskProforma: b.rif_proforma ? (await perRef(pool, b.rif_proforma))?.clickup_task_id : undefined });
@@ -248,7 +254,8 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
   app.get<{ Params: { ref: string } }>('/v1/documenti/:ref', { preHandler: autentica(tutti) }, async (req, reply) => {
     const d = await perRef(pool, req.params.ref);
     if (!d) return reply.code(404).send({ errore: 'documento non trovato' });
-    return { ...vistaLeggera(d), fonte: d.fonte, business: d.business, clickup_task_id: d.clickup_task_id };
+    const nota = d.business !== null && (await pool.query('SELECT 1 FROM business WHERE id = $1', [d.business])).rows.length > 0;
+    return { ...vistaLeggera(d), fonte: d.fonte, business: nota ? d.business : null, clickup_task_id: d.clickup_task_id };
   });
 
   app.get<{ Querystring: { stato?: Stato; da?: string; tipo?: Tipo; anno?: string; limite?: string } }>(
@@ -363,6 +370,7 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
       notif,
       sla,
       blocco,
+      allineamento: deps.allineamento,
       transito: ctxEmissione.transito,
       clickup: deps.clickup,
       ...deps.variabili,

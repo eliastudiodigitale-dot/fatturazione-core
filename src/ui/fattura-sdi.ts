@@ -78,8 +78,10 @@ function sdi_inviata(d){
  * il numero è riservato e si riprende da lì, #4). Con la fattura già inviata allo SDI non c'è più niente da fare da qui.
  */
 function sdi_daFatturare(d){
-  if(d.tipo!=='proforma'||d.stato!=='creato'||!d.clickup_task_id)return false;
-  return !d.fattura_collegata||sdi_inCorso(d);
+  if(d.tipo!=='proforma'||d.fonte==='storico'||d.stato!=='creato'||!d.clickup_task_id)return false;
+  if(sdi_inCorso(d))return true;
+  // Già fatturata o annullata in ClickUp: nessun passo da proporre, anche se il DB non è ancora aggiornato.
+  return !d.fattura_collegata&&!(d.clickup&&(d.clickup.fatturata||d.clickup.annullata));
 }
 /** La fattura di questa proforma ha già il numero ma il passo non è finito (stato riservato o creato). */
 function sdi_inCorso(d){
@@ -93,7 +95,7 @@ function sdi_pulsanti(d){
     if(puo('fattureScrive'))az.push(E('button',{type:'button',class:'btn pri sm','aria-label':'Riprendi la fattura '+d.fattura_collegata.numero+'/'+d.fattura_collegata.anno+' della proforma '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_inviata(d);}},text:'Riprendi'}));
     return az;
   }
-  if(puo('fatturePagamenti'))az.push(E('button',{type:'button',class:'btn sm','aria-label':'Segna pagata la proforma '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_pagata(d);}},text:'Segna pagata'}));
+  if(puo('fatturePagamenti')&&!(d.clickup&&d.clickup.pagata))az.push(E('button',{type:'button',class:'btn sm','aria-label':'Segna pagata la proforma '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_pagata(d);}},text:'Segna pagata'}));
   if(puo('fattureScrive'))az.push(E('button',{type:'button',class:'btn pri sm','aria-label':'Segna inviata SDI la proforma '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_inviata(d);}},text:'Segna inviata SDI'}));
   return az;
 }
@@ -171,8 +173,9 @@ function sdi_annulla(d,ripeti){
 }
 /** Blocco "Annulla proforma" del dettaglio (solo owner): proforma approvata e senza fattura; se è già annullata e ha la task, "Riprova ClickUp". */
 function sdi_annullo(d){
-  if(!puo('proforme')||d.tipo!=='proforma')return null;
-  if(d.stato==='creato'&&!d.fattura_collegata){
+  if(!puo('proforme')||d.tipo!=='proforma'||d.fonte==='storico')return null;
+  var c=d.clickup;
+  if(d.stato==='creato'&&!d.fattura_collegata&&!(c&&(c.fatturata||c.pagata||c.annullata))){
     return E('div',{class:'col'},[
       E('div',{class:'cap',text:'Annullo'}),
       E('div',{class:'row w'},E('button',{type:'button',class:'btn sm','aria-label':'Annulla proforma '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_annulla(d,false);}},text:'Annulla proforma'}))
@@ -248,7 +251,7 @@ function sdi_copia(d){
 }
 /** Blocco "Copia di cortesia" del dettaglio: solo fatture già inviate allo SDI (o consegnate) con la task in ClickUp, e solo con il permesso fattureScrive. */
 function sdi_copiaBlocco(d){
-  if(d.tipo!=='fattura'||(d.stato!=='inviato_sdi'&&d.stato!=='consegnato')||!d.clickup_task_id||!puo('fattureScrive'))return null;
+  if(d.tipo!=='fattura'||d.fonte==='storico'||(d.stato!=='inviato_sdi'&&d.stato!=='consegnato')||!d.clickup_task_id||!puo('fattureScrive'))return null;
   return E('div',{class:'col'},[
     E('div',{class:'cap',text:'Copia di cortesia'}),
     E('div',{class:'row w'},E('button',{type:'button',class:'btn sm','aria-label':'Invia la copia di cortesia della fattura '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_copia(d);}},text:'Invia copia di cortesia'}))
@@ -273,7 +276,7 @@ function sdi_approvate(){
       E('td',{class:'nb'},E('b',{text:x.numero+'/'+x.anno})),
       E('td',{class:'mut',text:giorno(x.data_riserva)}),
       E('td',null,x.cliente?T(x.cliente):E('span',{class:'mut',text:'non letto da ClickUp'})),
-      E('td',{text:nomeBiz(x.business)}),
+      E('td',{text:bizDoc(x.business)}),
       E('td',{class:'n num',text:euro2(Number(x.totale))}),
       E('td',null,E('div',{class:'row w'},sdi_pulsanti(x).concat([E('button',{type:'button',class:'btn sm','aria-label':'Apri la proforma '+x.numero+'/'+x.anno,on:{click:function(){dettaglioDocumento(x.ref);}},text:'Apri'})])))
     ]);

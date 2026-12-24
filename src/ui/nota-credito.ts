@@ -95,7 +95,7 @@ function nc_blocco(d){
     return E('div',{class:'col'},[E('div',{class:'cap',text:'Nota di credito'}),
       E('p',{class:'mut',text:'Emettila sulla piattaforma del commercialista con il numero '+n+': il servizio non genera nessun PDF e la numerazione deve restare uguale.'})]);
   }
-  if(!nc_possibile(d))return null;
+  if(d.fonte==='storico'||!nc_possibile(d))return null;
   var nc=d.nota_credito_collegata;
   if(nc&&nc.stato!=='riservato'){
     return E('div',{class:'col'},[E('div',{class:'cap',text:'Nota di credito'}),

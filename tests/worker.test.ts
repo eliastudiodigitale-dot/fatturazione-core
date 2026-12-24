@@ -121,3 +121,15 @@ describe('worker ClickUp', () => {
     expect(await contatore()).toBe(2);
   });
 });
+
+describe('worker ClickUp: campi della numerazione configurati (#192)', () => {
+  it('campo del numero non piu in lista: nessuna task, avviso e documento ancora riservato', async () => {
+    await riservaN(1);
+    const api = new ClickUpFinto();
+    const d = deps(api);
+    d.cfg = { ...d.cfg, campi: { ...d.cfg.campi, numero: { ...d.cfg.campi.numero, fattura: 'campo-sparito' } } };
+    expect(await giroWorker(d, FONTI_INTERNE)).toEqual({ creati: 0 });
+    expect(api.task.size).toBe(0);
+    expect((await stati())[0]!.stato).toBe('riservato');
+  });
+});

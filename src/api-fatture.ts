@@ -64,7 +64,8 @@ export function registraFatture(app: FastifyInstance, deps: DepsOperativo, guard
   const controllaConversione = async (ambito: Ambito, ref: string): Promise<void> => {
     if (!controlloFatture) return;
     const p = await perRef(pool, ref);
-    if (!p || p.tipo !== 'proforma' || p.stato === 'annullato') return;
+    // Lo storico lo rifiuta `convertiProforma` (409): prima non si legge ClickUp.
+    if (!p || p.tipo !== 'proforma' || p.stato === 'annullato' || p.fonte === 'storico') return;
     if (ambito.business !== null && (p.business === null || !ambito.business.includes(p.business))) return;
     try {
       await rifiutaSeConvertita(pool, p);

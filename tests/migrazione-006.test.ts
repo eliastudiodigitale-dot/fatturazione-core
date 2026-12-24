@@ -240,7 +240,6 @@ describe('migrazione 006: pagamenti', () => {
       ['numero', '99'],
       ['data_riserva', 'now()'],
       ['fonte', `'x'`],
-      ['business', `'x'`],
       ['payload', `'{}'::jsonb`],
     ];
     for (const [col, val] of vietate) {
@@ -255,7 +254,8 @@ describe('migrazione 006: pagamenti', () => {
        WHERE grantee = 'fatturazione_app' AND table_schema = 'public' AND table_name = 'documenti' AND privilege_type = 'UPDATE'
        ORDER BY column_name`,
     );
-    expect(r.rows.map((x) => x.column_name)).toEqual(['clickup_task_id', 'data_pagamento', 'metodo_pagamento', 'note_annullo', 'pagato_registrato_da', 'scadenza', 'stato']);
+    // `business` arriva con la 012 (#191).
+    expect(r.rows.map((x) => x.column_name)).toEqual(['business', 'clickup_task_id', 'data_pagamento', 'metodo_pagamento', 'note_annullo', 'pagato_registrato_da', 'scadenza', 'stato']);
   });
 
   it('pagamenti: riferimento esterno unico, importo positivo, metodo con CHECK, DELETE e UPDATE no', async () => {

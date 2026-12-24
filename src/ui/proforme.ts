@@ -17,8 +17,8 @@
 export const PROFORME = String.raw`
 // ---------------------------------------------------------------- Proforme da approvare
 var PF_CAMPI={pubTrackId:'pubTrackId',proforma:'proforma',pfCreata:'pf-creata',cliente:'cliente',firmatoPer:'Firmato per'};
-var PF_PROBLEMI={email_mancante:'Email mancante',totale_zero:'Totale zero',business_non_riconosciuto:'Business non riconosciuto'};
-var PF_PROBLEMI_BOZZA={email_mancante:'Email mancante',totale_zero:'Totale zero',business_non_riconosciuto:'Business non riconosciuto',cliente_mancante:'Cliente non collegato',pubtrackid_mancante:'pubTrackId mancante'};
+var PF_PROBLEMI={email_mancante:'Email mancante',totale_zero:'valorepf mancante',business_non_riconosciuto:'Business non riconosciuto'};
+var PF_PROBLEMI_BOZZA={email_mancante:'Email mancante',totale_zero:'valorepf mancante',business_non_riconosciuto:'Business non riconosciuto',cliente_mancante:'Cliente non collegato',pubtrackid_mancante:'pubTrackId mancante'};
 var PF_STATO_BOZZA={gia_richiesta:'Già tra le proforme da approvare',gia_creata:'Proforma già creata'};
 var PF_NOTA='Approva assegna il numero vero, che non si toglie. Rifiuta non consuma numeri.';
 var PF_NOTE_MAX=2000;
@@ -67,8 +67,12 @@ function pf_anteprima_apri(p){
   var url='/dashboard/api/proforme/'+enc(p.task_id)+'/anteprima';
   var stato=E('p',{class:'mut',role:'status',text:'Caricamento dell’anteprima…'});
   var fr=E('iframe',{class:'pf-fr',src:url,sandbox:true,title:'Anteprima della proforma '+p.numero,tabindex:'0',referrerpolicy:'no-referrer'});
-  fr.addEventListener('load',function(){stato.textContent='Caricamento terminato: nel riquadro c’è l’anteprima, oppure il motivo per cui non è disponibile.';});
-  modale('Anteprima proforma '+p.numero,E('div',{class:'col'},[E('p',{class:'mut',text:'Il numero è un segnaposto.'}),stato,fr]),[{testo:'Chiudi'}]);
+  var avv=E('p',{class:'pf-er',role:'status'});
+  fr.addEventListener('load',function(){
+    stato.textContent='Caricamento terminato: nel riquadro c’è l’anteprima, oppure il motivo per cui non è disponibile.';
+    api('/proforme/'+enc(p.task_id)+'/anteprima/avviso').then(function(r){avv.textContent=r&&r.avviso?r.avviso:'';}).catch(function(){});
+  });
+  modale('Anteprima proforma '+p.numero,E('div',{class:'col'},[E('p',{class:'mut',text:'Il numero è un segnaposto.'}),stato,avv,fr]),[{testo:'Chiudi'}]);
   var dlg=$('#modale .sc2');
   if(dlg)dlg.classList.add('pf-ant');
 }
@@ -266,7 +270,7 @@ function pf_riga_bozza(b,spento){
     E('td',{text:b.progetto}),
     E('td',null,b.cliente?T(b.cliente):E('span',{class:'mut',text:'non letto da ClickUp'})),
     E('td',{class:'n num',text:euro2(b.firmato_per)}),
-    E('td',{class:'n num'},b.valorepf===null||b.valorepf===undefined?E('span',{class:'mut',text:'sulle sottotask'}):T(euro2(b.valorepf))),
+    E('td',{class:'n num'},b.valorepf===null||b.valorepf===undefined?E('span',{class:'mut',text:'mancante'}):T(euro2(b.valorepf))),
     E('td',{class:'n num',text:euro2(b.totale)}),
     E('td',null,[puntoBiz(b.attivita),b.attivita_nome||nomeBiz(b.attivita)]),
     E('td',null,(stato||etichette.length)?E('div',{class:'row w'},(stato?[tag(stato,'verde')]:[]).concat(etichette.map(function(t){return tag(t,'ambra');}))):E('span',{class:'mut',text:'Nessuno'})),
@@ -302,12 +306,12 @@ function pf_disegna(d,di,bz){
 }
 function proformePagina(){
   if(!puo('proforme')){var p0=pagina('Proforme da approvare');p0.appendChild(vuoto('Non disponibile per il tuo ruolo','','lucchetto'));return Promise.resolve();}
-  return api('/proforme/da-approvare').then(function(d){
+  return api('/proforme/da-approvare',{fresco:'1'}).then(function(d){
     S.badge.proforme=d.attivo&&d.configurato?d.totale:0;
     // Le approvate da inviare: un guasto qui non toglie la tabella delle proforme da approvare (si dice sotto, con "Riprova").
     // Le bozze da creare: stessa regola, un guasto qui non toglie le altre tabelle.
-    return api('/proforme/bozze').catch(function(e){if(e&&e.status===401)throw e;return null;}).then(function(bz){
-      return api('/proforme/da-inviare').catch(function(e){if(e&&e.status===401)throw e;return null;}).then(function(di){
+    return api('/proforme/bozze',{fresco:'1'}).catch(function(e){if(e&&e.status===401)throw e;return null;}).then(function(bz){
+      return api('/proforme/da-inviare',{fresco:'1'}).catch(function(e){if(e&&e.status===401)throw e;return null;}).then(function(di){
         pf_disegna(d,di,bz);
         menu();
         sdi_approvate(); // fattura (#111.1): sotto l'elenco, le proforme approvate da incassare e fatturare (modulo sdi_, src/ui/fattura-sdi.ts)

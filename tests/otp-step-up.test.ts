@@ -605,7 +605,7 @@ describe('portale (script): la UI gestisce l’OTP', () => {
       expect(c, inizio).toBeGreaterThan(i);
       return S.slice(c, c + 500);
     };
-    const pagina = catchDi("return api('/proforme/da-approvare')");
+    const pagina = catchDi("return api('/proforme/da-approvare',{fresco:'1'})");
     expect(pagina).toContain(gestione);
     expect(pagina.indexOf(gestione)).toBeLessThan(pagina.indexOf('pf_errore'));
     const sdi = catchDi("return api('/documenti',{tipo:'proforma',stato:'creato'");

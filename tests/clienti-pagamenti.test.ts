@@ -7,7 +7,7 @@ import { identificativiDi } from '../src/clienti-pagamenti.js';
 import type { GcApi } from '../src/gocardless.js';
 import { transitoProcesso } from '../src/transito.js';
 import { giroWorker, type DepsWorker } from '../src/worker.js';
-import { ClickUpFinto, admin, cfgTest, notificheFinte, poolApp, riservaTest, svuota } from './helpers.js';
+import { ClickUpFinto, admin, cfgTest, notificheFinte, poolApp, riservaTest, svuota, conConfigurati } from './helpers.js';
 
 const pool = poolApp();
 afterAll(async () => {
@@ -47,7 +47,7 @@ const cfg = cfgTest({ CLICKUP_CLIENTI_CAMPO_EMAIL_ID: undefined, CLICKUP_CLIENTI
 function scenario() {
   const finto = new ClickUpFinto();
   finto.campiPerLista.set(LISTA_CLI, CAMPI_CLIENTI());
-  finto.campiPerLista.set(LISTA_DOC, CAMPI_DOC());
+  finto.campiPerLista.set(LISTA_DOC, conConfigurati(CAMPI_DOC()));
   return finto;
 }
 const cli = (finto: ClickUpFinto, id: string, nome: string, campi: Record<string, string | null>, extra: Record<string, unknown> = {}) => finto.aggiungiCrm(LISTA_CLI, { id, nome, campi, ...extra });
@@ -309,7 +309,7 @@ describe('scheda cliente dei pagamenti: dati non affidabili (fail closed)', () =
 
   it('la lista dei documenti senza campo cliente-rif: né ricerca né creazione', async () => {
     const finto = scenario();
-    finto.campiPerLista.set(LISTA_DOC, [campo('f-biz-d', 'Business', 'drop_down', ['reti'])]);
+    finto.campiPerLista.set(LISTA_DOC, conConfigurati([campo('f-biz-d', 'Business', 'drop_down', ['reti'])]));
     await emetti();
     const e = deps(finto);
     expect(await giroWorker(e.deps, FONTI)).toEqual({ creati: 1 });

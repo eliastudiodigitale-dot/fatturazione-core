@@ -264,24 +264,24 @@ describe('accesso', () => {
   it('/filtri e /piani-sla: nomi_business letti da ClickUp; senza ClickUp o con ClickUp giù resta l\'id, mai un errore (#159)', async () => {
     const finto = new ClickUpFinto();
     const { app, kc } = await costruisciDash(undefined, { clickup: finto });
-    await datiDiProva(); // un documento dell'attività 1201170000006998
+    await datiDiProva(); // un documento di un'attività che poi non è più nella tabella
     await admin.query(`DELETE FROM business`);
     await admin.query(`INSERT INTO business (id, colore, aggiornato_da) VALUES ('900000000001', '#0f9a93', 'test')`); // spazio che ClickUp non conosce (404)
     try {
       const own = await accedi(app, kc, (nonce) => claimsBase({ realm_access: { roles: ['owner'] } }, nonce));
       const get = async (url: string) => (await app.inject({ method: 'GET', url, headers: { cookie: own.sessione! } })).json();
       const f = await get('/dashboard/api/filtri');
-      expect(f.nomi_business).toEqual({ '1201170000006998': 'heyciar', '900000000001': '900000000001' }); // il nome da ClickUp; spazio non trovato: l'id
+      expect(f.nomi_business).toEqual({ '900000000001': '900000000001' }); // solo la tabella, non le etichette dei documenti (#187); spazio non trovato: l'id
       expect(f.business).toEqual(['900000000001']); // le attività vengono dalla tabella, non dai documenti (#187)
       expect(f.colori_business).toEqual({ '900000000001': '#0f9a93' });
       const p = await get('/dashboard/api/piani-sla');
-      expect(p.nomi_business['1201170000006998']).toBe('heyciar');
+      expect(p.nomi_business['1201170000006998']).toBeUndefined();
       expect(p.business).toEqual(['900000000001']);
       // ClickUp giù: 200 con l'id (le richieste stesse non falliscono)
       finto.giu = true;
       const r = await app.inject({ method: 'GET', url: '/dashboard/api/filtri', headers: { cookie: own.sessione! } });
       expect(r.statusCode).toBe(200);
-      expect(r.json().nomi_business['1201170000006998']).toBe('1201170000006998');
+      expect(r.json().nomi_business['900000000001']).toBe('900000000001');
     } finally {
       await admin.query(`DELETE FROM business`);
     }

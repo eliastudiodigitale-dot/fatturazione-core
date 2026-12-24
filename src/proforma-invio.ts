@@ -39,6 +39,7 @@ import {
   type VocePf,
 } from './proforma-approvazione.js';
 import type { Config } from './config.js';
+import { ATTIVITA_DOC } from './sql.js';
 
 export type DepsInvio = Omit<DepsApprovazione, 'cfg'> & {
   cfg: DepsApprovazione['cfg'] & Pick<Config, 'email'>;
@@ -101,7 +102,7 @@ export async function elencaDaInviare(deps: DepsInvio): Promise<{ documenti: Doc
   const cu = flussoAttivo(deps);
   const righe = (
     await deps.pool.query<RigaDb>(
-      `SELECT d.ref, d.numero, d.anno, d.data_riserva, d.business, d.clickup_task_id, d.totale::text AS totale
+      `SELECT d.ref, d.numero, d.anno, d.data_riserva, ${ATTIVITA_DOC} AS business, d.clickup_task_id, d.totale::text AS totale
          FROM documenti d
         WHERE d.tipo = 'proforma' AND d.stato = 'creato' AND d.clickup_task_id IS NOT NULL AND (d.ref LIKE 'dashboard|pf-%|proforma' OR d.ref LIKE 'dashboard|pf-%|proforma|v%')
           AND NOT EXISTS (SELECT 1 FROM documenti f WHERE f.tipo = 'fattura' AND f.stato <> 'annullato' AND f.clickup_task_id = d.clickup_task_id)

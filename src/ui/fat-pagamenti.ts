@@ -179,9 +179,9 @@ function fat_blocco(d){
       d.data_pagamento?['Metodo',FAT_METODO_TESTO[d.metodo_pagamento]||'-']:null,
       ['Scadenza',fat_giorno(d.scadenza)]
     ]));
-    if(puo('fatturePagamenti')){
+    if(puo('fatturePagamenti')&&d.fonte!=='storico'){
       var az=[];
-      if(!d.data_pagamento)az.push(btn('Segna pagata',function(){fat_segnaPagata(d);},'pri sm','fatto'));
+      if(!d.data_pagamento){if(!(d.clickup&&d.clickup.pagata))az.push(btn('Segna pagata',function(){fat_segnaPagata(d);},'pri sm','fatto'));}
       else az.push(btn('Togli pagata',function(){fat_togliPagata(d);},'sm rosso'));
       az.push(btn('Imposta scadenza',function(){fat_impostaScadenza(d);},'sm','calendario'));
       kids.push(E('div',{class:'row w'},az));

@@ -73,7 +73,7 @@ const CAMPI_DOC = (o: { senzaCliente?: boolean; senzaPub?: boolean } = {}): Camp
   ...(o.senzaCliente ? [] : [campo('d-cli', 'cliente-rif', 'tasks')]),
   ...(o.senzaPub ? [] : [campo('d-pub', 'pubtrackid-rif', 'short_text')]),
 ];
-const CHIUSA = { nome: 'complete', tipo: 'closed' };
+const CHIUSA = { nome: 'done', tipo: 'done' };
 
 // Dati del cliente e del lavoro: non devono finire in DB, log, avvisi, registro.
 const NOTA = 'NOTA-RISERVATA-AL-CLIENTE';
@@ -100,17 +100,17 @@ function scenario(o: { senzaRel?: boolean; senzaCliente?: boolean; senzaPub?: bo
   finto.campiPerLista.set(CLIENTI, CAMPI_CLIENTI());
   finto.campiPerLista.set(DOC, CAMPI_DOC(o));
   const t = (n: string) => String(new Date(n).getTime());
-  finto.aggiungiCrm(LISTA, { id: 'p2', nome: 'Altro lavoro', campi: { 'f-pf': 'true', 'f-pub': 'b', 'f-firm': '500', 'f-inv': t('2026-12-11T09:00:00Z') }, relazioni: { 'f-cli': [{ id: 'cli-bianchi', nome: 'Bianchi SRL' }] } });
+  finto.aggiungiCrm(LISTA, { id: 'p2', nome: 'Altro lavoro', campi: { 'f-pf': 'true', 'f-pub': 'b', 'f-firm': '500', 'f-vpf': '500', 'f-inv': t('2026-12-11T09:00:00Z') }, relazioni: { 'f-cli': [{ id: 'cli-bianchi', nome: 'Bianchi SRL' }] } });
   finto.aggiungiCrm(LISTA, {
     id: 'p1',
     nome: 'Render Villa Bianchi',
     descrizione: 'DESCRIZIONE-RISERVATA del progetto',
-    campi: { 'f-pf': 'true', 'f-pub': 'a', 'f-firm': '1000', 'f-sc': '100', 'f-ex': '50', 'f-sp': '20', 'f-prev': '900', 'f-inv': t('2026-12-10T09:00:00Z') },
+    campi: { 'f-pf': 'true', 'f-pub': 'a', 'f-firm': '1000', 'f-vpf': '970', 'f-sc': '100', 'f-ex': '50', 'f-sp': '20', 'f-prev': '900', 'f-inv': t('2026-12-10T09:00:00Z') },
     relazioni: { 'f-cli': [{ id: 'cli-rossi', nome: 'Mario Rossi Srl' }] },
   });
-  finto.aggiungiCrm(LISTA, { id: 's1', nome: 'Fase uno', descrizione: 'Prima fase', parent: 'p1', stato: CHIUSA, campi: { 'f-vpf': '300' } });
-  finto.aggiungiCrm(LISTA, { id: 's2', nome: 'Fase aperta', parent: 'p1', campi: { 'f-vpf': '999' } });
-  finto.aggiungiCrm(LISTA, { id: 's3', nome: 'Fase tre', parent: 'p1', stato: CHIUSA, campi: { 'f-vpf': '200,50' } });
+  finto.aggiungiCrm(LISTA, { id: 's1', nome: 'Fase uno', descrizione: 'Prima fase', parent: 'p1', stato: CHIUSA, campi: { 'f-firm': '300' } });
+  finto.aggiungiCrm(LISTA, { id: 's2', nome: 'Fase aperta', parent: 'p1', campi: { 'f-firm': '999' } });
+  finto.aggiungiCrm(LISTA, { id: 's3', nome: 'Fase tre', parent: 'p1', stato: CHIUSA, campi: { 'f-firm': '200,50' } });
   finto.aggiungiCrm(LISTA, { id: 'c1', nome: 'Dettaglio A', descrizione: 'riga', parent: 's1', campi: { 'f-firm': '120' } });
   finto.aggiungiCrm(LISTA, { id: 'altro', nome: 'Non pronto', campi: { 'f-pf': 'false', 'f-pub': 'c', 'f-firm': '300' }, relazioni: { 'f-cli': [{ id: 'cli-x', nome: 'Studio Verdi' }] } });
   finto.aggiungiCrm(CLIENTI, {
@@ -124,8 +124,9 @@ function scenario(o: { senzaRel?: boolean; senzaCliente?: boolean; senzaPub?: bo
 
 /** Finto Gotenberg: registra gli HTML ricevuti, risponde con un PDF finto oppure con un guasto. */
 function gotenbergFinto() {
-  const st = { ok: true, html: [] as string[], url: [] as string[] };
+  const st = { ok: true, pronto: true, html: [] as string[], url: [] as string[] };
   const fetchFn = (async (url: string, init: { body: FormData }) => {
+    if (url.endsWith('/health')) return Response.json({ details: { chromium: { status: st.pronto ? 'up' : 'down' } } }, { status: st.pronto ? 200 : 503 });
     st.url.push(url);
     const file = init.body.get('files') as File;
     st.html.push(await file.text());
@@ -342,8 +343,8 @@ describe('Approva', () => {
 
   it('progetti diversi hanno numeri diversi e consecutivi', async () => {
     const finto = scenario();
-    finto.aggiungiCrm(LISTA, { id: 'p3', nome: 'Terzo lavoro', campi: { 'f-pf': 'true', 'f-pub': 'd', 'f-firm': '800', 'f-inv': String(new Date('2026-12-12T09:00:00Z').getTime()) }, relazioni: { 'f-cli': [{ id: 'cli-rossi', nome: 'Mario Rossi Srl' }] } });
-    finto.aggiungiCrm(LISTA, { id: 's9', nome: 'Fase', parent: 'p3', stato: CHIUSA, campi: { 'f-vpf': '100' } });
+    finto.aggiungiCrm(LISTA, { id: 'p3', nome: 'Terzo lavoro', campi: { 'f-pf': 'true', 'f-pub': 'd', 'f-firm': '800', 'f-vpf': '800', 'f-inv': String(new Date('2026-12-12T09:00:00Z').getTime()) }, relazioni: { 'f-cli': [{ id: 'cli-rossi', nome: 'Mario Rossi Srl' }] } });
+    finto.aggiungiCrm(LISTA, { id: 's9', nome: 'Fase', parent: 'p3', stato: CHIUSA, campi: { 'f-firm': '100' } });
     const m = await monta({ clickup: finto });
     const a = (await approva(m, 'p1')).json();
     const rb = await approva(m, 'p3');
@@ -429,9 +430,9 @@ describe('nessun numero consumato prima della riserva', () => {
     await m.app.close();
   });
 
-  it('valorepf mancante in una sottotask chiusa: 422 e nessun numero (fail closed come l’anteprima)', async () => {
+  it('valorepf del progetto mancante: 422 e nessun numero (fail closed come l’anteprima)', async () => {
     const finto = scenario();
-    finto.crm.set(LISTA, finto.crm.get(LISTA)!.map((t) => (t.id === 's3' ? { ...t, campi: { ...t.campi, 'f-vpf': null } } : t)));
+    finto.crm.set(LISTA, finto.crm.get(LISTA)!.map((t) => (t.id === 'p1' ? { ...t, campi: { ...t.campi, 'f-vpf': null } } : t)));
     const m = await monta({ clickup: finto });
     const r = await approva(m);
     expect(r.statusCode).toBe(422);
@@ -465,6 +466,41 @@ describe('nessun numero consumato prima della riserva', () => {
     expect(m.finto.task.size).toBe(0);
     await m.app.close();
     await chiudi(p2);
+  });
+});
+
+describe('totale da valorepf e campi della numerazione (#192, #193)', () => {
+  it('il servizio dei PDF non risponde prima della riserva: 502, nessun numero; poi si approva', async () => {
+    const m = await monta();
+    m.g.st.pronto = false;
+    const r = await approva(m);
+    expect(r.statusCode).toBe(502);
+    expect(r.json().codice).toBe('pdf_non_disponibile');
+    expect(await documenti()).toEqual([]);
+    expect(await contatore()).toBeUndefined();
+    expect(m.finto.task.size).toBe(0);
+    m.g.st.pronto = true;
+    expect((await approva(m)).statusCode).toBe(200);
+    await m.app.close();
+  });
+
+  it('valorepf è il totale in PDF, DB e t-proforma, anche se le righe e la formula direbbero altro', async () => {
+    const m = await monta();
+    m.finto.crm.set(LISTA, m.finto.crm.get(LISTA)!.map((t) => (t.id === 'p1' ? { ...t, campi: { ...t.campi, 'f-vpf': '1234.567' } } : t)));
+    expect((await approva(m)).statusCode).toBe(200);
+    expect((await documenti())[0]!.totale).toBe('1234.57');
+    expect([...m.finto.task.values()][0]!.t!.campi.find((c) => c.id === 'campo-tot-p')!.value).toBe(1234.57);
+    expect(m.g.st.html[0]).toContain('1234,57');
+    await m.app.close();
+  });
+  it('un campo della numerazione sparito dalla lista dei documenti: 422 e nessun numero', async () => {
+    const m = await monta();
+    m.finto.campiPerLista.set(DOC, CAMPI_DOC().filter((c) => c.id !== 'campo-nr-p'));
+    const r = await approva(m);
+    expect(r.statusCode).toBe(422);
+    expect(r.json().codice).toBe('campi_numerazione_mancanti');
+    expect(await documenti()).toEqual([]);
+    await m.app.close();
   });
 });
 
@@ -553,7 +589,7 @@ describe('guasti dopo la riserva: il numero resta e il clic successivo riprende'
     m.finto.faiFallire = (op) => (op === 'crea' ? new ErroreClickUp(503, 'giù') : undefined);
     await approva(m);
     m.finto.faiFallire = undefined;
-    m.finto.crm.set(LISTA, m.finto.crm.get(LISTA)!.map((t) => (t.id === 'p1' ? { ...t, campi: { ...t.campi, 'f-ex': '60' } } : t)));
+    m.finto.crm.set(LISTA, m.finto.crm.get(LISTA)!.map((t) => (t.id === 'p1' ? { ...t, campi: { ...t.campi, 'f-vpf': '980' } } : t)));
     const r = await approva(m);
     expect(r.statusCode).toBe(409);
     expect(r.json().codice).toBe('totale_cambiato');

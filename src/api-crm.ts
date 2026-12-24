@@ -119,11 +119,11 @@ export function filtroTicket(q: Query, chi: string): FiltroTicket {
 export async function opzioniFiltri(pool: Interrogabile, ambito: Ambito, clickup?: Pick<ClickUpApi, 'nomeSpazio'>) {
   const b = ambito.business;
   const business = (await businessAttivi(pool)).filter((x) => b === null || b.includes(x));
-  // Le etichette dei documenti servono solo per i nomi (un documento di un'attività archiviata resta visibile in "Tutte").
-  const etichette = await pool.query(`SELECT DISTINCT business AS v FROM documenti WHERE business IS NOT NULL AND ($1::text[] IS NULL OR business = ANY($1::text[]))`, [b]);
+  // Nomi anche delle attività archiviate (i loro documenti restano visibili in "Tutte"). Solo id della tabella: mai le etichette dei documenti.
+  const note = await pool.query(`SELECT id AS v FROM business WHERE $1::text[] IS NULL OR id = ANY($1::text[])`, [b]);
   const colori = await coloriBusiness(pool, b);
   // Nomi visibili delle attività (id dello spazio -> nome letto da ClickUp, #73, #159): ripiego all'id, mai un errore. Archiviate comprese (hanno un colore).
-  const nomi_business = await nomiVisibiliAttivita(clickup, [...business, ...Object.keys(colori), ...etichette.rows.map((x: { v: string }) => x.v)]);
+  const nomi_business = await nomiVisibiliAttivita(clickup, [...business, ...Object.keys(colori), ...note.rows.map((x: { v: string }) => x.v)]);
   return { business, fonti: [], assegnati: [], categorie: [], stati_cliente: [], stati_ticket: STATI_TICKET, priorita: PRIORITA, colori_business: colori, nomi_business };
 }
 

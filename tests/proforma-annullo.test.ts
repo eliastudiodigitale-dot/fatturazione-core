@@ -9,7 +9,7 @@ import { provaLockDocumento } from '../src/lock-documento.js';
 import { CODICI_MOTIVO_ANNULLO, MOTIVI_ANNULLO } from '../src/proforma-annullo.js';
 import { refProforma, refProformaVersione } from '../src/proforma-approvazione.js';
 import { FATTURA_SDI } from '../src/ui/fattura-sdi.js';
-import { AUTH, ClickUpFinto, admin, bustaClickup, cfgConListe, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
+import { AUTH, ClickUpFinto, admin, bustaClickup, cfgConListe, cfgTest, costruisci, logCatturato, poolApp, svuota, conConfigurati } from './helpers.js';
 
 const pool = poolApp();
 afterAll(async () => {
@@ -71,7 +71,7 @@ const CAMPI_DOC = (o: { senzaCliente?: boolean; senzaPub?: boolean } = {}): Camp
   ...(o.senzaCliente ? [] : [campo('d-cli', 'cliente-rif', 'tasks')]),
   ...(o.senzaPub ? [] : [campo('d-pub', 'pubtrackid-rif', 'short_text')]),
 ];
-const CHIUSA = { nome: 'complete', tipo: 'closed' };
+const CHIUSA = { nome: 'done', tipo: 'done' };
 
 // Dati del cliente e del lavoro: non devono finire in DB, log, avvisi, registro.
 const NOTA = 'NOTA-RISERVATA-AL-CLIENTE';
@@ -96,19 +96,19 @@ function scenario(o: { senzaRel?: boolean; senzaCliente?: boolean; senzaPub?: bo
   const finto = new ClickUpFinto();
   finto.campiPerLista.set(LISTA, CAMPI(o));
   finto.campiPerLista.set(CLIENTI, CAMPI_CLIENTI());
-  finto.campiPerLista.set(DOC, CAMPI_DOC(o));
+  finto.campiPerLista.set(DOC, conConfigurati(CAMPI_DOC(o)));
   const t = (n: string) => String(new Date(n).getTime());
-  finto.aggiungiCrm(LISTA, { id: 'p2', nome: 'Altro lavoro', campi: { 'f-pf': 'true', 'f-pub': 'b', 'f-firm': '500', 'f-inv': t('2026-12-11T09:00:00Z') }, relazioni: { 'f-cli': [{ id: 'cli-bianchi', nome: 'Bianchi SRL' }] } });
+  finto.aggiungiCrm(LISTA, { id: 'p2', nome: 'Altro lavoro', campi: { 'f-pf': 'true', 'f-pub': 'b', 'f-firm': '500', 'f-vpf': '500', 'f-inv': t('2026-12-11T09:00:00Z') }, relazioni: { 'f-cli': [{ id: 'cli-bianchi', nome: 'Bianchi SRL' }] } });
   finto.aggiungiCrm(LISTA, {
     id: 'p1',
     nome: 'Render Villa Bianchi',
     descrizione: 'DESCRIZIONE-RISERVATA del progetto',
-    campi: { 'f-pf': 'true', 'f-pub': 'a', 'f-firm': '1000', 'f-sc': '100', 'f-ex': '50', 'f-sp': '20', 'f-prev': '900', 'f-inv': t('2026-12-10T09:00:00Z') },
+    campi: { 'f-pf': 'true', 'f-pub': 'a', 'f-firm': '1000', 'f-vpf': '970', 'f-sc': '100', 'f-ex': '50', 'f-sp': '20', 'f-prev': '900', 'f-inv': t('2026-12-10T09:00:00Z') },
     relazioni: { 'f-cli': [{ id: 'cli-rossi', nome: 'Mario Rossi Srl' }] },
   });
-  finto.aggiungiCrm(LISTA, { id: 's1', nome: 'Fase uno', descrizione: 'Prima fase', parent: 'p1', stato: CHIUSA, campi: { 'f-vpf': '300' } });
-  finto.aggiungiCrm(LISTA, { id: 's2', nome: 'Fase aperta', parent: 'p1', campi: { 'f-vpf': '999' } });
-  finto.aggiungiCrm(LISTA, { id: 's3', nome: 'Fase tre', parent: 'p1', stato: CHIUSA, campi: { 'f-vpf': '200,50' } });
+  finto.aggiungiCrm(LISTA, { id: 's1', nome: 'Fase uno', descrizione: 'Prima fase', parent: 'p1', stato: CHIUSA, campi: { 'f-firm': '300' } });
+  finto.aggiungiCrm(LISTA, { id: 's2', nome: 'Fase aperta', parent: 'p1', campi: { 'f-firm': '999' } });
+  finto.aggiungiCrm(LISTA, { id: 's3', nome: 'Fase tre', parent: 'p1', stato: CHIUSA, campi: { 'f-firm': '200,50' } });
   finto.aggiungiCrm(LISTA, { id: 'c1', nome: 'Dettaglio A', descrizione: 'riga', parent: 's1', campi: { 'f-firm': '120' } });
   finto.aggiungiCrm(LISTA, { id: 'altro', nome: 'Non pronto', campi: { 'f-pf': 'false', 'f-pub': 'c', 'f-firm': '300' }, relazioni: { 'f-cli': [{ id: 'cli-x', nome: 'Studio Verdi' }] } });
   finto.aggiungiCrm(CLIENTI, {
@@ -122,8 +122,9 @@ function scenario(o: { senzaRel?: boolean; senzaCliente?: boolean; senzaPub?: bo
 
 /** Finto Gotenberg: registra gli HTML ricevuti, risponde con un PDF finto oppure con un guasto. */
 function gotenbergFinto() {
-  const st = { ok: true, html: [] as string[], url: [] as string[] };
+  const st = { ok: true, pronto: true, html: [] as string[], url: [] as string[] };
   const fetchFn = (async (url: string, init: { body: FormData }) => {
+    if (url.endsWith('/health')) return Response.json({ details: { chromium: { status: st.pronto ? 'up' : 'down' } } }, { status: st.pronto ? 200 : 503 });
     st.url.push(url);
     const file = init.body.get('files') as File;
     st.html.push(await file.text());

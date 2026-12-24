@@ -5,7 +5,7 @@
 export const CHIAVI_DETTAGLIO_AMMESSE = new Set([
   'ref', 'business', 'evento', 'pagamento', 'id', 'codice', 'tipo', 'numero', 'anno', 'rete',
   'fonte', 'riferimento', 'tipo_evento', 'id_oggetto', 'causa', 'invoice', 'payment_intent', 'account', 'attivita', 'errori',
-  'risorsa', 'azione', 'azione_gc', 'stato', 'status', 'task', 'chiave', 'dettaglio', 'errore',
+  'risorsa', 'azione', 'azione_gc', 'stato', 'status', 'task', 'chiave', 'dettaglio', 'errore', 'campi', 'lista',
 ]);
 
 const RE_EMAIL = /[^\s@<>()"',;:]+@[^\s@<>()"',;]+\.[^\s@<>()"',;]+/g;

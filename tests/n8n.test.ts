@@ -14,8 +14,8 @@ const src = readFileSync(new URL('../n8n/prepara-busta.js', import.meta.url), 'u
 const L = new Function(`${src}; return { daEmettere, costruisciBusta, esitoRisposta, valoreCampo, clienteDaContatto, scomponiIndirizzo };`)() as Record<string, (...a: unknown[]) => any>;
 // Configurazione delle funzioni (come nel nodo "Busta per il servizio", più i nomi dei campi progetto)
 const C = {
-  businessPerLista: { '901517931489': 'gazzolaelia.it', '901521040352': 'gazzolaelia.it' },
-  aliasBusiness: { 'studio digitale di elia gazzola': 'gazzolaelia.it' },
+  businessPerLista: { '901517931489': '90158195857', '901521040352': '90158195857' },
+  aliasBusiness: { 'studio digitale di elia gazzola': '90158195857' },
   campi: { emetti: ['Emetti documento'], importo: ['Importo documento'], cliente: ['cliente'], rata: ['Rata'], versione: ['Versione documento'], descrizione: ['Descrizione documento'], attivita: ['Business'], segnaProforma: ['pf-creata'], segnaFattura: ['# fattura'] },
   campiCliente: { ragione_sociale: ['Azienda'], nome: ['nome'], cognome: ['Cognome'], email: ['email lavoro'], pec: ['pec'], telefono: ['cellulare', 'telefono'], partita_iva: ['P.iva'], codice_fiscale: ['C.F.'], codice_destinatario: ['sdi'], indirizzo_unico: ['Indirizzo'], via: [], cap: [], citta: [], provincia: [], paese: [] },
   campoProgettoDocumenti: 'ce95ab64-a43b-4a75-bc93-ec8a4cbb8410',
@@ -69,7 +69,7 @@ describe('funzioni dei nodi n8n (prepara-busta.js)', () => {
 
   it('progetto completo: busta accettata dal servizio, stesso numero ai giri successivi', async () => {
     const sel = L.daEmettere(progetto(), C);
-    expect(sel).toMatchObject({ ok: true, tipo: 'proforma', importo: 1500.5, business: 'gazzolaelia.it', rata: 'unica', versione: null, segna: { proforma: '5cac5d6d', fattura: '4a56b9d1' } });
+    expect(sel).toMatchObject({ ok: true, tipo: 'proforma', importo: 1500.5, business: '90158195857', rata: 'unica', versione: null, segna: { proforma: '5cac5d6d', fattura: '4a56b9d1' } });
     const busta = L.costruisciBusta(sel, contatto, C);
     expect(busta.cliente).toEqual({ ragione_sociale: 'Rossi Costruzioni Srl', partita_iva: '01234567890', email: 'amministrazione@example.com', telefono: '+39 333 1234567', codice_destinatario: 'ABC1234', indirizzo: { via: 'Via Roma 1', cap: '20100', citta: 'Milano', provincia: 'MI' } });
     expect(busta).not.toHaveProperty('versione'); // "versione" v3 del progetto è la revisione del lavoro, non del documento
@@ -122,8 +122,8 @@ describe('funzioni dei nodi n8n (prepara-busta.js)', () => {
   it('attività: menu Business del progetto prima della lista; AREA (settore) mai usata', () => {
     expect(L.daEmettere(progetto({ business: 2 }), C).business).toBe('serrandasu.it');
     expect(L.daEmettere(progetto({ business: 1 }), C).business).toBe('reti.gazzolaelia.it');
-    expect(L.daEmettere(progetto({ business: 0 }), C).business).toBe('gazzolaelia.it'); // STUDIO DIGITALE (alias)
-    expect(L.daEmettere(progetto({ business: null }), C).business).toBe('gazzolaelia.it'); // default della lista
+    expect(L.daEmettere(progetto({ business: 0 }), C).business).toBe('90158195857'); // STUDIO DIGITALE (alias)
+    expect(L.daEmettere(progetto({ business: null }), C).business).toBe('90158195857'); // default della lista
   });
 
   it('fattura: sul progetto si scrive "# fattura" = n/anno', () => {

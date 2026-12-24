@@ -11,7 +11,7 @@ import { ErroreClickUpNonDisponibile } from './clickup-cache.js';
 import { guasto } from './clienti-documenti.js';
 import type { KpiTicketClickUp, RigheHome, ServizioTicket } from './ticket-clickup.js';
 import { NON_PAGATA, SCADUTA } from './pagamenti.js';
-import { Condizioni, IN_FATTURATO, TOT_DOC, TOT_FIRMATO, businessEffettivi, fatturaDiProforma, type Ambito } from './sql.js';
+import { Condizioni, ATTIVITA_DOC, IN_FATTURATO, TOT_DOC, TOT_FIRMATO, businessDocumenti, fatturaDiProforma, type Ambito } from './sql.js';
 
 export const GIORNI_TRATTATIVE_FERME = 14;
 export const GIORNI_PROFORMA_DA_FATTURARE = 30;
@@ -35,6 +35,8 @@ export interface OpzioniCruscotto {
   anni_confronto?: number;
   /** Solo per i test. */
   adesso?: Date;
+  /** Cosa risulta in ClickUp (#191): task già fatturate o annullate e task già incassate, per id. */
+  clickup?: { nonDaFatturare: string[]; pagate: string[] };
   /** Ticket letti da ClickUp (S3-E): da risolvere, KPI del periodo e del precedente. Assente = sezioni ticket vuote come prima. */
   ticket?: DatiTicketHome;
 }
@@ -105,7 +107,7 @@ interface RigaDocumento {
   data_riserva: Date;
   totale: number;
 }
-const COLONNE_DOC = `d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.data_riserva, ${TOT_DOC} AS totale`;
+const COLONNE_DOC = `d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, ${ATTIVITA_DOC} AS business, d.data_riserva, ${TOT_DOC} AS totale`;
 
 interface FiltroDoc {
   /** Frammento con segnaposto $1...$N relativi a `params`. */
@@ -149,11 +151,11 @@ async function listaDocumenti(pool: Interrogabile, b: string[] | null, { filtro,
 }
 
 async function buchiNumerazione(pool: Interrogabile, anno: number) {
-  // Dal primo numero emesso dal servizio fino al contatore: i numeri prima sono quelli fatti a mano (riallineamento). Le annullate sono documenti: non sono buchi.
+  // Dal primo numero emesso dal servizio (lo storico importato non conta, #189) fino al contatore: i numeri prima sono quelli fatti a mano. Le annullate sono documenti: non sono buchi.
   const r = await pool.query(
     `SELECT c.anno, c.tipo, g AS numero, count(*) OVER()::int AS n
        FROM contatori c
-       CROSS JOIN LATERAL generate_series((SELECT min(d.numero) FROM documenti d WHERE d.anno = c.anno AND d.tipo = c.tipo), c.ultimo) g
+       CROSS JOIN LATERAL generate_series((SELECT min(d.numero) FROM documenti d WHERE d.anno = c.anno AND d.tipo = c.tipo AND d.fonte <> 'storico'), c.ultimo) g
       WHERE c.anno >= $1 AND NOT EXISTS (SELECT 1 FROM documenti d WHERE d.anno = c.anno AND d.tipo = c.tipo AND d.numero = g)
       ORDER BY c.anno DESC, c.tipo, g LIMIT ${RIGHE}`,
     [anno - 1],
@@ -172,24 +174,25 @@ async function eventiInSospeso(pool: Interrogabile) {
   return { n: x[0]?.n ?? 0, ore: ORE_EVENTO_IN_SOSPESO, righe: x.map(({ n: _n, ...resto }) => resto) };
 }
 
-async function fatturazioneDaRisolvere(pool: Interrogabile, ambito: Ambito, business: string[] | undefined, riservatoMaxOre: number, adesso: Date) {
-  const b = businessEffettivi(ambito, business);
+async function fatturazioneDaRisolvere(pool: Interrogabile, ambito: Ambito, business: string[] | undefined, riservatoMaxOre: number, adesso: Date, clickup: OpzioniCruscotto['clickup']) {
+  const b = await businessDocumenti(pool, ambito, business);
   // i filtri sono condivisi tra le liste (prime righe) e i conteggi dei distinti
   const fRiservati: FiltroDoc = { filtro: `d.stato = 'riservato' AND d.data_riserva < now() - make_interval(hours => $1::int)`, params: [riservatoMaxOre] };
   // proforma non annullata e non riservata (le annullate restano documenti ma non vanno fatturate; le riservate vecchie sono già in "documenti bloccati"), mai collegata a una fattura (ref della conversione o stessa task ClickUp, #83)
   const fDaFatturare: FiltroDoc = {
-    filtro: `d.tipo = 'proforma' AND d.stato NOT IN ('annullato', 'riservato') AND d.data_riserva < now() - make_interval(days => $1::int) AND d.data_riserva > now() - make_interval(days => $2::int)
-       AND NOT EXISTS (SELECT 1 FROM documenti f WHERE ${fatturaDiProforma('d', 'f')})`,
-    params: [GIORNI_PROFORMA_DA_FATTURARE, GIORNI_PROFORMA_MAX],
+    filtro: `d.tipo = 'proforma' AND d.fonte <> 'storico' AND d.stato NOT IN ('annullato', 'riservato') AND d.data_riserva < now() - make_interval(days => $1::int) AND d.data_riserva > now() - make_interval(days => $2::int)
+       AND NOT EXISTS (SELECT 1 FROM documenti f WHERE ${fatturaDiProforma('d', 'f')})
+       AND (d.clickup_task_id IS NULL OR d.clickup_task_id <> ALL($3::text[]))`,
+    params: [GIORNI_PROFORMA_DA_FATTURARE, GIORNI_PROFORMA_MAX, clickup?.nonDaFatturare ?? []],
   };
   // fatture non annullate senza data di pagamento, emesse negli ultimi 90 giorni (Stripe e GoCardless la segnano da sole all'incasso, #15; le altre si segnano dal portale).
   // Le fatture emesse prima di questa funzione non sono state ricalcolate (nessun backfill): finché non si segnano, compaiono qui.
   const fNonPagate: FiltroDoc = {
-    filtro: `${NON_PAGATA} AND d.data_riserva > now() - make_interval(days => $1::int)`,
-    params: [GIORNI_PAGAMENTO_NON_TRACCIATO],
+    filtro: `${NON_PAGATA} AND d.data_riserva > now() - make_interval(days => $1::int) AND (d.clickup_task_id IS NULL OR d.clickup_task_id <> ALL($2::text[]))`,
+    params: [GIORNI_PAGAMENTO_NON_TRACCIATO, clickup?.pagate ?? []],
   };
   // scadute: non pagate con scadenza già passata, di qualunque età (la scadenza l'ha scelta una persona)
-  const fScadute: FiltroDoc = { filtro: SCADUTA, params: [] };
+  const fScadute: FiltroDoc = { filtro: `${SCADUTA} AND (d.clickup_task_id IS NULL OR d.clickup_task_id <> ALL($1::text[]))`, params: [clickup?.pagate ?? []] };
   const [riservati, daFatturare, nonTracciati, scadute, buchi, eventi, docFatturazione, docPagamenti] = await Promise.all([
     listaDocumenti(pool, b, fRiservati, 'd.data_riserva, d.id'),
     listaDocumenti(pool, b, fDaFatturare, 'd.data_riserva, d.id'),
@@ -272,7 +275,7 @@ async function fatturato(pool: Interrogabile, b: string[] | null, adesso: Date, 
 
 export async function cruscotto(pool: Interrogabile, ambito: Ambito, o: OpzioniCruscotto) {
   const adesso = o.adesso ?? new Date();
-  const b = businessEffettivi(ambito, o.business);
+  const b = await businessDocumenti(pool, ambito, o.business);
   const giorni = o.giorni ?? 30;
   const anniConfronto = o.anni_confronto ?? ANNI_CONFRONTO_PREDEFINITO;
   const periodo = (giorniDa: number, giorniA: number): FiltroKpi => ({ business: o.business, da: new Date(adesso.getTime() - giorniDa * 86_400_000), a: new Date(adesso.getTime() - giorniA * 86_400_000 + 60_000) });
@@ -283,7 +286,7 @@ export async function cruscotto(pool: Interrogabile, ambito: Ambito, o: OpzioniC
   const dalPrimoGennaio: FiltroKpi = { business: o.business, da: new Date(Date.UTC(anno, 0, 1) - 3600_000), a: new Date(adesso.getTime() + 60_000) };
 
   const [fattura, fatt, clientiOra, clientiPrima, ticketOraDb, ticketPrimaDb, attivita] = await Promise.all([
-    ambito.soldi ? fatturazioneDaRisolvere(pool, ambito, o.business, o.riservatoMaxOre, adesso) : Promise.resolve(null),
+    ambito.soldi ? fatturazioneDaRisolvere(pool, ambito, o.business, o.riservatoMaxOre, adesso, o.clickup) : Promise.resolve(null),
     ambito.soldi ? fatturato(pool, b, adesso, anniConfronto) : Promise.resolve(null),
     kpiClienti(pool, ambito, ultimi),
     kpiClienti(pool, ambito, precedenti),

@@ -38,7 +38,7 @@ const URL = '/dashboard/api/proforme/da-approvare';
 const campo = (id: string, name: string, type: string, options: string[] = []): CampoLista => ({ id, name, type, options: options.map((o) => ({ id: `o-${o}`, name: o })) });
 const CAMPI = (): CampoLista[] => [
   campo('f-pub', 'pubTrackId', 'short_text'), campo('f-pf', 'proforma', 'checkbox'), campo('f-pfc', 'pf-creata', 'checkbox'), campo('f-cli', 'cliente', 'tasks'),
-  campo('f-firm', 'Firmato per', 'currency'), campo('f-sc', 'Sconto appl.', 'currency'), campo('f-ex', 'Extra', 'currency'), campo('f-sp', 'spese', 'currency'),
+  campo('f-vpf', 'valorepf', 'formula'), campo('f-firm', 'Firmato per', 'currency'), campo('f-sc', 'Sconto appl.', 'currency'), campo('f-ex', 'Extra', 'currency'), campo('f-sp', 'spese', 'currency'),
   campo('f-inv', 'inviapf', 'date'), campo('f-mail', 'email lavoro', 'email'), campo('f-biz', 'Business', 'drop_down', ['visual', 'reti', 'heyciar']),
 ];
 const SENSIBILI = ['Mario Rossi', 'Bianchi SRL', 'Render Villa Bianchi', 'Studio Verdi', 'mario@rossi.example', 'cli-rossi', 'cli-bianchi'];
@@ -47,11 +47,11 @@ function scenario() {
   const finto = new ClickUpFinto();
   finto.campiPerLista.set(LISTA, CAMPI());
   const t = (n: string) => String(new Date(n).getTime());
-  finto.aggiungiCrm(LISTA, { id: 'p2', nome: 'Altro lavoro', campi: { 'f-pf': 'true', 'f-pub': 'b', 'f-firm': '500', 'f-inv': t('2026-12-11T09:00:00Z') }, relazioni: { 'f-cli': [{ id: 'cli-bianchi', nome: 'Bianchi SRL' }] } });
+  finto.aggiungiCrm(LISTA, { id: 'p2', nome: 'Altro lavoro', campi: { 'f-pf': 'true', 'f-pub': 'b', 'f-firm': '500', 'f-vpf': '500', 'f-inv': t('2026-12-11T09:00:00Z') }, relazioni: { 'f-cli': [{ id: 'cli-bianchi', nome: 'Bianchi SRL' }] } });
   finto.aggiungiCrm(LISTA, {
     id: 'p1',
     nome: 'Render Villa Bianchi',
-    campi: { 'f-pf': 'true', 'f-pub': 'a', 'f-firm': '1000', 'f-sc': '100', 'f-ex': '50', 'f-sp': '20', 'f-inv': t('2026-12-10T09:00:00Z'), 'f-mail': 'mario@rossi.example' },
+    campi: { 'f-pf': 'true', 'f-pub': 'a', 'f-firm': '1000', 'f-vpf': '970', 'f-sc': '100', 'f-ex': '50', 'f-sp': '20', 'f-inv': t('2026-12-10T09:00:00Z'), 'f-mail': 'mario@rossi.example' },
     relazioni: { 'f-cli': [{ id: 'cli-rossi', nome: 'Mario Rossi' }] },
   });
   finto.aggiungiCrm(LISTA, { id: 'altro', nome: 'Non pronto', campi: { 'f-pf': 'false', 'f-pub': 'c', 'f-firm': '300' }, relazioni: { 'f-cli': [{ id: 'cli-x', nome: 'Studio Verdi' }] } });
@@ -84,7 +84,7 @@ describe('permessi', () => {
 });
 
 describe('elenco', () => {
-  it('B#, progetto, cliente, totale (formula n8n), attività, problemi: dalla richiesta più vecchia; nessun id di cliente', async () => {
+  it('B#, progetto, cliente, totale (valorepf), attività, problemi: dalla richiesta più vecchia; nessun id di cliente', async () => {
     const finto = scenario();
     const { app: a } = await app({ clickup: finto });
     const r = (await a.inject({ method: 'GET', url: URL, headers: OWNER })).json();
@@ -100,7 +100,7 @@ describe('elenco', () => {
   it('problemi per riga senza bloccare l’elenco: totale zero e Business non riconosciuto', async () => {
     const finto = scenario();
     finto.nomiSpazio.set(VISUAL, 'Spazio Senza Voce');
-    finto.aggiungiCrm(LISTA, { id: 'p3', nome: 'Zero', campi: { 'f-pf': 'true', 'f-pub': 'z', 'f-firm': '0', 'f-mail': 'a@b.example' }, relazioni: { 'f-cli': [{ id: 'c3', nome: 'Gialli' }] } });
+    finto.aggiungiCrm(LISTA, { id: 'p3', nome: 'Zero', campi: { 'f-pf': 'true', 'f-pub': 'z', 'f-firm': '0', 'f-vpf': '0', 'f-mail': 'a@b.example' }, relazioni: { 'f-cli': [{ id: 'c3', nome: 'Gialli' }] } });
     const { app: a } = await app({ clickup: finto });
     const r = (await a.inject({ method: 'GET', url: URL, headers: OWNER })).json();
     expect(r.totale).toBe(3);
@@ -206,7 +206,7 @@ describe('quota, cache e guasti di ClickUp', () => {
   });
   it('ClickUp non risponde: 502 clickup_non_disponibile, nel log solo il codice', async () => {
     const finto = scenario();
-    finto.giu = true;
+    finto.elencaTaskCrm = () => Promise.reject(new ErroreClickUp(503, 'giù'));
     const { logger, righe } = logCatturato();
     const { app: a } = await app({ clickup: finto, logger });
     const r = await a.inject({ method: 'GET', url: URL, headers: OWNER });
@@ -249,6 +249,45 @@ describe('quota, cache e guasti di ClickUp', () => {
     }
     expect(notif.lista).toEqual([]); // leggere l'elenco non genera avvisi
     expect((await admin.query(`SELECT count(*)::int AS n FROM documenti`)).rows[0].n).toBe(0);
+    await a.close();
+  });
+});
+
+describe('"Aggiorna": ?fresco=1 rilegge ClickUp subito', () => {
+  const nuovo = (id: string, campi: Record<string, string>, extra: object = {}) => ({
+    id,
+    nome: id,
+    campi: { 'f-pub': id, 'f-firm': '100', 'f-vpf': '100', 'f-mail': 'x@y.example', ...campi },
+    relazioni: { 'f-cli': [{ id: `c-${id}`, nome: 'Verdi' }] },
+    ...extra,
+  });
+  it('casella appena spuntata e progetto appena in "da creare pf": visibili al primo Aggiorna; senza, resta la cache; subito dopo un altro clic non rilegge', async () => {
+    const finto = scenario();
+    const { app: a } = await app({ clickup: finto });
+    const leggi = async (u: string) => (await a.inject({ method: 'GET', url: u, headers: OWNER })).json();
+    const BOZZE = '/dashboard/api/proforme/bozze';
+    expect((await leggi(URL)).totale).toBe(2);
+    expect((await leggi(BOZZE)).totale).toBe(0);
+    finto.aggiungiCrm(LISTA, nuovo('p7', { 'f-pf': 'true' }));
+    finto.aggiungiCrm(LISTA, nuovo('p8', {}, { stato: { nome: 'da creare pf', tipo: 'done' } }));
+    expect((await leggi(URL)).totale).toBe(2);
+    expect((await leggi(`${URL}/conteggio?fresco=1`)).da_approvare).toBe(2); // il contatore del menu non forza
+    expect((await leggi(`${URL}?fresco=1`)).totale).toBe(3);
+    expect((await leggi(`${BOZZE}?fresco=1`)).bozze.map((b: { task_id: string }) => b.task_id)).toEqual(['p8']);
+    let letture = 0;
+    const vera = finto.elencaTaskCrm.bind(finto);
+    finto.elencaTaskCrm = (...x) => (letture++, vera(...x));
+    await Promise.all([leggi(`${URL}?fresco=1`), leggi(`${URL}?fresco=1`)]);
+    expect(letture).toBe(0);
+    await a.close();
+  });
+  it('ClickUp non risponde: Aggiorna mostra il dato di prima, segnato come vecchio', async () => {
+    const finto = scenario();
+    const { app: a } = await app({ clickup: finto });
+    await a.inject({ method: 'GET', url: URL, headers: OWNER });
+    finto.elencaTaskCrm = () => Promise.reject(new ErroreClickUp(503, 'giù'));
+    const r = (await a.inject({ method: 'GET', url: `${URL}?fresco=1`, headers: OWNER })).json();
+    expect(r).toMatchObject({ totale: 2, vecchio: true });
     await a.close();
   });
 });

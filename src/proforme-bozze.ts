@@ -21,10 +21,10 @@ import { conLockDocumento } from './lock-documento.js';
 import {
   campiAffidabili,
   normNome,
-  numeroDi,
   scopriCampiProgetto,
   selezionaProgetti,
-  totaleProforma,
+  importoDi,
+  numeroStretto,
   vero,
   type ChiaveCampoProgetto,
   type EsitoLista,
@@ -51,9 +51,9 @@ export interface BozzaProforma {
   cliente: string | null;
   /** Campo «Firmato per» del progetto. */
   firmato_per: number;
-  /** Campo «valorepf» del progetto, se è compilato sul progetto (di solito è la somma delle sottotask: allora è vuoto). */
+  /** Campo «valorepf» del progetto; null se vuoto o non leggibile. */
   valorepf: number | null;
-  /** Totale con la formula del flusso (Firmato per - sconto + extra + spese), come nelle proforme da approvare. */
+  /** Totale della proforma: «valorepf» (0 se manca o non è positivo), come nelle proforme da approvare. */
   totale: number;
   /** Id dello spazio ClickUp (#73). */
   attivita: string;
@@ -137,9 +137,8 @@ export async function leggiBozzeDaCreare(fonte: FonteProforme, liste: ListaProge
       letture++;
       cliente = await fonte.nomeCliente(rel.id);
     }
-    const firmato = numeroDi(letto('firmatoPer'));
-    const totale = totaleProforma(firmato, numeroDi(letto('sconto')), numeroDi(letto('extra')), numeroDi(letto('spese')));
-    const vpf = testoOVuoto(letto('valorepf') as string | null | undefined);
+    const firmato = numeroStretto(letto('firmatoPer')) ?? 0;
+    const totale = importoDi(letto('valorepf')) ?? 0;
     const bloccanti = problemiBloccanti(t, ids);
     const problemi: ProblemaBozza[] = [...bloccanti];
     if (!/\S+@\S+/.test(testoOVuoto(letto('emailLavoro') as string | null | undefined))) problemi.push('email_mancante');
@@ -151,7 +150,7 @@ export async function leggiBozzeDaCreare(fonte: FonteProforme, liste: ListaProge
       progetto: t.nome.trim() || '(senza nome)',
       cliente,
       firmato_per: firmato,
-      valorepf: vpf === '' ? null : numeroDi(vpf),
+      valorepf: numeroStretto(letto('valorepf')),
       totale,
       attivita: l.attivita,
       attivita_nome: nomeAttivita,

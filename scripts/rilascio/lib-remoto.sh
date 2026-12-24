@@ -79,6 +79,29 @@ verifica_sql() {
   grep -q '^OK ' <<<"$LOG" || return 1
   ! grep -q '^KO ' <<<"$LOG"
 }
+# Righe inserite dall'aggiornamento da ClickUp (conta-storico.sql, sola lettura): stampa il numero, niente se il controllo non riesce. In una sottoshell: un
+# "ignoto" di job_sql non deve chiudere lo script che chiede il conteggio.
+conta_storico() (
+  job_sql conta_storico.sql > /dev/null 2>&1 || exit 1
+  [ "$LOG_LETTO" = 1 ] || exit 1
+  sed -n 's/^storico=\([0-9][0-9]*\)$/\1/p' <<<"$LOG"
+)
+# Cosa dire quando non si può tornare indietro. $1 = righe importate; vuoto = controllo non riuscito.
+avviso_storico() {
+  echo
+  if [ -n "$1" ]; then
+    echo "== NON TORNARE ALLA VERSIONE DI PRIMA: nel database ci sono $1 righe importate da ClickUp, che la 0.2.1 non conosce (creerebbe task doppie in ClickUp)."
+  else
+    echo "== NON TORNARE ALLA VERSIONE DI PRIMA: non sono riuscito a controllare se ci sono righe importate da ClickUp."
+  fi
+  echo "Mai rimettere l'immagine precedente: il servizio resta fermo, oppure si riaccende la 0.2.2 per correggere in avanti. Incolla tutto questo output."
+  echo "Per fermare il servizio (o lasciarlo fermo) in attesa della correzione, dal Mac:"
+  echo "  cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform scale deployment/fatturazione-core --replicas=0 && sudo k3s kubectl -n platform get deployment fatturazione-core'"
+  echo "Da fermo non funzionano: il portale; l'API dei documenti (n8n non riceve numeri); i webhook di Stripe e GoCardless (gli incassi non arrivano: i due fornitori"
+  echo "ritentano solo per un tempo limitato, poi controlla nei loro pannelli); il flusso delle proforme, l'aggiornamento da ClickUp e gli avvisi."
+  echo "Per riaccendere la 0.2.2 (serve anche subito prima di applicare la correzione), dal Mac:"
+  echo "  cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform scale deployment/fatturazione-core --replicas=1 && sudo k3s kubectl -n platform rollout status deployment/fatturazione-core --timeout=300s'"
+}
 PREAMBOLO
 }
 

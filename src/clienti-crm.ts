@@ -13,7 +13,7 @@ import { norm } from './business-clickup.js';
 import { creaAmbitoClienti, idDi, DA_CLICKUP, type AmbitoClienti, type ChiaveRisposta, type IdCampi, type MenuCrm } from './clienti-ambito.js';
 import { nomeDi, testoDi, type ClientiDocumenti, type StatoClienti } from './clienti-documenti.js';
 import { ErroreCrm, nonDisponibile } from './crm-ops.js';
-import { Condizioni, TOT_DOC, businessEffettivi, type Ambito } from './sql.js';
+import { Condizioni, TOT_DOC, businessEffettivi, type Ambito, ATTIVITA_DOC, businessDocumenti } from './sql.js';
 
 const MINIMO_RICERCA = 2;
 const NOTE_MAX = 4000;
@@ -153,10 +153,10 @@ export function creaClientiCrm(deps: DepsClientiCrm): ClientiCrm {
     // I documenti si prendono dal DB solo se nell'ambito di chi chiede: un documento di un'altra attività non compare nella scheda.
     const cond = new Condizioni();
     cond.aggiungi('d.clickup_task_id = ANY(?)', taskIds.slice(0, DOCUMENTI_ID_MAX));
-    const b = businessEffettivi(ambito);
+    const b = await businessDocumenti(pool, ambito);
     if (b !== null) cond.aggiungi('d.business = ANY(?)', b);
     const r = await pool.query(
-      `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, d.business, d.data_riserva, ${TOT_DOC} AS totale, count(*) OVER()::int AS n_totale
+      `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, ${ATTIVITA_DOC} AS business, d.data_riserva, ${TOT_DOC} AS totale, count(*) OVER()::int AS n_totale
          FROM documenti d ${cond.where} ORDER BY d.data_riserva DESC, d.id DESC LIMIT ${cond.parametro(DOCUMENTI_PAGINA)}`,
       cond.params,
     );

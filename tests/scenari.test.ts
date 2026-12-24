@@ -9,7 +9,7 @@ import { creaNotificatore } from '../src/notifiche.js';
 import { FONTI_ESTERNE, FONTI_INTERNE, giroWorker, type DepsWorker } from '../src/worker.js';
 import { riconcilia } from '../src/riconciliazione.js';
 import { transitoProcesso } from '../src/transito.js';
-import { AUTH, ClickUpFinto, admin, aspetta, bustaClickup, cfgTest, costruisci, logCatturato, logMuto, notificheFinte, poolApp, svuota } from './helpers.js';
+import { AUTH, ClickUpFinto, admin, aspetta, bustaClickup, cfgTest, costruisci, logCatturato, logMuto, notificheFinte, poolApp, svuota, conConfigurati } from './helpers.js';
 import { ENV_TEST } from './setup/env.js';
 
 const pool = poolApp();
@@ -423,7 +423,7 @@ describe('Lista ClickUp reale (una lista, numeri storici a mano, campi esistenti
     await app.inject({ method: 'POST', url: '/webhooks/stripe', headers: { 'stripe-signature': firmaS(b) }, payload: b });
     await elaborati(1);
     const cu = new ClickUpFinto();
-    cu.opzioni = opzioni;
+    cu.opzioni = conConfigurati(opzioni);
     const notif = notificheFinte();
     const deps = { pool, api: cu, cfg: cfgTest(UNICA).clickup!, log: logMuto, notif };
     await giroWorker(deps, [...FONTI_INTERNE, ...FONTI_ESTERNE]);
@@ -447,7 +447,7 @@ describe('Lista ClickUp reale (una lista, numeri storici a mano, campi esistenti
     await post(app, { ...bustaClickup('P2b'), business: '900000000001' });
     await post(app, { ...bustaClickup('P2c'), business: '900000000002' });
     const cu = new ClickUpFinto();
-    cu.opzioni = opzioni;
+    cu.opzioni = conConfigurati(opzioni);
     cu.nomiSpazio.set('900000000001', 'Spazio senza voce');
     // 900000000002: spazio non trovato (404) = stesso esito
     const notif = notificheFinte();
@@ -464,9 +464,11 @@ describe('Lista ClickUp reale (una lista, numeri storici a mano, campi esistenti
 
   it('alias vecchio di n8n (reti.gazzolaelia.it): la voce si trova col primo segmento prima del punto, senza avvisi', async () => {
     const { app } = await costruisci({ pool });
-    await post(app, { ...bustaClickup('P3'), business: 'reti.gazzolaelia.it' });
+    // Dal #192 la rotta rifiuta l'alias: resta il caso di un documento già nel DB con l'etichetta vecchia.
+    await post(app, bustaClickup('P3'));
+    await admin.query(`UPDATE documenti SET business = 'reti.gazzolaelia.it'`);
     const cu = new ClickUpFinto();
-    cu.opzioni = opzioni;
+    cu.opzioni = conConfigurati(opzioni);
     const notif = notificheFinte();
     expect(await giroWorker({ pool, api: cu, cfg: cfgTest(UNICA).clickup!, log: logMuto, notif }, FONTI_INTERNE)).toEqual({ creati: 1 });
     expect(notif.lista).toEqual([]);
@@ -479,7 +481,7 @@ describe('Lista ClickUp reale (una lista, numeri storici a mano, campi esistenti
     await post(app, bustaClickup('P2e'));
     await post(app, bustaClickup('P2f'));
     const cu = new ClickUpFinto();
-    cu.opzioni = opzioni.filter((o) => o.id !== 'campo-business');
+    cu.opzioni = conConfigurati(opzioni.filter((o) => o.id !== 'campo-business'));
     const notif = notificheFinte();
     expect(await giroWorker({ pool, api: cu, cfg: cfgTest(UNICA).clickup!, log: logMuto, notif }, FONTI_INTERNE)).toEqual({ creati: 2 });
     expect(notif.lista.map((n) => n.codice)).toEqual(['clickup_campo_business_mancante']);
@@ -594,6 +596,7 @@ describe('Integrazione con il flusso n8n "auto_pro-forma" (numero prima dell\'OK
     const dfc = { task_progetto_id: 'PRJ-W', campo_relationship_id: 'campo-rel', nome_progetto: 'Villa Rossi', cliente_task_id: 'CLI1' };
     await post(app, { ...busta(), ref: 'PRJ-W|proforma|unica', dati_fonte: { clickup: dfc } });
     const cu = new ClickUpFinto();
+    cu.opzioni = [...cu.opzioni, { id: 'campo-cliente', name: 'cliente-rif', type: 'tasks', options: [] }];
     const notif = notificheFinte();
     const deps = { pool, api: cu, cfg: cfgTest({ CLICKUP_CAMPO_CLIENTE_ID: 'campo-cliente' }).clickup!, log: logMuto, notif };
     expect(await giroWorker(deps, FONTI_INTERNE, 45)).toEqual({ creati: 0 });

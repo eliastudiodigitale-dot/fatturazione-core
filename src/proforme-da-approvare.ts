@@ -1,6 +1,6 @@
 // Flusso proforme, pezzo P1 (#103, #62, #64, #68): quali progetti hanno la casella "proforma" vera e aspettano di essere approvati.
 // Logica portata dal flusso n8n (n8n/auto-proforma-servizio.json, nodo "Code in JavaScript"): stessi nomi di campo (alias), stessa regola di
-// ammissibilità (pubTrackId non vuoto, casella proforma vera, pf-creata non vera, cliente collegato), stessa formula del totale.
+// ammissibilità (pubTrackId non vuoto, casella proforma vera, pf-creata non vera, cliente collegato). Il totale è il campo "valorepf" del progetto (#193).
 //
 // Nessun dato salvato (#59, #74, #97): la bozza è il progetto stesso in ClickUp con la casella vera. Questo modulo non scrive nel DB, su disco o nei log:
 // restituisce righe che chi chiama usa in memoria. Nei log e negli avvisi finiscono solo conteggi, id di liste e nomi di campi, mai nomi di progetti
@@ -27,7 +27,7 @@ const ALIAS: Record<ChiaveCampoProgetto, string[]> = {
   spese: ['spese'],
   inviapf: ['inviapf', 'invia proforma', 'inviaproforma'],
   emailLavoro: ['email lavoro'],
-  // P2 (anteprima): valorepf è l'importo delle sottotask di 2° livello, preventivo la riga "Preventivo" dei totali (nodo n8n "Code in JavaScript")
+  // valorepf è il totale della proforma (campo di calcolo del progetto, #193), preventivo la riga "Preventivo" dei totali
   valorepf: ['valorepf', 'valore pf', 'valore proforma'],
   preventivo: ['preventivo'],
 };
@@ -62,6 +62,8 @@ export interface CampiProgetto {
   incerti: ChiaveCampoProgetto[];
   /** Facoltativi assenti o ambigui: si leggono come vuoti. */
   assentiFacoltativi: ChiaveCampoProgetto[];
+  /** Tra gli assenti facoltativi, quelli con più campi dello stesso nome: il valore c'è ma non si sa quale sia. */
+  doppi: ChiaveCampoProgetto[];
 }
 
 /** Il campo di una lista per chiave: il primo alias che trova uno o più campi; più di uno = ambiguo (diverso da n8n, che prendeva l'ultimo). */
@@ -75,13 +77,16 @@ function perAlias(campi: CampoLista[], k: ChiaveCampoProgetto): { campo?: CampoL
 }
 
 export function scopriCampiProgetto(campi: CampoLista[]): CampiProgetto {
-  const out: CampiProgetto = { ids: {}, mancanti: [], ambigui: [], incerti: [], assentiFacoltativi: [] };
+  const out: CampiProgetto = { ids: {}, mancanti: [], ambigui: [], incerti: [], assentiFacoltativi: [], doppi: [] };
   for (const k of Object.keys(ALIAS) as ChiaveCampoProgetto[]) {
     const obbligatorio = CAMPI_OBBLIGATORI.includes(k);
     const { campo, ambiguo } = perAlias(campi, k);
     if (ambiguo) {
       if (obbligatorio) out.ambigui.push(k);
-      else out.assentiFacoltativi.push(k);
+      else {
+        out.assentiFacoltativi.push(k);
+        out.doppi.push(k);
+      }
       continue;
     }
     if (!campo) {
@@ -136,10 +141,23 @@ export function numeroDi(v: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-/** Totale del progetto come nel flusso n8n (replica della formula ClickUp): Firmato per - sconto + extra + spese, mai sotto zero; zero se Firmato per non è positivo. */
-export function totaleProforma(firmatoPer: number, sconto: number, extra: number, spese: number): number {
-  if (!(firmatoPer > 0)) return 0;
-  return Math.round(Math.max(0, firmatoPer - sconto + extra + spese) * 100) / 100;
+/**
+ * Numero di un campo di ClickUp: punto decimale (campi numerici, valuta e di calcolo) o scritto all'italiana ("1.234,56"), arrotondato a 2 decimali.
+ * Qualsiasi altra cosa è null: mai cifre pescate da un testo ("12abc" non è 12).
+ */
+export function numeroStretto(v: unknown): number | null {
+  if (typeof v !== 'string' && typeof v !== 'number') return null;
+  let s = String(v).replace(/[\s€]/g, '');
+  if (/^-?(\d+|\d{1,3}(\.\d{3})+),\d{1,2}$/.test(s)) s = s.replace(/\./g, '').replace(',', '.');
+  else if (!/^-?\d+(\.\d+)?$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isFinite(n) && Math.abs(n) < 1e12 ? Math.round(Number(`${n.toFixed(6)}e2`)) / 100 : null;
+}
+
+/** Importo valorizzato e positivo, altrimenti null (vuoto, zero, negativo, non numerico). */
+export function importoDi(v: unknown): number | null {
+  const n = numeroStretto(v);
+  return n !== null && n > 0 ? n : null;
 }
 
 const testoOVuoto = (v: string | string[] | null | undefined): string => (typeof v === 'string' ? v.trim() : '');
@@ -180,7 +198,7 @@ export function selezionaProgetti(tasks: TaskCrm[], ids: Partial<Record<ChiaveCa
       clienteId: rel.id,
       clienteNome: testoOVuoto(rel.nome) || null,
       richiestaMs: inviapf > 0 ? inviapf : (t.modificata ?? t.creata)?.getTime() ?? 0,
-      totale: totaleProforma(numeroDi(letto('firmatoPer')), numeroDi(letto('sconto')), numeroDi(letto('extra')), numeroDi(letto('spese'))),
+      totale: importoDi(letto('valorepf')) ?? 0,
       email: /\S+@\S+/.test(testoOVuoto(letto('emailLavoro') as string | null | undefined)),
     });
   }

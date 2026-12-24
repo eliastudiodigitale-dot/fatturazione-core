@@ -24,8 +24,17 @@ const CRED_FC = { httpHeaderAuth: { name: 'fatturazione-core' } };
 const logica = readFileSync(new URL('prepara-busta.js', import.meta.url), 'utf8');
 
 export const CONFIG_BUSTA = {
-  businessPredefinito: 'gazzolaelia.it', // risposta di Elia per "3d e Rendering"
-  aliasBusiness: { 'studio digitale di elia gazzola': 'gazzolaelia.it' }, // [DA CONFERMARE]
+  // Come la riga `const C` del nodo in produzione: l'attività è l'id dello spazio ClickUp (#73); un progetto senza Business va a visual (#182).
+  businessPredefinito: '90158195857',
+  aliasBusiness: {
+    visual: '90158195857',
+    'visual.gazzolaelia.it': '90158195857',
+    reti: '901510121735',
+    'reti.gazzolaelia.it': '901510121735',
+    heyciar: '1201170000006998',
+    'heyciar.it': '1201170000006998',
+    'studio digitale di elia gazzola': '90158195857',
+  },
   campoProgettoDocumenti: 'ce95ab64-a43b-4a75-bc93-ec8a4cbb8410', // progetto-rif in "proforme e fatture"
   campiCliente: {
     ragione_sociale: ['Azienda'], nome: ['nome'], cognome: ['Cognome'], email: ['email lavoro', 'email'], pec: ['pec'],

@@ -21,8 +21,8 @@ WITH c(ord, nome, ok) AS (
   UNION ALL SELECT 5, 'riserva_numero: EXECUTE a fatturazione_app e non a PUBLIC',
     has_function_privilege('fatturazione_app', 'riserva_numero(text, text, text, text, jsonb, numeric)', 'EXECUTE')
     AND NOT has_function_privilege('public', 'riserva_numero(text, text, text, text, jsonb, numeric)', 'EXECUTE')
-  UNION ALL SELECT 6, 'fatturazione_app: UPDATE su documenti ancora solo nelle 7 colonne attese (nessun UPDATE su totale né su business)',
-    (SELECT array_agg(column_name::text ORDER BY column_name) FROM information_schema.column_privileges
+  UNION ALL SELECT 6, 'fatturazione_app: UPDATE su documenti solo nelle 7 colonne attese, più business se c’è la 012 (nessun UPDATE su totale)',
+    (SELECT array_remove(array_agg(column_name::text ORDER BY column_name), 'business') FROM information_schema.column_privileges
        WHERE grantee = 'fatturazione_app' AND table_schema = 'public' AND table_name = 'documenti' AND privilege_type = 'UPDATE')
     = ARRAY['clickup_task_id','data_pagamento','metodo_pagamento','note_annullo','pagato_registrato_da','scadenza','stato']
   UNION ALL SELECT 7, 'business: reti e visual attive, heyciar archiviato, con id degli spazi ClickUp',

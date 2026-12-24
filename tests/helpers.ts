@@ -105,6 +105,8 @@ export async function costruisci(o: {
   clickup?: ClickUpApi;
   /** Variabili attive (#91): store, stato, riavvio e verifica delle integrazioni. Senza, il portale funziona come prima. */
   variabili?: DepsApp['variabili'];
+  /** Aggiornamento automatico da ClickUp (#191). Senza, il portale mostra i dati del DB. */
+  allineamento?: DepsApp['allineamento'];
 }) {
   const cfg = o.cfg ?? cfgTest();
   const blocco = new Blocco(cfg.forzaBlocco);
@@ -112,7 +114,7 @@ export async function costruisci(o: {
   const notif = notificheFinte();
   const eventi = creaEventi(o.pool, logMuto, notif, o.elaboratori ?? {}, () => blocco.bloccato);
   const strato = o.clickup ? creaStratoPortale(o.clickup, cfg.clickup!.cache) : undefined;
-  const app = await creaApp({ cfg, pool: o.pool, blocco, eventi, stripe: o.stripe, logger: (o.logger as never) ?? false, notif, dashboard: { otpStepUp: false, ...o.dashboard }, clickup: strato?.portale, variabili: o.variabili });
+  const app = await creaApp({ cfg, pool: o.pool, blocco, eventi, stripe: o.stripe, logger: (o.logger as never) ?? false, notif, dashboard: { otpStepUp: false, ...o.dashboard }, clickup: strato?.portale, variabili: o.variabili, allineamento: o.allineamento });
   return { app, blocco, eventi, notif, cfg, portale: strato?.portale, cache: strato?.cache };
 }
 
@@ -135,6 +137,14 @@ export function bustaClickup(progetto: string, o: { tipo?: 'fattura' | 'proforma
     dati_fonte: { clickup: { task_progetto_id: progetto, campo_relationship_id: 'campo-rel' } },
   };
 }
+
+/** I campi con gli id CLICKUP_CAMPO_* delle prove: il servizio controlla che la lista li abbia (#192). */
+export const CAMPI_CONFIGURATI: CampoLista[] = Object.entries(ENV_TEST)
+  .filter(([k]) => /^CLICKUP_CAMPO_.*_ID$/.test(k))
+  .map(([, id]) => ({ id, name: id, type: 'short_text', options: [] }));
+
+/** Una lista di documenti di prova completata con i campi configurati che non dichiara. */
+export const conConfigurati = (campi: CampoLista[]): CampoLista[] => [...campi, ...CAMPI_CONFIGURATI.filter((c) => !campi.some((x) => x.id === c.id))];
 
 /** ClickUp finto in memoria, con guasti simulabili. */
 export class ClickUpFinto implements ClickUpApi {
@@ -227,8 +237,8 @@ export class ClickUpFinto implements ClickUpApi {
     this.task.set(id, { lista: listId, chiave: null, collegati: [], numeri });
     return id;
   }
-  /** Campi delle liste: di partenza solo il menu "Business" con le tre attività (#80), come nelle liste reali. */
-  opzioni: CampoLista[] = [{ id: 'campo-business', name: 'Business', type: 'drop_down', options: [{ id: 'op-visual', name: 'visual' }, { id: 'op-reti', name: 'reti' }, { id: 'op-heyciar', name: 'heyciar' }] }];
+  /** Campi delle liste: di partenza il menu "Business" con le tre attività (#80) e i campi configurati in tests/setup/env.ts, come nelle liste reali (#192). */
+  opzioni: CampoLista[] = [...CAMPI_CONFIGURATI, { id: 'campo-business', name: 'Business', type: 'drop_down', options: [{ id: 'op-visual', name: 'visual' }, { id: 'op-reti', name: 'reti' }, { id: 'op-heyciar', name: 'heyciar' }] }];
   /** Campi propri di una lista (id lista -> campi); le liste senza voce hanno `opzioni`. */
   campiPerLista = new Map<string, CampoLista[]>();
   campiListaChiamate = 0;

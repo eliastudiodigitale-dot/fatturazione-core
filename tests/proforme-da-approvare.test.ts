@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { ErroreClickUp, type CampoLista } from '../src/clickup.js';
 import { fonteDaApi } from '../src/proforme-flusso.js';
-import { leggiProformeDaApprovare, normNome, numeroDi, scopriCampiProgetto, totaleProforma, vero, type FonteProforme } from '../src/proforme-da-approvare.js';
+import { leggiProformeDaApprovare, normNome, numeroDi, scopriCampiProgetto, vero, type FonteProforme } from '../src/proforme-da-approvare.js';
 import { ClickUpFinto } from './helpers.js';
 
 const VISUAL = '90158195857';
@@ -22,6 +22,7 @@ const CAMPI = (): CampoLista[] => [
   campo('f-inv', 'inviapf', 'date'),
   campo('f-mail', 'email lavoro', 'email'),
   campo('f-biz', 'Business', 'drop_down', ['visual', 'reti', 'heyciar']),
+  campo('f-vpf', 'valorepf', 'formula'),
 ];
 
 interface Prog {
@@ -35,7 +36,7 @@ interface Prog {
 }
 /** Progetto ammissibile (casella vera, pubTrackId, cliente collegato, email, Firmato per 1000) con le modifiche date. */
 function progetto(f: ClickUpFinto, id: string, o: Prog = {}) {
-  const campi: Record<string, string | null> = { 'f-pf': 'true', 'f-pub': `pub-${id}`, 'f-firm': '1000', 'f-mail': 'cliente@example.org', ...o.campi };
+  const campi: Record<string, string | null> = { 'f-pf': 'true', 'f-pub': `pub-${id}`, 'f-firm': '1000', 'f-vpf': '1000', 'f-mail': 'cliente@example.org', ...o.campi };
   return f.aggiungiCrm(LISTA, {
     id,
     nome: o.nome ?? `Progetto ${id}`,
@@ -66,13 +67,6 @@ describe('valori come nel flusso n8n', () => {
     expect(numeroDi('abc')).toBe(0);
     expect(numeroDi(null)).toBe(0);
     expect(numeroDi('')).toBe(0);
-  });
-  it('totale = Firmato per - sconto + extra + spese, mai sotto zero, zero se Firmato per non è positivo', () => {
-    expect(totaleProforma(1000, 100, 50, 20)).toBe(970);
-    expect(totaleProforma(100, 500, 0, 0)).toBe(0);
-    expect(totaleProforma(0, 0, 300, 20)).toBe(0);
-    expect(totaleProforma(-5, 0, 10, 0)).toBe(0);
-    expect(totaleProforma(100.1, 0.2, 0, 0)).toBe(99.9); // niente rumore dei decimali
   });
   it('vero: la casella di ClickUp e le forme che accettava n8n', () => {
     for (const v of ['true', true, 1, '1', 'si', 'SI', 'checked']) expect(vero(v), String(v)).toBe(true);
@@ -123,9 +117,9 @@ describe('selezione dei progetti', () => {
     expect(r.proforme.map((p) => p.task_id)).toEqual(['ok']);
     expect(r.liste[0]).toMatchObject({ stato: 'ok', trovate: 1, business: 'non_verificato' });
   });
-  it('una proforma per progetto, con nome, cliente, attività e totale calcolato come n8n', async () => {
+  it('una proforma per progetto, con nome, cliente, attività e totale preso da valorepf', async () => {
     const f = nuovo();
-    progetto(f, 'p1', { nome: 'Render Villa Bianchi', nomeCliente: 'Bianchi', campi: { 'f-firm': '1.234,50', 'f-sc': '34,50', 'f-ex': '100', 'f-sp': '20' } });
+    progetto(f, 'p1', { nome: 'Render Villa Bianchi', nomeCliente: 'Bianchi', campi: { 'f-firm': '1.234,50', 'f-sc': '34,50', 'f-ex': '100', 'f-sp': '20', 'f-vpf': '1320' } });
     const r = await leggi(f);
     expect(r.proforme).toHaveLength(1);
     expect(r.proforme[0]).toMatchObject({ numero: 'B1', task_id: 'p1', progetto: 'Render Villa Bianchi', cliente: 'Bianchi', totale: 1320, attivita: VISUAL, problemi: [] });
@@ -156,7 +150,7 @@ describe('problemi per riga (non bloccano l’elenco)', () => {
     const f = nuovo();
     progetto(f, 'senza-mail', { campi: { 'f-mail': null } });
     progetto(f, 'mail-strana', { campi: { 'f-mail': 'non-una-email' } });
-    progetto(f, 'zero', { campi: { 'f-firm': '0' } });
+    progetto(f, 'zero', { campi: { 'f-vpf': '0' } });
     progetto(f, 'tutto-ok');
     const r = await leggi(f);
     const per = Object.fromEntries(r.proforme.map((p) => [p.task_id, p.problemi]));

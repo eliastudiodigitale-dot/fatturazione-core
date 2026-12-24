@@ -89,7 +89,7 @@ describe('cablaggio dello strato ClickUp nel portale', () => {
     const finto = new ClickUpFinto();
     const { portale } = creaStratoPortale(finto, cfgTest().clickup!.cache);
     expect((await portale.nomeSpazio('901510121735'))).toBe('reti');
-    expect((await portale.campiLista('L')).map((c) => c.name)).toEqual(['Business']);
+    expect((await portale.campiLista('L')).map((c) => c.name)).toEqual(finto.opzioni.map((c) => c.name));
     finto.giu = true;
     await expect(portale.campiLista('L')).rejects.toBeInstanceOf(ErroreClickUpNonDisponibile);
     await expect(portale.nomeSpazio('901510121735')).rejects.toBeInstanceOf(ErroreClickUpNonDisponibile);
@@ -440,7 +440,7 @@ describe('ClickUpFinto: scritture sulle task CRM', () => {
     const finto = new ClickUpFinto();
     finto.campiPerLista.set('A', [{ id: 'a1', name: 'Solo A', type: 'text', options: [] }]);
     expect((await finto.campiLista('A')).map((c) => c.id)).toEqual(['a1']);
-    expect((await finto.campiLista('B')).map((c) => c.name)).toEqual(['Business']);
+    expect((await finto.campiLista('B')).map((c) => c.id)).toEqual(finto.opzioni.map((c) => c.id));
     finto.aggiungiCrm('LD', { id: 'd1', nome: 'doc', relazioni: { 'F-CLI': [{ id: 'p1', nome: 'Cliente Srl' }] } });
     expect((await finto.leggiTask('d1')).relazioni['F-CLI']).toEqual([{ id: 'p1', nome: 'Cliente Srl' }]);
   });

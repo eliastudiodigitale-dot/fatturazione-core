@@ -4,7 +4,7 @@ import { tipoLista, type Config, type CrmConfig, type Tipo } from './config.js';
 import { LOCK_CLICKUP } from './db.js';
 import { provaLockDocumento } from './lock-documento.js';
 import { businessDiAttivita, erroreDefinitivo, opzionePerNome } from './business-clickup.js';
-import { scopriCampoClienteDocumenti } from './clickup-campi.js';
+import { campiFacoltativiVerificati, campiNumerazioneAssenti, scopriCampoClienteDocumenti } from './clickup-campi.js';
 import { cercaOCreaCliente } from './clienti-pagamenti.js';
 import { chiaveDocumento, contieneChiave, ErroreClickUp, type CampoLista, type ClickUpApi, type NuovaTask, type ValoreCampo } from './clickup.js';
 import { aggiornaTask, cambiaStato, type Documento } from './documenti.js';
@@ -129,6 +129,23 @@ function unaVolta(notif: Notificatore, chiave: string): boolean {
 }
 
 /**
+ * Gli id configurati contro i campi veri della lista dei documenti (#192, una lettura in cache). Manca un campo della numerazione del documento: undefined e
+ * avviso, non si cerca e non si scrive (#4). Manca un campo facoltativo: ripiego per nome o campo saltato, con un avviso.
+ */
+function cfgVerificata(deps: DepsWorker, lista: string, d: Documento, campiLista: CampoLista[]): DepsWorker['cfg'] | undefined {
+  const assenti = campiNumerazioneAssenti(campiLista, deps.cfg.campi, [tipoLista(d.tipo)]);
+  if (assenti.length) {
+    deps.notif.anomalia('clickup_campi_numerazione_mancanti', { ref: d.ref, dettaglio: assenti.join(', '), azione: 'controllare i campi della lista dei documenti e gli id CLICKUP_CAMPO_*' });
+    return undefined;
+  }
+  const v = campiFacoltativiVerificati(campiLista, deps.cfg.campi);
+  const nomi = [...v.ripiegati, ...v.saltati];
+  if (nomi.length && unaVolta(deps.notif, `facoltativi|${lista}|${nomi.join()}`))
+    deps.notif.anomalia('clickup_campo_configurato_mancante', { dettaglio: nomi.join(', '), azione: 'controllare gli id CLICKUP_CAMPO_*: usato il campo con lo stesso nome se c’è, altrimenti saltato' });
+  return { ...deps.cfg, campi: v.campi };
+}
+
+/**
  * Campo "Business" della lista e voce dell'attività (#67, #80, #86): il campo si cerca per nome nei campi della lista, la voce confrontando il nome
  * dello spazio ClickUp dell'attività (l'attività è l'id dello spazio, #73) con le voci del menu. Per le etichette vecchie (n8n manda ancora l'alias) si
  * confronta l'alias stesso. Voce o campo mancanti: la task nasce lo stesso e si avvisa una sola volta; ClickUp non disponibile: l'errore sale (si ritenta).
@@ -175,7 +192,10 @@ async function usaTaskProforma(deps: DepsWorker, d: Documento, proformaId: strin
   const r = await deps.pool.query<{ clickup_task_id: string | null; stato: string }>('SELECT clickup_task_id, stato FROM documenti WHERE id = $1', [proformaId]);
   const taskId = r.rows[0]?.clickup_task_id;
   if (!taskId) return undefined;
-  const c = deps.cfg.campi;
+  const lista = listaPer(d, deps.cfg);
+  const cfg = cfgVerificata(deps, lista, d, await deps.api.campiLista(lista));
+  if (!cfg) return undefined;
+  const c = cfg.campi;
   const chiave = chiaveDocumento(d.tipo, d.anno, d.numero);
   const t = await deps.api.leggiTask(taskId);
   const attuale = String(t.campi[c.chiave] ?? '');
@@ -230,6 +250,9 @@ export async function assicuraTask(deps: DepsWorker, d: Documento): Promise<stri
   if (conv && d.tipo === 'fattura') return usaTaskProforma(deps, d, conv[1]!);
   const lista = listaPer(d, deps.cfg);
   const chiave = chiaveDocumento(d.tipo, d.anno, d.numero);
+  const campiLista = await deps.api.campiLista(lista);
+  const cfg = cfgVerificata(deps, lista, d, campiLista);
+  if (!cfg) return undefined;
   const trovate = await deps.api.cercaPerChiave(lista, chiave);
   if (trovate.length > 1) {
     deps.notif.anomalia('clickup_task_doppie', { chiave, task: trovate.join(',') });
@@ -240,7 +263,7 @@ export async function assicuraTask(deps: DepsWorker, d: Documento): Promise<stri
   if (id) {
     // Task già creata (conferma persa, riconciliazione): cliente e righe non servono, a meno del collegamento alla scheda cliente, che sta solo in RAM.
     dati = (deps.transito ?? transitoProcesso).leggi(d.ref);
-    if (!dati && deps.cfg.campi.cliente && d.fonte === 'clickup')
+    if (!dati && cfg.campi.cliente && d.fonte === 'clickup')
       deps.notif.anomalia('documento_cliente_non_collegato', { ref: d.ref, azione: 'dati in RAM non più disponibili (riavvio o scadenza): collegare a mano la scheda cliente in ClickUp' });
     // Pagamenti: dopo un riavvio i dati del cliente si rileggono dalla fonte, così la scheda si ritrova (o si collega) senza crearne un'altra.
     if (!dati && pagamentoDaCollegare(deps, d)) {
@@ -251,16 +274,15 @@ export async function assicuraTask(deps: DepsWorker, d: Documento): Promise<stri
   } else {
     const letto = await datiDelDocumento(deps, d);
     dati = letto.dati;
-    const campiLista = await deps.api.campiLista(lista);
     const business = await sceltaBusiness(deps, lista, d, campiLista);
     if (!dati) deps.notif.anomalia('documento_task_minima', { ref: d.ref, motivo: letto.motivo ?? 'dati_non_piu_disponibili', azione: 'la task non ha cliente né righe: completarla a mano in ClickUp' });
-    id = await deps.api.creaTask(lista, taskDaDocumento(d, deps.cfg, { campiLista, dati, business }));
+    id = await deps.api.creaTask(lista, taskDaDocumento(d, cfg, { campiLista, dati, business }));
   }
   const ck = (d.payload.dati_fonte as { clickup?: { task_progetto_id?: string; campo_relationship_id?: string } } | undefined)?.clickup;
-  const rel = ck?.campo_relationship_id ?? deps.cfg.campi.progetto;
+  const rel = ck?.campo_relationship_id ?? cfg.campi.progetto;
   if (ck?.task_progetto_id && rel) await deps.api.collegaProgetto(id, rel, ck.task_progetto_id);
-  if (dati?.clienteTaskId && deps.cfg.campi.cliente) await deps.api.collegaProgetto(id, deps.cfg.campi.cliente, dati.clienteTaskId);
-  else if (dati && pagamentoDaCollegare(deps, d)) await collegaClientePagamento(deps, d, lista, id, dati);
+  if (dati?.clienteTaskId && cfg.campi.cliente) await deps.api.collegaProgetto(id, cfg.campi.cliente, dati.clienteTaskId);
+  else if (dati && pagamentoDaCollegare(deps, d)) await collegaClientePagamento({ ...deps, cfg }, d, lista, id, dati);
   return id;
 }
 

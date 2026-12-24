@@ -7,7 +7,7 @@ import { LavoriInVolo, creaArresto, creaPianificatore } from './ciclo-vita.js';
 import { auditRiavvio, creaRiavvio } from './riavvio.js';
 import { creaVerificaIntegrazioni } from './integrazioni.js';
 import { transitoProcesso } from './transito.js';
-import { Blocco, controlloContatori } from './blocco.js';
+import { Blocco, avvisaBlocco, controlloContatori, type CampiAssenti } from './blocco.js';
 import { creaApp } from './app.js';
 import { creaEventi, type Elaboratore } from './eventi.js';
 import { creaNotificatore } from './notifiche.js';
@@ -19,6 +19,7 @@ import { creaStratoPortale } from './clickup-cache.js';
 import { FONTI_ESTERNE, FONTI_INTERNE, giroWorker, type DepsWorker } from './worker.js';
 import { riconcilia } from './riconciliazione.js';
 import { SlaStore } from './sla.js';
+import { INTERVALLO_ALLINEAMENTO_SEC, INTERVALLO_PRONTEZZA_SEC, creaAllineamento } from './allineamento-clickup.js';
 import { INTERVALLO_PROFORME_SEC, creaFlussoProforme } from './proforme-flusso.js';
 import { INTERVALLO_FATTURE_SEC, creaScannerFatture } from './fatture-scanner.js';
 import { contestoEmissione } from './emissione.js';
@@ -81,7 +82,13 @@ const rotazioneChiave =
     : undefined;
 await rotazioneChiave?.avvia();
 
-const app = await creaApp({ cfg, pool, blocco, eventi, stripe, notif, sla, clickup: portaleClickUp, variabili: { configStore, statoVariabili, riavvio, verificaIntegrazioni, rotazioneChiave } });
+// Aggiornamento automatico da ClickUp (#191): il giro periodico usa la corsia in secondo piano, l'apertura di Fatturazione quella del portale.
+const allineamento =
+  clickup && cfg.clickup && portaleClickUp
+    ? creaAllineamento({ pool, cu: cfg.clickup, lettore: { campiLista: (l) => clickup.campiLista(l), nomeSpazio: (s) => clickup.nomeSpazio(s), taskDocumenti: (l) => clickup.elencaTaskCrm(l) }, lettorePagina: portaleClickUp, notif, log: boot, pronto: async () => !blocco.bloccato && (await pool.query('SELECT 1').then(() => true, () => false)) })
+    : undefined;
+
+const app = await creaApp({ cfg, pool, blocco, eventi, stripe, notif, sla, clickup: portaleClickUp, allineamento, variabili: { configStore, statoVariabili, riavvio, verificaIntegrazioni, rotazioneChiave } });
 app.log.info({ config: riassuntoConfig(cfg) }, 'avvio');
 if ((cfg.stripe || cfg.gocardless) && !cfg.pagamentiTipo) app.log.warn('PAGAMENTI_TIPO_DOCUMENTO non impostata: webhook di pagamento disattivati');
 if (!clickup) app.log.warn('ClickUp non configurato: worker e confronto ClickUp disattivati');
@@ -90,14 +97,15 @@ const depsWorker: DepsWorker | undefined = clickup && cfg.clickup ? { pool, api:
 
 async function controllo() {
   try {
-    const problemi = await controlloContatori(pool, depsWorker ? { api: depsWorker.api, listId: depsWorker.cfg.listId } : undefined);
+    const assenti: CampiAssenti[] = [];
+    const problemi = await controlloContatori(pool, depsWorker ? { api: depsWorker.api, listId: depsWorker.cfg.listId } : undefined, assenti);
     // Senza ClickUp non si vedono i numeri già usati a mano: mai sbloccare alla cieca.
     if (!depsWorker && !cfg.avvioSenzaClickup) problemi.push('ClickUp non configurato: impossibile confrontare i numeri già usati');
     const prima = blocco.bloccato;
     blocco.esito(problemi);
     if (blocco.bloccato) app.log.warn({ motivo: blocco.motivo }, 'modalità bloccata');
     else if (prima) app.log.info('controllo contatori superato: servizio sbloccato');
-    for (const p of problemi) notif.anomalia('contatore', { dettaglio: p });
+    avvisaBlocco(notif, problemi, assenti);
   } catch (e) {
     blocco.esito([`controllo non eseguibile: ${(e as Error).message}`]);
     notif.anomalia('avvio_bloccato', { causa: 'controllo contatori non eseguibile (DB o ClickUp non raggiungibili)' });
@@ -136,6 +144,13 @@ if (clickup && cfg.clickup && cfg.fatture.scannerAttivo) {
 const exportRegistro = creaExportRegistro({ pool, cfg, cifratura: configStore.cifraturaInUso, notif, log: app.log, lavori });
 ogni(INTERVALLO_EXPORT_SEC, 'export registro', () => exportRegistro.giro());
 void exportRegistro.giro();
+// Prima lettura subito, senza ritardare l'ascolto; poi ogni 5 minuti. Non dipende dal blocco dei numeri: non ne riserva.
+if (allineamento) {
+  ogni(INTERVALLO_PRONTEZZA_SEC, 'prontezza', () => allineamento.osserva());
+  await allineamento.osserva();
+  ogni(INTERVALLO_ALLINEAMENTO_SEC, 'aggiornamento da ClickUp', () => allineamento.giro());
+  lavori.traccia(allineamento.giro());
+}
 let ultimoGiorno = '';
 ogni(60, 'riconciliazione', async () => {
   const ora = new Intl.DateTimeFormat('it-IT', { timeZone: 'Europe/Rome', hour: 'numeric', hourCycle: 'h23' }).format(new Date());

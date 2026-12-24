@@ -9,7 +9,7 @@ import { attivitaConsentita } from './api-comune.js';
 import { avvisiBusta, chiaveImpronta, contenutoCoincide, controllaBusta, datiTransito, payloadDaBusta, type Busta, type Cliente } from './busta.js';
 import { businessAttivo } from './business.js';
 import { inTransazione, type Interrogabile } from './db.js';
-import { ErroreStato, ErroreTotale, cambiaStato, perRef, refConversione, riserva, totaleRighe, vistaLeggera, type Documento } from './documenti.js';
+import { ErroreStato, ErroreTotale, cambiaStato, perRef, refConversione, rifiutaStorico, riserva, totaleRighe, vistaLeggera, type Documento } from './documenti.js';
 import { fatturaDiProforma, type Ambito } from './sql.js';
 import { ArchivioTransito, transitoProcesso } from './transito.js';
 import type pg from 'pg';
@@ -53,6 +53,7 @@ export async function controllaRifProforma(db: Interrogabile, ref: string): Prom
   const p = await perRef(db, ref);
   if (!p || p.tipo !== 'proforma') return { errore: 'rif_proforma: proforma inesistente', codice: 'proforma_inesistente' };
   if (p.stato === 'annullato') return { errore: 'rif_proforma: proforma annullata', codice: 'proforma_annullata' };
+  rifiutaStorico(p);
   return undefined;
 }
 
@@ -157,6 +158,7 @@ export async function convertiProforma(
     if (!lock.rows[0]) throw new ErroreStato(404, 'documento non trovato');
     const p = await proformaVisibile(c, ambito, ref);
     if (p.tipo !== 'proforma') throw new ErroreCrm(400, 'si può convertire solo una proforma', { codice: 'non_proforma' });
+    rifiutaStorico(p);
     if (p.stato === 'annullato') throw new ErroreCrm(409, 'proforma annullata: non si può convertire', { codice: 'proforma_annullata' });
     if (!p.business) throw new ErroreCrm(409, 'proforma senza attività: non si può convertire', { codice: 'business_mancante' });
     // Come per l'emissione (#4): attività archiviata o non in anagrafica, nessuna fattura.

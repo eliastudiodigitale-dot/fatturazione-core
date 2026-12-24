@@ -39,6 +39,16 @@ describe('client Gotenberg', () => {
     const nonPdf = await prova((async () => new Response('<html>no</html>', { status: 200 })) as unknown as typeof fetch);
     expect((nonPdf as ErroreGotenberg).motivo).toBe('risposta_non_valida');
   });
+  it('pronto(): blocca solo se non risponde o Chromium è giù', async () => {
+    const pronto = (risposta: () => Response) => creaGotenberg({ url: 'http://gotenberg:3000', fetchFn: (async () => risposta()) as unknown as typeof fetch }).pronto();
+    const salute = (chromium: string, stato: number) => () => Response.json({ details: { chromium: { status: chromium }, libreoffice: { status: 'down' } } }, { status: stato });
+    await expect(pronto(salute('up', 503))).resolves.toBeUndefined();
+    await expect(pronto(() => new Response('Not Found', { status: 404 }))).resolves.toBeUndefined();
+    await expect(pronto(() => new Response('', { status: 503 }))).resolves.toBeUndefined();
+    await expect(pronto(() => Response.json(null))).resolves.toBeUndefined();
+    await expect(pronto(salute('down', 503))).rejects.toMatchObject({ motivo: 'rifiutato' });
+    await expect(pronto(() => { throw new TypeError('rete'); })).rejects.toMatchObject({ motivo: 'rete' });
+  });
   it('non segue i redirect (redirect: error)', async () => {
     let visto: unknown;
     const fetchFn = (async (_u: string, init: { redirect?: string }) => {

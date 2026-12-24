@@ -20,7 +20,7 @@ import { clickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
 import { scopriCampoClienteDocumenti } from './clickup-campi.js';
 import type { Config } from './config.js';
 import { ErroreCrm } from './crm-ops.js';
-import { perRef, type Documento } from './documenti.js';
+import { perRef, type Documento, rifiutaStorico } from './documenti.js';
 import { ErroreEmail, type ClienteEmail } from './email-brevo.js';
 import { ErroreEmailCopia, costruisciEmailCopia } from './email-fattura-copia.js';
 import { T_FLAG, testoCampo, trova } from './fattura-sdi.js';
@@ -92,6 +92,7 @@ async function caricaFattura(deps: DepsCopia, chi: Richiedente, ref: string): Pr
   const d = await perRef(deps.pool, ref);
   if (!d || (chi.ambito.business !== null && (d.business === null || !chi.ambito.business.includes(d.business)))) throw ko(404, 'documento_non_trovato', 'documento non trovato');
   if (d.tipo !== 'fattura') throw ko(400, 'non_fattura', 'La copia di cortesia si invia solo per le fatture.');
+  rifiutaStorico(d);
   if (d.stato !== 'inviato_sdi' && d.stato !== 'consegnato') throw ko(409, 'fattura_non_inviata', 'La copia di cortesia si invia dopo "Segna inviata SDI": questa fattura non è ancora stata inviata allo SDI.');
   if (!d.clickup_task_id) throw ko(409, 'task_mancante', 'La fattura non ha la task in "proforme e fatture": la copia non si può segnare come inviata.');
   return d;

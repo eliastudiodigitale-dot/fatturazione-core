@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import type { Tipo } from './config.js';
 import { centesimi } from './busta.js';
+import { ErroreCrm } from './crm-ops.js';
 import { inTransazione, type Interrogabile } from './db.js';
 import { transizioneValida, type Stato } from './stati.js';
 
@@ -36,10 +37,18 @@ export interface Payload {
   dati_fonte?: Record<string, unknown>;
 }
 
-export const CAMPI_LEGGERI = 'ref, anno, tipo, numero, data_riserva, stato, fonte, business, clickup_task_id';
+export const CAMPI_LEGGERI = 'ref, anno, tipo, numero, data_riserva, stato, fonte, (SELECT bz.id FROM business bz WHERE bz.id = documenti.business) AS business, clickup_task_id';
 
 export function vistaLeggera(d: Pick<Documento, 'ref' | 'numero' | 'anno' | 'tipo' | 'stato' | 'data_riserva'>) {
   return { ref: d.ref, numero: d.numero, anno: d.anno, tipo: d.tipo, stato: d.stato, data_riserva: d.data_riserva };
+}
+
+/**
+ * I documenti importati dallo storico di ClickUp (fonte `storico`, #189) sono solo da leggere: nessun cambio di stato, pagamento, numero, email o scrittura in ClickUp
+ * parte da loro. Da chiamare dopo il controllo di visibilità.
+ */
+export function rifiutaStorico(d: Pick<Documento, 'fonte'>): void {
+  if (d.fonte === 'storico') throw new ErroreCrm(409, 'documento importato dallo storico: si può solo consultare', { codice: 'documento_storico' });
 }
 
 /** Ref della fattura nata dalla conversione di una proforma dal portale (#31): dipende solo dall'id della proforma, quindi non ne nascono due. ':' non è ammesso negli id scelti dal client. */
@@ -134,6 +143,7 @@ export async function cambiaStato(
     const r = await c.query<Documento>('SELECT * FROM documenti WHERE ref = $1 FOR UPDATE', [ref]);
     const d = r.rows[0];
     if (!d) throw new ErroreStato(404, 'documento non trovato');
+    rifiutaStorico(d);
     if (!transizioneValida(d.tipo, d.stato, a)) throw new ErroreStato(409, `transizione non consentita: ${d.stato} -> ${a}`);
     const u = await c.query<Documento>(
       `UPDATE documenti SET stato = $2,
@@ -170,7 +180,8 @@ export async function riepilogo(pool: pg.Pool, riservatoMaxOre: number) {
     pool.query(`SELECT anno, tipo, max(numero)::int AS ultimo FROM documenti GROUP BY 1, 2 ORDER BY 1 DESC, 2`),
     pool.query(`SELECT ref, tipo, anno, numero, data_riserva FROM documenti WHERE stato = 'riservato' AND data_riserva < now() - make_interval(hours => $1) ORDER BY id LIMIT 50`, [riservatoMaxOre]),
     pool.query(`SELECT fonte, count(*)::int AS n FROM eventi_ricevuti WHERE NOT elaborato AND ricevuto_il < now() - interval '15 minutes' GROUP BY 1`),
-    pool.query(`SELECT ${CAMPI_LEGGERI} FROM documenti ORDER BY id DESC LIMIT 20`),
+    // Lo storico importato non è "recente" (#189).
+    pool.query(`SELECT ${CAMPI_LEGGERI} FROM documenti WHERE fonte <> 'storico' ORDER BY id DESC LIMIT 20`),
   ]);
   return { conteggi: conteggi.rows, ultimi: ultimi.rows, riservati_vecchi: vecchi.rows, eventi_in_sospeso: sospesi.rows, recenti: rec.rows };
 }

@@ -6,7 +6,7 @@
 // pagamenti e documento insieme, così due richieste uguali non si incrociano e l'audit del chiamante riesce o fallisce nella stessa transazione.
 import { ErroreCrm } from './crm-ops.js';
 import type { Interrogabile } from './db.js';
-import { ErroreStato } from './documenti.js';
+import { ErroreStato, rifiutaStorico } from './documenti.js';
 import type { Notificatore } from './notifiche.js';
 import { CON_NOTA, TOT_DOC, type Ambito } from './sql.js';
 
@@ -100,6 +100,7 @@ interface RigaDocumento {
   ref: string;
   tipo: string;
   stato: string;
+  fonte: string;
   business: string | null;
   totale: string;
   data_pagamento: string | null;
@@ -114,7 +115,7 @@ interface RigaDocumento {
 async function bloccaDocumento(db: Interrogabile, where: { ref: string } | { id: string | number }, ambito?: Ambito): Promise<RigaDocumento> {
   const [campo, valore] = 'ref' in where ? ['d.ref', where.ref] : ['d.id', String(where.id)];
   const r = await db.query<RigaDocumento>(
-    `SELECT d.id, d.ref, d.tipo, d.stato, d.business, ${TOT_DOC} AS totale, to_char(d.data_pagamento, 'YYYY-MM-DD') AS data_pagamento, to_char(d.scadenza, 'YYYY-MM-DD') AS scadenza, d.metodo_pagamento
+    `SELECT d.id, d.ref, d.tipo, d.stato, d.fonte, d.business, ${TOT_DOC} AS totale, to_char(d.data_pagamento, 'YYYY-MM-DD') AS data_pagamento, to_char(d.scadenza, 'YYYY-MM-DD') AS scadenza, d.metodo_pagamento
        FROM documenti d WHERE ${campo} = $1 FOR UPDATE OF d`,
     [valore],
   );
@@ -187,6 +188,7 @@ export async function registraPagamentoDaPortale(
   if (!giornoValido(p.data)) throw rifiuta('data_non_valida', 'data non valida (AAAA-MM-GG)');
   const d = await bloccaDocumento(db, { ref }, ambito);
   soloFatturaViva(d);
+  rifiutaStorico(d);
   if (d.data_pagamento !== null) throw new ErroreCrm(409, 'fattura già pagata: per correggere togliere prima il pagamento', { codice: 'gia_pagata', data_pagamento: d.data_pagamento });
   if (p.data > oggiRoma()) throw rifiuta('data_futura', 'la data del pagamento non può essere nel futuro');
   const importo = p.importo ?? totaleDocumento(d);
@@ -204,6 +206,7 @@ export async function registraPagamentoDaPortale(
 export async function annullaPagata(db: Interrogabile, ambito: Ambito, ref: string): Promise<{ documento: RigaDocumento; prima: { data: string; metodo: string | null } }> {
   const d = await bloccaDocumento(db, { ref }, ambito);
   soloFatturaViva(d);
+  rifiutaStorico(d);
   if (d.data_pagamento === null) throw new ErroreCrm(409, 'fattura non pagata: non c’è un pagamento da togliere', { codice: 'non_pagata' });
   await db.query(`UPDATE documenti SET data_pagamento = NULL, metodo_pagamento = NULL, pagato_registrato_da = NULL WHERE id = $1`, [d.id]);
   return { documento: { ...d, data_pagamento: null, metodo_pagamento: null }, prima: { data: d.data_pagamento, metodo: d.metodo_pagamento } };

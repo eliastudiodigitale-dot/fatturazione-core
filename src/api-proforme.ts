@@ -121,15 +121,35 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
     return { attivo: true, configurato: true, totale: r.proforme.length, proforme: r.proforme, liste: r.liste, vecchio: r.vecchio };
   };
 
+  /** `?fresco=1` (apertura della pagina e "Aggiorna", non il contatore del menu): le liste si rileggono da ClickUp. */
+  const rinfresca = (req: { query: unknown }, liste: (string | undefined)[]) => {
+    if ((req.query as { fresco?: unknown }).fresco !== '1') return;
+    for (const l of liste) if (l) deps.clickup?.rinfrescaLista(l);
+  };
+  const listeProgetti = () => cfg.liste.map((l) => l.lista);
+
   // "Bozze da creare": progetti con lo stato "da creare pf" (anche se di tipo done in ClickUp). Si leggono anche con l'interruttore spento (la pagina le mostra, il
   // pulsante no): è una lettura del portale con la cache di 3 minuti, come le da approvare. Nessun dato nel DB o nei log.
   app.get(`${P}/bozze`, { preHandler: lettura }, async (req, reply): Promise<RispostaBozze> => {
     accesso(req);
     reply.header('Cache-Control', 'no-store');
     if (!deps.clickup || cfg.liste.length === 0) return { attivo: cfg.attivo, configurato: false, totale: 0, bozze: [], liste: [], vecchio: false };
+    rinfresca(req, listeProgetti());
     const r = await leggiBozzeDaCreare(fonteDaPortale(deps.clickup), cfg.liste, { verificaBusiness: true });
     return { attivo: cfg.attivo, configurato: true, totale: r.bozze.length, bozze: r.bozze, liste: r.liste, vecchio: r.vecchio };
   });
+
+  // Avvisi non bloccanti dell'ultima anteprima (#193): fuori dal documento, che resta identico al PDF. Solo id della task e una frase fissa, in RAM.
+  const avvisiAnteprima = new Map<string, string>();
+  app.get<{ Params: { taskId: string } }>(
+    `${P}/:taskId/anteprima/avviso`,
+    { preHandler: lettura, schema: { params: obj({ taskId: taskIdSchema }, ['taskId']) } },
+    async (req, reply) => {
+      accesso(req);
+      reply.header('Cache-Control', 'no-store');
+      return { avviso: avvisiAnteprima.get(req.params.taskId) ?? null };
+    },
+  );
 
   // Anteprima (P2): lo stesso HTML del PDF, generato in RAM a ogni richiesta, mai salvato. GET senza effetti: serve come `src` dell'iframe. Solo task che risultano
   // nell'elenco da approvare. Chi chiede JSON (Accept: application/json) riceve l'errore come JSON { errore, messaggio }, gli altri una pagina d'errore leggibile.
@@ -146,6 +166,7 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
         if (json) return reply.code(stato).header('Cache-Control', 'no-store').send({ errore: codice, messaggio, ...(mancanti ? { mancanti } : {}) });
         return reply.code(stato).headers(intestazioni).send(paginaErrore(nonce, messaggio, codice, mancanti));
       };
+      avvisiAnteprima.delete(req.params.taskId);
       if (!deps.clickup) return fallimento(409, 'flusso_non_attivo', 'ClickUp non è configurato: il flusso proforme non può funzionare.');
       let esito;
       try {
@@ -158,6 +179,10 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
         return fallimento(stato, stato === 502 ? 'clickup_non_disponibile' : 'clickup_coda_piena', 'ClickUp non risponde: riprova tra poco.');
       }
       if (!esito.ok) return fallimento(esito.stato, esito.codice, esito.messaggio, esito.mancanti);
+      if (esito.avviso) {
+        if (avvisiAnteprima.size >= 200) avvisiAnteprima.clear();
+        avvisiAnteprima.set(req.params.taskId, esito.avviso);
+      }
       // Nel log solo il fatto (mai nomi, importi o id del cliente).
       req.log.info({ evento: 'proforma_anteprima' }, 'anteprima proforma generata');
       return reply.code(200).headers(intestazioni).send(esito.html);
@@ -167,6 +192,7 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
   app.get(`${P}/da-approvare`, { preHandler: lettura }, async (req, reply) => {
     accesso(req);
     reply.header('Cache-Control', 'no-store');
+    if (cfg.attivo) rinfresca(req, listeProgetti());
     return leggi(true);
   });
 
@@ -274,6 +300,7 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
     const base = { email_configurata: emailConfigurata, totale: 0, documenti: [] as DocumentoDaInviare[], vecchio: false };
     if (!cfg.attivo) return { attivo: false, configurato: false, ...base } satisfies RispostaDaInviare;
     if (!deps.clickup || cfg.liste.length === 0) return { attivo: true, configurato: false, ...base } satisfies RispostaDaInviare;
+    rinfresca(req, [deps.cfg.clickup?.listId.proforma]);
     const r = await elencaDaInviare({ ...depsApprovazione(req), email: clienteEmail(req) });
     return { attivo: true, configurato: true, email_configurata: emailConfigurata, totale: r.documenti.length, documenti: r.documenti, vecchio: r.vecchio } satisfies RispostaDaInviare;
   });

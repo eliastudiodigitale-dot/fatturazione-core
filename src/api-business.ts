@@ -14,6 +14,7 @@ import { avvisiCollegati, cambiaStatoBusiness, creaBusiness, dettaglioBusiness, 
 import { richiediAccessoRecente } from './dashboard-auth.js';
 import { inTransazione } from './db.js';
 import { ErroreCrm, inCsv } from './crm-ops.js';
+import { DA_VERIFICARE } from './sql.js';
 
 type Q = Record<string, string | undefined>;
 const MINUTI_ACCESSO_RECENTE = 15;
@@ -228,6 +229,7 @@ export function registraBusiness(app: FastifyInstance, deps: DepsOperativo, guar
   // ------------------------------------------------------------ utenti (sola lettura: i ruoli restano su Keycloak, #58 D10)
   app.get(`${P}/utenti`, { preHandler: lettura }, async (req) => {
     consenti(ctx(req).p.utenti, 'vedere gli utenti');
+    const note = new Set((await pool.query<{ id: string }>('SELECT id FROM business')).rows.map((x) => x.id));
     const [u, k] = await Promise.all([
       pool.query(`SELECT sub, ruoli, business, ultimo_accesso FROM utenti_dashboard ORDER BY sub LIMIT 500`),
       pool.query<{ valore: unknown }>(`SELECT valore FROM impostazioni WHERE chiave = $1`, [CHIAVE_URL_KEYCLOAK]),
@@ -242,7 +244,8 @@ export function registraBusiness(app: FastifyInstance, deps: DepsOperativo, guar
       }
     }
     return {
-      utenti: u.rows,
+      // Le attività che non sono nella tabella (attributi Keycloak da sistemare) non escono (#187).
+      utenti: u.rows.map((x: { business: unknown }) => (Array.isArray(x.business) ? { ...x, business: x.business.map((b: string) => (b === '*' || note.has(b) ? b : DA_VERIFICARE)) } : x)),
       // Ruoli e attività si cambiano su Keycloak. L'indirizzo è un campo di configurazione (impostazione utenti.keycloak_url), mai dedotto.
       gestione_keycloak: { etichetta: 'Gestisci su Keycloak', url },
     };

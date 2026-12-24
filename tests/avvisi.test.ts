@@ -6,6 +6,7 @@ import { firma } from '../src/dashboard-auth.js';
 import { creaNotificatore, type Notificatore } from '../src/notifiche.js';
 import { CATALOGO, MAX_TELEGRAM, REPO, messaggioTelegram, soluzioneDi, voceDi } from '../src/avvisi-catalogo.js';
 import { creaArchivioAvvisi, improntaAvviso, pianificaPulizia, pulisciAvvisi, type ArchivioAvvisi } from '../src/avvisi.js';
+import { avvisaBlocco } from '../src/blocco.js';
 import { LavoriInVolo, creaPianificatore } from '../src/ciclo-vita.js';
 import { admin, cfgTest, costruisci, logCatturato, logMuto, notificheFinte, poolApp, svuota } from './helpers.js';
 
@@ -231,9 +232,9 @@ describe('Telegram: solo i critici, con la soluzione e il comando', () => {
     expect(m).not.toMatch(/[⚠️🔐]/u);
   });
 
-  it('i sei critici hanno Telegram, più la sola eccezione voluta delle proforme da approvare (#103); tutti gli altri codici del catalogo e quelli sconosciuti mai', async () => {
+  it('i sette critici hanno Telegram, più la sola eccezione voluta delle proforme da approvare (#103); tutti gli altri codici del catalogo e quelli sconosciuti mai', async () => {
     const critici = Object.entries(CATALOGO).filter(([, v]) => v.gravita === 'critico').map(([k]) => k);
-    expect(critici.sort()).toEqual(['avvio_bloccato', 'chiave_kid_mancante', 'contatore', 'export_in_ritardo', 'pagamenti_migrazione_006_mancante', 'variabili_ripiego']);
+    expect(critici.sort()).toEqual(['avvio_bloccato', 'blocco_campi_numerazione', 'chiave_kid_mancante', 'contatore', 'export_in_ritardo', 'pagamenti_migrazione_006_mancante', 'variabili_ripiego']);
     // L'unica voce non critica con Telegram: se ne compare un'altra, va decisa (#103), non aggiunta in silenzio.
     expect(Object.entries(CATALOGO).filter(([, v]) => v.gravita !== 'critico' && v.telegram).map(([k]) => k)).toEqual(['proforme_da_approvare']);
     const { n, inviati } = notificatore();
@@ -241,17 +242,42 @@ describe('Telegram: solo i critici, con la soluzione e il comando', () => {
     n.anomalia('codice_mai_visto', { causa: 'prova' });
     await attendi(n);
     await flush();
-    expect(inviati).toHaveLength(7);
-    expect(inviati.filter((m) => m.startsWith('CRITICO: '))).toHaveLength(6); // i critici portano ancora la soluzione completa
+    expect(inviati).toHaveLength(8);
+    expect(inviati.filter((m) => m.startsWith('CRITICO: '))).toHaveLength(7); // i critici portano ancora la soluzione completa
     expect(inviati.filter((m) => !m.startsWith('CRITICO: '))).toEqual(['Proforme da approvare: 0 proforme in attesa.\nApri il portale: voce Proforme da approvare (#/proforme).']);
     // gli altri sono comunque nel DB, per gravità
     const r = await righe();
     expect(r).toHaveLength(Object.keys(CATALOGO).length + 1);
     expect(r.find((x) => x.codice === 'codice_mai_visto')!.gravita).toBe('errore');
-    expect(r.filter((x) => x.gravita === 'critico')).toHaveLength(6);
+    expect(r.filter((x) => x.gravita === 'critico')).toHaveLength(7);
     expect(r.filter((x) => x.gravita === 'normale').map((x) => x.codice).sort()).toEqual(
       Object.entries(CATALOGO).filter(([, v]) => v.gravita === 'normale').map(([k]) => k).sort(),
     );
+  });
+
+  it('servizio fermo per campi spariti: avviso critico con campo e lista nel titolo, niente riallineamento, una volta sola', async () => {
+    const { n, inviati } = notificatore();
+    const problemi = ['lista 1: campi della numerazione non trovati in ClickUp (Anno, nr-fattura): controllare gli id CLICKUP_CAMPO_*'];
+    const assenti = [{ lista: 'Elenco documenti', campi: ['Anno', 'nr-fattura'] }];
+    avvisaBlocco(n, problemi, assenti);
+    avvisaBlocco(n, problemi, assenti);
+    await attendi(n);
+    await flush();
+    expect(inviati).toHaveLength(1);
+    const m = inviati[0]!;
+    expect(m.split('\n')[0]).toBe('CRITICO: Servizio fermo: in ClickUp mancano i campi «Anno, nr-fattura» nella lista «Elenco documenti»');
+    expect(m).toContain(`cd ${REPO} && scripts/rilascio/correggi-config.sh`);
+    expect(m).toContain(`cd ${REPO} && git add k8s/app.yaml && git commit -m`);
+    expect(m).toMatch(/git log --oneline @\{u\}\.\.HEAD; S=\$\(git diff --name-only/);
+    expect(m.indexOf('commit -m')).toBeLessThan(m.indexOf('commit da inviare'));
+    expect(m).not.toContain('togli-campo');
+    expect(m.length).toBeLessThanOrEqual(MAX_TELEGRAM);
+    expect(m).toContain('readyz 503');
+    expect(m).not.toContain('riallinea');
+    expect(m).toContain('campi: Anno, nr-fattura');
+    const [r, ...altre] = await righe();
+    expect(altre).toEqual([]);
+    expect(r).toMatchObject({ codice: 'blocco_campi_numerazione', gravita: 'critico' });
   });
 
   it('il contatore indietro dà il comando di riallineamento già compilato (anno, tipo, massimo), sia su Telegram sia nel portale', async () => {

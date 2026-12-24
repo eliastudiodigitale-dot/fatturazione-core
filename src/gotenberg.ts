@@ -9,7 +9,10 @@ export class ErroreGotenberg extends Error {
 }
 
 /** Converte un documento HTML (un solo file index.html, senza risorse esterne) in PDF. */
-export type ConvertiInPdf = (html: string) => Promise<Buffer>;
+export type ConvertiInPdf = ((html: string) => Promise<Buffer>) & {
+  /** Prova leggera (`GET /health`): fallisce se Gotenberg non risponde o se Chromium è giù. Serve prima di riservare un numero. */
+  pronto(): Promise<void>;
+};
 
 export interface OpzioniGotenberg {
   /** Indirizzo interno senza barra finale, es. http://gotenberg:3000. */
@@ -24,7 +27,7 @@ const PDF_MAX_BYTE = 20 * 1024 * 1024;
 
 export function creaGotenberg(o: OpzioniGotenberg): ConvertiInPdf {
   const f = o.fetchFn ?? fetch;
-  return async (html) => {
+  const converti = async (html: string): Promise<Buffer> => {
     const form = new FormData();
     form.append('files', new Blob([html], { type: 'text/html; charset=utf-8' }), 'index.html');
     form.append('preferCssPageSize', 'true');
@@ -63,4 +66,16 @@ export function creaGotenberg(o: OpzioniGotenberg): ConvertiInPdf {
     if (pdf.length < 8 || pdf.subarray(0, 5).toString('latin1') !== '%PDF-') throw new ErroreGotenberg('risposta_non_valida');
     return pdf;
   };
+  const pronto = async (): Promise<void> => {
+    let res: Response;
+    try {
+      res = await f(`${o.url}/health`, { redirect: 'error', signal: AbortSignal.timeout(5_000) });
+    } catch {
+      throw new ErroreGotenberg('rete');
+    }
+    // Conta solo Chromium (LibreOffice giù dà 503 ma i PDF da HTML escono). Senza /health o senza il dettaglio dei moduli: il servizio risponde, si prosegue.
+    const salute = (await res.json().catch(() => undefined)) as { details?: { chromium?: { status?: unknown } } } | null | undefined;
+    if (salute?.details?.chromium?.status === 'down') throw new ErroreGotenberg('rifiutato');
+  };
+  return Object.assign(converti, { pronto });
 }

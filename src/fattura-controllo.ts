@@ -9,6 +9,7 @@ import { Rifiuto, type Giro } from './eventi.js';
 import { ErroreClickUp, ErroreCodaClickUpPiena, listeUniche, type TaskCrm } from './clickup.js';
 import { clickUpNonDisponibile } from './clickup-cache.js';
 import { controllaContatore, fattureInClickUp, scopriCampiFattura, type FatturaInClickUp, type OpClickUp } from './fattura-sdi.js';
+import { campiNumerazioneAssenti } from './clickup-campi.js';
 import type { Notificatore } from './notifiche.js';
 import { oggiRoma } from './pagamenti.js';
 
@@ -27,10 +28,12 @@ export interface DepsControlloFatture {
 export type ControlloFatture = (o?: { taskProforma?: string | null; giro?: Giro }) => Promise<void>;
 
 class CampoNumeroMancante extends Error {}
+class CampiNumerazioneAssenti extends Error {}
 
 /** Perché ClickUp non si è letto: solo codici. */
 function causaLettura(e: unknown): string {
   if (e instanceof CampoNumeroMancante) return 'campo_nr_fattura_mancante';
+  if (e instanceof CampiNumerazioneAssenti) return 'campi_numerazione_mancanti';
   if (e instanceof ErroreCodaClickUpPiena || (e as Error).cause instanceof ErroreCodaClickUpPiena) return 'coda_clickup_piena';
   if (clickUpNonDisponibile(e)) return 'clickup_non_disponibile';
   return e instanceof ErroreClickUp ? `clickup_http_${e.status}` : 'errore_di_lettura';
@@ -46,6 +49,8 @@ export function creaControlloFatture(deps: DepsControlloFatture): ControlloFattu
       const out: Lettura = [];
       for (const lista of listeUniche(cu.listId)) {
         const campiLista = await ops.campiLista(lista);
+        // Id configurati che la lista non ha più: non si riserva, un campo sparito non vuol dire "nessun numero" (#192).
+        if (campiNumerazioneAssenti(campiLista, cu.campi, lista === cu.listId.fattura ? ['fattura'] : []).length) throw new CampiNumerazioneAssenti();
         const c = scopriCampiFattura(campiLista, cu.campi);
         if (!c.numero.id && lista === cu.listId.fattura) throw new CampoNumeroMancante();
         const task = await ops.taskLista(lista);
