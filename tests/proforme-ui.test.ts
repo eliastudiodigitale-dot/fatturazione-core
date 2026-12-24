@@ -259,7 +259,7 @@ describe('pagina Proforme da approvare', () => {
     }
     const nota = tutti(t.radice(), (n) => n.getAttribute('id') === 'pf-nota')[0]!;
     expect(nota.textContent).toContain('Approva assegna il numero vero');
-    expect(nota.textContent).toContain('non numeri di documento');
+    expect(nota.textContent).toContain('Rifiuta non consuma numeri');
     expect(t.richieste).toHaveLength(3); // elenco da approvare + bozze da creare + elenco da inviare
     expect(t.chiamate).toEqual([]);
   });
@@ -436,10 +436,10 @@ describe('Approva e Rifiuta (P3)', () => {
     expect(area.getAttribute('maxlength')).toBe('2000');
     expect(area.parentNode!.tagName).toBe('label');
     expect(area.parentNode!.textContent).toContain('Note per il cliente (facoltative)');
-    expect(n.corpo.textContent).toContain('solo nel corpo dell’email, non nel PDF');
+    expect(n.corpo.textContent).toContain('solo nell’email, non nel PDF');
     const email = pulsante(n.corpo, 'Invia email');
     expect(email.disabled).toBe(false); // P4: l'invio è attivo (Brevo configurato)
-    expect(tutti(n.corpo, (x) => x.getAttribute('id') === 'pf-email-h')[0]!.textContent).toContain('con il PDF in allegato');
+    expect(tutti(n.corpo, (x) => x.getAttribute('id') === 'pf-email-h')[0]!.textContent).toContain('con il PDF, copia all’amministrazione');
     // Salva note: POST con il testo; Chiudi chiude
     (area as unknown as { value: string }).value = 'Grazie per la pazienza';
     pulsante(n.corpo, 'Salva note').ascolti.click![0]!();
@@ -579,8 +579,8 @@ describe('Approvate da inviare e Invia email (P4)', () => {
     perTag(t.radice(), 'button').filter((b) => b.getAttribute('aria-label') === 'Invia email della proforma 16/2026')[0]!.ascolti.click![0]!();
     const w = t.finestre[0]!;
     expect(w.titolo).toBe('Invia la proforma 16/2026');
-    expect(w.corpo.textContent).toContain('Ci sono già note salvate');
-    expect(w.corpo.textContent).toContain('solo nel corpo dell’email, non nel PDF');
+    expect(w.corpo.textContent).toContain('restano quelle salvate');
+    expect(w.corpo.textContent).toContain('solo nell’email, non nel PDF');
     const area = perTag(w.corpo, 'textarea')[0]!;
     expect(area.getAttribute('maxlength')).toBe('2000');
     expect(area.parentNode!.textContent).toContain('Note per il cliente (facoltative)');

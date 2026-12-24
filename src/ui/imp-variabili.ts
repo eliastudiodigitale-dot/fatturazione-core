@@ -3,17 +3,16 @@
 // I segreti non si leggono mai: il campo password è solo di scrittura, si svuota appena parte la richiesta e il valore non finisce in nessuno stato.
 // Variabili attive (#91, #100): dopo un salvataggio il servizio si riavvia da solo; la pagina lo dice, aspetta il processo nuovo (rotta /servizio, che cambia
 // avvio_id a ogni avvio: /healthz risponderebbe anche dal processo vecchio che sta per chiudersi), ricarica e mostra l'esito delle integrazioni (verde/rosso,
-// sempre anche a parole). Per ogni variabile si mostra solo da dove viene il valore in uso (portale o ambiente), mai il valore di un segreto.
+// sempre anche a parole). Per ogni variabile si mostra solo da dove viene il valore in uso (portale o server), mai il valore di un segreto.
 export const IMP_VARIABILI = String.raw`
 // ---------------------------------------------------------------- Impostazioni > Variabili
 function imp_var_norm(s){return String(s==null?'':s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'');}
-function imp_var_filtri(){return [['tutte','Tutte'],['impostate','Impostate'],['non','Non impostate'],['segreti','Segreti']];}
-/** Un segreto con la cifratura spenta ha stato sconosciuto: non è né "impostato" né "non impostato". */
+function imp_var_filtri(){return [['tutte','Tutte'],['db','Dal portale'],['env','Dal server'],['nessuna','Senza valore'],['segreti','Segreti']];}
+/** Da dove viene il valore in uso: 'db' (portale), 'env' (server) o 'nessuna'. Se il servizio non lo dice si sa solo di quelli salvati nel portale ('' = ignoto). */
+function imp_var_da(v){return v.origine||(v.impostata===true?'db':'');}
 function imp_var_in_filtro(v,f){
-  if(f==='impostate')return v.impostata===true;
-  if(f==='non')return v.impostata===false;
   if(f==='segreti')return v.segreta===true;
-  return true;
+  return f==='tutte'||imp_var_da(v)===f;
 }
 /** Ricerca su chiave e descrizione (tutte le parole, senza maiuscole e accenti) e filtro a chip. */
 function imp_var_filtra(voci,q,f){
@@ -56,7 +55,7 @@ function imp_var_errore(v,raw){
     if(s==='')return 'Scegli un valore';
     return ok.indexOf(s)>=0?'':'Valori ammessi: '+ok.join(', ');
   }
-  if(s==='')return 'Il valore non può essere vuoto: per tornare all’ambiente usa «Ripristina»';
+  if(s==='')return 'Il valore non può essere vuoto: per tornare a quello del server usa «Ripristina»';
   var mx=v.lunghezza_max||5000;
   if(s.length>mx)return 'Valore troppo lungo (al massimo '+mx+' caratteri)';
   if(CTL.test(s))return 'Il valore contiene caratteri non ammessi';
@@ -68,25 +67,25 @@ function imp_var_valore(v,raw){
   var s=String(raw).trim();
   return v.tipo==='intero'?Number(s):s;
 }
-/** Testo e tono dello stato di una voce. */
+/** Etichetta (da dove viene il valore in uso), tono e riga con ciò che è salvato nel portale. */
 function imp_var_stato(v){
-  var da=function(x){return x?' da '+x:'';};
-  if(v.stato)return {testo:'Stato non disponibile: manca la chiave di cifratura',etichetta:'Non disponibile',tono:'ambra'};
-  if(v.impostata)return {testo:'Impostata'+(v.impostata_il?' il '+data(v.impostata_il):'')+da(v.impostata_da),etichetta:'Impostata',tono:'verde'};
-  if(v.revocata_il)return {testo:'Revocata il '+data(v.revocata_il)+da(v.revocata_da)+': vale l’ambiente',etichetta:'Revocata',tono:'rosso'};
-  return {testo:'Non impostata: vale l’ambiente',etichetta:'Non impostata',tono:''};
+  var da=function(x){return x?' da '+x:'';},o=imp_var_da(v);
+  var et=o==='db'?'Dal portale':o==='env'?'Dal server':o==='nessuna'?'Senza valore':v.stato?'Non disponibile':'';
+  var testo=v.stato?'Manca la chiave di cifratura'
+    :v.impostata?'Salvata nel portale'+(v.impostata_il?' il '+data(v.impostata_il):'')+da(v.impostata_da)
+    :v.revocata_il?'Revocata il '+data(v.revocata_il)+da(v.revocata_da):'';
+  return {testo:testo,etichetta:et,tono:o==='db'?'verde':v.stato?'ambra':''};
 }
-/** Da dove viene il valore IN USO nel servizio (solo l'origine, mai i valori). null se il servizio non ha mandato l'informazione. */
+/** Solo quando il valore in uso non è quello che ci si aspetta: scartato, da attivare o da togliere al riavvio. Mai i valori. */
 function imp_var_uso(v){
   if(!v.origine)return null;
   if(v.scartata){
-    var perche=v.scartata==='non_valido'?'valore non valido':v.scartata==='non_decifrabile'?'il valore non si decifra':'cifratura non configurata';
-    return {testo:'Il valore del portale non è stato usato all’avvio ('+perche+'): vale l’ambiente',tono:'rosso'};
+    var perche=v.scartata==='non_valido'?'non valido':v.scartata==='non_decifrabile'?'non si decifra':'cifratura non configurata';
+    return {testo:'Valore del portale non usato: '+perche,tono:'rosso'};
   }
   var salvata=v.impostata===true;
-  if(v.origine==='db')return salvata?{testo:'In uso: valore del portale',tono:''}:{testo:'Ancora in uso fino al riavvio: il valore del portale è stato tolto',tono:'ambra'};
-  if(salvata)return {testo:'Salvata, non ancora in uso: lo sarà dopo il riavvio',tono:'ambra'};
-  return {testo:v.origine==='env'?'In uso: valore dell’ambiente':'Nessun valore: vale il predefinito del servizio',tono:''};
+  if(v.origine==='db')return salvata?null:{testo:'Tolto dal portale: resta in uso fino al riavvio',tono:'ambra'};
+  return salvata?{testo:'Salvata: si usa dopo il riavvio',tono:'ambra'}:null;
 }
 /** Messaggio d'errore del servizio senza il prefisso "CHIAVE: " (la chiave è già lì accanto). */
 function imp_var_msg(k,e){
@@ -113,7 +112,7 @@ function imp_var_controllo(v,cambio){
     nodo=E('label',{class:'ck'},[ctrl,E('span',{id:idl,text:'Attivo'})]);
     leggi=function(){return ctrl.checked;};iniz=ctrl.checked;
   }else if(v.tipo==='enum'){
-    ctrl=sel(idc,(v.valori||[]).map(function(x){return [x,x];}),v.impostata?v.valore:'','Non impostata (vale l’ambiente)');
+    ctrl=sel(idc,(v.valori||[]).map(function(x){return [x,x];}),v.impostata?v.valore:'','Nessun valore nel portale');
     ctrl.setAttribute('aria-labelledby',lab);
     nodo=E('label',{class:'f'},[E('span',{id:idl,text:'Valore'}),ctrl]);
     leggi=function(){return ctrl.value;};iniz=ctrl.value;
@@ -125,7 +124,7 @@ function imp_var_controllo(v,cambio){
     leggi=function(){return ctrl.value;};iniz=ctrl.value;
   }
   ctrl.addEventListener('input',cambio);ctrl.addEventListener('change',cambio);
-  ctrl.setAttribute('aria-describedby','imp-d-'+k+' imp-s-'+k+' imp-u-'+k+' imp-e-'+k);
+  ctrl.setAttribute('aria-describedby','imp-d-'+k+' imp-o-'+k+' imp-s-'+k+' imp-u-'+k+' imp-e-'+k);
   return {nodo:nodo,ctrl:ctrl,leggi:leggi,iniz:iniz};
 }
 /** Una riga: a sinistra chiave, descrizione e stato, a destra editor, pulsanti ed errore. Ritorna {nodo, ctrl, agg, errore, voce, occupata}. */
@@ -174,7 +173,7 @@ function imp_var_riga(C,v){
     imp_var_esegui(C,R,function(){return chiama('PUT',url,{valore:imp_var_valore(v,raw)});},k+' salvata');
   }
   function ripristina(){
-    chiedi('Ripristinare «'+k+'»?','Il valore salvato nel portale viene tolto e la voce torna a non essere impostata: vale il valore dell’ambiente.'+(sporca()?' Le modifiche non salvate andranno perse.':''),'Ripristina',function(){
+    chiedi('Ripristinare «'+k+'»?','Il valore del portale viene tolto: vale quello del server.'+(sporca()?' Le modifiche non salvate andranno perse.':''),'Ripristina',function(){
       imp_var_esegui(C,R,function(){return chiama('DELETE',url);},k+' ripristinata');
     });
   }
@@ -183,7 +182,7 @@ function imp_var_riga(C,v){
     if(R.occupata||spento)return;
     var e=imp_var_errore(v,c.ctrl.value);
     if(e){c.ctrl.value='';errore(e);c.ctrl.focus();return;}
-    chiedi((v.impostata?'Sostituire':'Impostare')+' «'+k+'»?',(v.impostata?'Il valore attuale viene sovrascritto e non si può recuperare. ':'')+'Il nuovo valore viene cifrato e salvato: dopo non si potrà più leggere.',v.impostata?'Sostituisci':'Imposta',function(){
+    chiedi((v.impostata?'Sostituire':'Impostare')+' «'+k+'»?',(v.impostata?'Il valore attuale non si può recuperare. ':'')+'Il nuovo valore non si potrà più leggere.',v.impostata?'Sostituisci':'Imposta',function(){
       imp_var_esegui(C,R,function(){
         var e2=imp_var_errore(v,c.ctrl.value),p=e2?Promise.reject(new Error(e2)):chiama('PUT',url,{valore:c.ctrl.value});
         c.ctrl.value='';
@@ -193,7 +192,7 @@ function imp_var_riga(C,v){
   }
   function revoca(){
     if(R.occupata||spento)return;
-    chiedi('Revocare «'+k+'»?','Il valore salvato nel portale viene sovrascritto e non si può recuperare. Per usare di nuovo il segreto dovrai inserirne uno nuovo.','Revoca',function(){
+    chiedi('Revocare «'+k+'»?','Il valore salvato nel portale non si può recuperare.','Revoca',function(){
       imp_var_esegui(C,R,function(){c.ctrl.value='';return chiama('DELETE',url);},k+' revocata');
     });
   }
@@ -204,10 +203,10 @@ function imp_var_riga(C,v){
   aggiorna();
   var uso=imp_var_uso(v);
   var info=E('div',{class:'col'},[
-    E('div',{class:'row w'},[imp_var_chiave(k,'imp-k-'+k),tag(st.etichetta,st.tono),segreta?tag('Segreto'):null]),
+    E('div',{class:'row w'},[imp_var_chiave(k,'imp-k-'+k),st.etichetta?E('span',{id:'imp-o-'+k},tag(st.etichetta,st.tono)):null,segreta?tag('Segreto'):null]),
     E('div',{id:'imp-d-'+k,text:v.descrizione}),
     E('div',{class:'mut',id:'imp-s-'+k,text:st.testo}),
-    uso?E('div',{class:'row w',id:'imp-u-'+k},[tag(uso.tono==='rosso'?'Scartata':uso.tono==='ambra'?'In attesa':'In uso',uso.tono),E('span',{class:'mut',text:uso.testo})]):null
+    uso?E('div',{class:'row w',id:'imp-u-'+k},[tag(uso.tono==='rosso'?'Scartata':'In attesa',uso.tono),E('span',{class:'mut',text:uso.testo})]):null
   ]);
   R.nodo=E('div',{class:'li',role:'group','aria-labelledby':'imp-k-'+k},E('div',{class:'sp'},E('div',{class:'campi'},[info,E('div',{class:'col'},[c.nodo,acts,errBox])])));
   return R;
@@ -284,10 +283,6 @@ function imp_var_disegna(C){
   corpo.textContent='';corpo.removeAttribute('aria-busy');
   C.righe={};
   C.voci.forEach(function(v){C.righe[v.chiave]=imp_var_riga(C,v).nodo;});
-  corpo.appendChild(E('div',{class:'card'},E('div',{class:'b col'},[
-    E('div',{class:'row',role:'note'},[I('nota','s'),E('div',{text:'I valori salvati qui prevalgono su quelli dell’ambiente e il servizio li legge quando si avvia: dopo ogni salvataggio si riavvia da solo (ci vuole qualche decina di secondi, anche un minuto se c’è del lavoro in corso). Se un valore del portale non è valido, il servizio usa quello dell’ambiente e ti avvisa.'})]),
-    E('div',{class:'mut',text:'I segreti si scrivono soltanto: dopo il salvataggio il valore non si può più leggere, nemmeno da qui. Si possono sostituire o revocare.'})
-  ])));
   if(!C.cifratura)corpo.appendChild(E('div',{class:'card'},E('div',{class:'b row w'},[tag('Cifratura non configurata','ambra'),E('div',{text:'I segreti non si possono salvare: manca la chiave di cifratura nel Secret.'})])));
   C.pannello=E('div',{class:'col'});
   C.annuncio=E('div',{class:'sr',role:'status','aria-live':'polite'});
@@ -308,7 +303,7 @@ function imp_var_esito(e){
   if(e==='non_verificabile')return {testo:'Non verificabile',tono:'ambra',icona:'nota'};
   return {testo:'Non configurata',tono:'',icona:null};
 }
-function imp_var_origine(o){return o==='db'?'Valori del portale':o==='env'?'Valori dell’ambiente':o==='mista'?'Valori del portale e dell’ambiente':'Nessun valore';}
+function imp_var_origine(o){return o==='db'?'Dal portale':o==='env'?'Dal server':o==='mista'?'Dal portale e dal server':'Senza valore';}
 function imp_var_tabella_esiti(C){
   var tb=E('tbody',null,C.esiti.map(function(x){
     var e=imp_var_esito(x.esito);
@@ -326,7 +321,7 @@ function imp_var_pannello(C){
   var p=C.pannello;
   if(!p)return;
   p.textContent='';
-  if(C.ripiego)p.appendChild(E('div',{class:'card'},E('div',{class:'b row w'},[I('allarme','s'),tag('Valori del portale non in uso','rosso'),E('div',{text:'La configurazione con i valori del portale non si caricava all’avvio: il servizio usa solo l’ambiente. Controlla i valori salvati.'})])));
+  if(C.ripiego)p.appendChild(E('div',{class:'card'},E('div',{class:'b row w'},[I('allarme','s'),tag('Valori del portale non in uso','rosso'),E('div',{text:'All’avvio non si sono caricati: si usano quelli del server. Controllali.'})])));
   var r=C.riavvio;
   if(r)p.appendChild(E('div',{class:'card'},E('div',{class:'b row w'},[I(r.tono==='rosso'?'allarme':r.tono==='verde'?'ok':'nota','s'),tag(r.titolo,r.tono),E('div',{text:r.testo}),r.azione?btn(r.azione.testo,r.azione.fn,'sm'):null])));
   var bv=btn(C.verificaInCorso?'Verifica in corso…':'Verifica',function(){imp_var_verifica(C);},'sm');
@@ -335,8 +330,8 @@ function imp_var_pannello(C){
   if(C.verificaErrore)corpo.push(E('div',{class:'imp-err',role:'alert'},[I('allarme','s'),E('span',{text:C.verificaErrore})]));
   if(C.esiti&&C.esiti.length){
     corpo.push(imp_var_tabella_esiti(C));
-    corpo.push(E('div',{class:'mut',text:'Prove in sola lettura, senza inviare nulla'+(C.controllatoIl?': controllo del '+data(C.controllatoIl):'')+'.'}));
-  }else if(!C.verificaErrore&&!C.verificaInCorso)corpo.push(E('div',{class:'mut',text:'Premi «Verifica» per controllare che le chiavi in uso funzionino: ogni integrazione riceve una sola richiesta di lettura, senza inviare nulla.'}));
+    corpo.push(E('div',{class:'mut',text:C.controllatoIl?'Controllo del '+data(C.controllatoIl):''}));
+  }
   p.appendChild(E('div',{class:'card',role:'group','aria-labelledby':'imp-v-int'},E('div',{class:'b col'},corpo)));
 }
 /** Chiede al servizio la prova di ogni integrazione e mostra l'esito. Una alla volta. Ritorna una promessa che non fallisce mai. */
@@ -361,7 +356,7 @@ function imp_var_riavvio(C){
   if(C.attesa)return;
   var A={prove:0,giu:false};
   C.attesa=A;
-  C.riavvio={titolo:'Riavvio in corso',tono:'ambra',testo:'Il servizio si riavvia per usare i valori salvati: la pagina si aggiorna da sola.'};
+  C.riavvio={titolo:'Riavvio in corso',tono:'ambra',testo:'Attendi: la pagina si aggiorna da sola.'};
   imp_var_pannello(C);
   if(C.annuncio)C.annuncio.textContent='Riavvio del servizio in corso';
   imp_var_giro(C,A);
@@ -395,7 +390,7 @@ function imp_var_avanti(C,A){
 }
 function imp_var_riavviato(C){
   C.attesa=null;
-  C.riavvio={titolo:'Servizio riavviato',tono:'verde',testo:'Il servizio è ripartito con i valori salvati.'};
+  C.riavvio={titolo:'Servizio riavviato',tono:'verde',testo:'Valori salvati in uso.'};
   imp_var_pannello(C);
   if(C.annuncio)C.annuncio.textContent='Servizio riavviato';
   return imp_var_carica(C).then(function(){return imp_var_verifica(C);});

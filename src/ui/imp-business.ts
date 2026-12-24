@@ -162,6 +162,9 @@ var IMP_BZ_VOCI={
   sla:'Regole SLA dei ticket',
   colore:'Colore nel portale'
 };
+/** Nomi brevi per dire nella tabella cosa manca. */
+var IMP_BZ_BREVI={nome:'spazio ClickUp',lista_progetti:'lista progetti',business_clienti:'voce Business in Clienti',business_documenti:'voce Business in Proforme e fatture',business_preclienti:'voce Business in pre-clienti',business_outreach:'voce Business in lead',sla:'SLA',colore:'colore'};
+var IMP_BZ_MANCANTI=['spazio_non_trovato','voce_mancante','campo_mancante','da_scegliere'];
 /** Etichetta e tono dello stato di una voce: sempre scritto a parole, il colore da solo non basta. */
 function imp_bz_stato(v){
   var m={ok:['Fatto','verde'],scelta:['Scelta','verde'],nessuna:['Nessuna lista','verde'],da_scegliere:['Da scegliere','ambra'],voce_mancante:['Voce mancante','ambra'],campo_mancante:['Campo mancante','ambra'],spazio_non_trovato:['Spazio non trovato','rosso'],non_verificabile:['Non verificabile',''],predefiniti:['Valori di partenza',''],automatico:['Automatico','']};
@@ -191,7 +194,7 @@ function imp_bz_config_corpo(d){
     if(ai.azione)riga.push(E('div',null,btn(ai.etichetta,function(){chiudiModale();vai('impostazioni/'+ai.azione);},'sm')));
     return E('li',null,E('div',{class:'col'},riga));
   });
-  return E('div',{class:'col'},[E('p',{role:'status',text:imp_bz_riepilogo_testo(d)}),E('ul',null,voci),E('p',{class:'mut',text:'Si legge da ClickUp e dal portale, senza modificare nulla. ClickUp si rilegge ogni 3 minuti.'})]);
+  return E('div',{class:'col'},[E('p',{role:'status',text:imp_bz_riepilogo_testo(d)}),E('ul',null,voci),E('p',{class:'mut',text:'ClickUp si rilegge ogni 3 minuti.'})]);
 }
 /** Finestra con la checklist dell'attività, letta al momento. nuova = appena creata. */
 function imp_bz_config(id,nuova){
@@ -238,7 +241,7 @@ function imp_bz_ripristina(x,c){
 }
 /** Cella "Configurazione" di un'attività attiva: finché il riepilogo non arriva dice che sta controllando; poi un'etichetta a parole e il pulsante con la checklist. */
 function imp_bz_cella(x){
-  var cella=E('td',{class:'nb'},E('span',{class:'mut',text:'Controllo in corso'}));
+  var cella=E('td',null,E('span',{class:'mut',text:'Controllo in corso'}));
   imp_bz.celle[x.id]=cella;
   return cella;
 }
@@ -246,10 +249,14 @@ function imp_bz_riempi(cella,x,d){
   cella.textContent='';
   if(!d){cella.appendChild(E('span',{class:'mut',text:'Non disponibile'}));return;}
   var tono=d.esito==='completa'?'verde':d.esito==='da_completare'?'ambra':'';
-  var testo=d.esito==='completa'?'Completa':d.esito==='da_completare'?'Da completare ('+d.da_completare+')':'Non verificabile';
+  var voci=d.voci||[],nomi=function(l){return l.map(function(v){return IMP_BZ_BREVI[v.chiave]||v.chiave;}).join(', ');};
+  var manca=voci.filter(function(v){return v.obbligatoria&&IMP_BZ_MANCANTI.indexOf(v.stato)>=0;});
+  var facoltative=voci.filter(function(v){return !v.obbligatoria&&v.stato!=='ok';});
+  var testo=d.esito==='completa'?'Completa':d.esito==='da_completare'?(manca.length?'Manca: '+nomi(manca):'Da completare ('+d.da_completare+')'):'Non verificabile';
   var b=btn('Vedi',function(){imp_bz_config(x.id,false);},'sm');
   b.setAttribute('aria-label','Configurazione di '+nomeBiz(x.id)+': '+testo);
-  cella.appendChild(E('span',{class:'row'},[tag(testo,tono),b]));
+  cella.appendChild(E('span',{class:'row w'},[tag(testo,tono),b]));
+  if(facoltative.length)cella.appendChild(E('div',{class:'mut',text:'Facoltativi: '+nomi(facoltative)}));
 }
 function imp_bz_riga(x,c){
   var att=x.stato==='attivo';
@@ -320,7 +327,6 @@ function imp_business(corpo){
   corpo.appendChild(c.avv);
   corpo.appendChild(E('div',{class:'card sp0'},[
     E('div',{class:'h'},['Attività',E('span',{class:'sp'}),c.esito,c.nuova]),
-    E('div',{class:'b col'},E('div',{class:'mut',text:'Un’attività è uno spazio di ClickUp: si sceglie da un elenco e il suo identificativo non cambia. Il nome si legge da ClickUp. Non si elimina: si archivia, e i documenti emessi restano.'})),
     E('div',{class:'fbar',role:'group','aria-label':'Filtri delle attività'},chip.concat([q])),
     c.lista
   ]));
@@ -363,7 +369,7 @@ function imp_ut_carica(c){
     var kc=imp_ut_keycloak(d.gestione_keycloak);
     c.kc.textContent='';
     if(kc)c.kc.appendChild(kc);
-    c.nota.textContent=kc?'L’elenco è in sola lettura. Ruoli, attività consentite e verifica in due passaggi (MFA) si gestiscono su Keycloak.':'L’elenco è in sola lettura. Ruoli, attività consentite e verifica in due passaggi (MFA) si gestiscono su Keycloak; l’indirizzo della console non è impostato in questo portale.';
+    c.nota.textContent=kc?'Ruoli e MFA si gestiscono su Keycloak.':'Ruoli e MFA si gestiscono su Keycloak (indirizzo della console non impostato).';
     imp_ut_disegna(c);
   }).catch(function(e){imp_bz_errore(c.lista,e,function(){imp_ut_carica(c);});});
 }
@@ -493,7 +499,7 @@ function imp_registro(corpo){
   c.campi.business=bus;
   function aggiungiOpz(ids){ids.forEach(function(b){if(b&&opz.indexOf(b)<0){opz.push(b);bus.appendChild(E('option',{value:b,text:nomeBiz(b)}));}});bus.value=imp_rg.business;}
   if(imp_rg.business)aggiungiOpz([imp_rg.business]);
-  api('/impostazioni/business').then(function(d){uniNomiBiz(d.nomi_business);aggiungiOpz((d.business||[]).map(function(x){return x.id;}));}).catch(function(){});
+  api('/impostazioni/business').then(function(d){uniNomiBiz(d.nomi_business);aggiungiOpz((d.business||[]).filter(function(x){return x.stato==='attivo';}).map(function(x){return x.id;}));}).catch(function(){});
   var da=E('input',{type:'date',id:'imp-rg-da',value:imp_rg.da}),a=E('input',{type:'date',id:'imp-rg-a',value:imp_rg.a});
   c.campi.da=da;c.campi.a=a;
   var esitoF=E('div',{role:'alert'});
@@ -518,7 +524,6 @@ function imp_registro(corpo){
   c.piu=E('div',{hidden:true},E('div',{class:'more'},c.piuBt));
   corpo.appendChild(E('div',{class:'card sp0'},[
     E('div',{class:'h'},['Registro attività',E('span',{class:'sp'}),c.n,btn('Esporta CSV',function(){imp_rg_esporta();},'sm','scarica')]),
-    E('div',{class:'b col'},E('div',{class:'mut',text:'Chi ha fatto che cosa e quando. Il registro si può solo leggere ed esportare; l’indirizzo di rete è ridotto per la privacy. L’esportazione segue i filtri applicati e chiede un accesso recente.'})),
     form,
     E('div',{class:'fbar'},c.chips),
     c.lista,

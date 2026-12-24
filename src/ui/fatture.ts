@@ -35,7 +35,7 @@ function fatture(){
     f.righe=(f.offset?(f.righe||[]):[]).concat(d.documenti);
     // Azioni della pagina: array estendibile. U-F2 vi aggiunge "Nuova fattura / proforma" (con puo('fattureScrive')) prima di pagina().
     var azioniPagina=[btn('Esporta',function(){var p=parametriFatture();delete p.ordine;scarica('/export/documenti',p);},'','scarica')];
-    var pg=pagina('Fatturazione',azioniPagina,'la numerazione la assegna il servizio');
+    var pg=pagina('Fatturazione',azioniPagina);
     // Fatturato netto: fatture meno note di credito (il totale di una nota è positivo, #124).
     var annoTot=mesi.filter(function(x){return x.tipo==='fattura';}).reduce(function(s,x){return s+Number(x.totale);},0)-mesi.filter(function(x){return x.tipo==='nota_credito';}).reduce(function(s,x){return s+Number(x.totale);},0);
     var nFatt=mesi.filter(function(x){return x.tipo==='fattura';}).reduce(function(s,x){return s+x.n;},0);

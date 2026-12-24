@@ -129,7 +129,7 @@ function fat_segnaPagata(d){
 /** Togli pagata: conferma esplicita prima della DELETE. Può chiedere di confermare di nuovo l'accesso (401 rifai_login, passa a fallita). */
 function fat_togliPagata(d){
   var corpo=E('div',{class:'col'},[
-    E('p',{text:fat_nomeDoc(d)+' tornerà da incassare. Lo storico dei pagamenti resta visibile nel documento e l’operazione resta nel registro delle attività. La scadenza non cambia.'}),
+    E('p',{text:fat_nomeDoc(d)+' tornerà da incassare. Storico e scadenza restano.'}),
     d.data_pagamento?E('p',{class:'mut',text:'Pagata il '+fat_giorno(d.data_pagamento)+(d.metodo_pagamento?' ('+(FAT_METODO_TESTO[d.metodo_pagamento]||'altro metodo')+')':'')+'.'}):null
   ]);
   fat_modale('Togliere lo stato pagata?',corpo,d.ref,[{testo:'Togli lo stato pagata',pri:true,prepara:function(){

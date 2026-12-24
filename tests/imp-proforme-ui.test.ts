@@ -249,7 +249,7 @@ describe('Impostazioni > Proforme: caricamento e righe', () => {
     await pronta(t);
     expect(bottone(t.corpo, 'Salva').disabled).toBe(true);
     senzaBottone(t.corpo, 'Salva e riavvia');
-    expect(t.corpo.textContent).toContain('il servizio va riavviato a mano');
+    expect(t.corpo.textContent).toContain('riavvia il servizio a mano');
   });
 
   it('nessuna attività attiva: stato vuoto che rimanda a Impostazioni > Business, nessun pulsante di salvataggio', async () => {
@@ -262,8 +262,8 @@ describe('Impostazioni > Proforme: caricamento e righe', () => {
   it('ClickUp non configurato o flusso spento: lo dice, senza bloccare la scelta', async () => {
     const t = monta(stato([attivita({ id: VISUAL, nome: 'visual' })], { clickup: false, flusso_attivo: false }));
     await pronta(t);
-    expect(t.corpo.textContent).toContain('ClickUp non è configurato');
-    expect(t.corpo.textContent).toContain('Il flusso proforme è spento');
+    expect(t.corpo.textContent).toContain('ClickUp non configurato');
+    expect(t.corpo.textContent).toContain('Flusso proforme spento');
   });
 });
 
@@ -406,7 +406,7 @@ describe('Impostazioni > Proforme: suggerimento dalla vecchia variabile', () => 
   it('la lista suggerita è già scelta, l’avviso lo dice e Salva è acceso: un clic per confermare; non è mai salvata da sola', async () => {
     const t = monta(stato([attivita({ id: VISUAL, nome: 'visual', suggerita: LISTA_V }), attivita({ id: HEYCIAR, nome: 'heyciar' })]));
     await pronta(t);
-    expect(t.corpo.textContent).toContain('La vecchia variabile PROFORME_LISTE è ancora presente e non è più usata');
+    expect(t.corpo.textContent).toContain('PROFORME_LISTE non è più usata');
     expect(t.corpo.textContent).toContain('Suggerita dalla vecchia variabile: conferma con Salva');
     expect(t.richieste.some((x) => x.metodo === 'PUT')).toBe(false);
     expect(opzioni(ctrl(t.corpo, VISUAL)).length).toBe(3);

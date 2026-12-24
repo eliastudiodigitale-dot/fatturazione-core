@@ -118,7 +118,7 @@ describe('riautentica e ritorno alla pagina', () => {
     expect(modali).toHaveLength(1);
     const m = modali[0]!;
     expect(m.titolo).toMatch(/Conferma di nuovo l’accesso/);
-    expect(m.corpo.a?.text).toBe('Per questa azione serve confermare di nuovo l’accesso. Tornerai a questa pagina, poi potrai ripetere l’azione.');
+    expect(m.corpo.a?.text).toBe('Conferma l’accesso, poi ripeti l’azione.');
     expect(m.azioni.map((a) => a.testo)).toEqual(['Annulla', 'Conferma l’accesso']);
     expect(m.azioni[0]!.fn).toBeUndefined(); // modale() chiude da sé
     expect(m.azioni[1]!.pri).toBe(true);

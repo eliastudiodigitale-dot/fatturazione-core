@@ -146,10 +146,10 @@ function riautentica(dati){
     // OTP step-up (#112): vale 5 minuti. Piu' richieste che falliscono insieme aprono una sola finestra. Le letture si ricaricano da sole al ritorno; le modifiche le ripete chi le stava facendo.
     var aperta=$('#modale');
     if(aperta&&!aperta.hidden&&$('#modale-t',aperta)&&$('#modale-t',aperta).textContent==='Inserisci di nuovo il codice OTP')return;
-    modale('Inserisci di nuovo il codice OTP',E('p',{text:'Per sicurezza il codice OTP serve ogni 5 minuti. Tornerai a questa pagina; se stavi facendo una modifica, dopo il codice controlla e ripeti tu l’azione.'}),[{testo:'Annulla'},{testo:'Inserisci il codice',pri:true,fn:function(){salvaRitorno();location.href=url;}}]);
+    modale('Inserisci di nuovo il codice OTP',E('p',{text:'Serve ogni 5 minuti. Se stavi modificando, poi ripeti l’azione.'}),[{testo:'Annulla'},{testo:'Inserisci il codice',pri:true,fn:function(){salvaRitorno();location.href=url;}}]);
     return;
   }
-  modale('Conferma di nuovo l’accesso',E('p',{text:'Per questa azione serve confermare di nuovo l’accesso. Tornerai a questa pagina, poi potrai ripetere l’azione.'}),[{testo:'Annulla'},{testo:'Conferma l’accesso',pri:true,fn:function(){salvaRitorno();location.href=url;}}]);
+  modale('Conferma di nuovo l’accesso',E('p',{text:'Conferma l’accesso, poi ripeti l’azione.'}),[{testo:'Annulla'},{testo:'Conferma l’accesso',pri:true,fn:function(){salvaRitorno();location.href=url;}}]);
 }
 
 // ---------------------------------------------------------------- formati

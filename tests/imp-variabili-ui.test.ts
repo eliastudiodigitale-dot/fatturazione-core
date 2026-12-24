@@ -148,16 +148,17 @@ interface Voce {
   stato?: string;
   lunghezza_min?: number;
   lunghezza_max?: number;
+  origine?: string;
 }
 const base = { descrizione: 'x', segreta: false, tipo: 'testo' };
 const VOCI: Voce[] = [
-  { ...base, chiave: 'STRIPE_API_KEY', descrizione: 'Chiave API di Stripe', gruppo: 'Stripe', segreta: true, lunghezza_min: 16, impostata: true, impostata_il: '2026-12-01T10:00:00Z', impostata_da: 'utente-uno' },
-  { ...base, chiave: 'STRIPE_WEBHOOK_SECRET', descrizione: 'Segreto di firma del webhook', gruppo: 'Stripe', segreta: true, lunghezza_min: 8, impostata: false },
-  { ...base, chiave: 'STRIPE_LIVEMODE', descrizione: 'Eventi di produzione o di prova', gruppo: 'Stripe', tipo: 'booleano', impostata: false },
-  { ...base, chiave: 'GC_TRIGGER_ACTION', descrizione: 'Quando nasce la fattura', gruppo: 'Pagamenti', tipo: 'enum', valori: ['confirmed', 'paid_out'], impostata: true, valore: 'paid_out', impostata_il: '2026-12-02T09:00:00Z', impostata_da: 'utente-due' },
-  { ...base, chiave: 'CLICKUP_RPM', descrizione: 'Richieste al minuto usate dal servizio', gruppo: 'Code', tipo: 'intero', min: 1, max: 10000, impostata: true, valore: 40, impostata_il: '2026-12-02T09:00:00Z', impostata_da: 'utente-due' },
-  { ...base, chiave: 'CLICKUP_API_URL', descrizione: 'Indirizzo dell’API', gruppo: 'Code', tipo: 'url', lunghezza_max: 500, impostata: false },
-  { ...base, chiave: 'TELEGRAM_BOT_TOKEN', descrizione: 'Token del bot degli avvisi', gruppo: 'Avvisi', segreta: true, impostata: false, revocata_il: '2026-12-03T08:00:00Z', revocata_da: 'utente-tre' },
+  { ...base, origine: 'db', chiave: 'STRIPE_API_KEY', descrizione: 'Chiave API di Stripe', gruppo: 'Stripe', segreta: true, lunghezza_min: 16, impostata: true, impostata_il: '2026-12-01T10:00:00Z', impostata_da: 'utente-uno' },
+  { ...base, origine: 'env', chiave: 'STRIPE_WEBHOOK_SECRET', descrizione: 'Segreto di firma del webhook', gruppo: 'Stripe', segreta: true, lunghezza_min: 8, impostata: false },
+  { ...base, origine: 'nessuna', chiave: 'STRIPE_LIVEMODE', descrizione: 'Eventi di produzione o di prova', gruppo: 'Stripe', tipo: 'booleano', impostata: false },
+  { ...base, origine: 'db', chiave: 'GC_TRIGGER_ACTION', descrizione: 'Quando nasce la fattura', gruppo: 'Pagamenti', tipo: 'enum', valori: ['confirmed', 'paid_out'], impostata: true, valore: 'paid_out', impostata_il: '2026-12-02T09:00:00Z', impostata_da: 'utente-due' },
+  { ...base, origine: 'db', chiave: 'CLICKUP_RPM', descrizione: 'Richieste al minuto usate dal servizio', gruppo: 'Code', tipo: 'intero', min: 1, max: 10000, impostata: true, valore: 40, impostata_il: '2026-12-02T09:00:00Z', impostata_da: 'utente-due' },
+  { ...base, origine: 'env', chiave: 'CLICKUP_API_URL', descrizione: 'Indirizzo dell’API', gruppo: 'Code', tipo: 'url', lunghezza_max: 500, impostata: false },
+  { ...base, origine: 'env', chiave: 'TELEGRAM_BOT_TOKEN', descrizione: 'Token del bot degli avvisi', gruppo: 'Avvisi', segreta: true, impostata: false, revocata_il: '2026-12-03T08:00:00Z', revocata_da: 'utente-tre' },
 ];
 const SEGRETO = 'segreto-di-prova-1234567890';
 
@@ -218,15 +219,15 @@ describe('Impostazioni > Variabili: caricamento', () => {
     expect(tutti(t.corpo, (n) => n.className.startsWith('skel'))).toHaveLength(0);
   });
 
-  it('nota fissa in cima; voci raggruppate nell’ordine del servizio, con la chiave e lo stato di ognuna', async () => {
+  it('nessun blocco di spiegazioni in cima; voci raggruppate nell’ordine del servizio, con la chiave e lo stato di ognuna', async () => {
     const t = monta();
     await t.pronto;
-    expect(t.corpo.textContent).toContain('I valori salvati qui prevalgono su quelli dell’ambiente e il servizio li legge quando si avvia: dopo ogni salvataggio si riavvia da solo');
+    expect(t.corpo.textContent).not.toMatch(/prevalgono|I segreti si scrivono soltanto/);
     expect(gruppiVisibili(t.corpo)).toEqual(['Stripe', 'Pagamenti', 'Code', 'Avvisi']);
     expect(righeVisibili(t.corpo)).toEqual(['STRIPE_API_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_LIVEMODE', 'GC_TRIGGER_ACTION', 'CLICKUP_RPM', 'CLICKUP_API_URL', 'TELEGRAM_BOT_TOKEN']);
     const testo = (k: string) => riga(t.corpo, k).textContent;
-    expect(testo('STRIPE_API_KEY')).toMatch(/Impostata il .+ da utente-uno/);
-    expect(testo('STRIPE_LIVEMODE')).toContain('Non impostata: vale l’ambiente');
+    expect(testo('STRIPE_API_KEY')).toMatch(/Salvata nel portale il .+ da utente-uno/);
+    expect(testo('STRIPE_LIVEMODE')).toContain('Senza valore');
     expect(testo('TELEGRAM_BOT_TOKEN')).toMatch(/Revocata il .+ da utente-tre/);
     // la chiave resta un solo testo continuo (i punti di a capo sono elementi, non caratteri)
     expect(tutti(riga(t.corpo, 'CLICKUP_RPM'), (n) => n.tagName === 'code')[0]!.textContent).toBe('CLICKUP_RPM');
@@ -262,17 +263,18 @@ describe('Impostazioni > Variabili: ricerca e filtri', () => {
     expect(k(filtra(VOCI, 'indirizzo dell’api', 'tutte'))).toEqual(['CLICKUP_API_URL']);
     expect(k(filtra(VOCI, 'API', 'tutte'))).toEqual(['STRIPE_API_KEY', 'CLICKUP_API_URL']);
     expect(k(filtra(VOCI, 'stripe', 'segreti'))).toEqual(['STRIPE_API_KEY', 'STRIPE_WEBHOOK_SECRET']);
-    expect(k(filtra(VOCI, '', 'impostate'))).toEqual(['STRIPE_API_KEY', 'GC_TRIGGER_ACTION', 'CLICKUP_RPM']);
-    expect(k(filtra(VOCI, '', 'non'))).toEqual(['STRIPE_WEBHOOK_SECRET', 'STRIPE_LIVEMODE', 'CLICKUP_API_URL', 'TELEGRAM_BOT_TOKEN']);
+    expect(k(filtra(VOCI, '', 'db'))).toEqual(['STRIPE_API_KEY', 'GC_TRIGGER_ACTION', 'CLICKUP_RPM']);
+    expect(k(filtra(VOCI, '', 'env'))).toEqual(['STRIPE_WEBHOOK_SECRET', 'CLICKUP_API_URL', 'TELEGRAM_BOT_TOKEN']);
+    expect(k(filtra(VOCI, '', 'nessuna'))).toEqual(['STRIPE_LIVEMODE']);
     expect(k(filtra(VOCI, 'zzz', 'tutte'))).toEqual([]);
   });
 
-  it('un segreto con stato sconosciuto (cifratura spenta) non è né impostato né non impostato', () => {
+  it('un segreto con stato sconosciuto (cifratura spenta) si filtra solo per origine', () => {
     const { f } = monta();
     const filtra = f.imp_var_filtra as (v: Voce[], q: string, fl: string) => Voce[];
     const spento: Voce[] = [{ ...VOCI[0]!, impostata: undefined, impostata_il: undefined, stato: 'cifratura non configurata' }, VOCI[2]!];
-    expect(filtra(spento, '', 'impostate')).toHaveLength(0);
-    expect(filtra(spento, '', 'non').map((v) => v.chiave)).toEqual(['STRIPE_LIVEMODE']);
+    expect(filtra(spento, '', 'db').map((v) => v.chiave)).toEqual(['STRIPE_API_KEY']);
+    expect(filtra(spento, '', 'nessuna').map((v) => v.chiave)).toEqual(['STRIPE_LIVEMODE']);
     expect(filtra(spento, '', 'segreti')).toHaveLength(1);
   });
 
@@ -300,8 +302,9 @@ describe('Impostazioni > Variabili: ricerca e filtri', () => {
     await t.pronto;
     const chip = (nome: string) => tutti(t.corpo, (n) => n.tagName === 'button' && n.className.startsWith('fchip') && n.textContent.startsWith(nome))[0]!;
     expect(chip('Tutte').textContent).toBe('Tutte 7');
-    expect(chip('Impostate').textContent).toBe('Impostate 3');
-    expect(chip('Non impostate').textContent).toBe('Non impostate 4');
+    expect(chip('Dal portale').textContent).toBe('Dal portale 3');
+    expect(chip('Dal server').textContent).toBe('Dal server 3');
+    expect(chip('Senza valore').textContent).toBe('Senza valore 1');
     expect(chip('Segreti').textContent).toBe('Segreti 3');
     expect(chip('Tutte').getAttribute('aria-pressed')).toBe('true');
     chip('Segreti').dispatch('click');
@@ -311,9 +314,9 @@ describe('Impostazioni > Variabili: ricerca e filtri', () => {
     expect(chip('Tutte').getAttribute('aria-pressed')).toBe('false');
     scrivi(tutti(t.corpo, (n) => n.getAttribute('type') === 'search')[0]!, 'webhook');
     expect(righeVisibili(t.corpo)).toEqual(['STRIPE_WEBHOOK_SECRET']);
-    chip('Impostate').dispatch('click');
+    chip('Dal portale').dispatch('click');
     expect(righeVisibili(t.corpo)).toEqual([]);
-    chip('Non impostate').dispatch('click');
+    chip('Dal server').dispatch('click');
     expect(righeVisibili(t.corpo)).toEqual(['STRIPE_WEBHOOK_SECRET']);
   });
 
@@ -379,11 +382,11 @@ describe('Impostazioni > Variabili: editor per tipo e voci non segrete', () => {
       { metodo: 'PUT', url: '/dashboard/api/impostazioni/variabili/STRIPE_LIVEMODE', corpo: { valore: true } },
     ]);
     expect(t.toast).toEqual(['CLICKUP_RPM salvata', 'STRIPE_LIVEMODE salvata']);
-    expect(riga(t.corpo, 'CLICKUP_RPM').textContent).toContain('Impostata il');
+    expect(riga(t.corpo, 'CLICKUP_RPM').textContent).toContain('Salvata nel portale il');
     expect(bottone(riga(t.corpo, 'CLICKUP_RPM'), 'Salva').disabled).toBe(true);
     expect(attivo).toBe(ctrlDi(t.corpo, 'STRIPE_LIVEMODE'));
     // il conteggio dei chip segue
-    expect(tutti(t.corpo, (n) => n.className.startsWith('fchip') && n.textContent.startsWith('Impostate'))[0]!.textContent).toBe('Impostate 4');
+    expect(tutti(t.corpo, (n) => n.className.startsWith('fchip') && n.textContent.startsWith('Dal portale'))[0]!.textContent).toBe('Dal portale 3'); // il valore salvato si usa dal riavvio;
   });
 
   it('validazione lato client come il servizio: intero, intervallo, enum, url; se non vale non parte nessuna richiesta', async () => {
@@ -442,14 +445,14 @@ describe('Impostazioni > Variabili: editor per tipo e voci non segrete', () => {
     expect(t.richieste.filter((x) => x.metodo === 'DELETE')).toEqual([]);
     expect(t.conferme).toHaveLength(1);
     expect(t.conferme[0]!.titolo).toContain('CLICKUP_RPM');
-    expect(t.conferme[0]!.testo).toContain('ambiente');
+    expect(t.conferme[0]!.testo).toContain('quello del server');
     await flush();
     expect(t.richieste.filter((x) => x.metodo === 'DELETE')).toEqual([]); // annullata: nessuna richiesta
     t.conferme[0]!.fn();
     await flush();
     expect(t.richieste.filter((x) => x.metodo === 'DELETE')).toEqual([{ metodo: 'DELETE', url: '/dashboard/api/impostazioni/variabili/CLICKUP_RPM', corpo: undefined }]);
     expect(t.toast).toEqual(['CLICKUP_RPM ripristinata']);
-    expect(riga(t.corpo, 'CLICKUP_RPM').textContent).toContain('Non impostata: vale l’ambiente');
+    expect(riga(t.corpo, 'CLICKUP_RPM').textContent).toContain('Tolto dal portale: resta in uso fino al riavvio');
     expect(bottoni(riga(t.corpo, 'CLICKUP_RPM'), 'Ripristina')).toHaveLength(0);
   });
 
@@ -522,7 +525,7 @@ describe('Impostazioni > Variabili: segreti di sola scrittura', () => {
     expect(t.richieste.filter((x) => x.metodo === 'PUT')).toEqual([{ metodo: 'PUT', url: `/dashboard/api/impostazioni/variabili/${k}`, corpo: { valore: SEGRETO } }]);
     await flush();
     expect(campoSegreto(t, k).value).toBe('');
-    expect(riga(t.corpo, k).textContent).toMatch(/Impostata il .+ da utente-uno/);
+    expect(riga(t.corpo, k).textContent).toMatch(/Salvata nel portale il .+ da utente-uno/);
     expect(bottone(riga(t.corpo, k), 'Sostituisci')).toBeDefined();
     expect(t.toast).toEqual([`${k} impostata`]);
     expect(tuttiITesti(t.corpo)).not.toContain(SEGRETO);
@@ -537,7 +540,7 @@ describe('Impostazioni > Variabili: segreti di sola scrittura', () => {
       const k = 'STRIPE_API_KEY';
       scrivi(campoSegreto(t, k), SEGRETO);
       bottone(riga(t.corpo, k), 'Sostituisci').dispatch('click');
-      expect(t.conferme[0]!.testo).toContain('sovrascritto');
+      expect(t.conferme[0]!.testo).toContain('non si può recuperare');
       t.conferme[0]!.fn();
       const campo = campoSegreto(t, k);
       expect(campo.value, String(risposta.status)).toBe('');
@@ -628,7 +631,7 @@ describe('Impostazioni > Variabili: cifratura non configurata', () => {
       const b = tutti(r, (n) => n.tagName === 'button');
       expect(b.length, k).toBeGreaterThan(0);
       for (const x of b) expect(x.disabled, `${k} ${x.textContent}`).toBe(true);
-      expect(r.textContent).toContain('Stato non disponibile: manca la chiave di cifratura');
+      expect(r.textContent).toContain('Manca la chiave di cifratura');
     }
     for (const k of ['STRIPE_LIVEMODE', 'GC_TRIGGER_ACTION', 'CLICKUP_RPM', 'CLICKUP_API_URL']) expect(ctrlDi(t.corpo, k).disabled, k).toBe(false);
     scrivi(ctrlDi(t.corpo, 'CLICKUP_RPM'), '50');
@@ -645,12 +648,12 @@ describe('Impostazioni > Variabili: cifratura non configurata', () => {
     expect(t.richieste.filter((x) => x.metodo !== 'GET')).toEqual([]);
   });
 
-  it('i segreti di stato sconosciuto non finiscono tra «Impostate» né tra «Non impostate»', async () => {
+  it('con la cifratura spenta i filtri seguono l’origine del valore', async () => {
     const t = monta(voci, false);
     await t.pronto;
     const chip = (nome: string) => tutti(t.corpo, (n) => n.className.startsWith('fchip') && n.textContent.startsWith(nome))[0]!;
-    expect(chip('Impostate').textContent).toBe('Impostate 2');
-    expect(chip('Non impostate').textContent).toBe('Non impostate 2');
+    expect(chip('Dal portale').textContent).toBe('Dal portale 3');
+    expect(chip('Dal server').textContent).toBe('Dal server 3');
     expect(chip('Segreti').textContent).toBe('Segreti 3');
   });
 });
@@ -724,7 +727,7 @@ describe('Impostazioni > Variabili: casi limite delle azioni', () => {
     const nuova = riga(t.corpo, 'CLICKUP_RPM');
     expect(ctrlDi(nuova, 'CLICKUP_RPM').value).toBe('');
     expect(bottone(nuova, 'Salva').disabled).toBe(true);
-    expect(nuova.textContent).toContain('Non impostata: vale l’ambiente');
+    expect(nuova.textContent).toContain('Tolto dal portale: resta in uso fino al riavvio');
   });
 
   it('Ripristina senza modifiche non parla di modifiche perse', async () => {
@@ -858,7 +861,7 @@ describe('Impostazioni > Variabili: variabili attive', () => {
   };
   const chiamate = (t: ReturnType<typeof monta>, url: string) => t.richieste.filter((x) => x.url === url).length;
 
-  it('per ogni variabile dice da dove viene il valore in uso (portale, ambiente, scartata, salvata ma non ancora in uso) senza mai mostrare valori', async () => {
+  it('per ogni variabile dice da dove viene il valore in uso (portale, server, scartata, salvata ma non ancora in uso) senza mai mostrare valori', async () => {
     const voci: Voce[] = [
       { ...VOCI[0]!, origine: 'db' } as Voce,
       { ...VOCI[4]!, origine: 'env' } as Voce,
@@ -866,35 +869,31 @@ describe('Impostazioni > Variabili: variabili attive', () => {
       { ...VOCI[2]!, origine: 'env' } as Voce,
       { ...VOCI[5]!, origine: 'nessuna' } as Voce,
       { ...VOCI[1]!, origine: 'db' } as Voce,
-      { ...VOCI[6]! },
+      { ...VOCI[6]!, origine: undefined },
     ];
     const t = monta(voci);
     await t.pronto;
     const uso = (k: string) => tutti(riga(t.corpo, k), (n) => n.getAttribute('id') === `imp-u-${k}`)[0]?.textContent ?? '';
-    expect(uso('STRIPE_API_KEY')).toBe('In uso' + 'In uso: valore del portale');
-    expect(uso('CLICKUP_RPM')).toBe('In attesa' + 'Salvata, non ancora in uso: lo sarà dopo il riavvio');
-    expect(uso('GC_TRIGGER_ACTION')).toMatch(/^Scartata.*non valido.*vale l’ambiente/);
-    expect(uso('STRIPE_LIVEMODE')).toBe('In uso' + 'In uso: valore dell’ambiente');
-    expect(uso('CLICKUP_API_URL')).toContain('predefinito del servizio');
-    expect(uso('STRIPE_WEBHOOK_SECRET')).toBe('In attesa' + 'Ancora in uso fino al riavvio: il valore del portale è stato tolto');
-    expect(uso('TELEGRAM_BOT_TOKEN')).toBe(''); // il servizio non ha mandato l'origine: nessuna riga
+    const da = (k: string) => tutti(riga(t.corpo, k), (n) => n.getAttribute('id') === `imp-o-${k}`)[0]?.textContent ?? '';
+    expect(da('STRIPE_API_KEY')).toBe('Dal portale');
+    expect(uso('STRIPE_API_KEY')).toBe('');
+    expect(da('CLICKUP_RPM')).toBe('Dal server');
+    expect(uso('CLICKUP_RPM')).toBe('In attesa' + 'Salvata: si usa dopo il riavvio');
+    expect(uso('GC_TRIGGER_ACTION')).toBe('Scartata' + 'Valore del portale non usato: non valido');
+    expect(da('STRIPE_LIVEMODE')).toBe('Dal server');
+    expect(uso('STRIPE_LIVEMODE')).toBe('');
+    expect(da('CLICKUP_API_URL')).toBe('Senza valore');
+    expect(uso('STRIPE_WEBHOOK_SECRET')).toBe('In attesa' + 'Tolto dal portale: resta in uso fino al riavvio');
+    expect(da('TELEGRAM_BOT_TOKEN')).toBe(''); // il servizio non ha mandato l'origine e il portale non ha nulla di salvato
     // il campo descrive anche la riga di origine, e nessun valore compare nella pagina
-    expect(ctrlDi(t.corpo, 'STRIPE_API_KEY').getAttribute('aria-describedby')).toContain('imp-u-STRIPE_API_KEY');
-  });
-
-  it('il testo in cima parla del riavvio automatico e dell’ambiente come ripiego', async () => {
-    const t = monta();
-    await t.pronto;
-    expect(t.corpo.textContent).toContain('dopo ogni salvataggio si riavvia da solo');
-    expect(t.corpo.textContent).toContain('Se un valore del portale non è valido, il servizio usa quello dell’ambiente e ti avvisa.');
-    expect(t.corpo.textContent).not.toContain('oggi vale ancora l’ambiente');
+    expect(ctrlDi(t.corpo, 'STRIPE_API_KEY').getAttribute('aria-describedby')).toContain('imp-o-STRIPE_API_KEY');
   });
 
   it('se la configurazione con i valori del portale non si caricava, lo dice in cima', async () => {
     const t = monta(VOCI, true, false, { ripiego: true });
     await t.pronto;
     expect(t.corpo.textContent).toContain('Valori del portale non in uso');
-    expect(t.corpo.textContent).toContain('il servizio usa solo l’ambiente');
+    expect(t.corpo.textContent).toContain('si usano quelli del server');
   });
 
   it('dopo il salvataggio: «Riavvio in corso», attesa del processo nuovo (cambia avvio_id), poi ricarica la pagina e mostra l’esito delle integrazioni', async () => {
@@ -932,10 +931,10 @@ describe('Impostazioni > Variabili: variabili attive', () => {
     const tab = tutti(t.corpo, (n) => n.tagName === 'table')[0]!;
     const righeTab = tutti(tab, (n) => n.tagName === 'tr' && n.figli.some((f) => f instanceof Nodo && f.tagName === 'td')).map((tr) => (tr.figli as Nodo[]).map((c) => c.textContent));
     expect(righeTab).toEqual([
-      ['ClickUp', 'Funziona', '', 'Valori dell’ambiente'],
-      ['Stripe', 'Non funziona', 'credenziali rifiutate', 'Valori del portale'],
-      ['Telegram', 'Non configurata', '', 'Nessun valore'],
-      ['Email (Brevo)', 'Non verificabile', 'configurata, ma non si può provare senza inviare un messaggio', 'Valori del portale e dell’ambiente'],
+      ['ClickUp', 'Funziona', '', 'Dal server'],
+      ['Stripe', 'Non funziona', 'credenziali rifiutate', 'Dal portale'],
+      ['Telegram', 'Non configurata', '', 'Senza valore'],
+      ['Email (Brevo)', 'Non verificabile', 'configurata, ma non si può provare senza inviare un messaggio', 'Dal portale e dal server'],
     ]);
     expect(tutti(tab, (n) => n.tagName === 'caption')[0]!.textContent).toBe('Esito della verifica delle integrazioni');
     expect(tutti(tab, (n) => n.tagName === 'th' && n.getAttribute('scope') === 'col')).toHaveLength(4);
@@ -997,7 +996,7 @@ describe('Impostazioni > Variabili: variabili attive', () => {
     const t = monta();
     t.stato.rispondiGet = (r) => (r.url === URL_STATO ? { status: 200, corpo: ESITI } : undefined);
     await t.pronto;
-    expect(t.corpo.textContent).toContain('Premi «Verifica»');
+    expect(t.corpo.textContent).not.toContain('Premi «Verifica»');
     const b = bottone(t.corpo, 'Verifica');
     b.dispatch('click');
     b.dispatch('click');
@@ -1005,7 +1004,7 @@ describe('Impostazioni > Variabili: variabili attive', () => {
     await flush();
     expect(chiamate(t, URL_STATO)).toBe(1);
     expect(t.corpo.textContent).toContain('Non funziona');
-    expect(t.corpo.textContent).toContain('Prove in sola lettura, senza inviare nulla');
+    expect(t.corpo.textContent).toContain('Controllo del ');
     // di nuovo, ma il servizio non risponde
     t.stato.rispondiGet = (r) => (r.url === URL_STATO ? { status: 500, corpo: { errore: 'errore interno' } } : undefined);
     bottone(t.corpo, 'Verifica').dispatch('click');

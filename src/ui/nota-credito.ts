@@ -103,7 +103,7 @@ function nc_blocco(d){
   }
   var ripresa=Boolean(nc);
   return E('div',{class:'col'},[E('div',{class:'cap',text:'Nota di credito'}),
-    E('p',{class:'mut',text:ripresa?'Il numero della nota è già riservato ma il passo non è finito (di solito ClickUp non rispondeva). Riprendi: si continua con lo stesso numero.':'Per correggere questa fattura si emette una nota di credito totale (una per fattura). Il servizio assegna il numero e crea la task in ClickUp; la nota la emetti tu sulla piattaforma del commercialista.'}),
+    E('p',{class:'mut',text:ripresa?'Il numero della nota è già riservato ma il passo non è finito (di solito ClickUp non rispondeva). Riprendi: si continua con lo stesso numero.':'Nota di credito totale, una per fattura: il numero non si toglie. La emetti tu sulla piattaforma del commercialista.'}),
     E('div',{class:'row w'},E('button',{type:'button',class:'btn sm','aria-label':(ripresa?'Riprendi la nota di credito della fattura ':'Emetti nota di credito sulla fattura ')+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){nc_emetti(d,ripresa);}},text:ripresa?'Riprendi la nota di credito':'Emetti nota di credito'}))]);
 }
 `;

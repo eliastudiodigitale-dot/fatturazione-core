@@ -590,7 +590,7 @@ function modificaLead(d,pi){
 function convertiLead(d,pi){
   var err=E('p',{id:'cv-err',role:'alert',class:'crm-err'});
   var corpo=E('div',null,[
-    E('p',{text:'Si crea la scheda cliente copiando nome, azienda, email e telefono del lead. Il lead resta in questa pipeline, nello stato "'+(pi&&pi.stato_acquisizione?pi.stato_acquisizione:'acquisito')+'", con un commento di conversione.'}),
+    E('p',{text:'Crea la scheda cliente dal lead, che resta qui nello stato "'+(pi&&pi.stato_acquisizione?pi.stato_acquisizione:'acquisito')+'".'}),
     d.business?null:campo('Attività del cliente (il lead non ne ha una)',sel('cv-bus',(pi?pi.business:[]).map(function(x){return [x.id,x.nome];}),'','Scegli…')),
     err
   ]);

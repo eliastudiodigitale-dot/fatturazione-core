@@ -145,7 +145,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
 
   // ------------------------------------------------------------ me e utenti
   app.get(`${P}/utenti`, { preHandler: lettura }, async (req) => ({ utenti: await utentiAssegnabili(pool, ctx(req).ambito) }));
-  /** Attività che il portale conosce anche se non hanno ancora dati: regole SLA e attività attive di Impostazioni > Business (le archiviate no). */
+  /** Attività di Impostazioni > SLA: quelle con regole salvate e quelle attive di Impostazioni > Business. */
   const attivitaConfigurate = async () => {
     const [sla, attive] = await Promise.all([d.sla.get(), businessAttivi(pool)]);
     return [...new Set([...Object.keys(sla.business), ...attive])].sort();
@@ -156,7 +156,8 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
     // Ognuno vede solo le attività del suo ambito (l'owner tutte).
     const { ambito } = ctx(req);
     const visibile = (b: string) => ambito.business === null || ambito.business.includes(b);
-    const business = (await attivitaConfigurate()).filter(visibile);
+    // Menu e filtri: solo le attività attive (#187); le regole SLA rimaste su altre etichette non ne aggiungono.
+    const business = (await businessAttivi(pool)).filter(visibile);
     return {
       per_business: Object.fromEntries(Object.keys(sla.business).filter(visibile).map((b) => [b, pianiAmmessi(sla, b)])),
       predefiniti: Object.fromEntries(Object.entries(sla.business).filter(([b, v]) => v.pianoPredefinito && visibile(b)).map(([b, v]) => [b, v.pianoPredefinito])),

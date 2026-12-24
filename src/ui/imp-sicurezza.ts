@@ -36,7 +36,7 @@ function imp_sic_disegna(C){
   var scelta=sel('imp-sic-kid',s.kid_disponibili.map(function(k){return [String(k),'Chiave '+k+(k===s.kid_attivo?' (attiva)':'')];}),String(altri.length?altri[altri.length-1]:s.kid_attivo));
   var vai=btn('Attiva e ri-cifra',function(){
     var kid=Number(scelta.value);
-    var testo=kid===s.kid_attivo?'Ri-cifra i valori che usano ancora altre chiavi, con la chiave '+kid+'.':'Da ora i valori nuovi si cifrano con la chiave '+kid+' e quelli già salvati vengono ri-cifrati in background. La vecchia chiave resta nel file finché non l’hai tolta tu.';
+    var testo=kid===s.kid_attivo?'Ri-cifra i valori che usano ancora altre chiavi, con la chiave '+kid+'.':'I valori nuovi e quelli salvati passano alla chiave '+kid+'. La vecchia resta nel file.';
     chiedi('Attivare la chiave '+kid+'?',testo,'Attiva e ri-cifra',function(){
       C.occupata=true;vai.disabled=true;
       chiama('POST','/impostazioni/sicurezza/chiave/attiva',{kid:kid}).then(function(nuovo){
@@ -52,7 +52,7 @@ function imp_sic_disegna(C){
   C.corpo.appendChild(E('section',{class:'card sp0','aria-labelledby':'imp-sic-t'},[
     E('div',{class:'h'},[E('span',{id:'imp-sic-t',text:'Chiave principale di cifratura'}),E('span',{class:'sp'}),stato]),
     E('div',{class:'b col'},[
-      E('p',{class:'mut',text:'Cifra tutti i segreti salvati dal portale (chiavi di ClickUp, Stripe, Brevo e simili). Sta in un file di sola lettura sul server, con una copia di riserva cifrata fuori dal server. Qui si vedono solo i numeri delle chiavi, mai le chiavi.'}),
+      E('p',{class:'mut',text:'Cifra i segreti salvati dal portale. Qui si vedono solo i numeri delle chiavi.'}),
       E('div',{class:'mut',text:'Chiave attiva: '+s.kid_attivo+(s.scelto_dal_portale?' (scelta da questa pagina)':' (quella del file)')+'. Chiavi nel file: '+s.kid_disponibili.join(', ')+'.'})
     ].concat(avvisi))
   ]));

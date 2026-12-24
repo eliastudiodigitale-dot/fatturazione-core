@@ -20,7 +20,7 @@ var PF_CAMPI={pubTrackId:'pubTrackId',proforma:'proforma',pfCreata:'pf-creata',c
 var PF_PROBLEMI={email_mancante:'Email mancante',totale_zero:'Totale zero',business_non_riconosciuto:'Business non riconosciuto'};
 var PF_PROBLEMI_BOZZA={email_mancante:'Email mancante',totale_zero:'Totale zero',business_non_riconosciuto:'Business non riconosciuto',cliente_mancante:'Cliente non collegato',pubtrackid_mancante:'pubTrackId mancante'};
 var PF_STATO_BOZZA={gia_richiesta:'Già tra le proforme da approvare',gia_creata:'Proforma già creata'};
-var PF_NOTA='Approva assegna il numero vero, crea il PDF e la task in "proforme e fatture". Rifiuta toglie la casella senza consumare nessun numero.';
+var PF_NOTA='Approva assegna il numero vero, che non si toglie. Rifiuta non consuma numeri.';
 var PF_NOTE_MAX=2000;
 function pf_campi(l){return (l||[]).map(function(k){return PF_CAMPI[k]||k;}).join(', ');}
 /** Testo accessibile del numero in attesa. */
@@ -68,7 +68,7 @@ function pf_anteprima_apri(p){
   var stato=E('p',{class:'mut',role:'status',text:'Caricamento dell’anteprima…'});
   var fr=E('iframe',{class:'pf-fr',src:url,sandbox:true,title:'Anteprima della proforma '+p.numero,tabindex:'0',referrerpolicy:'no-referrer'});
   fr.addEventListener('load',function(){stato.textContent='Caricamento terminato: nel riquadro c’è l’anteprima, oppure il motivo per cui non è disponibile.';});
-  modale('Anteprima proforma '+p.numero,E('div',{class:'col'},[E('p',{class:'mut',text:'Questo è il documento come sarà il PDF. Il numero è solo un segnaposto: il numero vero si assegna all’approvazione.'}),stato,fr]),[{testo:'Chiudi'}]);
+  modale('Anteprima proforma '+p.numero,E('div',{class:'col'},[E('p',{class:'mut',text:'Il numero è un segnaposto.'}),stato,fr]),[{testo:'Chiudi'}]);
   var dlg=$('#modale .sc2');
   if(dlg)dlg.classList.add('pf-ant');
 }
@@ -151,10 +151,10 @@ function pf_invio(taskId,numero,intro,o){
   var corpo=E('div',{class:'col'},[
     E('p',{text:intro}),
     campo('Note per il cliente (facoltative)',area,'l'),
-    E('p',{class:'mut',id:'pf-note-h',text:'Le note vanno solo nel corpo dell’email, non nel PDF.'+(o.noteSalvate?' Ci sono già note salvate: se lasci il campo vuoto restano quelle.':'')+' Restano nella memoria del servizio finché l’email non parte: se chiudi questa finestra senza salvarle si perdono.'}),
+    E('p',{class:'mut',id:'pf-note-h',text:'Le note vanno solo nell’email, non nel PDF.'+(o.noteSalvate?' Vuoto: restano quelle salvate.':'')+' Se chiudi senza salvare si perdono.'}),
     st,er,
     E('div',{class:'row w'},[salva,invia,E('span',{class:'sp'}),chiudi]),
-    E('p',{class:'mut',id:'pf-email-h',text:o.emailOk?'L’email parte verso l’email di lavoro della scheda cliente, con il PDF in allegato e l’amministrazione in copia nascosta. Se la task è già "pf inviata" non viene rimandata.':'Le email non sono configurate: servono BREVO_API_KEY ed EMAIL_MITTENTE in Impostazioni > Variabili.'})
+    E('p',{class:'mut',id:'pf-email-h',text:o.emailOk?'L’email parte al cliente con il PDF, copia all’amministrazione.':'Le email non sono configurate: servono BREVO_API_KEY ed EMAIL_MITTENTE in Impostazioni > Variabili.'})
   ]);
   modale(o.titolo||'Invia la proforma '+numero,corpo,[]);
   area.focus();
@@ -222,7 +222,6 @@ function pf_disegna_inviare(pg,d){
   pg.appendChild(E('div',{class:'card sp0'},[
     E('div',{class:'h'},[titolo,E('span',{class:'sp'}),E('span',{class:'mut',text:d.documenti.length===1?'1 da inviare':d.documenti.length+' da inviare'})])
   ].concat(avv).concat([
-    E('p',{class:'mut pf-nota',text:'Il numero è già assegnato e il PDF è pronto: "Invia email" manda la proforma al cliente e porta la task in "pf inviata". Un secondo clic non rimanda l’email.'}),
     E('div',{class:'scroll pf-scorri',role:'region','aria-label':'Tabella delle proforme approvate da inviare',tabindex:'0'},tab)
   ])));
 }
@@ -241,7 +240,7 @@ function pf_disegna_approvare(pg,d){
   ]);
   pg.appendChild(E('div',{class:'card sp0'},[
     E('div',{class:'h'},[pf_etichetta(d.proforme.length),E('span',{class:'sp'}),E('span',{class:'mut',text:'Totale '+euro2(somma)})]),
-    E('p',{class:'mut pf-nota',id:'pf-nota',text:PF_NOTA+' I numeri B1, B2… sono solo l’ordine di questo elenco (dalla richiesta più vecchia), non numeri di documento.'}),
+    E('p',{class:'mut pf-nota',id:'pf-nota',text:PF_NOTA}),
     E('div',{class:'scroll pf-scorri',role:'region','aria-label':'Tabella delle proforme da approvare',tabindex:'0'},tab)
   ]));
   annuncia(pf_etichetta(d.proforme.length),false);
@@ -284,7 +283,7 @@ function pf_disegna_bozze(pg,b,avvisiListe){
   var righe=b.bozze||[];
   var testa=E('div',{class:'h'},[titolo,E('span',{class:'sp'}),E('span',{class:'mut',text:righe.length===1?'1 bozza':righe.length+' bozze'})]);
   var avv=spento?[E('p',{class:'err',id:'pf-bozze-spento',role:'status'},[I('allarme'),E('span',null,[E('b',{text:'Flusso proforme spento. '}),'"Crea proforma" è disattivato finché n8n è acceso: si accende da Impostazioni > Variabili (PROFORME_FLUSSO_ATTIVO) quando n8n è spento.'])])]:[];
-  var nota=E('p',{class:'mut pf-nota',id:'pf-bozze-nota',text:'Sono i progetti nello stato "da creare pf". "Crea proforma" attiva la casella proforma del progetto in ClickUp (come Inviapf) e la proforma compare subito tra quelle da approvare; non si assegna nessun numero. Serve un cliente collegato e il pubTrackId.'});
+  var nota=E('p',{class:'mut pf-nota',id:'pf-bozze-nota',text:'Per creare servono cliente collegato e pubTrackId. Nessun numero assegnato.'});
   if(!righe.length){pg.appendChild(E('div',{class:'card sp0'},[testa].concat(avv).concat([nota,E('p',{class:'mut pf-nota',text:'Nessun progetto è nello stato "da creare pf".'})])));return;}
   var tab=E('table',{class:'tbl pf-t'},[
     E('caption',{class:'sr',text:'Bozze di proforma da creare'}),
@@ -295,7 +294,7 @@ function pf_disegna_bozze(pg,b,avvisiListe){
   pg.appendChild(E('div',{class:'card sp0'},[testa].concat(avv).concat([nota,E('div',{class:'scroll pf-scorri',role:'region','aria-label':'Tabella delle bozze da creare',tabindex:'0'},tab)])));
 }
 function pf_disegna(d,di,bz){
-  var pg=pagina('Proforme da approvare',[btn('Aggiorna',function(){carica();},'','riapri','Aggiorna')],'progetti con la casella proforma attiva in ClickUp, e proforme approvate che aspettano l’email');
+  var pg=pagina('Proforme da approvare',[btn('Aggiorna',function(){carica();},'','riapri','Aggiorna')]);
   pf_disegna_approvare(pg,d);
   pf_disegna_bozze(pg,bz,!d.attivo);
   if(di)pf_disegna_inviare(pg,di);

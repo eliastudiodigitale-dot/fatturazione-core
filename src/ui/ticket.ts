@@ -210,7 +210,7 @@ function pianiTicket(bs){
   return o;
 }
 function nuovoTicket(){
-  var bus=(S.me.business||S.opz.business||[]);
+  var bus=(S.opz.business||[]);
   var bsel=sel('nt-bus',bus.map(function(x){return [x,nomeBiz(x)];}),S.business||bus[0]||'');
   var psel=sel('nt-piano',pianiTicket([bsel.value]),'');
   bsel.addEventListener('change',function(){psel.textContent='';pianiTicket([bsel.value]).forEach(function(o){psel.appendChild(E('option',{value:o[0],text:o[1]}));});scegliCliente(null);});
@@ -219,7 +219,7 @@ function nuovoTicket(){
     clienteId=c?c.clickup_task_id:null;clienteNome.textContent=c?'Cliente: '+c.nome:'Nessun cliente collegato';esiti.textContent='';
   }
   var cerca=inp('nt-cerca','','search',{'aria-describedby':'nt-cerca-aiuto'});
-  var aiuto=E('span',{class:'mut',id:'nt-cerca-aiuto',text:'Scrivi almeno 2 lettere del nome o dell’azienda, poi premi Cerca o Invio. I risultati sono i clienti dell’attività scelta.'});
+  var aiuto=E('span',{class:'mut',id:'nt-cerca-aiuto',text:'Almeno 2 lettere del nome o dell’azienda, poi Invio.'});
   var annuncio=E('div',{class:'sr',role:'status','aria-live':'polite',id:'nt-cl-annuncio'});
   function annunciaRicerca(t){annuncio.textContent='';setTimeout(function(){annuncio.textContent=t;},40);}
   function cercaCliente(){

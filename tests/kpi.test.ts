@@ -145,7 +145,7 @@ describe('API KPI, ticket e clienti', () => {
     expect((await get('/v1/kpi/ticket')).json().distribuzioni.per_fonte).toEqual([]);
     expect((await get('/v1/kpi/clienti')).json().clienti.totali).toBe(0);
     const filtri = (await get('/v1/filtri')).json();
-    expect(filtri.business).toEqual(['1201170000006998', '900000000001', '901510121735']);
+    expect(filtri.business).toEqual(['1201170000006998', '900000000001', '900000000002', '901510121735', '90158195857']); // dalla tabella business (#187)
     expect(filtri.fonti).toEqual([]);
     expect(filtri.stati_ticket).toContain('in_attesa_cliente');
     // campo additivo: mappa attività -> colore (solo i colori impostati; i test non ne impostano)

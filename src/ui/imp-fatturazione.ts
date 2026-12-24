@@ -79,7 +79,6 @@ function imp_fat_dati(C){
   var scheda=E('section',{class:'card sp0','aria-labelledby':'imp-fat-t'},[
     E('div',{class:'h'},[E('span',{id:'imp-fat-t',text:'Dati dello studio'}),E('span',{class:'sp'}),stato]),
     E('div',{class:'b col'},[
-      E('p',{class:'mut',text:'Compaiono nell’intestazione, nel bonifico e nel piede dei documenti. Sono dati dello studio, non di terzi: si salvano in chiaro nel database. Salvare non riavvia il servizio.'}),
       E('p',{id:'imp-fat-esito',role:'status',text:esito}),
       E('div',{class:'campi'},righe),
       generale,

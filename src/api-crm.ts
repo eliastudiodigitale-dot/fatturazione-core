@@ -1,6 +1,7 @@
 // API di lettura comuni a token e portale (/v1 e /dashboard/api): KPI, filtri e, per ora vuoti, elenchi di ticket e clienti.
 // CRM e ticket NON sono nel DB (#59, #74): le liste dei ticket tornano vuote e le scritture rispondono 501 `non_disponibile` finché non saranno
 // ricostruite su ClickUp (S3, #72). I clienti (S3-B, #89) si leggono da ClickUp, solo nel portale e in sola lettura; sulle rotte a token restano vuoti.
+import { businessAttivi } from './business.js';
 import type { FastifyInstance, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
 import type { Interrogabile } from './db.js';
 import { nonDisponibile } from './crm-ops.js';
@@ -114,20 +115,15 @@ export function filtroTicket(q: Query, chi: string): FiltroTicket {
 
 // ------------------------------------------------------------------ opzioni dei filtri
 
-/** Valori per riempire i menu dei filtri (solo attività dell'ambito). Le attività vengono dai documenti; il resto è vuoto finché CRM e ticket non sono su ClickUp (S3, #72). */
+/** Valori per riempire i menu dei filtri (solo attività dell'ambito). Le attività sono quelle attive della tabella `business` (#187), mai le etichette dei documenti. */
 export async function opzioniFiltri(pool: Interrogabile, ambito: Ambito, clickup?: Pick<ClickUpApi, 'nomeSpazio'>) {
   const b = ambito.business;
-  const bu = await pool.query(
-    `SELECT DISTINCT x AS v FROM (
-       SELECT business AS x FROM documenti WHERE business IS NOT NULL
-     ) u WHERE x IS NOT NULL AND ($1::text[] IS NULL OR x = ANY($1::text[])) ORDER BY 1`,
-    [b],
-  );
-  const v = (r: { rows: { v: string }[] }) => r.rows.map((x) => x.v);
-  const business = v(bu);
+  const business = (await businessAttivi(pool)).filter((x) => b === null || b.includes(x));
+  // Le etichette dei documenti servono solo per i nomi (un documento di un'attività archiviata resta visibile in "Tutte").
+  const etichette = await pool.query(`SELECT DISTINCT business AS v FROM documenti WHERE business IS NOT NULL AND ($1::text[] IS NULL OR business = ANY($1::text[]))`, [b]);
   const colori = await coloriBusiness(pool, b);
   // Nomi visibili delle attività (id dello spazio -> nome letto da ClickUp, #73, #159): ripiego all'id, mai un errore. Archiviate comprese (hanno un colore).
-  const nomi_business = await nomiVisibiliAttivita(clickup, [...business, ...Object.keys(colori)]);
+  const nomi_business = await nomiVisibiliAttivita(clickup, [...business, ...Object.keys(colori), ...etichette.rows.map((x: { v: string }) => x.v)]);
   return { business, fonti: [], assegnati: [], categorie: [], stati_cliente: [], stati_ticket: STATI_TICKET, priorita: PRIORITA, colori_business: colori, nomi_business };
 }
 

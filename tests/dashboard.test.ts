@@ -272,16 +272,37 @@ describe('accesso', () => {
       const get = async (url: string) => (await app.inject({ method: 'GET', url, headers: { cookie: own.sessione! } })).json();
       const f = await get('/dashboard/api/filtri');
       expect(f.nomi_business).toEqual({ '1201170000006998': 'heyciar', '900000000001': '900000000001' }); // il nome da ClickUp; spazio non trovato: l'id
-      expect(f.business).toEqual(['1201170000006998']); // gli id restano la chiave
+      expect(f.business).toEqual(['900000000001']); // le attività vengono dalla tabella, non dai documenti (#187)
       expect(f.colori_business).toEqual({ '900000000001': '#0f9a93' });
       const p = await get('/dashboard/api/piani-sla');
       expect(p.nomi_business['1201170000006998']).toBe('heyciar');
-      expect(p.business).toEqual(expect.arrayContaining(['1201170000006998']));
+      expect(p.business).toEqual(['900000000001']);
       // ClickUp giù: 200 con l'id (le richieste stesse non falliscono)
       finto.giu = true;
       const r = await app.inject({ method: 'GET', url: '/dashboard/api/filtri', headers: { cookie: own.sessione! } });
       expect(r.statusCode).toBe(200);
       expect(r.json().nomi_business['1201170000006998']).toBe('1201170000006998');
+    } finally {
+      await admin.query(`DELETE FROM business`);
+    }
+    await app.close();
+  });
+
+  it('/filtri e /piani-sla: menu dalla tabella business (solo attive), mai dalle etichette dei documenti (#187)', async () => {
+    const { app, kc } = await costruisciDash();
+    await datiDiProva();
+    await admin.query(`UPDATE documenti SET business = 'gazzolaelia.it'`);
+    await admin.query(`DELETE FROM business`);
+    await admin.query(`INSERT INTO business (id, stato, aggiornato_da) VALUES ('901510121735', 'attivo', 'test'), ('90158195857', 'attivo', 'test'), ('1201170000006998', 'archiviato', 'test')`);
+    try {
+      const own = await accedi(app, kc, (nonce) => claimsBase({ realm_access: { roles: ['owner'] } }, nonce));
+      const get = async (url: string) => (await app.inject({ method: 'GET', url, headers: { cookie: own.sessione! } })).json();
+      expect((await get('/dashboard/api/filtri')).business).toEqual(['901510121735', '90158195857']);
+      expect((await get('/dashboard/api/piani-sla')).business).toEqual(['901510121735', '90158195857']);
+      const ass = await accedi(app, kc, (nonce) => claimsBase({ realm_access: { roles: ['assistenza'] }, business: ['90158195857', '1201170000006998'] }, nonce));
+      expect((await app.inject({ method: 'GET', url: '/dashboard/api/filtri', headers: { cookie: ass.sessione! } })).json().business).toEqual(['90158195857']);
+      // il documento con l'etichetta che non esiste più resta in "Tutte"
+      expect((await get('/dashboard/api/documenti')).documenti).toHaveLength(1);
     } finally {
       await admin.query(`DELETE FROM business`);
     }
@@ -294,7 +315,7 @@ describe('accesso', () => {
     const own = await accedi(app, kc, (nonce) => claimsBase({ realm_access: { roles: ['owner'] } }, nonce));
     const r = await app.inject({ method: 'GET', url: '/dashboard/api/filtri', headers: { cookie: own.sessione! } });
     expect(r.statusCode).toBe(200);
-    expect(r.json().nomi_business).toEqual({ '1201170000006998': '1201170000006998' });
+    expect(r.json().nomi_business).toMatchObject({ '1201170000006998': '1201170000006998' });
     await app.close();
   });
 

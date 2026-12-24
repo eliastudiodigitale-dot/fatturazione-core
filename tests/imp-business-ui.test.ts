@@ -462,6 +462,22 @@ describe('Configurazione: cosa resta da compilare', () => {
     expect(testi(vuota)).toEqual(['Non disponibile']);
   });
 
+  it('la cella dice cosa manca e tiene a parte le voci facoltative', () => {
+    const e = { ...amb(), btn: () => ({ tag: 'btn', a: {}, k: [], setAttribute: () => undefined }) };
+    const brevi = new Function(`${/var IMP_BZ_BREVI=[\s\S]*?var IMP_BZ_MANCANTI=[^\n]*/.exec(IMP_BUSINESS)![0]} return {IMP_BZ_BREVI, IMP_BZ_MANCANTI};`)() as Record<string, unknown>;
+    const riempi = compila<(c: unknown, x: unknown, d: unknown) => void>(['imp_bz_riempi'], 'imp_bz_riempi', { ...e, ...brevi, imp_bz_config: () => undefined });
+    const voci = [
+      { chiave: 'nome', stato: 'ok', obbligatoria: true },
+      { chiave: 'lista_progetti', stato: 'da_scegliere', obbligatoria: true },
+      { chiave: 'sla', stato: 'predefiniti', obbligatoria: false },
+      { chiave: 'colore', stato: 'automatico', obbligatoria: false },
+    ];
+    const cella = EF('td');
+    riempi(cella, { id: '900200' }, { esito: 'da_completare', da_completare: 1, voci });
+    expect(testi(cella)).toContain('Manca: lista progetti');
+    expect(testi(cella)).toContain('Facoltativi: SLA, colore');
+  });
+
   it('il riepilogo si chiede una volta sola per tutte le attività attive; un errore non rompe l’elenco; una risposta vecchia si scarta', async () => {
     const celle: Record<string, string[]> = { a: [], b: [] };
     const richieste: string[] = [];
@@ -526,7 +542,7 @@ describe('Utenti: sola lettura e link a Keycloak solo con un url', () => {
   it('senza link la pagina spiega che ruoli e MFA si gestiscono su Keycloak; nessuna scrittura', () => {
     const c = blocco('imp_ut_carica');
     expect(c).toContain('si gestiscono su Keycloak');
-    expect(c).toContain('l’indirizzo della console non è impostato');
+    expect(c).toContain('indirizzo della console non impostato');
     const tutto = blocco('imp_ut_carica') + blocco('imp_utenti') + blocco('imp_ut_tabella') + blocco('imp_ut_disegna');
     expect(tutto).not.toMatch(/chiama\(/);
   });

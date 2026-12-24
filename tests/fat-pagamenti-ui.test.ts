@@ -157,7 +157,7 @@ describe('elenco: parametri, filtro e colonna Pagamento', () => {
 
   it('il punto d’aggancio per U-F2 c’è: azioni della pagina in un array', () => {
     expect(blocco('fatture')).toMatch(/var azioniPagina=\[btn\('Esporta'/);
-    expect(blocco('fatture')).toContain("pagina('Fatturazione',azioniPagina,");
+    expect(blocco('fatture')).toContain("pagina('Fatturazione',azioniPagina)");
   });
 });
 
@@ -309,7 +309,7 @@ describe('Togli pagata', () => {
     expect(m.azioni.map((a) => a.testo)).toEqual(['Annulla', 'Togli lo stato pagata']);
     expect(m.azioni[0]!.fn).toBeUndefined();
     const tt = testi(m.corpo).join('|');
-    expect(tt).toMatch(/storico dei pagamenti resta/);
+    expect(tt).toMatch(/Storico e scadenza restano/);
     expect(tt).toContain('05/03/2026');
     expect(tt).toContain('Bonifico');
     m.azioni[1]!.fn!();

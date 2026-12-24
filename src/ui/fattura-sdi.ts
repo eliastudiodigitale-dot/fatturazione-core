@@ -69,7 +69,7 @@ function sdi_pagata(d){
 /** Segna inviata SDI: assegna il numero di fattura e porta la task a "completato". L'importo è quello della proforma. */
 function sdi_inviata(d){
   sdi_finestra('Segna inviata SDI: '+fat_nomeDoc(d),
-    'Il servizio assegna il prossimo numero di fattura, con lo stesso importo della proforma ('+euro2(Number(d.totale))+'), e porta la task a "completato". Il numero non si toglie più. La data deve restare in ordine con le fatture vicine.',
+    'Assegna il prossimo numero alla fattura di '+euro2(Number(d.totale))+': il numero non si toglie più.',
     'Data della fattura','Segna inviata SDI','/documenti/'+enc(d.ref)+'/segna-sdi',d,
     function(r){return r.gia_completa?'Fattura '+r.numero+' già a posto.':'Fattura '+r.numero+' segnata inviata allo SDI.';});
 }
@@ -102,12 +102,10 @@ function sdi_blocco(d){
   if(!sdi_daFatturare(d))return null;
   var az=sdi_pulsanti(d);
   if(!az.length)return null;
-  var testo=sdi_inCorso(d)
-    ?'La fattura '+d.fattura_collegata.numero+'/'+d.fattura_collegata.anno+' ha già il suo numero ma il passo non è finito (di solito ClickUp non rispondeva). Riprendi: si continua con lo stesso numero, senza consumarne altri.'
-    :'Quando il cliente ha pagato, segna la proforma pagata. Quando la fattura è stata inviata allo SDI, segna inviata SDI: il servizio assegna il numero di fattura, con lo stesso importo della proforma.';
+  var testo=sdi_inCorso(d)?'Numero '+d.fattura_collegata.numero+'/'+d.fattura_collegata.anno+' già assegnato: Riprendi usa lo stesso.':'';
   return E('div',{class:'col'},[
     E('div',{class:'cap',text:'Dopo l’invio della proforma'}),
-    E('p',{class:'mut',text:testo}),
+    testo?E('p',{class:'mut',text:testo}):null,
     E('div',{class:'row w'},az)
   ]);
 }
@@ -163,8 +161,8 @@ function sdi_annulla(d,ripeti){
     });
   });
   var corpoDlg=ripeti
-    ?[E('p',{id:'ann-h',text:fat_nomeDoc(d)+' è già annullata. Questo passo ripete solo l’aggiornamento di ClickUp (stato "annullata" e commento); il numero resta annullato.'})]
-    :[E('p',{id:'ann-h',text:fat_nomeDoc(d)+' viene annullata e il suo numero non torna libero. Se serve rifarla, rimetti Inviapf sul progetto in ClickUp: la nuova proforma prenderà un numero nuovo. L’annullo non si disfa.'}),
+    ?[E('p',{id:'ann-h',text:fat_nomeDoc(d)+' è già annullata: ripete solo l’aggiornamento di ClickUp.'})]
+    :[E('p',{id:'ann-h',text:fat_nomeDoc(d)+' viene annullata: il numero non torna libero e l’annullo non si disfa.'}),
       campo('Motivo',mt),
       campo('Nota (facoltativa, al massimo '+ANN_NOTA_MAX+' caratteri)',nota),
       E('p',{class:'mut',id:'ann-nota-h',text:'Niente nomi né dati dei clienti: la nota resta solo nel dettaglio del documento.'})];
@@ -177,14 +175,12 @@ function sdi_annullo(d){
   if(d.stato==='creato'&&!d.fattura_collegata){
     return E('div',{class:'col'},[
       E('div',{class:'cap',text:'Annullo'}),
-      E('p',{class:'mut',text:'Se la proforma è sbagliata si annulla: il numero non torna libero e, rimettendo Inviapf in ClickUp, la nuova proforma prende un numero nuovo.'}),
       E('div',{class:'row w'},E('button',{type:'button',class:'btn sm','aria-label':'Annulla proforma '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_annulla(d,false);}},text:'Annulla proforma'}))
     ]);
   }
   if(d.stato==='annullato'&&d.clickup_task_id){
     return E('div',{class:'col'},[
       E('div',{class:'cap',text:'Annullo'}),
-      E('p',{class:'mut',text:'Se la task in ClickUp non risulta "annullata" (stato mancante o ClickUp che non rispondeva), puoi ripetere solo quel passo.'}),
       E('div',{class:'row w'},E('button',{type:'button',class:'btn sm','aria-label':'Riprova ClickUp per la proforma annullata '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_annulla(d,true);}},text:'Riprova ClickUp'}))
     ]);
   }
@@ -243,7 +239,7 @@ function sdi_copia(d){
     r.readAsDataURL(file);
   });
   modale('Copia di cortesia: '+fat_nomeDoc(d),E('div',{class:'col'},[
-    E('p',{id:'cop-h',text:'Scegli il PDF della fattura '+num+'. Il servizio lo invia al cliente con l’email “Copia di cortesia fattura '+num+'” (copia nascosta all’amministrazione) e segna invio-copia in ClickUp. Il file resta solo in memoria e si elimina subito dopo l’invio: non viene salvato né in ClickUp né sul server.'}),
+    E('p',{id:'cop-h',text:'Il PDF della fattura '+num+' parte subito per email al cliente, copia all’amministrazione. Non viene salvato.'}),
     campo('PDF della fattura (al massimo 5 MB)',f),
     st,er,
     E('div',{class:'row w'},[no,ok])
@@ -255,7 +251,6 @@ function sdi_copiaBlocco(d){
   if(d.tipo!=='fattura'||(d.stato!=='inviato_sdi'&&d.stato!=='consegnato')||!d.clickup_task_id||!puo('fattureScrive'))return null;
   return E('div',{class:'col'},[
     E('div',{class:'cap',text:'Copia di cortesia'}),
-    E('p',{class:'mut',text:'Carica il PDF della fattura e invialo al cliente per email. Il file non viene salvato.'}),
     E('div',{class:'row w'},E('button',{type:'button',class:'btn sm','aria-label':'Invia la copia di cortesia della fattura '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_copia(d);}},text:'Invia copia di cortesia'}))
   ]);
 }

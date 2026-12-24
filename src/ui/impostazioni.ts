@@ -34,16 +34,14 @@ function personalizza(corpo){
       E('div',{class:'an'},anteprima),E('b',{text:titolo}),E('div',{class:'mut',text:descr})]);
   }
   corpo.appendChild(E('div',{class:'card'},[E('div',{class:'h',text:'Tema'}),E('div',{class:'b col'},[
-    E('div',{class:'mut',text:'Come appare il portale. "Automatico" segue il tema del tuo computer.'}),
     E('div',{class:'scelte'},[scelta('tema','chiaro','Chiaro','Sfondo chiaro','chiaro'),scelta('tema','scuro','Scuro','Sfondo scuro','scuro'),scelta('tema','auto','Automatico','Segue il sistema','auto')])
   ])]));
   corpo.appendChild(E('div',{class:'card'},[E('div',{class:'h',text:'Densità'}),E('div',{class:'b col'},[
-    E('div',{class:'mut',text:'Quante righe vedi nello stesso spazio.'}),
     E('div',{class:'scelte'},[scelta('densita','comoda','Comoda','Più respiro tra le righe','comoda'),scelta('densita','compatta','Compatta','Più righe a schermo','compatta')])
   ])]));
   corpo.appendChild(E('div',{class:'card'},[E('div',{class:'h',text:'Tastiera'}),E('div',{class:'b col'},[
     E('label',{class:'ck'},[E('input',{type:'checkbox',class:'sw',role:'switch',checked:scorciatoieAttive()?true:null,on:{change:function(ev){setPref('scorciatoie',ev.target.checked?'si':'no');avviso(ev.target.checked?'Scorciatoie a un tasto accese':'Scorciatoie a un tasto spente');}}}),'Scorciatoie a un solo tasto (j, k, a, x, c, r, e, f, z, /, ? e i numeri)']),
-    E('div',{class:'mut',text:'Se usi la sintesi vocale o il riconoscimento vocale, spegnile per evitare azioni involontarie. Cmd o Ctrl+K e Esc funzionano sempre.'})
+    E('div',{class:'mut',text:'Con sintesi o riconoscimento vocale, spegnile. Cmd o Ctrl+K ed Esc restano.'})
   ])]));
   corpo.appendChild(E('div',{class:'mut',text:'Le preferenze valgono per questo browser.'}));
 }
@@ -98,7 +96,7 @@ function schedaSla(b,i){
   return E('div',{class:'card','data-bus':b.business},[E('div',{class:'h'},[av(nomeBiz(b.business),'sq'),nomeBiz(b.business)]),E('div',{class:'b col'},[
     E('label',{class:'ck'},[chk,'Questa attività ha un SLA standard proprio (altrimenti vale il valore di partenza)']),
     E('div',{class:'campi'},[campo('Prima risposta (ore)',prima),campo('Risoluzione (ore)',ris)]),
-    E('div',{class:'mut',text:'La priorità accorcia o allunga lo SLA standard (urgente ×0,25, alta ×0,5, bassa ×2). I piani a pagamento hanno termini fissi.'}),
+    E('div',{class:'mut',text:'Priorità sullo SLA standard: urgente ×0,25, alta ×0,5, bassa ×2. Piani a termini fissi.'}),
     E('div',{class:'cap',text:'Piani a pagamento'}),E('div',{class:'piano-h mut'},[E('span',{text:'Nome'}),E('span',{text:'Prima risposta (ore)'}),E('span',{text:'Risoluzione (ore)'}),E('span')]),piani,
     E('div',{class:'row'},btn('Aggiungi piano',function(){piani.appendChild(rigaPiano({piano:'',prima_risposta_ore:24,risoluzione_ore:72}));riempi(def.value);},'sm','piu')),
     campo('Piano dei ticket senza piano indicato',def)
@@ -116,7 +114,7 @@ function leggiSla(){
 function slaImpostazioni(corpo){
   return api('/impostazioni/sla').then(function(d){
     corpo.appendChild(E('div',{class:'card'},[E('div',{class:'h',text:'SLA: tempi di assistenza per attività'}),E('div',{class:'b col'},[
-      E('div',{class:'mut',text:'Ore di calendario dall’apertura del ticket. Le modifiche valgono subito per i ticket nuovi; i ticket già aperti non cambiano (per ricalcolarne uno cambia il suo piano dal ticket). I piani tolti restano nello storico e si possono rimettere.'}),
+      E('div',{class:'mut',text:'Ore di calendario. Valgono per i ticket nuovi.'}),
       E('div',{class:'campi'},[campo('Valore di partenza: prima risposta (ore)',inp('s-prima',d.predefinito.prima_risposta_ore,'number',{min:'1',max:'720'})),campo('Valore di partenza: risoluzione (ore)',inp('s-ris',d.predefinito.risoluzione_ore,'number',{min:'1',max:'2160'}))])
     ])]));
     d.business.forEach(function(b,i){corpo.appendChild(schedaSla(b,i));});
