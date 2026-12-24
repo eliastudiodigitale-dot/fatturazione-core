@@ -81,3 +81,4 @@ Formato: #N | sostituita il AAAA-MM-GG da #M | decisione originale (breve) | mot
 #174 | precisata il 2026-12-22 (in place) | bloccati da internet la console di amministrazione (/admin) e il realm master | /admin/realms/<realm> resta raggiungibile perché lo usano i programmi di Elia; bloccati anche i percorsi con ";"
 #175 | precisata il 2026-12-22 da #179 (in place) | attenzione al tema heyciar e al realm arch di altri progetti | tutti i programmi devono funzionare; kc-admin-api ai sei client che gestiscono utenti
 #189 | precisata il 2026-12-24 (in place) | storico da mostrare con modalità da decidere con Elia | tutto il 2025 e il 2026 (2026: interpretazione dell'agente), import nel DB di soli numero, data, stato, totale, attività e id task, con anteprima
+#188 | precisata il 2026-12-24 (in place) | finestra OTP con modalità tecnica da decidere | modalità delegata all'agente, purché sicura e funzionale; il codice lo raccoglie Keycloak, mai il portale
