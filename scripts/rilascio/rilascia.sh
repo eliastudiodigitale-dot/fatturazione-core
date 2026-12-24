@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Rilascio manuale di fatturazione-core (lo lancia solo Elia, dal Mac). Senza registry (decisione #23). Guida: docs/deploy.manifest.md.
-#   scripts/rilascio/rilascia.sh 0.2.0 prepara     test e build dal contenuto di HEAD, immagine per il VPS, import in k3s. Non cambia il servizio in funzione.
-#   scripts/rilascio/rilascia.sh 0.2.0 controlla   stesso commit, immagine e Secret presenti sul VPS. Sola lettura. PRIMA delle migrazioni e subito prima della 007.
-#   scripts/rilascio/rilascia.sh 0.2.0 applica     verifica le migrazioni 005, 007, 008, 010, salva la configurazione attuale, applica i manifest, attende /readyz.
-# Le fasi sono separate perché dopo la migrazione 007 il codice 0.1.4 non riserva più numeri: test e build (lenti) si fanno prima.
+#   scripts/rilascio/rilascia.sh 0.2.1 prepara     test e build dal contenuto di HEAD, immagine per il VPS, import in k3s e protezione. Non cambia il servizio in funzione.
+#   scripts/rilascio/rilascia.sh 0.2.1 controlla   stesso commit, immagini (nuova e in funzione) presenti e protette, Secret presenti. Sola lettura.
+#   scripts/rilascio/rilascia.sh 0.2.1 applica     verifica le migrazioni 005, 007, 008, 010, salva la configurazione attuale, applica i manifest, attende /readyz.
+# Rilascio di solo codice: il database non si tocca e il ritorno è solo l'immagine precedente.
+# Le immagini si proteggono (io.cri-containerd.pinned): sopra il 70% di disco il kubelet cancella quelle non in uso.
 # Si usano solo i file del commit HEAD, che deve essere uguale a origin/main: i file non tracciati non contano. In caso di errore stampa i passi di ritorno
 # e NON li esegue. Il VPS chiede la password di sudo (#172).
 # Uscita 3 = servizio attivo ma Keycloak non raggiunto dal pod (login del portale non funzionante).
@@ -15,15 +16,14 @@ uso() { echo "uso: rilascia.sh 0.X.Y prepara|controlla|applica"; exit 1; }
 [[ "$TAG" =~ ^0\.[0-9]+\.[0-9]+$ ]] || uso
 [[ "$FASE" =~ ^(prepara|controlla|applica)$ ]] || uso
 ARCH="${ARCH:-amd64}" # VPS x86_64 (ricognizione del 2026-11-07)
-# In "applica" ogni arresto prima dei manifest ricorda come riprendere la numerazione (dopo la 007 lo 0.1.4 non riserva più numeri).
+# In "applica" ogni arresto prima dei manifest lascia tutto com'era.
 avviso_fermo() {
-  echo "Non ho cambiato il servizio. Se la migrazione 007 è già applicata la numerazione è FERMA finché 'applica' non riesce. Per riprenderla senza rilasciare, solo se in funzione c'è ancora la 0.1.4, dal Mac:"
-  echo "  cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/backup-fresco.sh && scripts/rilascio/rollback-007.sh"
+  echo "Non ho cambiato il servizio: non c'è nulla da annullare."
 }
-# Se cadono ssh, scp o sudo lo stato del VPS non si conosce: niente consiglio di rollback, solo come controllare.
+# Se cadono ssh, scp o sudo lo stato del VPS non si conosce: nessun consiglio di ritorno, solo come controllare.
 avviso_ignoto() {
-  echo "Il collegamento al VPS o sudo non hanno funzionato: non so a che punto è il rilascio. La numerazione può essere FERMA."
-  echo "NON fare il rollback della 007 adesso. Controlla quale versione è in funzione e incolla l'output:"
+  echo "Il collegamento al VPS o sudo non hanno funzionato: non so a che punto è il rilascio."
+  echo "NON cambiare nulla adesso. Controlla quale versione è in funzione e incolla l'output:"
   echo "  cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform get deployment fatturazione-core -o wide'"
 }
 ferma() { echo "STOP: $*"; [ "$FASE" != applica ] || avviso_fermo; exit 1; }
@@ -56,6 +56,23 @@ grep -qE "^ +image: fatturazione-core:${TAG//./\\.}( |$)" "$S/k8s/app.yaml" || f
 # Il login del portale passa da https://auth.gazzolaelia.it, sullo stesso VPS: dal pod la destinazione finale è Traefik sulla porta 8443.
 grep -qE 'port: 8443([^0-9]|$)' "$S/k8s/networkpolicy.yaml" || ferma "k8s/networkpolicy.yaml non ha l'uscita verso Traefik (porta 8443): il login del portale non funzionerebbe"
 
+# Funzione remota comune: l'immagine col tag $1 risulta protetta per il CRI (quello che guarda il kubelet). L'etichetta può comparire con un attimo di ritardo.
+corpo_protetta() {
+  cat >> "$CORPO" <<'EOF'
+protetta() {
+  local i
+  for i in 1 2 3 4 5; do
+    if sudo k3s crictl images -o json > "$D/crictl.json" \
+      && python3 -I -c 'import json,sys; sys.exit(0 if any(x.get("pinned") is True and sys.argv[2] in (x.get("repoTags") or []) for x in json.load(open(sys.argv[1]))["images"]) else 1)' "$D/crictl.json" "docker.io/library/fatturazione-core:$1"; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+EOF
+}
+
 if [ "$FASE" = prepara ]; then
   echo "== test e build del commit $COMMIT (Docker acceso: i test usano un Postgres di prova)"
   (cd "$S" && npm ci --ignore-scripts >/dev/null && npm run -s typecheck && npm run -s typecheck:test && npm test && npm run -s build) || ferma "test o build falliti"
@@ -66,6 +83,7 @@ if [ "$FASE" = prepara ]; then
   echo "== import in k3s"
   nuovo_remoto
   printf 'TAG=%s COMMIT=%s\n' "$TAG" "$COMMIT" >> "$CORPO"
+  corpo_protetta
   cat >> "$CORPO" <<'EOF'
 A="/tmp/fatturazione-core-$TAG.tar.gz"
 M="$HOME/rilascio-fatturazione/$TAG.commit"
@@ -74,9 +92,12 @@ gunzip -c "$A" | sudo k3s ctr -n k8s.io images import - || { rm -f "$A"; echo "S
 rm -f "$A"
 sudo k3s ctr -n k8s.io images ls -q > "$D/immagini"
 grep -qx "docker.io/library/fatturazione-core:$TAG" "$D/immagini" || { echo "STOP: immagine non trovata in k3s dopo l'import"; exit 1; }
+# Senza protezione il kubelet può cancellarla prima di "applica": il marcatore si scrive solo se la protezione risulta.
+sudo k3s ctr -n k8s.io images label "docker.io/library/fatturazione-core:$TAG" io.cri-containerd.pinned=pinned || { echo "STOP: non sono riuscito a proteggere l'immagine: rifai la fase prepara"; exit 1; }
+protetta "$TAG" || { echo "STOP: l'immagine fatturazione-core:$TAG non risulta protetta (crictl, campo pinned): rifai la fase prepara"; exit 1; }
 mkdir -p "$HOME/rilascio-fatturazione"
 echo "$COMMIT" > "$M"
-echo "ESITO: OK prepara $TAG (commit $COMMIT). Il servizio in funzione non è cambiato."
+echo "ESITO: OK prepara $TAG (commit $COMMIT), immagine protetta. Il servizio in funzione non è cambiato."
 EOF
   lancia_remoto
   exit 0
@@ -91,7 +112,11 @@ nuovo_remoto
 printf 'TAG=%s COMMIT=%s FASE=%s\n' "$TAG" "$COMMIT" "$FASE" >> "$CORPO"
 for f in app networkpolicy ingress ingress-crm; do metti_file "$f.yaml" < "$S/k8s/$f.yaml"; done
 metti_file job.yaml < "$S/k8s/migrazione-job.yaml"
-for n in 007 008 010; do metti_file "verifica_$n.sql" < "$S/scripts/rilascio/verifica-$n.sql"; done
+# Il controllo 7 di verifica-007 pretende heyciar archiviato e reti/visual attivi: era lo stato subito dopo la migrazione, ma le attività si accendono e
+# si spengono dal portale (#187). Qui si toglie quel controllo e resta ciò che garantisce lo schema.
+sed '/UNION ALL SELECT 7,/,/= ARRAY\[/d' "$S/scripts/rilascio/verifica-007.sql" > "$CARTELLA_TMP/verifica_007.sql"
+metti_file verifica_007.sql < "$CARTELLA_TMP/verifica_007.sql"
+for n in 008 010; do metti_file "verifica_$n.sql" < "$S/scripts/rilascio/verifica-$n.sql"; done
 # La 005 non ha uno script di verifica proprio: si controlla qui, in sola lettura, che le sue tabelle ci siano.
 metti_file verifica_005.sql <<'SQL'
 SET TRANSACTION READ ONLY;
@@ -100,35 +125,17 @@ SET TRANSACTION READ ONLY;
 SELECT CASE WHEN count(*) = 4 THEN 'OK ' ELSE 'KO ' END || 'migrazione 005: tabelle utenti_dashboard, risposte_rapide, sla_business, sla_piani'
   FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('utenti_dashboard', 'risposte_rapide', 'sla_business', 'sla_piani');
 SQL
+corpo_protetta
 cat >> "$CORPO" <<'EOF'
 APPLICATI=0
-# Il consiglio dipende da cosa è in funzione: con la versione nuova attiva il rollback della 007 le toglierebbe colonna e funzione.
 avviso_fermo() {
-  local img=""
-  echo "Non ho cambiato il servizio."
-  img=$($K -n platform get deployment fatturazione-core -o jsonpath='{.spec.template.spec.containers[0].image}') || img=""
-  if [ -z "$img" ]; then
-    echo "Non riesco a leggere quale versione è in funzione: NON fare il rollback della 007. Controlla dal Mac e incolla l'output:"
-    echo "  cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform get deployment fatturazione-core -o wide'"
-  elif [ "${img##*/}" = "fatturazione-core:$TAG" ]; then
-    echo "La $TAG è già in funzione: NON fare il rollback della 007. Incolla questo output."
-  else
-    echo "Se la migrazione 007 è già applicata la numerazione è FERMA finché 'applica' non riesce. Per riprenderla senza rilasciare, solo con la 0.1.4 in funzione, dal Mac:"
-    echo "  cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/backup-fresco.sh && scripts/rilascio/rollback-007.sh"
-  fi
+  echo "Non ho cambiato il servizio: non c'è nulla da annullare. Incolla tutto questo output."
 }
 # In "applica" un errore già spiegato qui esce con 20 (3 resta per Keycloak): il Mac capisce che non deve aggiungere altro.
 fine() {
   local r=$?
   if [ "$r" != 0 ] && [ "$r" != 3 ] && [ "$FASE" = applica ]; then
-    if [ "$APPLICATI" != 1 ]; then
-      # 4 = ESITO SCONOSCIUTO di una verifica: niente consiglio di rollback, che contraddirebbe "NON ... né il rollback".
-      if [ "$r" = 4 ]; then
-        echo "Non ho cambiato il servizio. Se la migrazione 007 è applicata la numerazione è FERMA. Non fare il rollback adesso: incolla tutto questo output."
-      else
-        avviso_fermo
-      fi
-    fi
+    [ "$APPLICATI" = 1 ] || avviso_fermo
     r=20
   fi
   rm -rf "$D" "$0"
@@ -137,7 +144,20 @@ fine() {
 trap fine EXIT
 [ "$(cat "$HOME/rilascio-fatturazione/$TAG.commit" 2>/dev/null || true)" = "$COMMIT" ] || { echo "STOP: l'immagine preparata non è quella di questo commit: rifai la fase prepara"; exit 1; }
 sudo k3s ctr -n k8s.io images ls -q > "$D/immagini"
-grep -qx "docker.io/library/fatturazione-core:$TAG" "$D/immagini" || { echo "STOP: immagine fatturazione-core:$TAG non presente in k3s"; exit 1; }
+# La nuova e quella in funzione (serve per tornare indietro) devono esserci ed essere protette, altrimenti il kubelet può cancellarle.
+richiedi_immagine() {
+  local v="$1"
+  grep -qx "docker.io/library/fatturazione-core:$v" "$D/immagini" || { echo "STOP: immagine fatturazione-core:$v non presente in k3s. $2"; exit 1; }
+  protetta "$v" && return 0
+  echo "STOP: l'immagine fatturazione-core:$v non è protetta. $2"
+  echo "Per proteggerla, dal Mac, poi ripeti questa fase:"
+  echo "  cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s ctr -n k8s.io images label docker.io/library/fatturazione-core:$v io.cri-containerd.pinned=pinned'"
+  exit 1
+}
+richiedi_immagine "$TAG" "Rifai la fase prepara."
+IN_USO=$($K -n platform get deployment fatturazione-core -o jsonpath='{.spec.template.spec.containers[0].image}') || IN_USO=""
+[[ "${IN_USO##*/}" =~ ^fatturazione-core:[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "STOP: non riesco a leggere quale versione è in funzione"; exit 1; }
+richiedi_immagine "${IN_USO##*:}" "È la versione in funzione: senza, non si potrebbe tornare indietro."
 
 # Secret: si leggono solo i NOMI delle chiavi non vuote, mai i valori.
 MANCA=0
@@ -154,8 +174,8 @@ for k in STRIPE_API_KEY STRIPE_WEBHOOK_SECRET GC_API_TOKEN GC_WEBHOOK_SECRET TEL
 done
 richiedi fatturazione-cifratura cifratura
 richiedi fatturazione-secrets PG_DB PG_USER PG_PASS APP_PG_USER APP_PG_PASS
-[ "$MANCA" = 0 ] || { echo "STOP: mancano dei Secret (docs/deploy.manifest.md). Non ho cambiato nulla."; exit 1; }
-if [ "$FASE" = controlla ]; then echo "ESITO: OK controlla $TAG (commit, immagine e Secret)"; exit 0; fi
+[ "$MANCA" = 0 ] || { echo "STOP: mancano dei Secret. Non ho cambiato nulla."; exit 1; }
+if [ "$FASE" = controlla ]; then echo "ESITO: OK controlla $TAG (commit, immagini protette e Secret)"; exit 0; fi
 
 for n in 005 007 008 010; do
   echo "== verifica migrazione $n"
@@ -189,32 +209,102 @@ salva_precedente() {
   echo "salvata in $B"
 }
 salva_precedente || exit 1
+# La versione a cui tornare si legge dal salvataggio (un secondo "applica" trova già la nuova in funzione).
+PREC=$(sed -n 's/^[ -]*image: *\([^ ]*fatturazione-core:[0-9][0-9.]*\) *$/\1/p' "$B/deployment.yaml" | head -n 1)
+PREC="${PREC##*/}"
+[ -n "$PREC" ] && [ "$PREC" != "fatturazione-core:$TAG" ] || { echo "STOP: nel salvataggio $B non trovo la versione precedente"; exit 1; }
+richiedi_immagine "${PREC##*:}" "È la versione a cui tornare in caso di problemi."
 
 ritorno() {
   cat <<RITORNO
 
 == IL RILASCIO NON È RIUSCITO. Non ho annullato nulla. Manda questo output e NON andare avanti.
-Ritorno alla 0.1.4: un comando alla volta, tutti dal Mac.
-1) La $TAG ha già emesso documenti? Se sì, fermati: non si torna indietro. (Se non risponde perché non parte, vai avanti: il passo 3 rifiuta comunque se trova documenti nuovi.)
-   cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/documenti.sh
-2) Ferma la $TAG:
-   cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform scale deployment/fatturazione-core --replicas=0 && sudo k3s kubectl -n platform wait --for=delete pod -l app=fatturazione-core --timeout=120s'
-3) Backup e rollback della 007:
-   cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/backup-fresco.sh && scripts/rilascio/rollback-007.sh
-4) Rimetti programma e impostazioni di prima (salvati in $B; alla fine il puntatore viene rinominato, così non si riusa):
-   cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'B=\$(cat ~/rilascio-fatturazione/$TAG.backup) && sudo k3s kubectl apply -f "\$B/configmap.yaml" -f "\$B/deployment.yaml" && sudo k3s kubectl -n platform delete ingress fatturazione-core-crm --ignore-not-found && sudo k3s kubectl -n platform rollout status deployment/fatturazione-core --timeout=300s && sudo k3s kubectl -n platform get deployment fatturazione-core -o wide && mv ~/rilascio-fatturazione/$TAG.backup ~/rilascio-fatturazione/$TAG.backup.usato-\$(date +%Y%m%d-%H%M%S)'
-   Atteso: READY 1/1 con l'immagine precedente.
-Se il passo 3 si rifiuta o dà errore, fermati e incolla: il servizio è spento. Per riaccendere la $TAG (solo se NON hai visto "ESITO: OK rollback 007"):
-   cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform scale deployment/fatturazione-core --replicas=1'
+Il database non è cambiato: per tornare indietro si rimette solo l'immagine di prima ($PREC). Tutto dal Mac.
+1) Prima guarda perché non parte (sola lettura):
+   cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform logs deployment/fatturazione-core --tail=50'
+   Se vedi "modalità bloccata" o "controllo contatori", NON tornare indietro: vedi "Se è fermo per la numerazione" in docs/deploy.manifest.md.
+2) Solo altrimenti:
+   cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform set image deployment/fatturazione-core app=$PREC && sudo k3s kubectl -n platform rollout status deployment/fatturazione-core --timeout=300s && sudo k3s kubectl -n platform get deployment fatturazione-core -o wide'
+   Atteso: READY 1/1 con l'immagine $PREC.
 RITORNO
+}
+
+# Blocco dei numeri (src/index.ts): il servizio parte ma resta "non pronto". Conta l'ultimo messaggio sul tema negli ultimi $1 secondi.
+# BLOCCO = numeri | forza | controllo | altro | nessuno | ignoto (log non leggibile).
+COPPIA='contatore 20[0-9]{2}\|(fattura|proforma|nota_credito) = [0-9]+ < massimo trovato [0-9]+'
+RIGA=""
+leggi_blocco() {
+  BLOCCO=ignoto
+  RIGA=""
+  $K -n platform logs deployment/fatturazione-core --since="$1s" > "$D/log" 2>/dev/null || return 0
+  BLOCCO=nessuno
+  RIGA=$(grep -E '"msg":"(modalità bloccata|controllo contatori fallito: resto bloccato|controllo contatori superato: servizio sbloccato)"' "$D/log" | tail -n 1) || return 0
+  case "$RIGA" in
+    *"servizio sbloccato"*) ;;
+    *"controllo contatori fallito"*) BLOCCO=controllo ;;
+    *'"motivo":"FORZA_BLOCCO"'*) BLOCCO=forza ;;
+    *) if grep -qE "$COPPIA" <<<"$RIGA"; then BLOCCO=numeri; else BLOCCO=altro; fi ;;
+  esac
+}
+
+# Cosa dire quando dopo i manifest il servizio non è pronto. Se è fermo per i numeri NON si propone di tornare indietro.
+non_pronto() {
+  local anno tipo massimo
+  leggi_blocco "$((SECONDS - INIZIO + 5))"
+  case "$BLOCCO" in
+    numeri)
+      echo
+      echo "== FERMO PER LA NUMERAZIONE. La $TAG è installata ma non assegna numeri: il contatore è indietro rispetto a un numero già presente."
+      echo "NON tornare alla versione precedente: potrebbe non vedere quel numero ed emettere un doppione. Incolla questo output."
+      echo "1) Controlla in ClickUp e presso l'Agenzia delle Entrate che il numero \"massimo trovato\" sia vero. Il contatore può solo salire."
+      echo "   Se è un errore di battitura, correggilo in ClickUp: il servizio ricontrolla ogni minuto e riparte da solo, senza riallineare."
+      echo "2) Solo per i numeri veri, dal Mac:"
+      grep -oE "$COPPIA" <<<"$RIGA" | sed -E 's/^contatore ([0-9]+)\|([a-z_]+) = [0-9]+ < massimo trovato ([0-9]+)$/\1 \2 \3/' | while read -r anno tipo massimo; do
+        echo "   $anno $tipo: massimo trovato $massimo"
+        echo "  cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/riallinea.sh $anno $tipo $massimo"
+      done
+      echo "3) Poi, dopo un minuto:"
+      echo "  cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/verifica.sh"
+      ;;
+    controllo)
+      echo "== IL CONTROLLO DEI CONTATORI NON RIESCE (database o ClickUp non raggiungibili): il servizio ritenta ogni minuto. Non riallineare e non tornare indietro."
+      echo "Aspetta qualche minuto, poi controlla; se resta fermo incolla tutto:"
+      echo "  cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/verifica.sh"
+      ;;
+    forza)
+      echo "== FERMO PER FORZA_BLOCCO: il blocco è acceso a mano nella configurazione. Non riallineare e non tornare indietro: incolla tutto."
+      ;;
+    altro)
+      echo "== SERVIZIO BLOCCATO per un altro motivo. Non riallineare e non tornare indietro: incolla tutto, compresa questa riga:"
+      echo "$RIGA"
+      ;;
+    *)
+      $K -n platform logs deployment/fatturazione-core --tail=20 || true
+      ritorno
+      ;;
+  esac
+}
+
+# Fino a 300 s, a pezzi di 15: un blocco che non si scioglie da solo (numeri, FORZA_BLOCCO, altro) si riconosce senza aspettare tutto.
+attendi_pronto() {
+  local i
+  for ((i = 0; i < 20; i++)); do
+    if $K -n platform rollout status deployment/fatturazione-core --timeout=15s > "$D/rollout" 2>&1; then cat "$D/rollout"; return 0; fi
+    leggi_blocco "$((SECONDS - INIZIO + 5))"
+    case "$BLOCCO" in numeri | forza | altro) break ;; esac
+  done
+  cat "$D/rollout"
+  return 1
 }
 
 echo "== applico i manifest"
 APPLICATI=1
+INIZIO=$SECONDS
 $K apply -f "$D/app.yaml" -f "$D/networkpolicy.yaml" -f "$D/ingress.yaml" -f "$D/ingress-crm.yaml" || { ritorno; exit 1; }
-$K -n platform rollout status deployment/fatturazione-core --timeout=300s || { $K -n platform logs deployment/fatturazione-core --tail=20 || true; ritorno; exit 1; }
+echo "== attendo che il servizio sia pronto (fino a 5 minuti)"
+attendi_pronto || { non_pronto; exit 1; }
 echo "== readyz"
-$K -n platform get --raw "/api/v1/namespaces/platform/services/fatturazione-core:http/proxy/readyz" || { echo; ritorno; exit 1; }
+$K -n platform get --raw "/api/v1/namespaces/platform/services/fatturazione-core:http/proxy/readyz" || { echo; non_pronto; exit 1; }
 echo
 echo "== Keycloak raggiunto dal pod"
 KC=0

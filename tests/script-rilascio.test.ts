@@ -1,4 +1,4 @@
-// Rilascio 0.2.0: controlli su manifest, script di rilascio e guida. Nessuno script di rilascio viene lanciato e nulla esce dal computer:
+// Rilascio 0.2.1 (solo codice): controlli su manifest, script di rilascio e guida. Nessuno script di rilascio viene lanciato e nulla esce dal computer:
 // si controlla la sintassi (bash -n), si provano in locale i pezzi puri (awk, funzioni di verifica con un kubectl finto) e si carica la ConfigMap con caricaConfig.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -131,49 +131,174 @@ ${corpo}`], { encoding: 'utf8', env: { ...process.env, ATTIVI: stato.attivi ?? '
     expect(r.stdout).not.toContain('ESITO: KO');
   });
 
-  /** Corpo remoto vero di "applica" sopra le funzioni del preambolo: immagine, Secret e Job finti. */
-  const applica = (stato: { attivi?: string; log?: string; logRotto?: string }) => {
+  const RILASCIA = leggi('scripts/rilascio/rilascia.sh');
+  const PROTETTA = corpiRemoti(RILASCIA).find((c) => c.startsWith('protetta()'))!;
+  const nome = (v: string) => `docker.io/library/fatturazione-core:${v}`;
+  const crictl = (versioni: string[], nonProtette: string[]) =>
+    JSON.stringify({ images: versioni.map((v) => ({ repoTags: [nome(v)], pinned: !nonProtette.includes(v) })) });
+  // sudo finto: solo i comandi k3s sulle immagini
+  const SUDO = `sleep() { :; }
+sudo() { case "$*" in
+  *"images ls -q"*) for v in $PRESENTI; do echo "docker.io/library/fatturazione-core:$v"; done;;
+  *"crictl images -o json"*) printf '%s' "$CRICTL";;
+  *"images label"*) echo "ETICHETTA $*"; [ "$ETICHETTA_ROTTA" != 1 ];;
+  *"images import"*) cat >/dev/null;;
+  *) return 9;;
+esac; }`;
+  const riga = (msg: string, motivo?: string) => JSON.stringify({ level: 40, ...(motivo ? { motivo } : {}), msg });
+  const BLOCCATA = (motivo: string) => riga('modalità bloccata', motivo);
+
+  type Stato = {
+    attivi?: string;
+    log?: string;
+    logRotto?: string;
+    presenti?: string[];
+    nonProtette?: string[];
+    inUso?: string;
+    rollout?: 'ok' | 'ko';
+    servizio?: string;
+  };
+  /** Corpo remoto vero di "applica" sopra le funzioni del preambolo: immagini, Secret, Job e servizio finti. */
+  const applica = (stato: Stato = {}) => {
     const casa = mkdtempSync(join(DIR, 'applica-'));
     const d = mkdtempSync(join(DIR, 'applica-d-'));
     mkdirSync(join(casa, 'rilascio-fatturazione'));
-    writeFileSync(join(casa, 'rilascio-fatturazione/0.2.0.commit'), 'abc\n');
+    writeFileSync(join(casa, 'rilascio-fatturazione/0.2.1.commit'), 'abc\n');
     writeFileSync(join(d, 'job.yaml'), 'file: DA_IMPOSTARE.sql\n');
-    const corpo = corpiRemoti(leggi('scripts/rilascio/rilascia.sh')).find((c) => c.includes('APPLICATI=0'))!;
+    const corpo = corpiRemoti(RILASCIA).find((c) => c.includes('APPLICATI=0'))!;
+    const presenti = stato.presenti ?? ['0.2.1', '0.2.0'];
     return spawnSync('bash', ['-c', `set -euo pipefail
-HOME='${casa}'; D='${d}'; LOG=""; TAG=0.2.0; COMMIT=abc; FASE=applica
-sudo() { echo "docker.io/library/fatturazione-core:$TAG"; }
+HOME='${casa}'; D='${d}'; LOG=""; TAG=0.2.1; COMMIT=abc; FASE=applica
+${SUDO}
 finto() { case "$*" in
   *"get secret"*) printf '%s\\n' N8N_TOKEN DASHBOARD_TOKEN OWNER_TOKEN CLICKUP_TOKEN KEYCLOAK_CLIENT_SECRET DASHBOARD_SESSION_SECRET cifratura PG_DB PG_USER PG_PASS APP_PG_USER APP_PG_PASS;;
   *"{.status.active}"*) printf '%s' "$ATTIVI";;
   *"{.status.succeeded}"*) printf 1;;
-  *" logs "*) [ "$LOG_ROTTO" != 1 ] || return 1; printf '%s\\n' "$LOG_FINTO";;
-  *"get deployment"*) printf 'fatturazione-core:0.1.4';;
+  *"logs job/"*) [ "$LOG_ROTTO" != 1 ] || return 1; printf '%s\\n' "$LOG_FINTO";;
+  *"logs deployment/"*) printf '%s\\n' "$SERVIZIO";;
+  *"get deployment"*"-o yaml"*) printf '    last-applied: {"image":"fatturazione-core:9.9.9"}\\n      - image: %s\\n' "$IN_USO_FINTA";;
+  *"{.spec.replicas}"*) printf 1;;
+  *"get deployment"*) printf '%s' "$IN_USO_FINTA";;
   *"apply -f $D/app.yaml"*) echo MANIFEST-APPLICATI;;
+  *"rollout status"*) [ "$ROLLOUT" = ok ];;
 esac; }
 K=finto
 ${PREAMBOLO.slice(PREAMBOLO.indexOf('ignoto()'))}
-${corpo}`, join(casa, 'finto-remoto')], { encoding: 'utf8', env: { ...process.env, ATTIVI: stato.attivi ?? '', LOG_FINTO: stato.log ?? 'OK x', LOG_ROTTO: stato.logRotto ?? '' } });
+${PROTETTA}
+${corpo}`, join(casa, 'finto-remoto')], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        ATTIVI: stato.attivi ?? '',
+        LOG_FINTO: stato.log ?? 'OK x',
+        LOG_ROTTO: stato.logRotto ?? '',
+        PRESENTI: presenti.join(' '),
+        CRICTL: crictl(presenti, stato.nonProtette ?? []),
+        ETICHETTA_ROTTA: '',
+        IN_USO_FINTA: stato.inUso ?? 'fatturazione-core:0.2.0',
+        ROLLOUT: stato.rollout ?? 'ok',
+        SERVIZIO: stato.servizio ?? '',
+      },
+    });
   };
+
+  it('applica riuscita: verifiche, manifest, pronto', () => {
+    const r = applica();
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain('MANIFEST-APPLICATI');
+    expect(r.stdout).toContain('ESITO: OK applica 0.2.1');
+  });
+
+  it.each([
+    ['nuova non protetta', { nonProtette: ['0.2.1'] }, /0\.2\.1 non è protetta\. Rifai la fase prepara/],
+    ['in funzione non protetta', { nonProtette: ['0.2.0'] }, /0\.2\.0 non è protetta[\s\S]*images label docker\.io\/library\/fatturazione-core:0\.2\.0 io\.cri-containerd\.pinned=pinned/],
+    ['in funzione assente', { presenti: ['0.2.1'] }, /0\.2\.0 non presente in k3s/],
+  ] as [string, Stato, RegExp][])('immagine %s: STOP prima dei manifest', (_, stato, atteso) => {
+    const r = applica(stato);
+    expect(r.status, r.stderr).toBe(20);
+    expect(r.stdout).toMatch(atteso);
+    expect(r.stdout).toContain('Non ho cambiato il servizio');
+    expect(r.stdout).not.toMatch(/MANIFEST-APPLICATI|set image/);
+  });
+
+  it('fermo per la numerazione: comando di riallineo per ogni coppia e nessun ritorno', () => {
+    const r = applica({ rollout: 'ko', servizio: BLOCCATA('contatore 2026|fattura = 9 < massimo trovato 12; contatore 2026|nota_credito = 0 < massimo trovato 3') });
+    expect(r.status, r.stderr).toBe(20);
+    expect(r.stdout).toContain('FERMO PER LA NUMERAZIONE');
+    const cartella = 'cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio';
+    expect(r.stdout).toContain(`${cartella}/riallinea.sh 2026 fattura 12\n`);
+    expect(r.stdout).toContain(`${cartella}/riallinea.sh 2026 nota_credito 3\n`);
+    expect(r.stdout).toContain(`${cartella}/verifica.sh`);
+    expect(r.stdout).not.toMatch(/set image|IL RILASCIO NON È RIUSCITO/);
+  });
+
+  it.each([
+    ['controllo dei contatori fallito', riga('controllo contatori fallito: resto bloccato'), 'IL CONTROLLO DEI CONTATORI NON RIESCE'],
+    ['FORZA_BLOCCO', BLOCCATA('FORZA_BLOCCO'), 'FERMO PER FORZA_BLOCCO'],
+    ['altro motivo', BLOCCATA('ClickUp non configurato'), 'SERVIZIO BLOCCATO per un altro motivo'],
+  ])('fermo, %s: né riallineo né ritorno', (_, servizio, atteso) => {
+    const r = applica({ rollout: 'ko', servizio });
+    expect(r.status, r.stderr).toBe(20);
+    expect(r.stdout).toContain(atteso);
+    expect(r.stdout).not.toMatch(/riallinea\.sh|set image/);
+  });
+
+  it.each([
+    ['il servizio non parte', 'Error: avvio'],
+    ['il blocco si è sciolto e il guasto è un altro', `${BLOCCATA('FORZA_BLOCCO')}\n${riga('controllo contatori superato: servizio sbloccato')}`],
+  ])('ritorno, se %s: solo l’immagine precedente, presa dal salvataggio', (_, servizio) => {
+    const r = applica({ rollout: 'ko', servizio });
+    expect(r.status, r.stderr).toBe(20);
+    expect(r.stdout).toContain('set image deployment/fatturazione-core app=fatturazione-core:0.2.0 &&');
+    expect(r.stdout).not.toMatch(/9\.9\.9|rollback|delete ingress|--replicas|riallinea/);
+  });
+
+  /** Corpo remoto vero di "prepara": import, protezione e marcatore. */
+  it.each([
+    ['protetta', {}, true],
+    ['etichetta rifiutata', { ETICHETTA_ROTTA: '1' }, false],
+    ['protezione che non risulta', { nonProtette: true }, false],
+  ] as [string, { ETICHETTA_ROTTA?: string; nonProtette?: boolean }, boolean][])('prepara, %s: il marcatore si scrive solo con l’immagine protetta', (_, stato, scritto) => {
+    const casa = mkdtempSync(join(DIR, 'prepara-'));
+    const corpo = corpiRemoti(RILASCIA).find((c) => c.includes('images import'))!;
+    const v = '0.99.7'; // il corpo cancella l'archivio in /tmp: una versione che non esiste
+    const r = spawnSync('bash', ['-c', `set -euo pipefail
+HOME='${casa}'; D='${casa}'; TAG=${v}; COMMIT=abc
+gunzip() { :; }
+${SUDO}
+${PROTETTA}
+${corpo}`], { encoding: 'utf8', env: { ...process.env, PRESENTI: v, CRICTL: crictl([v], stato.nonProtette ? [v] : []), ETICHETTA_ROTTA: stato.ETICHETTA_ROTTA ?? '' } });
+    expect(r.status, r.stdout + r.stderr).toBe(scritto ? 0 : 1);
+    expect(r.stdout).toContain(`ETICHETTA k3s ctr -n k8s.io images label docker.io/library/fatturazione-core:${v} io.cri-containerd.pinned=pinned`);
+    expect(existsSync(join(casa, `rilascio-fatturazione/${v}.commit`))).toBe(scritto);
+  });
+
+  it('il controllo 7 di verifica-007 (attività accese o spente) non ferma il rilascio; gli altri restano', () => {
+    const filtro = /sed '(\/UNION ALL SELECT 7,[^']*)'/.exec(RILASCIA)![1]!;
+    const sql = spawnSync('sed', [filtro], { input: leggi('scripts/rilascio/verifica-007.sql'), encoding: 'utf8' }).stdout;
+    expect(sql).not.toContain('heyciar archiviato');
+    for (const n of [1, 2, 3, 4, 5, 6, 8, 9, 10]) expect(sql).toMatch(new RegExp(`SELECT ${n}, '`));
+    expect(sql).toMatch(/= ARRAY\['clickup_task_id'[^\n]*\n {2}UNION ALL SELECT 8,/);
+    expect(sql).toContain("SELECT CASE WHEN ok THEN 'OK '");
+  });
 
   it.each([
     ['Job di migrazione ancora in corso', { attivi: '1' }],
     ['log illeggibile con Job riuscito', { logRotto: '1' }],
-  ])('applica, %s: SCONOSCIUTO senza alcun consiglio di rollback', (_, stato) => {
+  ])('applica, %s: SCONOSCIUTO senza alcun consiglio di ritorno', (_, stato) => {
     const r = applica(stato);
     expect(r.status, r.stderr).toBe(20);
     expect(r.stdout).toContain('ESITO: SCONOSCIUTO');
     expect(r.stdout).toContain('Non ho cambiato il servizio');
-    expect(r.stdout).toContain('numerazione è FERMA');
-    expect(r.stdout).toContain('Non fare il rollback adesso');
     expect(r.stdout).toContain('get pods -l job-name=fatturazione-migrazione');
-    expect(r.stdout).not.toMatch(/rollback-007|backup-fresco|Per riprenderla|MANIFEST-APPLICATI/);
+    expect(r.stdout).not.toMatch(/rollback-007|backup-fresco|set image|MANIFEST-APPLICATI/);
   });
 
-  it('applica, verifica fallita davvero: resta l’avviso di prima con il rollback della 007', () => {
+  it('applica, verifica fallita davvero: il servizio non è cambiato, nulla da annullare', () => {
     const r = applica({ log: 'KO x' });
     expect(r.status, r.stderr).toBe(20);
-    expect(r.stdout).toContain('rollback-007.sh');
-    expect(r.stdout).not.toContain('SCONOSCIUTO');
+    expect(r.stdout).toContain('non c\'è nulla da annullare');
+    expect(r.stdout).not.toMatch(/SCONOSCIUTO|rollback|set image|MANIFEST-APPLICATI/);
   });
 
   it('se cade il collegamento ssh il Mac dice SCONOSCIUTO e conserva il codice di uscita; con gli altri esiti non aggiunge nulla', () => {
@@ -211,9 +336,13 @@ ${corpo}`, join(casa, 'finto-remoto')], { encoding: 'utf8', env: { ...process.en
     expect(attivo).toContain('[ "$R" = "SI" ]');
     for (const s of ['for n in 005 007 008 010', 'ingress-crm', 'rollout status', '/readyz']) expect(attivo).toContain(s);
     expect(attivo.indexOf('verifica_sql "verifica_$n.sql"')).toBeLessThan(attivo.indexOf('$K apply -f "$D/app.yaml"'));
-    // i comandi di ritorno sono solo testo da stampare (heredoc RITORNO ed echo di avviso_fermo)
+    // il comando di ritorno è solo testo da stampare (heredoc RITORNO)
     const fuori = attivo.replace(/cat <<RITORNO\n[\s\S]*?\nRITORNO\n/, '').replace(/^\s*echo .*$/gm, '');
-    expect(fuori).not.toMatch(/rollback-007|delete ingress|rollout undo|--replicas/);
+    expect(fuori).not.toMatch(/set image|rollout undo/);
+  });
+
+  it('rilascia.sh non nomina il rollback del database, non cancella ingress e non ferma repliche', () => {
+    expect(leggi('scripts/rilascio/rilascia.sh')).not.toMatch(/rollback-0|rollback_0|delete ingress|rollout undo|--replicas/);
   });
 
   it('il salvataggio della versione precedente non viene mai sovrascritto dalla nuova', () => {
@@ -272,14 +401,12 @@ esac
     }
   });
 
-  it('rilascia.sh: avviso di numerazione ferma, catalogo BREVO, esito distinto per Keycloak', () => {
+  it('rilascia.sh: avviso di fermo, catalogo BREVO, esito distinto per Keycloak', () => {
     const t = leggi('scripts/rilascio/rilascia.sh');
     expect(t).toContain('[ "$FASE" != applica ] || avviso_fermo');
     expect(t).toContain('trap fine EXIT');
     expect(t).toMatch(/BREVO_\(SMTP\|MITTENTE\)_/);
     expect(t).toMatch(/ESITO: PARZIALE applica[^\n]*\n\s+exit 3\n/);
-    expect(t.indexOf('documenti.sh\n2)')).toBeGreaterThan(0);
-    expect(t.indexOf('--replicas=0')).toBeLessThan(t.indexOf('scripts/rilascio/backup-fresco.sh && scripts/rilascio/rollback-007.sh\n4)'));
   });
 
   it('rollback 007: rifiuta, prima di modificare, se un totale non si ricava dal payload (solo controllo del testo, non provato su Postgres)', () => {
@@ -290,28 +417,20 @@ esac
     expect(sql.indexOf('rollback 007 rifiutato')).toBeLessThan(sql.indexOf('DROP COLUMN totale'));
   });
 
-  it('il consiglio di rollback non esce mai con la versione nuova in funzione o con lo stato illeggibile', () => {
+  it('l’avviso "nulla da annullare" esce solo prima dei manifest; Keycloak conserva il suo codice', () => {
     const t = leggi('scripts/rilascio/rilascia.sh');
     const remoto = /\nAPPLICATI=0\n[\s\S]*?\ntrap fine EXIT\n/.exec(t)![0];
-    const prova = (immagine: string, applicati = '0', uscita = '1') =>
+    const prova = (applicati: string, uscita: string) =>
       spawnSync('bash', ['-c', `set -euo pipefail
-finto() { [ -n "$IMMAGINE" ] || return 1; printf '%s' "$IMMAGINE"; }
-K=finto; TAG=0.2.0; FASE=applica; D=$(mktemp -d)
+FASE=applica; D=$(mktemp -d)
 ${remoto}
 APPLICATI=${applicati}
-exit ${uscita}`, join(DIR, 'finto-remoto')], { encoding: 'utf8', env: { ...process.env, IMMAGINE: immagine, TMPDIR: DIR } });
-    const vecchia = prova('fatturazione-core:0.1.4');
-    expect(vecchia.status).toBe(20);
-    expect(vecchia.stdout).toContain('rollback-007.sh');
-    const nuova = prova('docker.io/library/fatturazione-core:0.2.0');
-    expect(nuova.stdout).toContain('La 0.2.0 è già in funzione: NON fare il rollback della 007');
-    expect(nuova.stdout).not.toContain('rollback-007.sh');
-    const ignota = prova('');
-    expect(ignota.stdout).toContain('NON fare il rollback');
-    expect(ignota.stdout).not.toContain('rollback-007.sh');
-    // dopo i manifest parla già "ritorno"; Keycloak conserva il suo codice
-    expect(prova('fatturazione-core:0.1.4', '1')).toMatchObject({ status: 20, stdout: '' });
-    expect(prova('fatturazione-core:0.2.0', '1', '3')).toMatchObject({ status: 3, stdout: '' });
+exit ${uscita}`, join(DIR, 'finto-remoto')], { encoding: 'utf8', env: { ...process.env, TMPDIR: DIR } });
+    const prima = prova('0', '1');
+    expect(prima.status).toBe(20);
+    expect(prima.stdout).toContain('non c\'è nulla da annullare');
+    expect(prova('1', '1')).toMatchObject({ status: 20, stdout: '' });
+    expect(prova('1', '3')).toMatchObject({ status: 3, stdout: '' });
   });
 
   it('se cadono ssh, scp o sudo il Mac dice come controllare, senza consigliare il rollback', () => {
@@ -326,9 +445,9 @@ exit ${uscita}`], { encoding: 'utf8' });
     for (const r of [1, 255]) {
       const e = prova(r);
       expect(e.status).toBe(r);
-      expect(e.stdout).toContain('NON fare il rollback della 007');
+      expect(e.stdout).toContain('NON cambiare nulla adesso');
       expect(e.stdout).toContain('get deployment fatturazione-core -o wide');
-      expect(e.stdout).not.toContain('rollback-007.sh');
+      expect(e.stdout).not.toMatch(/rollback|set image/);
       expect(e.stdout).toContain(`pulizia ${r}`);
     }
     for (const r of [0, 3, 20]) expect(prova(r)).toMatchObject({ status: r, stdout: `pulizia ${r}\n` });
@@ -345,7 +464,8 @@ ${corpo}`], { encoding: 'utf8', env: { ...process.env, IMMAGINE: immagine, REPLI
     for (const [img, rep] of [['fatturazione-core:0.1.4', '1'], ['docker.io/library/fatturazione-core:0.1.4', '1'], ['fatturazione-core:0.2.0', '0']]) {
       expect(prova(img!, rep!).stdout).toContain('JOB-LANCIATO');
     }
-    for (const [img, rep] of [['fatturazione-core:0.2.0', '1'], ['', '1']]) {
+    // ogni altra immagine è rifiutata anche a servizio spento
+    for (const [img, rep] of [['fatturazione-core:0.2.0', '1'], ['', '1'], ['fatturazione-core:0.2.1', '0'], ['fatturazione-core:0.2.1', '1'], ['docker.io/library/fatturazione-core:0.1.40', '0']]) {
       const r = prova(img!, rep!);
       expect(r.status).toBe(1);
       expect(r.stdout).toMatch(/^STOP:/);
@@ -353,9 +473,15 @@ ${corpo}`], { encoding: 'utf8', env: { ...process.env, IMMAGINE: immagine, REPLI
     }
   });
 
-  it('dopo un ritorno il puntatore al salvataggio si rinomina (guida e testo dello script)', () => {
-    expect(leggi('docs/deploy.manifest.md')).toContain('mv ~/rilascio-fatturazione/0.2.0.backup ~/rilascio-fatturazione/0.2.0.backup.usato-');
-    expect(leggi('scripts/rilascio/rilascia.sh')).toContain('mv ~/rilascio-fatturazione/$TAG.backup ~/rilascio-fatturazione/$TAG.backup.usato-');
+  it('il comando di ritorno della guida legge la versione dal salvataggio e cambia solo l’immagine', () => {
+    const comando = /ssh -t vps-se '(P=\$\(sed [^']*)'/.exec(leggi('docs/deploy.manifest.md'))![1]!;
+    const casa = mkdtempSync(join(DIR, 'ritorno-'));
+    mkdirSync(join(casa, 'rilascio-fatturazione'));
+    writeFileSync(join(casa, 'rilascio-fatturazione/0.2.1.backup'), `${casa}\n`);
+    writeFileSync(join(casa, 'deployment.yaml'), '    a: {"image":"fatturazione-core:9.9.9"}\n        image: docker.io/library/fatturazione-core:0.2.0\n');
+    const r = spawnSync('bash', ['-c', `sudo() { echo "$*"; }\n${comando}`], { encoding: 'utf8', env: { ...process.env, HOME: casa } });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout.split('\n')[0]).toBe('k3s kubectl -n platform set image deployment/fatturazione-core app=fatturazione-core:0.2.0');
   });
 
   it('verifica-011.sh pretende almeno un OK; gli script delle chiavi non scrivono il segreto su file', () => {
@@ -382,11 +508,11 @@ const DATI = Object.fromEntries(
   [...APP.slice(APP.indexOf('kind: ConfigMap')).matchAll(/^ {2}([A-Z][A-Z0-9_]*): "([^"]*)"/gm)].map((m) => [m[1]!, m[2]!]),
 );
 
-describe('controlli statici di rilascia.sh 0.2.0 sul repo (lo script non viene eseguito)', () => {
-  it('package.json e package-lock.json hanno la versione 0.2.0', () => {
-    expect(JSON.parse(leggi('package.json')).version).toBe('0.2.0');
+describe('controlli statici di rilascia.sh 0.2.1 sul repo (lo script non viene eseguito)', () => {
+  it('package.json e package-lock.json hanno la versione 0.2.1', () => {
+    expect(JSON.parse(leggi('package.json')).version).toBe('0.2.1');
     const lock = JSON.parse(leggi('package-lock.json'));
-    expect([lock.version, lock.packages[''].version]).toEqual(['0.2.0', '0.2.0']);
+    expect([lock.version, lock.packages[''].version]).toEqual(['0.2.1', '0.2.1']);
   });
 
   it('il catalogo delle Variabili non ha più BREVO_SMTP_* né BREVO_MITTENTE_* (#153); BREVO_API_KEY resta', () => {
@@ -404,7 +530,7 @@ describe('controlli statici di rilascia.sh 0.2.0 sul repo (lo script non viene e
   });
 });
 
-describe('k8s/app.yaml per la 0.2.0', () => {
+describe('k8s/app.yaml per la 0.2.1', () => {
   const finto = 'x'.repeat(40);
   const env = {
     ...DATI,
@@ -424,8 +550,8 @@ describe('k8s/app.yaml per la 0.2.0', () => {
     DASHBOARD_SESSION_SECRET: finto,
   };
 
-  it('immagine 0.2.0', () => {
-    expect(APP).toMatch(/^ +image: fatturazione-core:0\.2\.0( |$)/m);
+  it('immagine 0.2.1', () => {
+    expect(APP).toMatch(/^ +image: fatturazione-core:0\.2\.1( |$)/m);
   });
 
   it('ConfigMap più Secret danno una configurazione completa: portale, clienti, flussi automatici spenti', () => {
@@ -461,7 +587,7 @@ describe('docs/deploy.manifest.md', () => {
   const blocchi = [...GUIDA.matchAll(/^```[a-z]*\n([\s\S]*?)^```/gm)].map((m) => m[1]!);
 
   it('ogni blocco di comandi ha sintassi valida e parte dalla cartella del progetto', () => {
-    expect(blocchi.length).toBeGreaterThan(10);
+    expect(blocchi.length).toBeGreaterThan(7);
     for (const b of blocchi) {
       expect(sintassi(b).stderr).toBe('');
       expect(b).toMatch(/^cd \/Users\/elia\/offline\/REPO-locali\/fatturazione-core && /);
@@ -478,15 +604,16 @@ describe('docs/deploy.manifest.md', () => {
     for (const c of citati) expect(existsSync(new URL(`../${c}`, import.meta.url)), c).toBe(true);
   });
 
-  it('ordine: controllo, immagine, chiave, backup, migrazioni 005 007 008 010 011, attivazione, offsite', () => {
+  it('ordine: push, prepara, controlla, documenti, backup, applica, verifica', () => {
     const t = blocchi.join('\n');
-    const passi = [
-      'confronta-config.sh', 'rilascia.sh 0.2.0 prepara', 'crea-secret.sh cifratura', 'crea-secret.sh offsite-telegram', 'imposta-chiavi-crm.sh',
-      'rilascia.sh 0.2.0 controlla', 'backup-fresco.sh', 'migra.sh 005_', 'migra.sh 007_', 'migra.sh 008_', 'migra.sh 010_', 'migra.sh 011_',
-      'rilascia.sh 0.2.0 applica', 'scripts/rilascio/offsite.sh',
-    ];
+    const passi = ['push origin', 'rilascia.sh 0.2.1 prepara', 'rilascia.sh 0.2.1 controlla', 'documenti.sh', 'backup-fresco.sh', 'rilascia.sh 0.2.1 applica', 'verifica.sh'];
     const posizioni = passi.map((p) => t.indexOf(p));
     expect(posizioni.every((p) => p >= 0)).toBe(true);
     expect(posizioni).toEqual([...posizioni].sort((a, b) => a - b));
+  });
+
+  it('solo codice: nessuna migrazione né rollback del database; la guida 0.2.0 è segnata come storico', () => {
+    expect(blocchi.join('\n')).not.toMatch(/migra\.sh|rollback-0|delete ingress|--replicas/);
+    expect(leggi('docs/rilascio-0.2.0.md').split('\n')[0]).toMatch(/STORICO, NON ESEGUIRE/);
   });
 });
