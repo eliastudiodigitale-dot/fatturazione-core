@@ -83,3 +83,5 @@ Formato: #N | sostituita il AAAA-MM-GG da #M | decisione originale (breve) | mot
 #189 | precisata il 2026-12-24 (in place) | storico da mostrare con modalità da decidere con Elia | tutto il 2025 e il 2026 (2026: interpretazione dell'agente), import nel DB di soli numero, data, stato, totale, attività e id task, con anteprima
 #188 | precisata il 2026-12-24 (in place) | finestra OTP con modalità tecnica da decidere | modalità delegata all'agente, purché sicura e funzionale; il codice lo raccoglie Keycloak, mai il portale
 #187 | precisata il 2026-12-24 da #192 (in place) | etichetta delle proforme 16 e 17 portata a visual con uno script che lancia Elia | segue il dato di ClickUp con l'aggiornamento automatico, senza script con valori fissi
+#189 | precisata il 2026-12-24 (in place) | storico 2025-2026, import con anteprima prima di scrivere | tutte le proforme e fatture di ClickUp, di ogni anno, prese da sole senza pulsante, scelta dell'anno né conferma
+#191 | precisata il 2026-12-24 (in place) | primo import 2025-2026 con anteprima e conferma dell'owner, documenti nuovi su conferma | ingresso automatico, con le cautele di #189
