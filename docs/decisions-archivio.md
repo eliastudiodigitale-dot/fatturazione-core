@@ -89,3 +89,8 @@ Formato: #N | sostituita il AAAA-MM-GG da #M | decisione originale (breve) | mot
 #191 | precisata il 2026-12-24 (in place) | ingresso automatico con le cautele di #189 (due letture consecutive) | cautele nuove di #189; annotato il comportamento del codice da confermare (annullo da ClickUp, passate in sola lettura)
 #188 | precisata il 2026-12-25 (in place) | modalità da scegliere in progettazione tra riquadro nella pagina (frame-ancestors limitato al solo portale) e finestra popup | riquadro (iframe) sopra la pagina, scelta dell'agente su delega di Elia; riavvio per il tema da confermare
 #191 | precisata il 2026-12-25 (in place) | nessuna regola su numeri a 0 né sulle copie archiviate | 0 = vuoto; copie archiviate superate dall'unica attiva (proposte dell'agente)
+#6 | precisata il 2026-12-25 (in place) | si annulla solo con l'azione `annulla` | anche una proforma annullata in ClickUp risulta annullata (#191)
+#111 | precisata il 2026-12-25 (in place) | annullo solo da portale con owner, login recente e motivo | annullo anche da ClickUp, senza motivo né OTP (#191)
+#122 | precisata il 2026-12-25 (in place) | motivo e nota per l'annullo | valgono per l'annullo dal portale; da ClickUp nessun motivo (#191)
+#188 | precisata il 2026-12-25 (in place) | riavvio di Keycloak per il tema da confermare | riavvio confermato da Elia, lo lancia lui
+#191 | precisata il 2026-12-25 (in place) | annullo da ClickUp: comportamento del codice da confermare | confermato da Elia
