@@ -424,6 +424,7 @@ describe('Lista ClickUp reale (una lista, numeri storici a mano, campi esistenti
     await elaborati(1);
     const cu = new ClickUpFinto();
     cu.opzioni = conConfigurati(opzioni);
+    cu.statiPerLista.set('lista-unica', [{ nome: 'complete', tipo: 'closed', ordine: 0, colore: null }]);
     const notif = notificheFinte();
     const deps = { pool, api: cu, cfg: cfgTest(UNICA).clickup!, log: logMuto, notif };
     await giroWorker(deps, [...FONTI_INTERNE, ...FONTI_ESTERNE]);
@@ -436,6 +437,8 @@ describe('Lista ClickUp reale (una lista, numeri storici a mano, campi esistenti
     expect(f1!.t!.campi.find((c) => c.id === 'campo-data')!.value_options).toEqual({ time: false });
     expect(campi(f2)).toMatchObject({ 'campo-nr-f': 2, 'campo-pagata': true, 'campo-metodo': 'op-str', 'campo-business': 'op-reti', 'campo-tot-f': 29 });
     expect(campi(f2)).not.toHaveProperty('campo-area');
+    // La fattura già incassata nasce "complete" (#205), quella delle altre fonti senza stato.
+    expect([f1!.t!.stato, f2!.t!.stato]).toEqual([undefined, 'complete']);
     expect(f1!.lista).toBe('lista-unica');
     expect(notif.lista).toEqual([]); // nessun avviso clickup_area_sconosciuta per un'attività con id numerico
     await app.close();

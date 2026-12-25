@@ -1,7 +1,8 @@
 // Archivio degli avvisi del servizio (migrazione 008, #101, #102): scrittura con deduplica persistente, lettura per il portale, pulizia.
 // Nel DB solo codici, testi già ripuliti (nessuna email, nessun nome, #59) e identificativi tecnici. Se la 008 non è applicata (42P01) il chiamante ripiega sui log.
 import { createHash } from 'node:crypto';
-import type { Interrogabile } from './db.js';
+import type pg from 'pg';
+import { inTransazione, type Interrogabile } from './db.js';
 import { GRAVITA, soluzioneDi, titoloDi, type Gravita } from './avvisi-catalogo.js';
 import { Condizioni, limiteOffset, DA_VERIFICARE, etichetteIgnote, senzaEtichette } from './sql.js';
 
@@ -29,7 +30,12 @@ export interface NuovoAvviso {
 /** Dove il notificatore salva gli avvisi. `nuovo` = true se è una riga nuova (false = ripetizione di un avviso già visto entro la finestra). */
 export interface ArchivioAvvisi {
   registra(v: NuovoAvviso, finestraMs: number): Promise<{ nuovo: boolean }>;
+  /** Un avviso che non si ripete finché la sua riga esiste, di qualunque età (promemoria di Fatturazione, #203). */
+  registraUnaVolta?(v: NuovoAvviso): Promise<{ nuovo: boolean }>;
 }
+
+/** Una riga ancora attuale si rinfresca oltre questi giorni, così la pulizia (90) non la cancella finché la condizione dura. */
+const GIORNI_RINFRESCO = 30;
 
 const RE_BUSINESS = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 /** Attività dell'avviso, se i dettagli ne indicano una valida (id dello spazio, #73). */
@@ -45,8 +51,20 @@ export function businessDi(dettagli: Record<string, unknown>): string | null {
  * Un solo comando SQL: se esiste un avviso con la stessa impronta più recente della finestra aumenta ripetizioni e ultimo_il, altrimenti inserisce la riga.
  * Il tempo lo decide il DB (now()): la deduplica vale anche dopo un riavvio del servizio. Un avviso già segnato letto resta letto.
  */
-export function creaArchivioAvvisi(db: Interrogabile): ArchivioAvvisi {
+export function creaArchivioAvvisi(db: pg.Pool): ArchivioAvvisi {
   return {
+    async registraUnaVolta(v) {
+      return inTransazione(db, async (c) => {
+        // Il lock sull'impronta serializza due giri concorrenti (anche di due pod): la riga è una sola.
+        await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [v.impronta]);
+        if ((await c.query('SELECT 1 FROM avvisi WHERE impronta = $1 LIMIT 1', [v.impronta])).rows.length) {
+          await c.query('UPDATE avvisi SET ultimo_il = now() WHERE impronta = $1 AND ultimo_il < now() - make_interval(days => $2::int)', [v.impronta, GIORNI_RINFRESCO]);
+          return { nuovo: false };
+        }
+        await c.query('INSERT INTO avvisi (gravita, codice, testo, business, impronta) VALUES ($1, $2, $3, $4, $5)', [v.gravita, v.codice, v.testo, v.business, v.impronta]);
+        return { nuovo: true };
+      });
+    },
     async registra(v, finestraMs) {
       const r = await db.query<{ nuovi: number }>(
         `WITH esistente AS (

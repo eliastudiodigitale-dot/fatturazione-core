@@ -223,6 +223,31 @@ describe('permessi e guardie', () => {
 });
 
 describe('Segna pagata', () => {
+  it('lista senza "pagata" né "pagato": ClickUp rifiuta lo stato e resta l’errore di sempre, senza numeri', async () => {
+    const { finto, ref, taskId } = await prepara();
+    finto.statiPerLista.set(DOC, [{ nome: 'pf inviata', tipo: 'custom' }, { nome: 'complete', tipo: 'closed' }] as never);
+    finto.faiFallire = (op) => (op === 'aggiorna' ? new ErroreClickUp(400, 'stato inesistente') : undefined);
+    const m = await monta({ finto });
+    const r = await pagata(m, ref);
+    expect(r.statusCode).toBe(422);
+    expect(r.json().codice).toBe('clickup_ha_rifiutato');
+    expect((await finto.leggiTask(taskId)).stato.nome).toBe('pf inviata');
+    expect(await contatoreFattura()).toBeUndefined();
+    await m.app.close();
+  });
+
+  it.each(['pagata', 'pagato'])('lista con lo stato "%s": si scrive quel nome e il secondo clic non riscrive', async (nome) => {
+    const { finto, ref, taskId } = await prepara();
+    finto.statiPerLista.set(DOC, [{ nome: 'pf inviata', tipo: 'custom' }, { nome, tipo: 'done' }, { nome: 'complete', tipo: 'closed' }] as never);
+    const m = await monta({ finto });
+    expect((await pagata(m, ref)).statusCode).toBe(200);
+    expect(statoFinale(finto, taskId)).toBe(nome);
+    const agg = finto.aggiornamenti.length;
+    expect((await pagata(m, ref)).json().gia_completa).toBe(true);
+    expect(finto.aggiornamenti.length).toBe(agg);
+    await m.app.close();
+  });
+
   it('"pf inviata" diventa "pagata" con data di incasso (default oggi) e casella pagata; secondo clic: nessuna scrittura; nessun numero', async () => {
     const { finto, ref, taskId } = await prepara();
     const m = await monta({ finto });

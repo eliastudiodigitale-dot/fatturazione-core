@@ -3,11 +3,13 @@ import type pg from 'pg';
 import { tipoLista, type Config, type CrmConfig, type Tipo } from './config.js';
 import { LOCK_CLICKUP } from './db.js';
 import { provaLockDocumento } from './lock-documento.js';
-import { businessDiAttivita, erroreDefinitivo, opzionePerNome } from './business-clickup.js';
+import { businessDiAttivita, erroreDefinitivo, norm, opzionePerNome } from './business-clickup.js';
 import { campiFacoltativiVerificati, campiNumerazioneAssenti, scopriCampoClienteDocumenti } from './clickup-campi.js';
 import { cercaOCreaCliente } from './clienti-pagamenti.js';
 import { chiaveDocumento, contieneChiave, ErroreClickUp, type CampoLista, type ClickUpApi, type NuovaTask, type ValoreCampo } from './clickup.js';
 import { aggiornaTask, cambiaStato, type Documento } from './documenti.js';
+import { STATI_COMPLETATO } from './fattura-sdi.js';
+import { significato } from './storico-clickup.js';
 import type { Notificatore } from './notifiche.js';
 import { ArchivioTransito, transitoProcesso, type DatiDocumento } from './transito.js';
 import { rileggiDatiStripe, type StripeApi } from './stripe.js';
@@ -70,6 +72,8 @@ export interface OpzioniTask {
   /** Cliente e righe dall'archivio in RAM o riletti dalla fonte; assenti = task minima (solo numero, totale, data, attività). */
   dati?: DatiDocumento;
   business?: ScelteBusiness;
+  /** Stato della lista in cui nasce la task; assente: quello iniziale. */
+  stato?: string;
 }
 
 export function taskDaDocumento(d: Documento, cfg: DepsWorker['cfg'], o: OpzioniTask = {}): NuovaTask {
@@ -116,7 +120,7 @@ export function taskDaDocumento(d: Documento, cfg: DepsWorker['cfg'], o: Opzioni
   // La nota di credito (task minima, mai dal giro del worker: la crea src/nota-credito.ts) ha il nome "NC-<numero>-<anno>" (#132).
   const nome =
     d.tipo === 'nota_credito' ? `NC-${d.numero}-${d.anno}` : dati?.nomeProgetto ? `F-${dati.nomeProgetto}-${d.anno}` : `${etichetta[d.tipo]} ${d.numero}/${d.anno}${nomeCliente ? ` - ${nomeCliente}` : ''}`;
-  return { nome, descrizione: descrizione.join('\n'), campi };
+  return { nome, descrizione: descrizione.join('\n'), campi, ...(o.stato ? { stato: o.stato } : {}) };
 }
 
 /** Anomalie del campo Business: una sola volta per (lista, attività) e per notificatore, non a ogni documento. */
@@ -241,6 +245,36 @@ async function collegaClientePagamento(deps: DepsWorker, d: Documento, lista: st
 }
 
 /**
+ * Fatture di Stripe e GoCardless con l'incasso registrato nel DB: in ClickUp stanno in "complete" (#205). Senza incasso (GoCardless con un trigger diverso
+ * dal versamento, #26) la task nasce come le altre.
+ */
+const giaIncassata = (d: Documento) => d.tipo === 'fattura' && FONTI_ESTERNE.includes(d.fonte) && Boolean(d.data_pagamento);
+
+/** Il nome che la lista ha davvero per lo stato completato (come src/fattura-sdi.ts); undefined, con un avviso, se non ne ha nessuno. */
+async function statoCompletato(deps: DepsWorker, lista: string): Promise<string | undefined> {
+  const stati = await deps.api.statiLista(lista);
+  const nome = STATI_COMPLETATO.map((n) => stati.find((s) => norm(s.nome) === norm(n))?.nome).find((n) => n !== undefined);
+  if (nome === undefined && unaVolta(deps.notif, `stato_completato|${lista}`))
+    deps.notif.anomalia('clickup_stato_completato_mancante', { lista, azione: 'aggiungere alla lista lo stato complete' });
+  return nome;
+}
+
+/** Tentativo precedente interrotto: la task si porta a "complete" solo da uno stato non concluso, mai se annullata (o concluso-cash). */
+async function completaRitrovata(deps: DepsWorker, lista: string, taskId: string): Promise<void> {
+  const attuale = significato((await deps.api.leggiTask(taskId)).stato);
+  if (attuale !== 'bozza' && attuale !== 'aperta' && attuale !== 'pagata') return;
+  const stato = await statoCompletato(deps, lista);
+  if (stato === undefined) return;
+  try {
+    await deps.api.aggiornaTask(taskId, { stato });
+  } catch (e) {
+    // Rifiuto definitivo: il documento va avanti lo stesso (il numero non si blocca); 5xx, 429 e rete salgono e il giro dopo ritenta.
+    if (!erroreDefinitivo(e)) throw e;
+    deps.notif.anomalia('clickup_stato_completato_mancante', { lista, task: taskId, status: (e as ErroreClickUp).status, azione: 'ClickUp ha rifiutato lo stato: completare la task a mano' });
+  }
+}
+
+/**
  * Trova o crea la task del documento (mai doppioni: prima si cerca per chiave) e la collega al progetto.
  * Restituisce l'id della task, oppure undefined se ci sono doppioni (si segnala e non si tocca nulla) o se la task della proforma non c'è ancora.
  * Cliente e righe vengono dall'archivio in RAM o dalla fonte; se non ci sono più si crea una task minima e si avvisa: il numero non si blocca (#4, #6).
@@ -261,6 +295,7 @@ export async function assicuraTask(deps: DepsWorker, d: Documento): Promise<stri
   let id = trovate[0];
   let dati: DatiDocumento | undefined;
   if (id) {
+    if (giaIncassata(d)) await completaRitrovata(deps, lista, id);
     // Task già creata (conferma persa, riconciliazione): cliente e righe non servono, a meno del collegamento alla scheda cliente, che sta solo in RAM.
     dati = (deps.transito ?? transitoProcesso).leggi(d.ref);
     if (!dati && cfg.campi.cliente && d.fonte === 'clickup')
@@ -276,7 +311,8 @@ export async function assicuraTask(deps: DepsWorker, d: Documento): Promise<stri
     dati = letto.dati;
     const business = await sceltaBusiness(deps, lista, d, campiLista);
     if (!dati) deps.notif.anomalia('documento_task_minima', { ref: d.ref, motivo: letto.motivo ?? 'dati_non_piu_disponibili', azione: 'la task non ha cliente né righe: completarla a mano in ClickUp' });
-    id = await deps.api.creaTask(lista, taskDaDocumento(d, cfg, { campiLista, dati, business }));
+    const stato = giaIncassata(d) ? await statoCompletato(deps, lista) : undefined;
+    id = await deps.api.creaTask(lista, taskDaDocumento(d, cfg, { campiLista, dati, business, stato }));
   }
   const ck = (d.payload.dati_fonte as { clickup?: { task_progetto_id?: string; campo_relationship_id?: string } } | undefined)?.clickup;
   const rel = ck?.campo_relationship_id ?? cfg.campi.progetto;

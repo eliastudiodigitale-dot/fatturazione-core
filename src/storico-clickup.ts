@@ -8,7 +8,7 @@ import { T_DATA, T_NUMERO, numeroScritto, trova } from './clickup-campi.js';
 import { chiaviIn, chiaveDocumento, type CampoLista, type TaskCrm } from './clickup.js';
 import type { Config } from './config.js';
 import { ErroreCrm } from './crm-ops.js';
-import { STATI_COMPLETATO, STATO_PAGATA, scopriCampiFattura } from './fattura-sdi.js';
+import { STATI_COMPLETATO, STATI_PAGATA, scopriCampiFattura } from './fattura-sdi.js';
 import { oggiRoma } from './pagamenti.js';
 import { STATO_ANNULLATA } from './proforma-annullo.js';
 import { STATO_PF_INVIATA, scopriRelazioni } from './proforma-approvazione.js';
@@ -78,6 +78,10 @@ export interface StatoTask {
   incasso?: string;
   /** d-incasso valorizzata o casella pagata: le sole prove d'incasso per i documenti del servizio. */
   incassoSegnato: boolean;
+  /** Campo "Anno", se scritto con quattro cifre. */
+  anno?: number;
+  archiviata?: boolean;
+  notaCredito?: boolean;
 }
 
 export type SignificatoStato = 'aperta' | 'pagata' | 'completata' | 'conclusa_contanti' | 'annullata' | 'bozza';
@@ -89,7 +93,7 @@ export type SignificatoStato = 'aperta' | 'pagata' | 'completata' | 'conclusa_co
  */
 const SIGNIFICATI: ReadonlyMap<string, SignificatoStato> = new Map<string, SignificatoStato>([
   [norm(STATO_PF_INVIATA), 'aperta'],
-  [norm(STATO_PAGATA), 'pagata'],
+  ...STATI_PAGATA.map((s) => [norm(s), 'pagata'] as const),
   ...STATI_COMPLETATO.map((s) => [norm(s), 'completata'] as const),
   [norm('concluso-cash'), 'conclusa_contanti'],
   [norm(STATO_ANNULLATA), 'annullata'],
@@ -161,6 +165,7 @@ export function mappaStorico(lettura: LetturaStorico, cu: ClickUpCfg, oggi: stri
     const attivita = (idBusiness && testo(idBusiness) ? attivitaDiVoce(testo(idBusiness)) : undefined) ?? null;
     const intero = (id?: string): number | undefined => (numeroScritto(testo(id)) && Number.isInteger(numerico(id)) ? numerico(id) : undefined);
     const incassoScritto = giorno(c.dataIncasso.id);
+    const notaCredito = norm(testo(idTipoDoc)) === 'notacredito' || numeroScritto(testo(idNota));
     out.stati.set(t.id, {
       stato: t.stato.nome,
       significato: stato,
@@ -173,11 +178,14 @@ export function mappaStorico(lettura: LetturaStorico, cu: ClickUpCfg, oggi: stri
       totaleFt: importo(testo(c.totale.id) !== '' ? c.totale.id : c.totaleProforma.id),
       incasso: incassoScritto,
       incassoSegnato: testo(c.dataIncasso.id) !== '' || vero(t.campi[c.pagata.id ?? '']),
+      ...(/^\d{4}$/.test(testo(idAnno)) ? { anno: Number(testo(idAnno)) } : {}),
+      ...(t.archiviata ? { archiviata: true } : {}),
+      ...(notaCredito ? { notaCredito: true } : {}),
     });
     const haPf = numeroScritto(testo(idNumeroPf));
     const haFt = numeroScritto(testo(c.numero.id));
 
-    if (norm(testo(idTipoDoc)) === 'notacredito' || numeroScritto(testo(idNota))) {
+    if (notaCredito) {
       const n = numerico(idNota);
       out.note_credito.push({ ...voce, tipo: 'nota_credito', anno: null, numero: Number.isInteger(n) && n > 0 ? n : null, motivo: 'nota di credito: non importata' });
       continue;

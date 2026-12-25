@@ -21,6 +21,8 @@ export interface Documento {
   totale: string;
   clickup_task_id: string | null;
   note_annullo: string | null;
+  /** Presente solo se la fattura è pagata (migrazione 006). */
+  data_pagamento?: Date | string | null;
 }
 
 /**

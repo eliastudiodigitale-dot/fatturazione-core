@@ -4,6 +4,7 @@
 //    a ogni lettura; numero, data e totale diversi: solo un avviso;
 //  - documenti di ClickUp che nel DB non ci sono: inseriti (fonte `storico`) quando numero, anno, data e totale sono validi e la task è ferma da almeno
 //    5 minuti (senza data di modifica: due giri uguali); quelli che non si possono inserire stanno nell'elenco "Da sistemare in ClickUp".
+//  - promemoria di incasso e SDI (#203, #205) sugli stessi stati letti, solo nei giri che possono scrivere.
 // In RAM: id della task -> stato, attività, numeri (mai nomi). I nomi compaiono solo nell'elenco "Da sistemare", in RAM, rifatto a ogni lettura (#59, #74).
 import type pg from 'pg';
 import { mezzanotteRoma } from './api-crm.js';
@@ -16,6 +17,7 @@ import { refConversione } from './documenti.js';
 import { provaLockDocumento, type LockDocumento } from './lock-documento.js';
 import type { Notificatore } from './notifiche.js';
 import { oggiRoma, registraPagamento } from './pagamenti.js';
+import { promemoriaDovuti } from './promemoria-fatturazione.js';
 import { SIGNIFICATO_NASCOSTO, leggiStorico, mappaStorico, significato as significatoStato, type EsclusoStorico, type LettoreStorico, type Mappatura, type RigaStorico, type StatoTask } from './storico-clickup.js';
 
 /** Secondi tra due giri automatici. */
@@ -538,6 +540,17 @@ export function creaAllineamento(deps: Deps) {
     for (const k of nuove) sistemareVisti.add(k);
     // Un solo avviso, senza dettagli: il centro avvisi lo unisce a quello già aperto.
     if (nuove.length) notif.anomalia('clickup_documenti_da_sistemare', {});
+
+    if (scrive) {
+      // Un guasto dei promemoria non fa fallire la lettura, già usata e scritta.
+      try {
+        // Una task in scrittura (o appena scritta dal servizio) può avere lo stato cambiato e l'incasso non ancora: si valuta al giro dopo.
+        const sospese = new Set([...m.stati.keys()].filter((id) => inScrittura(id) || scritti.has(id)));
+        notif.promemoria?.(promemoriaDovuti([...m.stati].filter(([id]) => !sospese.has(id)), righe, oggi), sospese);
+      } catch (e) {
+        log.warn({ evento: 'promemoria_falliti', errore: (e as Error).name }, 'Promemoria di Fatturazione non preparati: si riprova alla prossima lettura');
+      }
+    }
   }
 
   function lancia(lettore: LettoreStorico, periodico: boolean): Promise<void> {

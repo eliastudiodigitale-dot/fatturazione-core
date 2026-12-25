@@ -1,6 +1,7 @@
 // Catalogo degli avvisi del servizio (#101, #102): per ogni codice di anomalia la gravità, il titolo e, per i critici, la soluzione da applicare.
 // Un codice che non è nel catalogo è un "errore" (mai ignorato, mai critico): serve solo un nome più parlante. I critici sono gli unici che vanno anche
 // su Telegram, con i passi e il comando completo da lanciare; tutti gli altri si leggono solo nel portale (Gestione > Avvisi).
+// Fanno eccezione le proforme da approvare (#103) e i promemoria di incasso e SDI (#203, messaggio unico di src/promemoria-fatturazione.ts).
 // Nessun valore né dato personale qui dentro: i comandi contengono solo percorsi del repo e nomi di script (scripts/rilascio/). I valori dei segreti non compaiono mai.
 import { dettagliAnonimi } from './anonimizza.js';
 
@@ -236,6 +237,7 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
   clickup_documento_rifiutato: { gravita: 'errore', titolo: 'ClickUp ha rifiutato la task del documento: lista o campi da controllare' },
   clickup_campi_numerazione_mancanti: { gravita: 'errore', titolo: 'Campi della numerazione non trovati in ClickUp: documento non scritto' },
   clickup_campo_configurato_mancante: { gravita: 'errore', titolo: 'Un campo configurato non esiste più nella lista di ClickUp' },
+  clickup_stato_completato_mancante: { gravita: 'errore', titolo: 'ClickUp: la lista dei documenti non ha lo stato "complete" (o "completato"): la fattura già incassata è stata creata senza stato, da completare a mano' },
   clickup_campo_business_mancante: { gravita: 'errore', titolo: 'ClickUp: la lista non ha il campo Business' },
   clickup_business_voce_mancante: { gravita: 'errore', titolo: 'ClickUp: manca la voce del campo Business per l’attività' },
   pagamento_cliente_non_collegato: { gravita: 'errore', titolo: 'Pagamento Stripe o GoCardless senza scheda cliente collegata (non trovata in modo sicuro o non creabile): da collegare a mano in ClickUp' },
@@ -256,6 +258,9 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
   clickup_task_dal_servizio: { gravita: 'normale', titolo: 'Task creata dal servizio senza conferma del flusso n8n: controllare l’invio della proforma' },
   rotazione_chiave_finita: { gravita: 'normale', titolo: 'Ri-cifratura della chiave principale completata' },
   accesso_login_owner: { gravita: 'normale', titolo: 'Accesso come owner' },
+  promemoria_incasso_10: { gravita: 'normale', titolo: 'Da incassare da 10 giorni' },
+  promemoria_incasso_20: { gravita: 'normale', titolo: 'Da incassare da 20 giorni' },
+  promemoria_sdi_10: { gravita: 'normale', titolo: 'Da inviare allo SDI' },
   proforme_da_approvare: { gravita: 'normale', titolo: 'Proforme da approvare', telegram: { testo: messaggioProforme } },
 };
 

@@ -1,8 +1,9 @@
 import type { FastifyBaseLogger } from 'fastify';
 import { potaTesta } from './ratelimit.js';
 import { dettagliAnonimi, senzaEmail } from './anonimizza.js';
-import { MAX_TESTO, codiceValido, messaggioTelegram, testoAvviso, voceDi } from './avvisi-catalogo.js';
+import { MAX_TELEGRAM, MAX_TESTO, codiceValido, messaggioTelegram, testoAvviso, voceDi } from './avvisi-catalogo.js';
 import { businessDi, improntaAvviso, migrazione008Mancante, type ArchivioAvvisi } from './avvisi.js';
+import { codicePromemoria, messaggioPromemoria, type Promemoria } from './promemoria-fatturazione.js';
 
 /**
  * Canale degli avvisi del servizio (decisioni #21, #101, #102): sempre nei log con tag ANOMALIA e, se c'è l'archivio, salvati nel DB (tabella `avvisi`,
@@ -13,11 +14,17 @@ import { businessDi, improntaAvviso, migrazione008Mancante, type ArchivioAvvisi 
  * cioè conteggi); le altre chiavi diventano "[omesso]", sia nel log sia nel DB sia su Telegram. I valori ammessi sono ripuliti dagli indirizzi email.
  * La stessa anomalia non si ripete prima di `finestraMs` (6 ore): con l'archivio la deduplica regge anche a un riavvio (impronta, ripetizioni, ultimo_il).
  * `anomalia` non fallisce mai e non aspetta il DB: se l'archivio non risponde (o la 008 manca, 42P01) si ripiega sul log e, per i critici, su Telegram.
+ * I promemoria di Fatturazione (#203) hanno una strada loro (`promemoria`): una riga per documento e soglia, mai ripetuta, e un solo Telegram per giro.
  */
 export interface Notificatore {
   anomalia(codice: string, dettagli: Record<string, string | number | boolean | null>): void;
   /** Avviso sugli accessi al portale (#54.5). Facoltativo: un notificatore di prova può ometterlo. */
   accesso?(evento: EventoAccesso): void;
+  /**
+   * I promemoria dovuti in questo giro (#203), anche se vuoti: registra i nuovi nel portale e li manda in un solo Telegram. `sospese`: task che il giro
+   * non ha valutato; un invio non riuscito che le riguarda resta in coda. Facoltativo.
+   */
+  promemoria?(dovuti: readonly Promemoria[], sospese: ReadonlySet<string>): void;
   /** Aspetta che i salvataggi degli avvisi già richiesti siano finiti (prove e arresto). Facoltativo. */
   attendi?(): Promise<void>;
 }
@@ -65,10 +72,11 @@ export function creaNotificatore(
   const ultimeAccessi = new Map<string, number>();
   let coda: Promise<void> = Promise.resolve();
   let migrazioneSegnalata = false;
-  const invia = (text: string) => {
-    if (!o.telegram) return;
+  /** Vero solo se Telegram ha accettato il messaggio; non lancia mai. */
+  const invia = async (text: string): Promise<boolean> => {
+    if (!o.telegram) return false;
     // L'URL contiene il token: non va mai nei log, nemmeno negli errori.
-    f(`https://api.telegram.org/bot${o.telegram.token}/sendMessage`, {
+    return f(`https://api.telegram.org/bot${o.telegram.token}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chat_id: o.telegram.chatId, text: text.slice(0, 3500), disable_web_page_preview: true }),
@@ -76,9 +84,15 @@ export function creaNotificatore(
     })
       .then((r) => {
         if (!r.ok) log.error({ status: r.status }, 'invio Telegram rifiutato');
+        return r.ok;
       })
-      .catch(() => log.error('Telegram non raggiungibile'));
+      .catch(() => {
+        log.error('Telegram non raggiungibile');
+        return false;
+      });
   };
+  /** Promemoria già nel portale il cui Telegram non è ancora partito (impronta -> voce). Solo in RAM: a un riavvio si perde. */
+  const daInviare = new Map<string, Promemoria>();
   /** True se questa chiave è già stata vista in memoria entro la finestra (e la segna vista adesso). Le voci scadute e oltre il tetto si potano. */
   const giaVista = (mappa: Map<string, number>, k: string, finestraMs: number): boolean => {
     const t = Date.now();
@@ -92,7 +106,7 @@ export function creaNotificatore(
   /** Log e (solo per i critici e per le voci con `telegram`, #103) Telegram di un avviso nuovo. */
   const emetti = (codice: string, dettagli: Record<string, string | number | boolean | null>, suTelegram: boolean) => {
     log.warn({ anomalia: codice, ...dettagli }, `ANOMALIA ${codice}`);
-    if (suTelegram) invia(messaggioTelegram(codice, dettagli));
+    if (suTelegram) void invia(messaggioTelegram(codice, dettagli));
   };
   const accoda = (lavoro: () => Promise<void>) => {
     coda = coda.then(lavoro).catch(() => undefined);
@@ -165,6 +179,32 @@ export function creaNotificatore(
       } catch {
         log.error('avviso di accesso non costruibile');
       }
+    },
+    promemoria(dovuti, sospese) {
+      const archivio = o.archivio;
+      // Senza archivio "una volta sola" non si può garantire: non si avvisa.
+      if (!archivio?.registraUnaVolta) return;
+      accoda(async () => {
+        const attuali = new Map(dovuti.map((v) => [improntaAvviso(codicePromemoria(v.soglia), { task: v.taskId }), v]));
+        // Un invio in sospeso la cui condizione non c'è più non parte.
+        for (const [k, v] of daInviare) if (!attuali.has(k) && !sospese.has(v.taskId)) daInviare.delete(k);
+        for (const [impronta, v] of attuali) {
+          const codice = codicePromemoria(v.soglia);
+          const voce = voceDi(codice);
+          try {
+            const { nuovo } = await archivio.registraUnaVolta!({ gravita: voce.gravita, codice, testo: `${voce.titolo}: ${v.tipo} ${v.numero}/${v.anno}`, business: null, impronta });
+            if (!nuovo) continue;
+          } catch (e) {
+            archivioKo(e);
+            break;
+          }
+          log.warn({ anomalia: codice, tipo: v.tipo, numero: v.numero, anno: v.anno }, `ANOMALIA ${codice}`);
+          if (o.telegram) daInviare.set(impronta, v);
+        }
+        // Partono solo le voci valutate in questo giro: quelle delle task sospese restano in coda per il prossimo.
+        const pronte = [...daInviare].filter(([k]) => attuali.has(k));
+        if (pronte.length && (await invia(messaggioPromemoria(pronte.map(([, v]) => v), MAX_TELEGRAM)))) for (const [k] of pronte) daInviare.delete(k);
+      });
     },
     attendi: () => coda,
   };

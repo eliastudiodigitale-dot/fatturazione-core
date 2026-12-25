@@ -39,6 +39,8 @@ import { fatturaDiProforma } from './sql.js';
 
 /** Stati della task in ClickUp (#111.1): li imposta il servizio (o, da ClickUp, l'automazione al clic). Il confronto ignora maiuscole e punteggiatura. */
 export const STATO_PAGATA = 'pagata';
+/** I due nomi con cui la lista può chiamare lo stato dell'incasso (#199): si legge l'uno o l'altro e si scrive quello che la lista ha. */
+export const STATI_PAGATA = [STATO_PAGATA, 'pagato'] as const;
 export const STATO_COMPLETATO = 'completato';
 /** Nomi dello stato "fattura fatta": "completato" e "complete" (lo stato chiuso della lista). Valgono entrambi, in lettura e in scrittura. */
 export const STATI_COMPLETATO = [STATO_COMPLETATO, 'complete'] as const;
@@ -256,19 +258,26 @@ export async function segnaPagata(deps: DepsFattura, proformaRef: string, chi: C
     const mancanti = inutilizzabili(c, ['dataIncasso']);
     if (mancanti.length) throw ko(422, 'campi_fattura_mancanti', `Nella lista "proforme e fatture" manca il campo ${mancanti.join(', ')} (o è doppio o di tipo diverso): controlla i campi in ClickUp.`, { mancanti });
     const stato = statoTask(task);
-    if (stato !== norm(STATO_PF_INVIATA) && stato !== norm(STATO_PAGATA))
+    const giaPagata = STATI_PAGATA.some((n) => norm(n) === stato);
+    if (stato !== norm(STATO_PF_INVIATA) && !giaPagata)
       throw ko(409, 'stato_non_ammesso', `La task è nello stato "${task.stato.nome}": si segna pagata solo una proforma "${STATO_PF_INVIATA}".`);
     const oggi = oggiDi(deps);
     const giorno = o.data ?? oggi;
     controllaGiorno(giorno, oggi);
     const prima = giornoCampo(task, c.dataIncasso.id);
-    const incassoGiaScritto = stato === norm(STATO_PAGATA) && prima === giorno && (!c.pagata.id || vero(testoCampo(task, c.pagata.id)));
+    const incassoGiaScritto = giaPagata && prima === giorno && (!c.pagata.id || vero(testoCampo(task, c.pagata.id)));
     const numero = numeroDocumento(p);
     if (!incassoGiaScritto) {
       try {
+        // Il nome che la lista ha davvero; se non ne ha nessuno, ClickUp rifiuta lo stato come sempre.
+        let nomePagata: string | undefined;
+        if (!giaPagata) {
+          const stati = await deps.ops.statiLista(lista);
+          nomePagata = STATI_PAGATA.map((n) => stati.find((s) => norm(s.nome) === norm(n))?.nome).find((n) => n !== undefined) ?? STATO_PAGATA;
+        }
         if (prima !== giorno) await deps.ops.impostaCampo(task.id, lista, c.dataIncasso.id!, mezzanotteRoma(giorno).getTime());
         if (c.pagata.id && !vero(testoCampo(task, c.pagata.id))) await deps.ops.impostaCampo(task.id, lista, c.pagata.id, true);
-        if (stato !== norm(STATO_PAGATA)) await deps.ops.impostaStato(task.id, lista, STATO_PAGATA);
+        if (nomePagata !== undefined) await deps.ops.impostaStato(task.id, lista, nomePagata);
       } catch (e) {
         throw clickUpFallito(deps, e, task.id);
       }
