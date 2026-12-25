@@ -96,3 +96,4 @@ Formato: #N | sostituita il AAAA-MM-GG da #M | decisione originale (breve) | mot
 #191 | precisata il 2026-12-25 (in place) | annullo da ClickUp: comportamento del codice da confermare | confermato da Elia
 #194 | precisata il 2026-12-25 (in place) | numeri doppi visibili solo in "Da sistemare" (questione aperta) | nell'elenco con un segnale accanto, confermato da Elia
 #191 | riscritta in parte il 2026-12-25 da #195 | numero, data e totale non si sovrascrivono (le differenze si segnalano); stato e incasso solo in avanti | data, totale e stato corretti in ClickUp aggiornano il portale e viceversa; il numero resta com'è
+#60 | sostituita il 2026-12-25 da #200 | etichette di Fatturazione "Da incassare", "Scadute", "Pagate", "Non pagate"; "Imposta scadenza" anche sulle pagate | Elia: non mette mai la data di scadenza; bastano "da incassare" e "pagato"
