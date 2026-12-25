@@ -243,6 +243,8 @@ export type MotivoScarto = 'non_valido' | 'non_decifrabile' | 'cifratura_assente
 export interface ValoriAttivi {
   valori: Record<string, string>;
   scartate: { chiave: string; motivo: MotivoScarto }[];
+  /** Chiave -> istante (orologio del DB, ms) dell'ultima scrittura, rimozione o revoca. Mai valori. */
+  versioni: Map<string, number>;
 }
 
 export interface OpzioniConfigStore {
@@ -254,7 +256,7 @@ export interface OpzioniConfigStore {
 }
 
 export class ConfigStore {
-  private cache?: { valori: Map<string, ValoreImpostazione>; meta: Map<string, MetaSegreto>; scade: number };
+  private cache?: { valori: Map<string, ValoreImpostazione>; meta: Map<string, MetaSegreto>; versioni: Map<string, number>; scade: number };
   private readonly voci: Map<string, VoceCatalogo>;
   private readonly pool: pg.Pool;
   private readonly cifratura?: Cifratura;
@@ -317,8 +319,14 @@ export class ConfigStore {
     // Un valore JSON null è "rimossa" (impostazioni non ha DELETE): equivale a non impostata.
     for (const r of a.rows) if (r.valore !== null) valori.set(r.chiave, { valore: r.valore, aggiornata_il: r.aggiornato_il, aggiornata_da: r.da });
     const meta = new Map(b.rows.map((r) => [r.chiave, r]));
-    this.cache = { valori, meta, scade: Date.now() + this.ttlMs };
+    const versioni = new Map<string, number>([...a.rows.map((r) => [r.chiave, r.aggiornato_il.getTime()] as const), ...b.rows.map((r) => [r.chiave, r.impostata_il.getTime()] as const)]);
+    this.cache = { valori, meta, versioni, scade: Date.now() + this.ttlMs };
     return this.cache;
+  }
+
+  /** Ultima scrittura di ogni chiave presente nel DB (anche rimossa o revocata), da confrontare con quella letta all'avvio (#206). */
+  async versioni(): Promise<ReadonlyMap<string, number>> {
+    return (await this.carica()).versioni;
   }
 
   // ---------------------------------------------------------------- impostazioni non segrete
@@ -433,9 +441,9 @@ export class ConfigStore {
   async valoriAttivi(): Promise<ValoriAttivi> {
     const voci = [...this.voci.values()];
     const [a, b] = await Promise.all([
-      this.pool.query<{ chiave: string; valore: unknown }>('SELECT chiave, valore FROM impostazioni WHERE chiave = ANY($1::text[])', [voci.filter((v) => !v.segreto).map((v) => v.chiave)]),
-      this.pool.query<{ chiave: string; valore_cifrato: string; revocata: boolean }>(
-        'SELECT chiave, valore_cifrato, left(impostata_da, 2) = $2 AS revocata FROM segreti WHERE chiave = ANY($1::text[])',
+      this.pool.query<{ chiave: string; valore: unknown; quando: Date }>('SELECT chiave, valore, aggiornato_il AS quando FROM impostazioni WHERE chiave = ANY($1::text[])', [voci.filter((v) => !v.segreto).map((v) => v.chiave)]),
+      this.pool.query<{ chiave: string; valore_cifrato: string; revocata: boolean; quando: Date }>(
+        'SELECT chiave, valore_cifrato, impostata_il AS quando, left(impostata_da, 2) = $2 AS revocata FROM segreti WHERE chiave = ANY($1::text[])',
         [voci.filter((v) => v.segreto).map((v) => v.chiave), PREFISSO_REVOCA],
       ),
     ]);
@@ -470,7 +478,7 @@ export class ConfigStore {
       accetta(voce, chiaro);
     }
     scartate.sort((x, y) => x.chiave.localeCompare(y.chiave));
-    return { valori, scartate };
+    return { valori, scartate, versioni: new Map([...a.rows, ...b.rows].map((r) => [r.chiave, r.quando.getTime()] as const)) };
   }
 }
 

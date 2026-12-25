@@ -14,6 +14,9 @@ import { origineDi } from './variabili-attive.js';
 
 const MINUTI_ACCESSO_RECENTE = 15;
 const P = '/dashboard/api/impostazioni/variabili';
+/** Interruttori: ciò che il codice fa quando la variabile non c'è (src/config.ts; le prove controllano che coincidano). */
+export const PREDEFINITI_INTERRUTTORI: Readonly<Record<string, boolean>> = { STRIPE_LIVEMODE: true, PROFORME_FLUSSO_ATTIVO: false, FATTURE_SCANNER_ATTIVO: false };
+
 const schemaChiave = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' };
 
 /** Chi agisce, per audit_log: sub, ruoli e IP (scriviAudit lo riduce a /24 o /48: nel DB non finisce mai l'IP intero). */
@@ -65,16 +68,30 @@ export function registraImpostazioni(app: FastifyInstance, deps: DepsOperativo, 
       throw e;
     }
   };
-  /** Cosa vale davvero in questo processo (non nel DB adesso): da dove viene il valore e se quello del portale è stato scartato all'avvio. Mai valori. */
-  const uso = (chiave: string): Record<string, unknown> => {
+  /**
+   * Cosa vale davvero in questo processo (non nel DB adesso): da dove viene il valore, se quello del portale è stato scartato all'avvio e se dopo l'avvio
+   * qualcosa è stato scritto, rimosso o revocato (confronto con la fotografia dell'avvio, stesso orologio del DB). Il valore in uso solo per le non segrete.
+   */
+  const uso = (v: VoceCatalogo, versioni: ReadonlyMap<string, number>): Record<string, unknown> => {
     const st = deps.statoVariabili;
     if (!st) return {};
-    const scartata = st.scartate.get(chiave);
-    return { origine: origineDi(st, chiave), ...(scartata ? { scartata } : {}) };
+    const scartata = st.scartate.get(v.chiave);
+    const origine = origineDi(st, v.chiave);
+    const adesso = versioni.get(v.chiave);
+    const inAttesa = st.versioni !== undefined && adesso !== undefined && adesso !== st.versioni.get(v.chiave);
+    return { origine, ...(scartata ? { scartata } : {}), ...(inAttesa ? { in_attesa: true } : {}), ...(v.segreto ? {} : valoreInUso(v, origine)) };
+  };
+  const valoreInUso = (v: VoceCatalogo, origine: string): Record<string, unknown> => {
+    const inUso = deps.statoVariabili?.inUso;
+    if (v.segreto || !inUso) return {};
+    const x = inUso.get(v.chiave);
+    if (x !== undefined) return { valore_in_uso: v.tipo === 'booleano' ? x === 'true' : v.tipo === 'intero' ? Number(x) : x };
+    const def = PREDEFINITI_INTERRUTTORI[v.chiave];
+    return origine === 'nessuna' && def !== undefined ? { valore_in_uso: def, predefinita: true } : {};
   };
   const una = async (chiave: string) => {
     const v = store.voce(chiave)!;
-    return vista(v, v.segreto ? undefined : await store.dettaglio(chiave), v.segreto && store.pronta ? await store.metaDi(chiave) : undefined, store.pronta, uso(chiave));
+    return vista(v, v.segreto ? undefined : await store.dettaglio(chiave), v.segreto && store.pronta ? await store.metaDi(chiave) : undefined, store.pronta, uso(v, await store.versioni()));
   };
   /** Dopo una scrittura riuscita: pianifica il riavvio (i valori nuovi si leggono all'avvio, #91). Senza riavvio cablato (prove) non fa nulla. */
   const dopoScrittura = async (chiave: string) => {
@@ -87,8 +104,9 @@ export function registraImpostazioni(app: FastifyInstance, deps: DepsOperativo, 
     senzaErroriConfig(reply, async () => {
       accesso(req);
       const meta = new Map((store.pronta ? await store.elenco() : []).map((m) => [m.chiave, m]));
+      const versioni = await store.versioni();
       const voci = [];
-      for (const v of store.catalogo) voci.push(vista(v, v.segreto ? undefined : await store.dettaglio(v.chiave), meta.get(v.chiave), store.pronta, uso(v.chiave)));
+      for (const v of store.catalogo) voci.push(vista(v, v.segreto ? undefined : await store.dettaglio(v.chiave), meta.get(v.chiave), store.pronta, uso(v, versioni)));
       const st = deps.statoVariabili;
       return {
         cifratura: store.pronta,

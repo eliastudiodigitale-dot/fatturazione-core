@@ -6,8 +6,10 @@ import { caricaConfig } from '../src/config.js';
 import { ErroreCifratura, creaCifratura } from '../src/cifratura.js';
 import { ConfigStore, ErroreConfig, MARCATORE_REVOCA, catalogoVariabili, creaConfigStore, type Attore } from '../src/config-store.js';
 import { firma } from '../src/dashboard-auth.js';
-import { admin, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
+import { admin, cfgTest, costruisci, logCatturato, logMuto, notificheFinte, poolApp, svuota } from './helpers.js';
 import { ENV_TEST } from './setup/env.js';
+import { PREDEFINITI_INTERRUTTORI } from '../src/api-impostazioni.js';
+import { caricaConfigAttiva } from '../src/variabili-attive.js';
 
 const pool = poolApp();
 afterAll(async () => {
@@ -619,5 +621,82 @@ describe('cifratura non configurata (fail closed solo sui segreti)', () => {
     expect((await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_RPM`, headers: h })).statusCode).toBe(200);
     expect((await admin.query('SELECT azione FROM audit_log ORDER BY id')).rows.map((r) => r.azione)).toEqual(['impostazione.modificata', 'impostazione.rimossa']);
     await app.close();
+  });
+});
+
+describe('stato di ogni variabile (#206): in attesa e valore in uso', () => {
+  /** Il portale come dopo un avvio: fotografia letta con caricaConfigAttiva sul DB di prova. */
+  async function avvio(env: Record<string, string> = {}) {
+    const tutto = { ...ENV_TEST, ...ENV_DASH, ...ENV_CIFRATURA, ...env };
+    const r = await caricaConfigAttiva({ env: tutto, pool, log: logMuto, creaNotifica: () => notificheFinte() });
+    await admin.query(`INSERT INTO utenti_dashboard (sub, ruoli) VALUES ('sub-owner-1', '{owner}') ON CONFLICT (sub) DO NOTHING`);
+    const t = await costruisci({ pool, cfg: r.cfg, variabili: { configStore: r.store, statoVariabili: r.stato } });
+    const leggi = async () => {
+      const g = await t.app.inject({ method: 'GET', url: P, headers: OWNER });
+      const voci = g.json().voci as Record<string, unknown>[];
+      return { corpo: g.body, v: (k: string) => voci.find((x) => x.chiave === k)! };
+    };
+    return { ...t, leggi };
+  }
+  const h = { ...OWNER, ...scrive };
+  const metti = (app: Awaited<ReturnType<typeof avvio>>['app'], k: string, valore: unknown) => app.inject({ method: 'PUT', url: `${P}/${k}`, headers: h, payload: { valore } });
+
+  it('salvata, sostituita, rimossa o revocata dopo l’avvio: in_attesa; dopo il riavvio non più', async () => {
+    const primo = await avvio();
+    expect((await metti(primo.app, 'CLICKUP_RPM', 50)).json()).toMatchObject({ in_attesa: true, origine: 'nessuna' });
+    expect((await metti(primo.app, 'GC_API_TOKEN', SEG)).json()).toMatchObject({ in_attesa: true });
+    await primo.app.close();
+
+    const secondo = await avvio();
+    let g = await secondo.leggi();
+    for (const k of ['CLICKUP_RPM', 'GC_API_TOKEN']) {
+      expect(g.v(k)).toMatchObject({ origine: 'db', impostata: true });
+      expect(g.v(k)).not.toHaveProperty('in_attesa');
+    }
+    expect(g.v('CLICKUP_RPM')).toMatchObject({ valore_in_uso: 50 });
+    // sostituzione di un valore già dal portale
+    await new Promise((ok) => setTimeout(ok, 5));
+    expect((await metti(secondo.app, 'CLICKUP_RPM', 60)).json()).toMatchObject({ in_attesa: true, valore: 60, valore_in_uso: 50 });
+    expect((await metti(secondo.app, 'GC_API_TOKEN', SEG2)).json()).toMatchObject({ in_attesa: true });
+    await secondo.app.close();
+
+    const terzo = await avvio();
+    const rim = await terzo.app.inject({ method: 'DELETE', url: `${P}/CLICKUP_RPM`, headers: h });
+    const rev = await terzo.app.inject({ method: 'DELETE', url: `${P}/GC_API_TOKEN`, headers: h });
+    expect(rim.json()).toMatchObject({ in_attesa: true, impostata: false, valore_in_uso: 60 });
+    expect(rev.json()).toMatchObject({ in_attesa: true, impostata: false });
+    await terzo.app.close();
+
+    const quarto = await avvio();
+    g = await quarto.leggi();
+    expect(g.v('CLICKUP_RPM')).not.toHaveProperty('in_attesa');
+    expect(g.v('GC_API_TOKEN')).not.toHaveProperty('in_attesa');
+    await quarto.app.close();
+  });
+
+  it('valore in uso: solo voci non segrete, dal server o predefinito degli interruttori; nessuna risposta contiene un segreto, neppure in parte', async () => {
+    const segreti = { STRIPE_API_KEY: 'sk_prova_Qz7Wq9Xk2Lm4Np6Rt8Vb1', GC_API_TOKEN: 'gc_prova_Jh5Gf3Ds1Aq9Zx7Cv5Bn3' };
+    const t = await avvio({ ...segreti, CLICKUP_RPM: '33', STRIPE_LIVEMODE: 'false', B2_EXPORT_KEY_ID: 'idChiaveDiProva123', CLICKUP_API_URL: 'https://utente:parola@example.org/api' });
+    const put = await metti(t.app, 'TELEGRAM_BOT_TOKEN', SEG);
+    const sost = await metti(t.app, 'STRIPE_API_KEY', SEG2);
+    const del = await t.app.inject({ method: 'DELETE', url: `${P}/TELEGRAM_BOT_TOKEN`, headers: h });
+    const g = await t.leggi();
+    expect(g.v('CLICKUP_RPM')).toMatchObject({ valore_in_uso: 33, impostata: false });
+    expect(g.v('STRIPE_LIVEMODE')).toMatchObject({ valore_in_uso: false });
+    expect(g.v('STRIPE_LIVEMODE')).not.toHaveProperty('predefinita');
+    expect(g.v('PROFORME_FLUSSO_ATTIVO')).toMatchObject({ valore_in_uso: false, predefinita: true });
+    expect(g.v('B2_EXPORT_KEY_ID')).not.toHaveProperty('valore_in_uso');
+    expect(g.v('CLICKUP_API_URL')).not.toHaveProperty('valore_in_uso');
+    for (const testo of [g.corpo, put.body, sost.body, del.body]) {
+      for (const s of [...Object.values(segreti), SEG, SEG2]) for (let i = 0; i + 8 <= s.length; i += 4) expect(testo).not.toContain(s.slice(i, i + 8));
+      expect(testo).not.toContain('parola@');
+    }
+    await t.app.close();
+  });
+
+  it('i predefiniti degli interruttori coincidono con quello che fa la configurazione senza variabile', () => {
+    const c = caricaConfig({ ...ENV_TEST, STRIPE_API_KEY: 'sk_prova_1234567890', STRIPE_WEBHOOK_SECRET: 'whsec_prova_123' });
+    expect(PREDEFINITI_INTERRUTTORI).toEqual({ STRIPE_LIVEMODE: c.stripe!.livemode, PROFORME_FLUSSO_ATTIVO: c.proforme.attivo, FATTURE_SCANNER_ATTIVO: c.fatture.scannerAttivo });
+    expect(catalogoVariabili().filter((v) => v.tipo === 'booleano').map((v) => v.chiave).sort()).toEqual(Object.keys(PREDEFINITI_INTERRUTTORI).sort());
   });
 });

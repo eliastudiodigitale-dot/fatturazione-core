@@ -25,6 +25,18 @@ export interface StatoVariabili {
   ripiego: boolean;
   /** false = il DB non si è potuto leggere (006 mancante, permesso negato o errore): vale solo l'ambiente. */
   letturaDb: boolean;
+  /** Ultima scrittura di ogni chiave come letta all'avvio (orologio del DB): se oggi è diversa, serve un riavvio. Assente = DB non letto. */
+  versioni?: ReadonlyMap<string, number>;
+  /** Valore in uso in questo processo delle sole voci NON segrete (mai i segreti). Assente = non noto. */
+  inUso?: ReadonlyMap<string, string>;
+}
+
+/** Voci non marcate segrete il cui valore in uso non si manda comunque al portale: identificativi di una chiave. */
+const MAI_IN_CHIARO: ReadonlySet<string> = new Set(['B2_EXPORT_KEY_ID']);
+
+/** true = indirizzo con credenziali, parametri o frammento: il valore non si manda. */
+function conCredenziali(v: string): boolean {
+  return /:\/\/[^/\s]*@/.test(v) || (/:\/\//.test(v) && /[?#]/.test(v));
 }
 
 export type OrigineVariabile = 'db' | 'env' | 'nessuna';
@@ -95,6 +107,14 @@ export async function caricaConfigAttiva(o: OpzioniCaricamento): Promise<EsitoCa
     }
   }
   stato.scartate = new Map(scartate.map((s) => [s.chiave, s.motivo] as const));
+  stato.versioni = attive?.versioni;
+  const inUso = new Map<string, string>();
+  for (const voce of store.catalogo) {
+    if (voce.segreto || MAI_IN_CHIARO.has(voce.chiave)) continue;
+    const v = stato.daDb.has(voce.chiave) ? attive!.valori[voce.chiave] : o.env[voce.chiave];
+    if (v && !conCredenziali(v)) inUso.set(voce.chiave, v);
+  }
+  stato.inUso = inUso;
 
   const notif = o.creaNotifica(cfg);
   // 006 mancante (42P01): solo il log, è lo stato normale prima del rilascio. Permesso negato o altro errore di lettura: anche l'avviso (solo il codice, nessun valore).

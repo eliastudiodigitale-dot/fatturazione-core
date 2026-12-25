@@ -3,7 +3,7 @@
 // I segreti non si leggono mai: il campo password è solo di scrittura, si svuota appena parte la richiesta e il valore non finisce in nessuno stato.
 // Variabili attive (#91, #100): dopo un salvataggio il servizio si riavvia da solo; la pagina lo dice, aspetta il processo nuovo (rotta /servizio, che cambia
 // avvio_id a ogni avvio: /healthz risponderebbe anche dal processo vecchio che sta per chiudersi), ricarica e mostra l'esito delle integrazioni (verde/rosso,
-// sempre anche a parole). Per ogni variabile si mostra solo da dove viene il valore in uso (portale o server), mai il valore di un segreto.
+// sempre anche a parole). Per ogni variabile una sola pillola di stato (#206: pallino e testo) e l'origine con la data; mai il valore di un segreto.
 export const IMP_VARIABILI = String.raw`
 // ---------------------------------------------------------------- Impostazioni > Variabili
 function imp_var_norm(s){return String(s==null?'':s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'');}
@@ -67,25 +67,41 @@ function imp_var_valore(v,raw){
   var s=String(raw).trim();
   return v.tipo==='intero'?Number(s):s;
 }
-/** Etichetta (da dove viene il valore in uso), tono e riga con ciò che è salvato nel portale. */
-function imp_var_stato(v){
-  var da=function(x){return x?' da '+x:'';},o=imp_var_da(v);
-  var et=o==='db'?'Dal portale':o==='env'?'Dal server':o==='nessuna'?'Senza valore':v.stato?'Non disponibile':'';
-  var testo=v.stato?'Manca la chiave di cifratura'
-    :v.impostata?'Salvata nel portale'+(v.impostata_il?' il '+data(v.impostata_il):'')+da(v.impostata_da)
-    :v.revocata_il?'Revocata il '+data(v.revocata_il)+da(v.revocata_da):'';
-  return {testo:testo,etichetta:et,tono:o==='db'?'verde':v.stato?'ambra':''};
-}
-/** Solo quando il valore in uso non è quello che ci si aspetta: scartato, da attivare o da togliere al riavvio. Mai i valori. */
-function imp_var_uso(v){
-  if(!v.origine)return null;
-  if(v.scartata){
-    var perche=v.scartata==='non_valido'?'non valido':v.scartata==='non_decifrabile'?'non si decifra':'cifratura non configurata';
-    return {testo:'Valore del portale non usato: '+perche,tono:'rosso'};
+/** La pillola della voce (#206), in ordine di precedenza. "In attesa" lo dice il servizio (in_attesa): qui non si confrontano date. */
+function imp_var_pillola(v,C){
+  if(v.stato)return {testo:'Non disponibile',tono:'ambra'};
+  var attesa=v.in_attesa===true;
+  if(v.scartata&&!attesa){
+    var perche=v.scartata==='non_valido'?'valore non accettato':v.scartata==='non_decifrabile'?'non si decifra':'cifratura non configurata';
+    return {testo:'Non valida',tono:'rosso',motivo:perche};
   }
-  var salvata=v.impostata===true;
-  if(v.origine==='db')return salvata?null:{testo:'Tolto dal portale: resta in uso fino al riavvio',tono:'ambra'};
-  return salvata?{testo:'Salvata: si usa dopo il riavvio',tono:'ambra'}:null;
+  if(v.impostata===true&&(C.ripiego||C.letturaDb===false))return {testo:'Non in uso',tono:'ambra'};
+  if(attesa)return {testo:'In attesa del riavvio',tono:'ambra'};
+  var o=imp_var_da(v);
+  if(o==='db'||o==='env')return {testo:'Attiva',tono:'verde'};
+  return {testo:v.predefinita===true?'Predefinita':'Non impostata',tono:''};
+}
+/** Riga grigia: origine (e data, se salvata nel portale). Mai chi ha scritto, mai valori. */
+function imp_var_stato(v){
+  if(v.stato)return 'Manca la chiave di cifratura';
+  if(v.impostata===true)return 'Portale'+(v.impostata_il?', '+data(v.impostata_il):'');
+  var o=imp_var_da(v);
+  return o==='db'?'Portale':o==='env'?'Server':'';
+}
+/** Segreti il cui salvataggio è stato fermato dalla richiesta dell'OTP: solo il NOME della chiave e l'ora, per 10 minuti. Mai il valore. */
+function imp_var_non_salvate(){
+  var o=Object.create(null);
+  try{
+    var x=JSON.parse(sessionStorage.getItem('portale.nonsalvata')||'{}');
+    Object.keys(x).forEach(function(k){if(Date.now()-x[k]<600000)o[k]=x[k];});
+  }catch(e){}
+  return o;
+}
+function imp_var_segna(C,k,si){
+  if(si)C.nonSalvate[k]=Date.now();
+  else if(C.nonSalvate[k])delete C.nonSalvate[k];
+  else return;
+  try{sessionStorage.setItem('portale.nonsalvata',JSON.stringify(C.nonSalvate));}catch(e){}
 }
 /** Messaggio d'errore del servizio senza il prefisso "CHIAVE: " (la chiave è già lì accanto). */
 function imp_var_msg(k,e){
@@ -99,27 +115,31 @@ function imp_var_chiave(k,id){
   String(k).split('_').forEach(function(p,i){if(i){c.appendChild(T('_'));c.appendChild(E('wbr'));}c.appendChild(T(p));});
   return c;
 }
-/** Editor adatto al tipo. Ritorna {nodo, ctrl, leggi(), iniz}. cambio: richiamata a ogni modifica. */
-function imp_var_controllo(v,cambio){
+/**
+ * Editor adatto al tipo. Ritorna {nodo, ctrl, leggi(), iniz}. cambio: richiamata a ogni modifica. Senza un valore salvato nel portale si mostra quello in uso
+ * (solo non segrete); un interruttore mostra quello in uso anche quando il valore salvato non è usato (fermo).
+ */
+function imp_var_controllo(v,cambio,fermo){
   var k=v.chiave,idc='imp-c-'+k,idl='imp-l-'+k,lab='imp-k-'+k+' '+idl,ctrl,nodo,leggi,iniz;
   if(v.segreta){
-    ctrl=E('input',{type:'password',id:idc,autocomplete:'new-password',autocapitalize:'off',autocorrect:'off',spellcheck:'false',maxlength:'4096','data-lpignore':'true','data-1p-ignore':'true','aria-labelledby':lab,placeholder:'Scrivi il nuovo valore'});
+    ctrl=E('input',{type:'password',id:idc,autocomplete:'new-password',autocapitalize:'off',autocorrect:'off',spellcheck:'false',maxlength:'4096','data-lpignore':'true','data-1p-ignore':'true','aria-labelledby':lab,placeholder:v.impostata===true||v.origine==='env'?'Già impostato':'Scrivi il nuovo valore'});
     nodo=E('label',{class:'f'},[E('span',{id:idl,text:'Nuovo valore (sola scrittura)'}),ctrl]);
     leggi=function(){return ctrl.value;};iniz='';
   }else if(v.tipo==='booleano'){
     ctrl=E('input',{type:'checkbox',class:'sw',role:'switch',id:idc,'aria-labelledby':lab});
-    ctrl.checked=v.impostata===true&&v.valore===true;
+    var salvato=v.impostata===true&&!(fermo&&v.valore_in_uso!==undefined);
+    ctrl.checked=salvato?v.valore===true:v.valore_in_uso===true;
     nodo=E('label',{class:'ck'},[ctrl,E('span',{id:idl,text:'Attivo'})]);
     leggi=function(){return ctrl.checked;};iniz=ctrl.checked;
   }else if(v.tipo==='enum'){
-    ctrl=sel(idc,(v.valori||[]).map(function(x){return [x,x];}),v.impostata?v.valore:'','Nessun valore nel portale');
+    ctrl=sel(idc,(v.valori||[]).map(function(x){return [x,x];}),v.impostata?v.valore:v.valore_in_uso,'Nessun valore nel portale');
     ctrl.setAttribute('aria-labelledby',lab);
     nodo=E('label',{class:'f'},[E('span',{id:idl,text:'Valore'}),ctrl]);
     leggi=function(){return ctrl.value;};iniz=ctrl.value;
   }else{
     var ex={'aria-labelledby':lab,autocomplete:'off',spellcheck:'false'};
     if(v.tipo==='intero'){ex.step='1';ex.inputmode='numeric';if(v.min!=null)ex.min=String(v.min);if(v.max!=null)ex.max=String(v.max);}
-    ctrl=inp(idc,v.impostata&&v.valore!=null?v.valore:'',v.tipo==='intero'?'number':v.tipo==='url'?'url':'text',ex);
+    ctrl=inp(idc,v.impostata&&v.valore!=null?v.valore:v.valore_in_uso,v.tipo==='intero'?'number':v.tipo==='url'?'url':'text',ex);
     nodo=E('label',{class:'f'},[E('span',{id:idl,text:'Valore'}),ctrl]);
     leggi=function(){return ctrl.value;};iniz=ctrl.value;
   }
@@ -129,14 +149,14 @@ function imp_var_controllo(v,cambio){
 }
 /** Una riga: a sinistra chiave, descrizione e stato, a destra editor, pulsanti ed errore. Ritorna {nodo, ctrl, agg, errore, voce, occupata}. */
 function imp_var_riga(C,v){
-  var k=v.chiave,segreta=v.segreta===true,st=imp_var_stato(v),spento=segreta&&(C.cifratura===false||Boolean(v.stato));
+  var k=v.chiave,segreta=v.segreta===true,p=imp_var_pillola(v,C),spento=segreta&&(C.cifratura===false||Boolean(v.stato));
   var R={voce:v,occupata:false,toccato:false};
   var errBox=E('div',{role:'alert',id:'imp-e-'+k}),acts=E('div',{class:'row w'});
-  var c=imp_var_controllo(v,function(){R.toccato=true;aggiorna();});
+  var c=imp_var_controllo(v,function(){R.toccato=true;aggiorna();},p.testo==='Non valida'||p.testo==='Non in uso');
   var url='/impostazioni/variabili/'+enc(k);
   function sporca(){
     if(segreta)return false;
-    if(v.tipo==='booleano')return v.impostata===true?c.leggi()!==c.iniz:R.toccato;
+    if(v.tipo==='booleano')return v.impostata===true||v.valore_in_uso!==undefined?c.leggi()!==c.iniz:R.toccato;
     return String(c.leggi()).trim()!==String(c.iniz).trim();
   }
   function errore(msg){
@@ -187,7 +207,7 @@ function imp_var_riga(C,v){
         var e2=imp_var_errore(v,c.ctrl.value),p=e2?Promise.reject(new Error(e2)):chiama('PUT',url,{valore:c.ctrl.value});
         c.ctrl.value='';
         return p;
-      },k+(v.impostata?' sostituita':' impostata'));
+      },k+(v.impostata?' sostituita':' impostata'),true);
     });
   }
   function revoca(){
@@ -201,29 +221,38 @@ function imp_var_riga(C,v){
   });
   R.ctrl=c.ctrl;R.agg=aggiorna;R.errore=errore;
   aggiorna();
-  var uso=imp_var_uso(v);
+  if(segreta&&C.nonSalvate[k])errore('Non salvata: riscrivi il valore');
+  var testo=imp_var_stato(v);
   var info=E('div',{class:'col'},[
-    E('div',{class:'row w'},[imp_var_chiave(k,'imp-k-'+k),st.etichetta?E('span',{id:'imp-o-'+k},tag(st.etichetta,st.tono)):null,segreta?tag('Segreto'):null]),
+    E('div',{class:'row w'},[imp_var_chiave(k,'imp-k-'+k),segreta?tag('Segreto'):null]),
+    E('div',{class:'row w'},[
+      E('span',{id:'imp-o-'+k},[E('span',{class:'sr',text:'Stato: '}),E('span',{class:'tag dot imp-pill'+(p.tono?' '+p.tono:''),text:p.testo})]),
+      p.motivo?E('span',{class:'imp-nota',id:'imp-u-'+k,text:p.motivo}):null
+    ]),
     E('div',{id:'imp-d-'+k,text:v.descrizione}),
-    E('div',{class:'mut',id:'imp-s-'+k,text:st.testo}),
-    uso?E('div',{class:'row w',id:'imp-u-'+k},[tag(uso.tono==='rosso'?'Scartata':'In attesa',uso.tono),E('span',{class:'mut',text:uso.testo})]):null
+    E('div',{class:'imp-nota',id:'imp-s-'+k,text:testo})
   ]);
   R.nodo=E('div',{class:'li',role:'group','aria-labelledby':'imp-k-'+k},E('div',{class:'sp'},E('div',{class:'campi'},[info,E('div',{class:'col'},[c.nodo,acts,errBox])])));
   return R;
 }
 /** Esegue la richiesta di una riga: blocca i pulsanti, poi sostituisce la riga con la risposta o mostra l'errore vicino al campo. */
-function imp_var_esegui(C,R,fn,ok){
+function imp_var_esegui(C,R,fn,ok,segreto){
   R.occupata=true;R.errore('');R.agg();
   var p;
   try{p=fn();}catch(e){p=Promise.reject(e);}
   return p.then(function(nuova){
     R.occupata=false;
+    imp_var_segna(C,R.voce.chiave,false);
     imp_var_sostituisci(C,R,nuova);
     avviso(ok);
     if(nuova&&nuova.riavvio===true)imp_var_riavvio(C);
   },function(e){
     R.occupata=false;R.agg();
-    if(e&&e.dati&&e.dati.rifai_login){fallita(e);return;}
+    if(e&&e.dati&&e.dati.rifai_login){
+      // Il campo del segreto è già vuoto: si dice sulla riga, anche dopo la riautenticazione che ricarica la pagina.
+      if(segreto){imp_var_segna(C,R.voce.chiave,true);R.errore('Non salvata: riscrivi il valore');}
+      fallita(e);return;
+    }
     R.errore(imp_var_msg(R.voce.chiave,e));
     R.ctrl.focus();
   });
@@ -405,6 +434,7 @@ function imp_var_carica(C){
     C.voci=Array.isArray(d.voci)?d.voci:[];C.cifratura=d.cifratura!==false;
     C.avvio=d.servizio&&d.servizio.avvio_id?d.servizio.avvio_id:C.avvio||null;
     C.ripiego=d.ripiego===true;
+    C.letturaDb=d.lettura_db!==false;
     imp_var_disegna(C);
     if(C.rifocalizza){C.rifocalizza=false;C.cerca.focus();}
   }).catch(function(e){
@@ -414,7 +444,7 @@ function imp_var_carica(C){
 }
 /** corpo: contenitore a destra del menu di Impostazioni, già creato da impostazioni(). Ritorna una promessa che non fallisce mai (gli errori sono nella pagina). */
 function imp_variabili(corpo){
-  var C={corpo:corpo,voci:[],righe:{},cifratura:true,q:'',filtro:'tutte',chips:{},lista:null,live:null,cerca:null,rifocalizza:false,avvio:null,ripiego:false,pannello:null,annuncio:null,riavvio:null,attesa:null,esiti:null,controllatoIl:'',verificaInCorso:false,verificaErrore:''};
+  var C={corpo:corpo,voci:[],righe:{},cifratura:true,q:'',filtro:'tutte',chips:{},lista:null,live:null,cerca:null,rifocalizza:false,avvio:null,ripiego:false,letturaDb:true,nonSalvate:imp_var_non_salvate(),pannello:null,annuncio:null,riavvio:null,attesa:null,esiti:null,controllatoIl:'',verificaInCorso:false,verificaErrore:''};
   return imp_var_carica(C);
 }
 `;

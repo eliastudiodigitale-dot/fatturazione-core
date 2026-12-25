@@ -149,6 +149,10 @@ interface Voce {
   lunghezza_min?: number;
   lunghezza_max?: number;
   origine?: string;
+  scartata?: string;
+  in_attesa?: boolean;
+  valore_in_uso?: unknown;
+  predefinita?: boolean;
 }
 const base = { descrizione: 'x', segreta: false, tipo: 'testo' };
 const VOCI: Voce[] = [
@@ -169,7 +173,8 @@ interface Richiesta {
 }
 type Risposta = { status: number; corpo: unknown };
 
-const monta = (voci: Voce[] = VOCI, cifratura = true, getFallisce = false, extraLista: Record<string, unknown> = {}) => {
+/** sessionStorage finto: passando lo stesso `memoria` a due monta() si simula il ritorno dalla riautenticazione (la pagina si ricarica). */
+const monta = (voci: Voce[] = VOCI, cifratura = true, getFallisce = false, extraLista: Record<string, unknown> = {}, memoria: Map<string, string> = new Map()) => {
   const richieste: Richiesta[] = [];
   const toast: string[] = [];
   const conferme: { titolo: string; testo: string; ok: string; fn: () => void }[] = [];
@@ -190,6 +195,7 @@ const monta = (voci: Voce[] = VOCI, cifratura = true, getFallisce = false, extra
     fetch,
     window: {},
     location: { href: '' },
+    sessionStorage: { getItem: (k: string) => memoria.get(k) ?? null, setItem: (k: string, v: string) => void memoria.set(k, v) },
     NOMI_ICONE: {},
     I: () => new Nodo('svg'),
     avviso: (m: string) => void toast.push(m),
@@ -200,8 +206,9 @@ const monta = (voci: Voce[] = VOCI, cifratura = true, getFallisce = false, extra
   const f = new Function(...Object.keys(amb), `'use strict';${nomi.map(blocco).join('\n')}\nreturn {${NOMI_IMP.map((n) => `${n}:${n}`).join(',')}};`)(...Object.values(amb)) as Record<string, (...a: unknown[]) => unknown>;
   const corpo = new Nodo('div');
   const pronto = f.imp_variabili!(corpo) as Promise<void>;
-  return { f, corpo, pronto, richieste, toast, conferme, riautenticazioni, stato, posizione: amb.location };
+  return { f, corpo, pronto, richieste, toast, conferme, riautenticazioni, stato, posizione: amb.location, memoria };
 };
+const conId = (r: Nodo, id: string) => tutti(r, (n) => n.getAttribute('id') === id)[0]?.textContent ?? '';
 const scrivi = (n: Nodo, v: string) => {
   n.value = v;
   n.dispatch('input');
@@ -226,9 +233,11 @@ describe('Impostazioni > Variabili: caricamento', () => {
     expect(gruppiVisibili(t.corpo)).toEqual(['Stripe', 'Pagamenti', 'Code', 'Avvisi']);
     expect(righeVisibili(t.corpo)).toEqual(['STRIPE_API_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_LIVEMODE', 'GC_TRIGGER_ACTION', 'CLICKUP_RPM', 'CLICKUP_API_URL', 'TELEGRAM_BOT_TOKEN']);
     const testo = (k: string) => riga(t.corpo, k).textContent;
-    expect(testo('STRIPE_API_KEY')).toMatch(/Salvata nel portale il .+ da utente-uno/);
-    expect(testo('STRIPE_LIVEMODE')).toContain('Senza valore');
-    expect(testo('TELEGRAM_BOT_TOKEN')).toMatch(/Revocata il .+ da utente-tre/);
+    expect(conId(t.corpo, 'imp-s-STRIPE_API_KEY')).toMatch(/^Portale, \d{2}\/\d{2}\/26, \d{2}:\d{2}$/);
+    expect(conId(t.corpo, 'imp-s-STRIPE_WEBHOOK_SECRET')).toBe('Server');
+    expect(conId(t.corpo, 'imp-s-STRIPE_LIVEMODE')).toBe('');
+    expect(testo('STRIPE_LIVEMODE')).toContain('Non impostata');
+    expect(t.corpo.textContent).not.toMatch(/utente-(uno|due|tre)/);
     // la chiave resta un solo testo continuo (i punti di a capo sono elementi, non caratteri)
     expect(tutti(riga(t.corpo, 'CLICKUP_RPM'), (n) => n.tagName === 'code')[0]!.textContent).toBe('CLICKUP_RPM');
     // senza avviso di cifratura quando la chiave c’è
@@ -382,7 +391,7 @@ describe('Impostazioni > Variabili: editor per tipo e voci non segrete', () => {
       { metodo: 'PUT', url: '/dashboard/api/impostazioni/variabili/STRIPE_LIVEMODE', corpo: { valore: true } },
     ]);
     expect(t.toast).toEqual(['CLICKUP_RPM salvata', 'STRIPE_LIVEMODE salvata']);
-    expect(riga(t.corpo, 'CLICKUP_RPM').textContent).toContain('Salvata nel portale il');
+    expect(riga(t.corpo, 'CLICKUP_RPM').textContent).toContain('Portale, ');
     expect(bottone(riga(t.corpo, 'CLICKUP_RPM'), 'Salva').disabled).toBe(true);
     expect(attivo).toBe(ctrlDi(t.corpo, 'STRIPE_LIVEMODE'));
     // il conteggio dei chip segue
@@ -452,7 +461,7 @@ describe('Impostazioni > Variabili: editor per tipo e voci non segrete', () => {
     await flush();
     expect(t.richieste.filter((x) => x.metodo === 'DELETE')).toEqual([{ metodo: 'DELETE', url: '/dashboard/api/impostazioni/variabili/CLICKUP_RPM', corpo: undefined }]);
     expect(t.toast).toEqual(['CLICKUP_RPM ripristinata']);
-    expect(riga(t.corpo, 'CLICKUP_RPM').textContent).toContain('Tolto dal portale: resta in uso fino al riavvio');
+    expect(conId(t.corpo, 'imp-o-CLICKUP_RPM')).toBe('Stato: Attiva');
     expect(bottoni(riga(t.corpo, 'CLICKUP_RPM'), 'Ripristina')).toHaveLength(0);
   });
 
@@ -525,7 +534,7 @@ describe('Impostazioni > Variabili: segreti di sola scrittura', () => {
     expect(t.richieste.filter((x) => x.metodo === 'PUT')).toEqual([{ metodo: 'PUT', url: `/dashboard/api/impostazioni/variabili/${k}`, corpo: { valore: SEGRETO } }]);
     await flush();
     expect(campoSegreto(t, k).value).toBe('');
-    expect(riga(t.corpo, k).textContent).toMatch(/Salvata nel portale il .+ da utente-uno/);
+    expect(conId(t.corpo, `imp-s-${k}`)).toMatch(/^Portale, /);
     expect(bottone(riga(t.corpo, k), 'Sostituisci')).toBeDefined();
     expect(t.toast).toEqual([`${k} impostata`]);
     expect(tuttiITesti(t.corpo)).not.toContain(SEGRETO);
@@ -599,7 +608,7 @@ describe('Impostazioni > Variabili: segreti di sola scrittura', () => {
     await flush();
     expect(t.richieste.filter((x) => x.metodo === 'DELETE')).toEqual([{ metodo: 'DELETE', url: `/dashboard/api/impostazioni/variabili/${k}`, corpo: undefined }]);
     expect(t.toast).toEqual([`${k} revocata`]);
-    expect(riga(t.corpo, k).textContent).toMatch(/Revocata il .+ da utente-uno/);
+    expect(conId(t.corpo, `imp-s-${k}`)).toBe('Portale'); // il valore del portale resta in uso in questo processo
     expect(bottoni(riga(t.corpo, k), 'Revoca')).toHaveLength(0);
     expect(campoSegreto(t, k).value).toBe('');
   });
@@ -727,7 +736,7 @@ describe('Impostazioni > Variabili: casi limite delle azioni', () => {
     const nuova = riga(t.corpo, 'CLICKUP_RPM');
     expect(ctrlDi(nuova, 'CLICKUP_RPM').value).toBe('');
     expect(bottone(nuova, 'Salva').disabled).toBe(true);
-    expect(nuova.textContent).toContain('Tolto dal portale: resta in uso fino al riavvio');
+    expect(conId(nuova, 'imp-s-CLICKUP_RPM')).toBe('Portale');
   });
 
   it('Ripristina senza modifiche non parla di modifiche perse', async () => {
@@ -861,32 +870,131 @@ describe('Impostazioni > Variabili: variabili attive', () => {
   };
   const chiamate = (t: ReturnType<typeof monta>, url: string) => t.richieste.filter((x) => x.url === url).length;
 
-  it('per ogni variabile dice da dove viene il valore in uso (portale, server, scartata, salvata ma non ancora in uso) senza mai mostrare valori', async () => {
-    const voci: Voce[] = [
-      { ...VOCI[0]!, origine: 'db' } as Voce,
-      { ...VOCI[4]!, origine: 'env' } as Voce,
-      { ...VOCI[3]!, origine: 'env', scartata: 'non_valido' } as Voce,
-      { ...VOCI[2]!, origine: 'env' } as Voce,
-      { ...VOCI[5]!, origine: 'nessuna' } as Voce,
-      { ...VOCI[1]!, origine: 'db' } as Voce,
-      { ...VOCI[6]!, origine: undefined },
+  it('una sola pillola per variabile, con pallino, testo per i lettori di schermo e precedenza', async () => {
+    const t = monta();
+    await t.pronto;
+    const pillola = t.f.imp_var_pillola as (v: Partial<Voce>, C: object) => { testo: string; tono: string; motivo?: string };
+    const ok = { ripiego: false, letturaDb: true };
+    const salvata = { impostata: true, origine: 'db' };
+    const casi: [Partial<Voce>, object, string, string][] = [
+      [{ stato: 'cifratura non configurata', scartata: 'cifratura_assente', in_attesa: true }, ok, 'Non disponibile', 'ambra'],
+      [{ ...salvata, origine: 'env', scartata: 'non_valido' }, ok, 'Non valida', 'rosso'],
+      [{ ...salvata, origine: 'env', scartata: 'non_valido' }, { ripiego: true, letturaDb: true }, 'Non valida', 'rosso'],
+      [{ ...salvata, origine: 'env', scartata: 'non_valido', in_attesa: true }, ok, 'In attesa del riavvio', 'ambra'],
+      [{ ...salvata, origine: 'env', in_attesa: true }, { ripiego: true, letturaDb: true }, 'Non in uso', 'ambra'],
+      [{ ...salvata, origine: 'env' }, { ripiego: false, letturaDb: false }, 'Non in uso', 'ambra'],
+      [{ impostata: false, origine: 'env' }, { ripiego: true, letturaDb: true }, 'Attiva', 'verde'],
+      [{ ...salvata, in_attesa: true }, ok, 'In attesa del riavvio', 'ambra'], // sostituzione di un valore già dal portale
+      [{ impostata: false, origine: 'db', in_attesa: true }, ok, 'In attesa del riavvio', 'ambra'], // tolta o revocata
+      [salvata, ok, 'Attiva', 'verde'],
+      [{ impostata: false, origine: 'env' }, ok, 'Attiva', 'verde'],
+      [{ impostata: false, origine: 'nessuna', predefinita: true }, ok, 'Predefinita', ''],
+      [{ impostata: false, origine: 'nessuna' }, ok, 'Non impostata', ''],
     ];
+    for (const [v, C, testo, tono] of casi) expect(pillola(v, C), JSON.stringify([v, C])).toMatchObject({ testo, tono });
+    expect(pillola({ scartata: 'non_decifrabile' }, ok).motivo).toBe('non si decifra');
+    for (const v of VOCI) {
+      const p = tutti(riga(t.corpo, v.chiave), (n) => n.className.startsWith('tag dot imp-pill'));
+      expect(p, v.chiave).toHaveLength(1);
+      expect(conId(t.corpo, `imp-o-${v.chiave}`)).toBe(`Stato: ${p[0]!.textContent}`);
+      expect(ctrlDi(t.corpo, v.chiave).getAttribute('aria-describedby')).toContain(`imp-o-${v.chiave}`);
+    }
+    expect(riga(t.corpo, 'STRIPE_API_KEY').textContent).not.toMatch(/Dal portale|Dal server|Senza valore|In attesa|Scartata/);
+    expect(_perTest.CSS).toContain('.tag.imp-pill{font:var(--t-body-m)}');
+    expect(_perTest.CSS).toMatch(/--t-body-m:500 14px\//);
+  });
+
+  it('la riga mostra il motivo accanto a «Non valida» e «Non in uso» quando il DB non è stato letto', async () => {
+    const voci: Voce[] = [{ ...VOCI[3]!, origine: 'env', scartata: 'non_valido', valore_in_uso: 'confirmed' }];
     const t = monta(voci);
     await t.pronto;
-    const uso = (k: string) => tutti(riga(t.corpo, k), (n) => n.getAttribute('id') === `imp-u-${k}`)[0]?.textContent ?? '';
-    const da = (k: string) => tutti(riga(t.corpo, k), (n) => n.getAttribute('id') === `imp-o-${k}`)[0]?.textContent ?? '';
-    expect(da('STRIPE_API_KEY')).toBe('Dal portale');
-    expect(uso('STRIPE_API_KEY')).toBe('');
-    expect(da('CLICKUP_RPM')).toBe('Dal server');
-    expect(uso('CLICKUP_RPM')).toBe('In attesa' + 'Salvata: si usa dopo il riavvio');
-    expect(uso('GC_TRIGGER_ACTION')).toBe('Scartata' + 'Valore del portale non usato: non valido');
-    expect(da('STRIPE_LIVEMODE')).toBe('Dal server');
-    expect(uso('STRIPE_LIVEMODE')).toBe('');
-    expect(da('CLICKUP_API_URL')).toBe('Senza valore');
-    expect(uso('STRIPE_WEBHOOK_SECRET')).toBe('In attesa' + 'Tolto dal portale: resta in uso fino al riavvio');
-    expect(da('TELEGRAM_BOT_TOKEN')).toBe(''); // il servizio non ha mandato l'origine e il portale non ha nulla di salvato
-    // il campo descrive anche la riga di origine, e nessun valore compare nella pagina
-    expect(ctrlDi(t.corpo, 'STRIPE_API_KEY').getAttribute('aria-describedby')).toContain('imp-o-STRIPE_API_KEY');
+    expect(conId(t.corpo, 'imp-o-GC_TRIGGER_ACTION')).toBe('Stato: Non valida');
+    expect(conId(t.corpo, 'imp-u-GC_TRIGGER_ACTION')).toBe('valore non accettato');
+    const u = monta(voci.map((v) => ({ ...v, scartata: undefined })), true, false, { lettura_db: false });
+    await u.pronto;
+    expect(conId(u.corpo, 'imp-o-GC_TRIGGER_ACTION')).toBe('Stato: Non in uso');
+  });
+
+  it('segreto già impostato (portale o server): campo vuoto con «Già impostato»', async () => {
+    const t = monta();
+    await t.pronto;
+    const p = (k: string) => [ctrlDi(t.corpo, k).value, ctrlDi(t.corpo, k).getAttribute('placeholder')];
+    expect(p('STRIPE_API_KEY')).toEqual(['', 'Già impostato']);
+    expect(p('STRIPE_WEBHOOK_SECRET')).toEqual(['', 'Già impostato']);
+    expect(p('TELEGRAM_BOT_TOKEN')).toEqual(['', 'Già impostato']); // revocata nel portale, vale quella del server
+    const u = monta([{ ...VOCI[6]!, origine: 'nessuna' }]);
+    await u.pronto;
+    expect(ctrlDi(u.corpo, 'TELEGRAM_BOT_TOKEN').getAttribute('placeholder')).toBe('Scrivi il nuovo valore');
+  });
+
+  it('interruttori e campi mostrano il valore in uso dal server, senza copiarlo nel portale se non cambia', async () => {
+    const t = monta([
+      { ...VOCI[2]!, origine: 'env', valore_in_uso: true },
+      { ...VOCI[3]!, origine: 'env', impostata: false, valore: undefined, valore_in_uso: 'confirmed' },
+      { ...VOCI[5]!, valore_in_uso: 'http://localhost:9999' },
+      { ...VOCI[4]!, origine: 'env', impostata: false, valore: undefined, valore_in_uso: 55 },
+    ]);
+    await t.pronto;
+    expect(ctrlDi(t.corpo, 'STRIPE_LIVEMODE').checked).toBe(true);
+    expect([ctrlDi(t.corpo, 'GC_TRIGGER_ACTION').value, ctrlDi(t.corpo, 'CLICKUP_API_URL').value, ctrlDi(t.corpo, 'CLICKUP_RPM').value]).toEqual(['confirmed', 'http://localhost:9999', '55']);
+    for (const k of ['STRIPE_LIVEMODE', 'GC_TRIGGER_ACTION', 'CLICKUP_API_URL', 'CLICKUP_RPM']) {
+      expect(bottone(riga(t.corpo, k), 'Salva').disabled, k).toBe(true);
+      expect(bottoni(riga(t.corpo, k), 'Ripristina'), k).toHaveLength(0);
+      ctrlDi(t.corpo, k).dispatch('keydown', { key: 'Enter' });
+    }
+    await flush();
+    expect(t.richieste.filter((x) => x.metodo !== 'GET')).toEqual([]);
+    // spegnere l'interruttore è una modifica: parte false
+    const c = ctrlDi(t.corpo, 'STRIPE_LIVEMODE');
+    c.checked = false;
+    c.dispatch('change');
+    bottone(riga(t.corpo, 'STRIPE_LIVEMODE'), 'Salva').dispatch('click');
+    await flush();
+    expect(t.richieste.filter((x) => x.metodo === 'PUT').map((x) => x.corpo)).toEqual([{ valore: false }]);
+  });
+
+  it('interruttore: un valore salvato ma non usato non nasconde quello in uso; in attesa mostra quello salvato', async () => {
+    const v = { ...VOCI[2]!, origine: 'env', impostata: true, valore: false, valore_in_uso: true };
+    const t = monta([v], true, false, { ripiego: true });
+    await t.pronto;
+    expect(ctrlDi(t.corpo, 'STRIPE_LIVEMODE').checked).toBe(true);
+    const u = monta([{ ...v, in_attesa: true }]);
+    await u.pronto;
+    expect(ctrlDi(u.corpo, 'STRIPE_LIVEMODE').checked).toBe(false);
+  });
+
+  it('OTP scaduto su un segreto: la riga dice «Non salvata», anche dopo il ricaricamento; il valore non è conservato da nessuna parte', async () => {
+    const k = 'STRIPE_API_KEY';
+    const t = monta();
+    await t.pronto;
+    t.stato.rispondi = () => ({ status: 401, corpo: { errore: 'x', rifai_login: true, otp_richiesto: true, url_login: '/dashboard/login?riautentica=1' } });
+    const errore = (x: ReturnType<typeof monta>) => tutti(riga(x.corpo, k), (n) => n.getAttribute('role') === 'alert')[0]!.textContent;
+    scrivi(ctrlDi(t.corpo, k), SEGRETO);
+    bottone(riga(t.corpo, k), 'Sostituisci').dispatch('click');
+    t.conferme[0]!.fn();
+    await flush();
+    expect(errore(t)).toBe('Non salvata: riscrivi il valore');
+    expect(ctrlDi(t.corpo, k).value).toBe('');
+    expect(t.riautenticazioni).toHaveLength(1);
+    expect([...t.memoria.keys()]).toEqual(['portale.nonsalvata']);
+    expect(Object.keys(JSON.parse(t.memoria.get('portale.nonsalvata')!) as object)).toEqual([k]);
+    expect([...t.memoria.values()].join('')).not.toContain(SEGRETO);
+    // la pagina si ricarica dopo la riautenticazione
+    const u = monta(VOCI, true, false, {}, t.memoria);
+    await u.pronto;
+    expect(errore(u)).toBe('Non salvata: riscrivi il valore');
+    scrivi(ctrlDi(u.corpo, k), SEGRETO);
+    bottone(riga(u.corpo, k), 'Sostituisci').dispatch('click');
+    u.conferme[0]!.fn();
+    await flush();
+    expect(errore(u)).toBe('');
+    expect(JSON.parse(u.memoria.get('portale.nonsalvata')!)).toEqual({});
+  });
+
+  it('il segno «Non salvata» scade dopo 10 minuti', async () => {
+    const t = monta(VOCI, true, false, {}, new Map([['portale.nonsalvata', JSON.stringify({ STRIPE_API_KEY: Date.now() - 601_000 })]]));
+    await t.pronto;
+    expect(t.corpo.textContent).not.toContain('Non salvata');
   });
 
   it('se la configurazione con i valori del portale non si caricava, lo dice in cima', async () => {
@@ -1017,6 +1125,6 @@ describe('Impostazioni > Variabili: variabili attive', () => {
   it('nello script: nessuna prova si manda da qui (solo GET alle rotte del servizio), nessun valore nei testi dello stato', () => {
     for (const nome of ['imp_var_verifica', 'imp_var_giro']) expect(blocco(nome)).not.toMatch(/'(PUT|POST|DELETE)'/);
     expect(IMP_VARIABILI).not.toMatch(/sendMessage|getMe|api\.stripe|api\.telegram/);
-    expect(blocco('imp_var_uso')).not.toMatch(/\.valore/);
+    expect(blocco('imp_var_pillola')).not.toMatch(/\.valore/);
   });
 });
