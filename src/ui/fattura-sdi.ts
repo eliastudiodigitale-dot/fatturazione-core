@@ -1,4 +1,4 @@
-// Flusso fattura (#111.1, #113): "Segna pagata" e "Segna inviata SDI" sulle proforme approvate, che non hanno ancora la fattura. Due posti: il dettaglio di una proforma
+// Flusso fattura (#111.1, #113): "Pagata" e "Inviata SDI" sulle proforme approvate, che non hanno ancora la fattura. Due posti: il dettaglio di una proforma
 // in Fatturazione (blocco "Dopo l'invio della proforma") e, nella pagina Proforme, la tabella "Approvate, da incassare e fatturare". Le rotte sono in
 // src/api-fattura-sdi.ts: POST /documenti/:ref/segna-pagata e /segna-sdi (permessi fatturePagamenti e fattureScrive: owner e amministrazione).
 // Convenzioni: prefisso sdi_, nessun backtick né "${" (è String.raw), DOM solo con E/T, niente stili in linea (docs/portale-convenzioni.md).
@@ -61,16 +61,16 @@ function sdi_finestra(titolo,spiega,etichettaData,okTesto,url,d,fatto){
 }
 /** Segna pagata: la task passa da "pf inviata" a "pagata" con la data di incasso. Nel DB l'incasso entra quando nasce la fattura. */
 function sdi_pagata(d){
-  sdi_finestra('Segna pagata: '+fat_nomeDoc(d),
-    'La task in "proforme e fatture" passa da "pf inviata" a "pagata" con la data di incasso. Non si assegna nessun numero: il numero di fattura arriva con "Segna inviata SDI".',
-    'Data di incasso','Segna pagata','/documenti/'+enc(d.ref)+'/segna-pagata',d,
+  sdi_finestra('Pagata: '+fat_nomeDoc(d),
+    'La task in "proforme e fatture" passa da "pf inviata" a "pagata" con la data di incasso. Non si assegna nessun numero: il numero di fattura arriva con "Inviata SDI".',
+    'Data di incasso','Pagata','/documenti/'+enc(d.ref)+'/segna-pagata',d,
     function(r){return r.gia_completa?'Era già segnata pagata.':'Proforma '+r.numero+' segnata pagata.';});
 }
 /** Segna inviata SDI: assegna il numero di fattura e porta la task a "completato". L'importo è quello della proforma. */
 function sdi_inviata(d){
-  sdi_finestra('Segna inviata SDI: '+fat_nomeDoc(d),
+  sdi_finestra('Inviata SDI: '+fat_nomeDoc(d),
     'Assegna il prossimo numero alla fattura di '+euro2(Number(d.totale))+': il numero non si toglie più.',
-    'Data della fattura','Segna inviata SDI','/documenti/'+enc(d.ref)+'/segna-sdi',d,
+    'Data della fattura','Inviata SDI','/documenti/'+enc(d.ref)+'/segna-sdi',d,
     function(r){return r.gia_completa?'Fattura '+r.numero+' già a posto.':'Fattura '+r.numero+' segnata inviata allo SDI.';});
 }
 /**
@@ -78,8 +78,10 @@ function sdi_inviata(d){
  * il numero è riservato e si riprende da lì, #4). Con la fattura già inviata allo SDI non c'è più niente da fare da qui.
  */
 function sdi_daFatturare(d){
-  if(d.tipo!=='proforma'||d.fonte==='storico'||d.stato!=='creato'||!d.clickup_task_id)return false;
+  if(d.tipo!=='proforma'||d.stato!=='creato'||!d.clickup_task_id)return false;
   if(sdi_inCorso(d))return true;
+  // Presa da ClickUp: solo se lì è "pf inviata" o "pagata".
+  if(d.fonte==='storico'&&d.gruppo!=='da_pagare'&&d.gruppo!=='pagato')return false;
   // Già fatturata o annullata in ClickUp: nessun passo da proporre, anche se il DB non è ancora aggiornato.
   return !d.fattura_collegata&&!(d.clickup&&(d.clickup.fatturata||d.clickup.annullata));
 }
@@ -88,15 +90,15 @@ function sdi_inCorso(d){
   var f=d.fattura_collegata;
   return Boolean(f)&&(f.stato==='riservato'||f.stato==='creato');
 }
-/** Pulsanti dei passi, secondo i permessi: "Segna pagata" (fatturePagamenti) e "Segna inviata SDI" (fattureScrive). Con il numero già riservato resta solo "Riprendi". */
+/** Pulsanti dei passi, secondo i permessi: "Pagata" (fatturePagamenti) e "Inviata SDI" (fattureScrive). Con il numero già riservato resta solo "Riprendi". */
 function sdi_pulsanti(d){
   var az=[];
   if(sdi_inCorso(d)){
     if(puo('fattureScrive'))az.push(E('button',{type:'button',class:'btn pri sm','aria-label':'Riprendi la fattura '+d.fattura_collegata.numero+'/'+d.fattura_collegata.anno+' della proforma '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_inviata(d);}},text:'Riprendi'}));
     return az;
   }
-  if(puo('fatturePagamenti')&&!(d.clickup&&d.clickup.pagata))az.push(E('button',{type:'button',class:'btn sm','aria-label':'Segna pagata la proforma '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_pagata(d);}},text:'Segna pagata'}));
-  if(puo('fattureScrive'))az.push(E('button',{type:'button',class:'btn pri sm','aria-label':'Segna inviata SDI la proforma '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_inviata(d);}},text:'Segna inviata SDI'}));
+  if(puo('fatturePagamenti')&&!(d.clickup&&d.clickup.pagata))az.push(E('button',{type:'button',class:'btn sm','aria-label':'Pagata: proforma '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_pagata(d);}},text:'Pagata'}));
+  if(puo('fattureScrive'))az.push(E('button',{type:'button',class:'btn pri sm','aria-label':'Inviata SDI: proforma '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_inviata(d);}},text:'Inviata SDI'}));
   return az;
 }
 /** Blocco del dettaglio di una proforma approvata: cosa fare dopo l'invio. Niente blocco per le fatture, le proforme annullate o già inviate allo SDI, né senza permesso. */
@@ -146,13 +148,13 @@ function sdi_annulla(d,ripeti){
     chiama('POST','/documenti/'+enc(d.ref)+'/annulla',corpo).then(function(r){
       corso=false;st.textContent='';no.disabled=false;
       fat_ricarica(d.ref);
-      if(r.clickup==='non_aggiornato'){
-        // L'annullo c'è, ClickUp no: il messaggio resta nella finestra finché non lo si chiude.
+      if(r.clickup==='non_aggiornato'||r.messaggio){
+        // L'annullo c'è, ClickUp no o resta qualcosa da fare a mano: il messaggio resta nella finestra finché non lo si chiude.
         ok.hidden=true;er.textContent=r.messaggio||'La proforma è annullata, ma ClickUp non è stato aggiornato.';no.focus();
         return;
       }
       chiudiModale();
-      avviso(r.gia_annullata?'ClickUp aggiornato per '+fat_nomeDoc(d)+'.':fat_nomeDoc(d)+' annullata. Per rifarla rimetti Inviapf in ClickUp: prenderà un numero nuovo.');
+      avviso(r.gia_annullata?'ClickUp aggiornato per '+fat_nomeDoc(d)+'.':fat_nomeDoc(d)+' annullata.'+(d.fonte==='storico'?'':' Per rifarla rimetti Inviapf in ClickUp: prenderà un numero nuovo.'));
     },function(e){
       corso=false;ok.disabled=false;no.disabled=false;st.textContent='';
       if(e&&e.dati&&e.dati.rifai_login){chiudiModale();fallita(e);return;} // OTP scaduto (#112)
@@ -173,7 +175,8 @@ function sdi_annulla(d,ripeti){
 }
 /** Blocco "Annulla proforma" del dettaglio (solo owner): proforma approvata e senza fattura; se è già annullata e ha la task, "Riprova ClickUp". */
 function sdi_annullo(d){
-  if(!puo('proforme')||d.tipo!=='proforma'||d.fonte==='storico')return null;
+  if(!puo('proforme')||d.tipo!=='proforma')return null;
+  if(d.fonte==='storico'&&(d.stato==='annullato'?!d.note_annullo:d.gruppo!=='da_pagare'&&d.gruppo!=='pagato'))return null;
   var c=d.clickup;
   if(d.stato==='creato'&&!d.fattura_collegata&&!(c&&(c.fatturata||c.pagata||c.annullata))){
     return E('div',{class:'col'},[
@@ -251,7 +254,7 @@ function sdi_copia(d){
 }
 /** Blocco "Copia di cortesia" del dettaglio: solo fatture già inviate allo SDI (o consegnate) con la task in ClickUp, e solo con il permesso fattureScrive. */
 function sdi_copiaBlocco(d){
-  if(d.tipo!=='fattura'||d.fonte==='storico'||(d.stato!=='inviato_sdi'&&d.stato!=='consegnato')||!d.clickup_task_id||!puo('fattureScrive'))return null;
+  if(d.tipo!=='fattura'||(d.stato!=='inviato_sdi'&&d.stato!=='consegnato')||!d.clickup_task_id||!puo('fattureScrive'))return null;
   return E('div',{class:'col'},[
     E('div',{class:'cap',text:'Copia di cortesia'}),
     E('div',{class:'row w'},E('button',{type:'button',class:'btn sm','aria-label':'Invia la copia di cortesia della fattura '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_copia(d);}},text:'Invia copia di cortesia'}))

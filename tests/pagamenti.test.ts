@@ -1,5 +1,5 @@
 // Stato pagata delle fatture (A-F1, #54.6). Postgres reale (Docker di prova); la sessione si firma col segreto di prova (il giro di login è in dashboard.test.ts).
-// Copre: permessi, ambito, CSRF, accesso recente, 400/404/409, audit nella stessa transazione, idempotenza di Stripe e GoCardless, filtri, stato_pagamento, CSV.
+// Copre: rotta della scadenza (permessi, ambito, CSRF, audit) nella stessa transazione, idempotenza di Stripe e GoCardless, filtri, stato_pagamento, CSV.
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { firma } from '../src/dashboard-auth.js';
 import { elaboratoreGc, type GcApi } from '../src/gocardless.js';
@@ -7,7 +7,8 @@ import { riconcilia } from '../src/riconciliazione.js';
 import { elaboratoreStripe, type StripeApi } from '../src/stripe.js';
 import { cruscotto } from '../src/cruscotto.js';
 import { kpiFatturato } from '../src/kpi.js';
-import { MESSAGGIO_MIGRAZIONE_006, eMigrazione006Mancante, oggiRoma, registraPagamento, traduciErrorePagamenti, ErroreMigrazioneMancante } from '../src/pagamenti.js';
+import { MESSAGGIO_MIGRAZIONE_006, eMigrazione006Mancante, oggiRoma, registraPagamento, togliIncasso, traduciErrorePagamenti, ErroreMigrazioneMancante, type Metodo } from '../src/pagamenti.js';
+import { inTransazione } from '../src/db.js';
 import { AMBITO_TOTALE } from '../src/sql.js';
 import { AUTH, admin, cfgTest, costruisci, logMuto, notificheFinte, poolApp, svuota } from './helpers.js';
 
@@ -63,11 +64,15 @@ const emetti = async (app: App, extra: Record<string, unknown> = {}): Promise<st
   return r.json().ref as string;
 };
 const U = (ref: string, cosa: 'pagamento' | 'scadenza') => `/dashboard/api/documenti/${encodeURIComponent(ref)}/${cosa}`;
-const paga = (app: App, ref: string, payload: unknown = { data: oggiRoma(), metodo: 'bonifico' }, headers: Record<string, string> = OWNER) =>
-  app.inject({ method: 'POST', url: U(ref, 'pagamento'), headers, payload: payload as never });
-const togli = (app: App, ref: string, headers: Record<string, string> = OWNER) => app.inject({ method: 'DELETE', url: U(ref, 'pagamento'), headers });
-const scadenza = (app: App, ref: string, payload: unknown, headers: Record<string, string> = OWNER) =>
-  app.inject({ method: 'PATCH', url: U(ref, 'scadenza'), headers, payload: payload as never });
+const idDi = async (ref: string): Promise<{ id: string; totale: string }> => (await admin.query('SELECT id, totale::text AS totale FROM documenti WHERE ref = $1', [ref])).rows[0];
+/** Il portale non ha più rotte che scrivono l'incasso solo nel DB (#207): qui le stesse funzioni di Stripe, GoCardless e dell'allineamento, per preparare i casi. */
+const paga = async (ref: string, o: { data?: string; metodo?: Metodo } = {}) => {
+  const d = await idDi(ref);
+  return inTransazione(pool, (c) => registraPagamento(c, d.id, { importo: Number(d.totale), data: o.data ?? oggiRoma(), metodo: o.metodo ?? 'bonifico', da: 'u-owner' }));
+};
+const togli = async (ref: string) => togliIncasso(pool, (await idDi(ref)).id);
+/** La scadenza non ha più una rotta (#200): la colonna resta, nei test si prepara direttamente. */
+const scadenza = (_app: App, ref: string, o: { scadenza: string | null }) => admin.query('UPDATE documenti SET scadenza = $2::date WHERE ref = $1', [ref, o.scadenza]);
 const leggi = (app: App, url: string, headers: Record<string, string> = OWNER) => app.inject({ method: 'GET', url, headers: { cookie: headers.cookie! } });
 
 const colonne = async (ref: string) =>
@@ -77,259 +82,30 @@ const pagamentiDi = async (ref: string) =>
 const audit = async (azione?: string) => (await admin.query(`SELECT * FROM audit_log ${azione ? `WHERE azione = '${azione}'` : ''} ORDER BY id`)).rows;
 const giorno = async (delta: number) => (await admin.query(`SELECT ((now() AT TIME ZONE 'Europe/Rome')::date + $1::int)::text AS g`, [delta])).rows[0].g as string;
 
-describe('permessi, ambito, CSRF e accesso recente', () => {
-  it('assistenza: 403 su tutte e tre le rotte e nessuna modifica; senza sessione 401', async () => {
+describe('permessi, ambito e CSRF', () => {
+  it('le rotte "Segna pagata" e "Togli pagata" delle fatture non ci sono più (#207): 404 e nulla cambia', async () => {
     const { app } = await portale();
     const ref = await emetti(app);
-    expect((await paga(app, ref, undefined, ASS_HEY)).statusCode).toBe(403);
-    expect((await togli(app, ref, ASS_HEY)).statusCode).toBe(403);
-    expect((await scadenza(app, ref, { scadenza: '2030-01-01' }, ASS_HEY)).statusCode).toBe(403);
-    expect((await app.inject({ method: 'POST', url: U(ref, 'pagamento'), headers: scrive, payload: { data: oggiRoma(), metodo: 'bonifico' } })).statusCode).toBe(401);
-    expect(await colonne(ref)).toEqual({ data_pagamento: null, scadenza: null, metodo_pagamento: null, pagato_registrato_da: null });
-    expect(await pagamentiDi(ref)).toEqual([]);
-    expect(await audit()).toHaveLength(1); // solo l'emissione
-    await app.close();
-  });
-
-  it('CSRF: senza intestazione x-richiesta o con origine estranea le scritture sono 403', async () => {
-    const { app } = await portale();
-    const ref = await emetti(app);
-    const senza = { cookie: OWNER.cookie };
-    const estranea = { cookie: OWNER.cookie, 'x-richiesta': 'portale', origin: 'https://altro.example.net' };
-    for (const h of [senza, estranea]) {
-      expect((await paga(app, ref, undefined, h)).statusCode).toBe(403);
-      expect((await togli(app, ref, h)).statusCode).toBe(403);
-      expect((await scadenza(app, ref, { scadenza: null }, h)).statusCode).toBe(403);
-    }
-    expect(await colonne(ref)).toEqual({ data_pagamento: null, scadenza: null, metodo_pagamento: null, pagato_registrato_da: null });
-    await app.close();
-  });
-
-  it('ambito: un documento di un\'altra attività è 404 (non si rivela che esiste) e non cambia; amministrazione della propria attività può', async () => {
-    const { app } = await portale();
-    const mia = await emetti(app);
-    const altra = await emetti(app, { business: '900000000001' });
-    expect((await paga(app, altra, undefined, AMM_HEY)).statusCode).toBe(404);
-    expect((await scadenza(app, altra, { scadenza: '2030-01-01' }, AMM_HEY)).statusCode).toBe(404);
-    expect((await paga(app, 'non|esiste|fattura', undefined, AMM_HEY)).statusCode).toBe(404);
-    expect((await paga(app, altra, undefined, OWNER)).statusCode).toBe(201); // l'owner la vede
-    expect((await togli(app, altra, AMM_HEY)).statusCode).toBe(404); // pagata, ma non sua: niente 409, 404
-    expect((await colonne(altra)).data_pagamento).not.toBeNull();
-    expect((await paga(app, mia, undefined, AMM_HEY)).statusCode).toBe(201);
-    expect((await togli(app, mia, AMM_HEY)).statusCode).toBe(200);
-    await app.close();
-  });
-
-  it('togliere la pagata richiede un accesso recente (auth_time entro 15 minuti): altrimenti 401 con rifai_login e nessuna modifica; registrare e scadenza no', async () => {
-    const { app } = await portale();
-    const ref = await emetti(app);
-    const vecchio = { ...sessione(['owner'], { authTime: adesso() - 16 * 60 }), ...scrive };
-    const senza = { ...sessione(['owner'], { authTime: null }), ...scrive };
-    expect((await paga(app, ref, undefined, vecchio)).statusCode).toBe(201); // registrare non è un'azione sensibile
-    expect((await scadenza(app, ref, { scadenza: '2030-01-01' }, senza)).statusCode).toBe(200);
-    for (const h of [vecchio, senza]) {
-      const r = await togli(app, ref, h);
-      expect(r.statusCode).toBe(401);
-      expect(r.json()).toMatchObject({ rifai_login: true });
-    }
-    expect((await colonne(ref)).data_pagamento).not.toBeNull();
-    expect(await audit('pagamento.annullato')).toHaveLength(0);
-    await app.close();
-  });
-});
-
-describe('POST /pagamento', () => {
-  it('registra il pagamento: colonne del documento, riga in pagamenti (importo = totale), audit senza dati personali', async () => {
-    const { app } = await portale();
-    const ref = await emetti(app);
-    const r = await paga(app, ref, { data: '2026-03-10', metodo: 'bonifico' }, AMM_HEY);
-    expect(r.statusCode).toBe(201);
-    expect(r.json()).toMatchObject({ ref, importo: 150.5, data_pagamento: '2026-03-10', metodo_pagamento: 'bonifico', stato_pagamento: 'pagata', scadenza: null });
-    expect(await colonne(ref)).toEqual({ data_pagamento: '2026-03-10', scadenza: null, metodo_pagamento: 'bonifico', pagato_registrato_da: 'amm-hey' });
-    expect(await pagamentiDi(ref)).toEqual([{ importo: '150.50', data: '2026-03-10', metodo: 'bonifico', riferimento_esterno: null, registrato_da: 'amm-hey' }]);
-    const [a] = await audit('pagamento.registrato');
-    expect(a).toMatchObject({ chi: 'amm-hey', ruolo: 'amministrazione', oggetto: ref, business: '1201170000006998', dettagli: { importo: 150.5, metodo: 'bonifico', data: '2026-03-10' } });
-    expect(Object.keys(a.dettagli).sort()).toEqual(['data', 'importo', 'metodo']);
-    expect(JSON.stringify(a)).not.toMatch(/Mario|Rossi|example\.com|12345678901/);
-    await app.close();
-  });
-
-  it('importo esplicito uguale al totale accettato; contanti e altro ammessi', async () => {
-    const { app } = await portale();
-    const a = await emetti(app);
-    const b = await emetti(app);
-    expect((await paga(app, a, { data: oggiRoma(), metodo: 'contanti', importo: 150.5 })).statusCode).toBe(201);
-    expect((await paga(app, b, { data: oggiRoma(), metodo: 'altro' })).statusCode).toBe(201);
-    expect((await colonne(a)).metodo_pagamento).toBe('contanti');
-    expect((await colonne(b)).metodo_pagamento).toBe('altro');
-    await app.close();
-  });
-
-  it('richieste non valide: 400 e nessuna riga (metodo stripe/gocardless, nota, data non reale o futura, importo parziale o diverso, campi mancanti)', async () => {
-    const { app } = await portale();
-    const ref = await emetti(app);
-    const domani = await giorno(1);
-    const casi: unknown[] = [
-      { data: oggiRoma(), metodo: 'stripe' }, // solo il servizio registra stripe
-      { data: oggiRoma(), metodo: 'gocardless' },
-      { data: oggiRoma(), metodo: 'carta' },
-      { data: oggiRoma(), metodo: 'bonifico', nota: 'pagato a mano' }, // nota non ammessa
-      { data: oggiRoma(), metodo: 'bonifico', riferimento: 'x' },
-      { data: '2026-02-30', metodo: 'bonifico' },
-      { data: '10/03/2026', metodo: 'bonifico' },
-      { data: domani, metodo: 'bonifico' }, // futura
-      { data: oggiRoma(), metodo: 'bonifico', importo: 100 }, // parziale
-      { data: oggiRoma(), metodo: 'bonifico', importo: 999 }, // diverso dal totale
-      { data: oggiRoma(), metodo: 'bonifico', importo: 0 },
-      { data: oggiRoma(), metodo: 'bonifico', importo: -150.5 },
-      { data: oggiRoma(), metodo: 'bonifico', importo: '150.50' },
-      { metodo: 'bonifico' },
-      { data: oggiRoma() },
-      {},
-    ];
-    for (const c of casi) expect((await paga(app, ref, c)).statusCode, JSON.stringify(c)).toBe(400);
-    expect(await pagamentiDi(ref)).toEqual([]);
+    expect((await app.inject({ method: 'POST', url: U(ref, 'pagamento'), headers: OWNER, payload: { data: oggiRoma(), metodo: 'bonifico' } })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'DELETE', url: U(ref, 'pagamento'), headers: OWNER })).statusCode).toBe(404);
     expect((await colonne(ref)).data_pagamento).toBeNull();
-    expect(await audit('pagamento.registrato')).toHaveLength(0);
     await app.close();
   });
 
-  it('proforma: 400 (le proforme non si pagano); fattura annullata: 400', async () => {
-    const { app } = await portale();
-    const pf = await emetti(app, { tipo: 'proforma' });
-    const r = await paga(app, pf);
-    expect(r.statusCode).toBe(400);
-    expect(r.json()).toMatchObject({ codice: 'non_fattura' });
-    expect((await scadenza(app, pf, { scadenza: '2030-01-01' })).statusCode).toBe(400);
-    const fa = await emetti(app);
-    // Le fatture non si annullano dal servizio (#9): lo stato si forza a mano per provare la guardia.
-    await admin.query(`UPDATE documenti SET stato = 'annullato' WHERE ref = $1`, [fa]);
-    const r2 = await paga(app, fa);
-    expect(r2.statusCode).toBe(400);
-    expect(r2.json()).toMatchObject({ codice: 'documento_annullato' });
-    expect((await scadenza(app, fa, { scadenza: '2030-01-01' })).statusCode).toBe(400);
-    expect((await admin.query('SELECT count(*)::int AS n FROM pagamenti')).rows[0].n).toBe(0);
-    expect(await audit('pagamento.registrato')).toHaveLength(0);
-    await app.close();
-  });
-
-  it('già pagata: 409 e una sola riga in pagamenti, anche con due richieste in parallelo', async () => {
+  it('la rotta della scadenza non c’è più (#200): 404 e nulla cambia', async () => {
     const { app } = await portale();
     const ref = await emetti(app);
-    expect((await paga(app, ref, { data: '2026-03-10', metodo: 'bonifico' })).statusCode).toBe(201);
-    const r = await paga(app, ref, { data: '2026-03-11', metodo: 'contanti' });
-    expect(r.statusCode).toBe(409);
-    expect(r.json()).toMatchObject({ codice: 'gia_pagata', data_pagamento: '2026-03-10' });
-    const altra = await emetti(app);
-    const parallelo = await Promise.all([1, 2, 3, 4].map(() => paga(app, altra)));
-    expect(parallelo.map((x) => x.statusCode).sort()).toEqual([201, 409, 409, 409]);
-    expect(await pagamentiDi(ref)).toHaveLength(1);
-    expect(await pagamentiDi(altra)).toHaveLength(1);
-    expect((await colonne(ref)).data_pagamento).toBe('2026-03-10');
-    expect(await audit('pagamento.registrato')).toHaveLength(2);
-    await app.close();
-  });
-});
-
-describe('DELETE /pagamento (togliere la pagata)', () => {
-  it('riporta a NULL data, metodo e autore, lascia la riga in pagamenti e la scadenza, scrive l\'audit; non pagata: 409', async () => {
-    const { app } = await portale();
-    const ref = await emetti(app);
-    expect((await togli(app, ref)).statusCode).toBe(409); // non pagata
-    expect((await scadenza(app, ref, { scadenza: '2030-05-01' })).statusCode).toBe(200);
-    await paga(app, ref, { data: '2026-03-10', metodo: 'contanti' });
-    const r = await togli(app, ref, AMM_HEY);
-    expect(r.statusCode).toBe(200);
-    expect(r.json()).toMatchObject({ ref, data_pagamento: null, metodo_pagamento: null, stato_pagamento: 'da_pagare', scadenza: '2030-05-01' });
-    expect(await colonne(ref)).toEqual({ data_pagamento: null, scadenza: '2030-05-01', metodo_pagamento: null, pagato_registrato_da: null });
-    expect(await pagamentiDi(ref)).toHaveLength(1); // la tabella è append-only
-    const [a] = await audit('pagamento.annullato');
-    expect(a).toMatchObject({ chi: 'amm-hey', oggetto: ref, business: '1201170000006998', dettagli: { data: '2026-03-10', metodo: 'contanti' } });
-    expect((await togli(app, ref)).statusCode).toBe(409); // già tolta
-    // si può registrare di nuovo: nuova riga in pagamenti, storia conservata
-    expect((await paga(app, ref, { data: '2026-03-12', metodo: 'bonifico' })).statusCode).toBe(201);
-    expect(await pagamentiDi(ref)).toHaveLength(2);
-    expect((await colonne(ref)).data_pagamento).toBe('2026-03-12');
+    expect((await app.inject({ method: 'PATCH', url: U(ref, 'scadenza'), headers: OWNER, payload: { scadenza: '2030-01-01' } })).statusCode).toBe(404);
+    expect((await colonne(ref)).scadenza).toBeNull();
     await app.close();
   });
 
   it('il ruolo del servizio applicativo non può modificare né cancellare righe di pagamenti (append-only)', async () => {
     const { app } = await portale();
     const ref = await emetti(app);
-    await paga(app, ref);
+    await paga(ref);
     await expect(pool.query('UPDATE pagamenti SET importo = 1')).rejects.toThrow(/permission denied/);
     await expect(pool.query('DELETE FROM pagamenti')).rejects.toThrow(/permission denied/);
-    await app.close();
-  });
-});
-
-describe('PATCH /scadenza', () => {
-  it('imposta, cambia e toglie la scadenza; audit solo se cambia; date non valide 400', async () => {
-    const { app } = await portale();
-    const ref = await emetti(app);
-    const r = await scadenza(app, ref, { scadenza: '2027-01-31' }, AMM_HEY);
-    expect(r.statusCode).toBe(200);
-    expect(r.json()).toMatchObject({ ref, scadenza: '2027-01-31', stato_pagamento: 'da_pagare' });
-    expect((await colonne(ref)).scadenza).toBe('2027-01-31');
-    expect((await scadenza(app, ref, { scadenza: '2027-01-31' })).statusCode).toBe(200); // identica: nessun nuovo audit
-    expect(await audit('scadenza.modificata')).toHaveLength(1);
-    expect((await scadenza(app, ref, { scadenza: '2027-02-28' })).statusCode).toBe(200);
-    expect((await scadenza(app, ref, { scadenza: null })).statusCode).toBe(200);
-    expect((await colonne(ref)).scadenza).toBeNull();
-    const voci = await audit('scadenza.modificata');
-    expect(voci.map((v) => v.dettagli)).toEqual([{ prima: null, dopo: '2027-01-31' }, { prima: '2027-01-31', dopo: '2027-02-28' }, { prima: '2027-02-28', dopo: null }]);
-    for (const c of [{}, { scadenza: '2027-02-30' }, { scadenza: '31/01/2027' }, { scadenza: 20270131 }, { scadenza: '1999-01-01' }, { scadenza: '2027-01-31', extra: 1 }]) {
-      expect((await scadenza(app, ref, c)).statusCode, JSON.stringify(c)).toBe(400);
-    }
-    expect((await colonne(ref)).scadenza).toBeNull();
-    await app.close();
-  });
-
-  it('ammessa anche su una fattura già pagata (non cambia lo stato pagata)', async () => {
-    const { app } = await portale();
-    const ref = await emetti(app);
-    await paga(app, ref);
-    const r = await scadenza(app, ref, { scadenza: '2020-01-01' });
-    expect(r.json()).toMatchObject({ scadenza: '2020-01-01', stato_pagamento: 'pagata' });
-    await app.close();
-  });
-});
-
-describe('audit nella stessa transazione: se il registro non si scrive, la modifica non resta', () => {
-  /** Rinomina audit_log per la durata di `fn` e lo rimette sempre a posto. */
-  async function senzaAudit<T>(fn: () => Promise<T>): Promise<T> {
-    await admin.query('ALTER TABLE audit_log RENAME TO audit_log_fuori');
-    try {
-      return await fn();
-    } finally {
-      await admin.query('ALTER TABLE audit_log_fuori RENAME TO audit_log');
-    }
-  }
-
-  it('registrazione, annullo e scadenza: 500 e nessuna colonna né riga in pagamenti cambiate', async () => {
-    const { app } = await portale();
-    const ref = await emetti(app);
-    expect((await senzaAudit(() => paga(app, ref))).statusCode).toBe(500);
-    expect(await colonne(ref)).toEqual({ data_pagamento: null, scadenza: null, metodo_pagamento: null, pagato_registrato_da: null });
-    expect(await pagamentiDi(ref)).toEqual([]);
-    expect((await senzaAudit(() => scadenza(app, ref, { scadenza: '2030-01-01' }))).statusCode).toBe(500);
-    expect((await colonne(ref)).scadenza).toBeNull();
-
-    expect((await paga(app, ref, { data: '2026-03-10', metodo: 'bonifico' })).statusCode).toBe(201);
-    const prima = await colonne(ref);
-    expect((await senzaAudit(() => togli(app, ref))).statusCode).toBe(500);
-    expect(await colonne(ref)).toEqual(prima); // ancora pagata
-    expect(await pagamentiDi(ref)).toHaveLength(1);
-    await app.close();
-  });
-
-  it('un sub non registrabile (carattere nullo) fa fallire tutto: nessun incasso né audit', async () => {
-    const { app } = await portale();
-    const ref = await emetti(app);
-    const rotto = { ...sessione(['owner'], { sub: 'u\u0000x' }), ...scrive };
-    expect((await paga(app, ref, undefined, rotto)).statusCode).toBe(500);
-    expect(await pagamentiDi(ref)).toEqual([]);
-    expect((await colonne(ref)).data_pagamento).toBeNull();
     await app.close();
   });
 });
@@ -368,12 +144,10 @@ describe('Stripe e GoCardless registrano l\'incasso, una volta sola', () => {
     (ev.data.object as Record<string, unknown>).status_transitions = {};
     await el(ev);
     expect((await colonne('stripe|in_2|fattura')).data_pagamento).toBe('2023-11-14'); // created = 1_700_000_999
-    const { app } = await portale();
-    expect((await togli(app, 'stripe|in_2|fattura')).statusCode).toBe(200);
+    await togli('stripe|in_2|fattura');
     await el(invoicePaid('evt_a', 'in_2')); // il webhook arriva di nuovo
     expect((await colonne('stripe|in_2|fattura')).data_pagamento).toBeNull();
     expect(await pagamentiDi('stripe|in_2|fattura')).toHaveLength(1);
-    await app.close();
   });
 
   it('payment_intent.succeeded senza invoice: pagamento stripe:<pi>, una sola riga su ritentativo', async () => {
@@ -391,19 +165,17 @@ describe('Stripe e GoCardless registrano l\'incasso, una volta sola', () => {
     expect((await admin.query('SELECT count(*)::int AS n FROM pagamenti')).rows[0].n).toBe(0);
   });
 
-  it('fattura già pagata dal portale prima del webhook: l\'incasso si registra, lo stato resta e c\'è un\'anomalia', async () => {
-    const { app } = await portale();
+  it('fattura già pagata prima del webhook: l\'incasso si registra, lo stato resta e c\'è un\'anomalia', async () => {
     const notif = notificheFinte();
     const el = elaboratoreStripe({ pool, api: stripeApi, tipo: 'fattura', log: logMuto, notif, livemode: true });
     const ref = 'stripe|in_9|fattura';
     // il documento esiste già (stessa ref) ed è stato segnato a mano
     await admin.query(`SELECT riserva_numero($1, 'fattura', 'stripe', '901510121735', $2::jsonb, 29)`, [ref, JSON.stringify({ cliente: { nome: 'Cliente', email: 'c@example.com' }, righe: [{ descrizione: 'Abbonamento', importo: 29 }], dati_fonte: { stripe: { invoice_id: 'in_9', numero_stripe: null, account: null } } })]);
-    expect((await paga(app, ref, { data: oggiRoma(), metodo: 'bonifico' }, OWNER)).statusCode).toBe(201);
+    await paga(ref);
     await el(invoicePaid('evt_9', 'in_9'));
     expect(await pagamentiDi(ref)).toHaveLength(2);
     expect((await colonne(ref)).metodo_pagamento).toBe('bonifico');
     expect(notif.lista.map((n) => n.codice)).toEqual(['stripe_incasso_su_fattura_gia_pagata']);
-    await app.close();
   });
 
   const gcApi = (stato = 'paid_out', recupero: string[] = []): GcApi => ({
@@ -595,7 +367,7 @@ describe('letture: stato_pagamento, filtri, CSV, cruscotto e KPI', () => {
     const D = await emetti(app, { righe: [{ descrizione: 'r', importo: 30 }] });
     const PF = await emetti(app, { tipo: 'proforma' });
     const X = await emetti(app);
-    await paga(app, A, { data: '2026-03-10', metodo: 'bonifico' });
+    await paga(A, { data: '2026-03-10' });
     await scadenza(app, A, { scadenza: ieri }); // pagata con scadenza passata: resta "pagata"
     await scadenza(app, B, { scadenza: ieri });
     await scadenza(app, C, { scadenza: fra10 });
@@ -749,16 +521,13 @@ describe('migrazione 006 non applicata: errore chiaro, 503 nelle rotte', () => {
     expect(traduciErrorePagamenti(altro)).toBe(altro);
   });
 
-  it('colonna mancante (42703): le tre rotte, elenco, dettaglio, home e KPI rispondono 503 col messaggio chiaro e non cambiano nulla', async () => {
+  it('colonna mancante (42703): elenco, dettaglio, home e KPI rispondono 503 col messaggio chiaro e non cambiano nulla', async () => {
     const { app } = await portale();
     const ref = await emetti(app);
     const prima = (await admin.query('SELECT count(*)::int AS n FROM audit_log')).rows[0].n;
     await admin.query('ALTER TABLE documenti RENAME COLUMN data_pagamento TO data_pagamento_fuori');
     try {
       const risposte = [
-        await paga(app, ref),
-        await togli(app, ref),
-        await scadenza(app, ref, { scadenza: '2030-01-01' }),
         await leggi(app, '/dashboard/api/documenti'),
         await leggi(app, `/dashboard/api/documenti/${encodeURIComponent(ref)}`),
         await leggi(app, '/dashboard/api/oggi'),
@@ -773,20 +542,18 @@ describe('migrazione 006 non applicata: errore chiaro, 503 nelle rotte', () => {
     }
     expect((await admin.query('SELECT count(*)::int AS n FROM audit_log')).rows[0].n).toBe(prima);
     expect(await pagamentiDi(ref)).toEqual([]);
-    expect((await paga(app, ref)).statusCode).toBe(201); // a migrazione presente tutto torna a funzionare
+    expect((await leggi(app, '/dashboard/api/documenti')).statusCode).toBe(200); // a migrazione presente tutto torna a funzionare
     await app.close();
   });
 
-  it('tabella mancante (42P01): registrazione e dettaglio rispondono 503; le altre rotte non dipendono dalla tabella', async () => {
+  it('tabella mancante (42P01): il dettaglio risponde 503; le altre rotte non dipendono dalla tabella', async () => {
     const { app } = await portale();
     const ref = await emetti(app);
     await admin.query('ALTER TABLE pagamenti RENAME TO pagamenti_fuori');
     try {
-      const a = await paga(app, ref);
-      expect(a.statusCode).toBe(503);
-      expect(a.json().errore).toBe(MESSAGGIO_MIGRAZIONE_006);
       const d = await leggi(app, `/dashboard/api/documenti/${encodeURIComponent(ref)}`);
       expect(d.statusCode).toBe(503);
+      expect(d.json().errore).toBe(MESSAGGIO_MIGRAZIONE_006);
       expect((await leggi(app, '/dashboard/api/documenti')).statusCode).toBe(200);
     } finally {
       await admin.query('ALTER TABLE pagamenti_fuori RENAME TO pagamenti');
@@ -797,10 +564,9 @@ describe('migrazione 006 non applicata: errore chiaro, 503 nelle rotte', () => {
 
   it('un errore pg diverso resta un 500 generico (non si maschera)', async () => {
     const { app } = await portale();
-    const ref = await emetti(app);
     await admin.query('ALTER TABLE audit_log RENAME TO audit_log_fuori');
     try {
-      expect((await paga(app, ref)).statusCode).toBe(500);
+      expect((await app.inject({ method: 'POST', url: '/dashboard/api/documenti', headers: OWNER, payload: corpo() as never })).statusCode).toBe(500);
     } finally {
       await admin.query('ALTER TABLE audit_log_fuori RENAME TO audit_log');
     }

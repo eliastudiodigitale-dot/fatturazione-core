@@ -3,23 +3,28 @@
 // data di oggi (o quella già scritta nella task), stato "completato". Spento di default (FATTURE_SCANNER_ATTIVO): finché n8n o l'automazione di ClickUp assegnano
 // il numero a mano, il servizio non deve toccare le stesse task.
 //
+// Le proforme prese da ClickUp (`storico`) si trovano dalla task e valgono solo se: proforma attiva, nessun'altra fattura, unica copia attiva del numero,
+// task ferma da 5 minuti, stato "complete", d-fattura compilata e nr-fattura vuoto (le ultime tre ricontrollate sotto il lock in segnaInviataSdi).
+//
 // Una task alla volta, dentro il lock ClickUp del worker (un solo lavoro alla volta su ClickUp) e il lock del documento. Nulla viene salvato tra un giro e l'altro:
 // lo stato è tutto in ClickUp e nel DB (la task con nr-fattura e chiave fattura non è più candidata). Task che non si possono trattare (nessuna proforma
 // con quella chiave, importo diverso, numero già scritto, data fuori ordine, campi mancanti...) restano ferme con un avviso nel centro avvisi, mai con numeri
 // "di fortuna" (#4). Nei log e negli avvisi: solo id di task, codici e numeri, mai nomi o importi (#59, #97).
 import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
-import { chiaviIn, type ClickUpApi, type TaskCrm } from './clickup.js';
-import { numeroScritto } from './clickup-campi.js';
+import { FERMA_DA_MS } from './allineamento-clickup.js';
+import { chiaveDocumento, chiaviIn, contieneChiave, type CampoLista, type ClickUpApi, type TaskCrm } from './clickup.js';
+import { T_NUMERO, numeroScritto, trova } from './clickup-campi.js';
 import type { Config } from './config.js';
 import { ErroreCrm } from './crm-ops.js';
 import type { Documento } from './documenti.js';
 import type { ContestoEmissione } from './emissione.js';
-import { opDaApi, scopriCampiFattura, segnaInviataSdi, type DepsFattura } from './fattura-sdi.js';
+import { annoTask, opDaApi, scopriCampiFattura, segnaInviataSdi, type DepsFattura } from './fattura-sdi.js';
 import type { Notificatore } from './notifiche.js';
-import { ErroreMigrazioneMancante, avvisaMigrazioneMancante, traduciErrorePagamenti } from './pagamenti.js';
+import { ErroreMigrazioneMancante, avvisaMigrazioneMancante, oggiRoma, traduciErrorePagamenti } from './pagamenti.js';
 import { vero } from './proforme-da-approvare.js';
 import { AMBITO_TOTALE } from './sql.js';
+import { significato } from './storico-clickup.js';
 import { conLockClickUp } from './worker.js';
 
 /** Ogni quanti secondi gira il lavoro (come le proforme, #64). */
@@ -52,6 +57,9 @@ export interface EsitoGiroFatture {
   rimandate?: number;
 }
 
+/** Per quanto una task bloccata da un errore suo trattiene quelle con data successiva. */
+export const TRATTIENE_MS = 24 * 3_600_000;
+
 /** Chi risulta nel registro: il servizio, non una persona (#76). */
 const SERVIZIO = { ambito: AMBITO_TOTALE, sub: 'servizio:fatture', ruoli: 'servizio' };
 
@@ -74,7 +82,8 @@ export function creaScannerFatture(deps: DepsScanner) {
       try {
         esito = await conLockClickUp(pool, async (): Promise<EsitoGiroFatture> => {
           const lista = cu.listId.fattura;
-          const campi = scopriCampiFattura(await api.campiLista(lista), cu.campi);
+          const campiLista = await api.campiLista(lista);
+          const campi = scopriCampiFattura(campiLista, cu.campi);
           if (!campi.flag.id || !campi.numero.id) {
             const nomi = [!campi.flag.id && 'fattura', !campi.numero.id && 'nr-fattura'].filter(Boolean).join(', ');
             notif.anomalia('fatture_scanner_campi_non_affidabili', { risorsa: lista, dettaglio: `campi mancanti, doppi o di tipo diverso: ${nomi}` });
@@ -86,18 +95,30 @@ export function creaScannerFatture(deps: DepsScanner) {
           const r = { stato: 'ok' as const, candidate: candidate.length, assegnate: 0, bloccate: 0, rimandate: 0 };
           // Con almeno una candidata si legge la lista intera una volta sola (anche chiuse e archiviate): serve al controllo del contatore e delle date di ogni numero (#117, #113).
           const tutte = candidate.length ? await api.elencaTaskCrm(lista) : [];
+          // Numero e data nello stesso ordine (#5, #113): dalla d-fattura più vecchia; senza d-fattura vale oggi. A parità, per id della task.
+          const giorno = (t: TaskCrm): string => {
+            const ms = Number(campi.data.id ? t.campi[campi.data.id] : '');
+            return oggiRoma(ms > 0 ? new Date(ms) : (deps.ora?.() ?? new Date()));
+          };
+          candidate.sort((a, b) => giorno(a).localeCompare(giorno(b)) || a.id.localeCompare(b.id));
           let fermo = false;
+          // Data della più vecchia bloccata che trattiene le successive (vedi trattaTask).
+          let trattenute: string | undefined;
           for (const t of candidate) {
-            if (fermo || r.assegnate >= MAX_ASSEGNATE_PER_GIRO || r.assegnate + r.bloccate >= MAX_TENTATIVI_PER_GIRO) {
+            if (fermo || (trattenute !== undefined && giorno(t) > trattenute) || r.assegnate >= MAX_ASSEGNATE_PER_GIRO || r.assegnate + r.bloccate >= MAX_TENTATIVI_PER_GIRO) {
               r.rimandate++;
               continue;
             }
-            const esitoTask = await trattaTask(t, tutte);
+            const esitoTask = await trattaTask(t, tutte, campiLista);
             if (esitoTask === 'assegnata') r.assegnate++;
-            else if (esitoTask === 'bloccata') r.bloccate++;
+            else if (esitoTask === 'bloccata' || esitoTask === 'bloccata_trattiene') r.bloccate++;
             else r.rimandate++;
             // Contatore indietro: vale per tutte le task e il controllo costa una lettura di tutta la lista, quindi il giro si ferma qui.
-            if (esitoTask === 'contatore_indietro') fermo = true;
+            // Una task solo rimandata (appena toccata, o in lavorazione altrove) si numera al giro dopo: le successive aspettano, l'ordine resta.
+            if (esitoTask === 'contatore_indietro' || esitoTask === 'rimandata') fermo = true;
+            // Bloccata da un errore suo: per un giorno dall'ultima modifica trattiene quelle con data successiva (tempo per correggerla dopo l'avviso),
+            // poi non ferma più nessuno.
+            if (esitoTask === 'bloccata_trattiene') trattenute ??= giorno(t);
           }
           return r;
         });
@@ -115,17 +136,33 @@ export function creaScannerFatture(deps: DepsScanner) {
   };
 
   /** Una task candidata: trova la proforma dalla chiave e fa lo stesso di "Segna inviata SDI". Un guasto di ClickUp (non un blocco) interrompe il giro. */
-  async function trattaTask(t: TaskCrm, lista: TaskCrm[]): Promise<'assegnata' | 'bloccata' | 'rimandata' | 'contatore_indietro'> {
+  async function trattaTask(t: TaskCrm, lista: TaskCrm[], campiLista: CampoLista[]): Promise<'assegnata' | 'bloccata' | 'bloccata_trattiene' | 'rimandata' | 'contatore_indietro'> {
+    const ora = (deps.ora?.() ?? new Date()).getTime();
     const bloccata = (codice: string, extra: Record<string, string | number> = {}) => {
       notif.anomalia('fattura_scanner_bloccata', { codice, task: t.id, ...extra });
-      return 'bloccata' as const;
+      // Non trattengono: errori sulla data (quella task non si numera con quella data), task annullate o concluse in contanti (non si numerano).
+      const stato = significato(t.stato);
+      const recente = t.modificata !== null && t.modificata !== undefined && ora - t.modificata.getTime() < TRATTIENE_MS;
+      return recente && !codice.startsWith('data_') && stato !== 'annullata' && stato !== 'conclusa_contanti' ? ('bloccata_trattiene' as const) : ('bloccata' as const);
     };
-    const k = chiaveProforma(t.campi[cu!.campi.chiave]);
-    if (!k) return bloccata('task_senza_proforma');
-    const r = await pool.query<Documento>(`SELECT * FROM documenti WHERE tipo = 'proforma' AND anno = $1 AND numero = $2`, [k.anno, k.numero]);
-    const proforma = r.rows[0];
-    // La task deve essere quella del documento: nel dubbio non si assegna nessun numero.
-    if (!proforma || proforma.clickup_task_id !== t.id) return bloccata('task_non_corrisponde', { anno: k.anno, numero: k.numero });
+    let proforma: Documento | undefined;
+    const storiche = (await pool.query<Documento>(`SELECT * FROM documenti WHERE tipo = 'proforma' AND fonte = 'storico' AND clickup_task_id = $1`, [t.id])).rows;
+    if (storiche.length) {
+      const attive = storiche.filter((d) => d.stato === 'creato');
+      if (attive.length !== 1) return bloccata('proforma_non_attiva');
+      proforma = attive[0]!;
+      if (!unicaCopia(t, proforma, lista, campiLista)) return bloccata('task_doppie', { anno: proforma.anno, numero: proforma.numero });
+      // Task appena toccata (automazione di ClickUp o correzione in corso): al giro dopo.
+      // Senza data di modifica non si sa se è ferma: nessun numero, e non ferma le altre.
+      if (!t.modificata) return bloccata('task_senza_data_modifica');
+      if (ora - t.modificata.getTime() < FERMA_DA_MS) return 'rimandata';
+    } else {
+      const k = chiaveProforma(t.campi[cu!.campi.chiave]);
+      if (!k) return bloccata('task_senza_proforma');
+      proforma = (await pool.query<Documento>(`SELECT * FROM documenti WHERE tipo = 'proforma' AND anno = $1 AND numero = $2`, [k.anno, k.numero])).rows[0];
+      // La task deve essere quella del documento: nel dubbio non si assegna nessun numero.
+      if (!proforma || proforma.clickup_task_id !== t.id) return bloccata('task_non_corrisponde', { anno: k.anno, numero: k.numero });
+    }
     try {
       await segnaInviataSdi(depsFattura!, proforma.ref, SERVIZIO, { origine: 'scanner', lista });
       return 'assegnata';
@@ -139,5 +176,17 @@ export function creaScannerFatture(deps: DepsScanner) {
       }
       throw e;
     }
+  }
+
+  /** Nessun'altra task attiva porta il numero di questa proforma (anno ignoto: nel dubbio conta). */
+  function unicaCopia(t: TaskCrm, p: Documento, lista: TaskCrm[], campiLista: CampoLista[]): boolean {
+    const idNumero = trova(campiLista, ['nr-proforma'], T_NUMERO, cu!.campi.numero.proforma).id;
+    if (!idNumero) return false;
+    return !lista.some((x) => {
+      if (x.id === t.id || x.parent || x.archiviata) return false;
+      if (contieneChiave(String(x.campi[cu!.campi.chiave] ?? ''), chiaveDocumento('proforma', p.anno, p.numero))) return true;
+      const anno = annoTask(x, campiLista, cu!);
+      return Number(x.campi[idNumero] ?? '') === p.numero && (anno === undefined || anno === p.anno);
+    });
   }
 }

@@ -221,7 +221,7 @@ export async function inviaProforma(deps: DepsInvio, taskId: string, chi: Richie
       throw ko(422, 'email_cliente_mancante', 'Nella scheda del cliente manca l’email di lavoro (o non è valida): compilala in ClickUp e riprova. L’email non è partita.');
     }
     if (Number(d.totale).toFixed(2) !== dati.totali.totale.toFixed(2)) {
-      throw ko(409, 'totale_cambiato', `Il totale del progetto è cambiato dopo l'assegnazione del numero ${numero}: riportalo com'era prima di inviare.`);
+      throw ko(409, 'totale_cambiato', `Il totale del progetto è cambiato dopo l'assegnazione del numero ${numero}: riportalo com'era prima di inviare. Il PDF usa i valori del progetto: un totale modificato a mano va riportato anche lì.`);
     }
     if (note !== undefined && note.trim() !== '') await salvaNoteSenzaLock(deps, taskId, note);
     const { pdf, nomeFile, note: notaRam } = await preparaPdf(deps, taskId, d, { studio, p, dati });

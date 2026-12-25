@@ -210,11 +210,14 @@ export async function annullaProforma(
   /** Eseguita nella stessa transazione del cambio di stato (registro delle attività). */
   dopo?: (db: Interrogabile, documento: Vista, business: string | null) => Promise<void>,
   transito: ArchivioTransito = transitoProcesso,
+  /** Solo il portale: annulla anche una proforma presa da ClickUp. */
+  storico = false,
 ): Promise<Vista> {
   const d0 = await proformaVisibile(pool, ambito, ref);
   if (d0.tipo === 'fattura') throw new ErroreStato(409, 'le fatture si correggono con nota di credito');
   const d = await cambiaStato(pool, ref, 'annullato', {
     noteAnnullo: motivo,
+    storico,
     dettaglio: { da: 'dashboard', utente },
     // Sotto il lock della proforma (FOR UPDATE di cambiaStato) e nella stessa transazione: se nel frattempo è nata una fattura, si torna indietro.
     // Converti e annulla in parallelo si serializzano sul lock: passa una sola delle due.

@@ -9,7 +9,7 @@ import { CATALOGO } from '../src/avvisi-catalogo.js';
 import { cambiaStato, perRef, refNotaCredito, type Documento } from '../src/documenti.js';
 import { elencoDocumenti, dettaglioDocumento } from '../src/fatture.js';
 import { kpiFatturato, serie } from '../src/kpi.js';
-import { registraPagamentoDaPortale } from '../src/pagamenti.js';
+import { registraPagamento } from '../src/pagamenti.js';
 import { riconcilia } from '../src/riconciliazione.js';
 import { AMBITO_TOTALE } from '../src/sql.js';
 import { transizioneValida } from '../src/stati.js';
@@ -509,7 +509,7 @@ describe('fatturato, pagamenti e riconciliazione', () => {
     const dopo = (await kpiFatturato(pool, AMBITO_TOTALE, periodo()))!;
     expect(dopo.pagamenti).toEqual({ pagate: { n: 0, importo: 0 }, da_incassare: { n: 0, importo: 0 }, scadute: { n: 0, importo: 0 } });
     const emessa = (await note())[0]!;
-    await expect(registraPagamentoDaPortale(pool, AMBITO_TOTALE, emessa.ref, { data: '2020-01-02', metodo: 'bonifico', da: 'owner' })).rejects.toMatchObject({ extra: { codice: 'non_fattura' } });
+    await expect(registraPagamento(pool, (await perRef(pool, emessa.ref))!.id, { importo: 1, data: '2020-01-02', metodo: 'bonifico', da: 'owner' })).rejects.toMatchObject({ extra: { codice: 'non_fattura' } });
     expect((await admin.query(`SELECT count(*)::int AS n FROM pagamenti`)).rows[0].n).toBe(0);
     await m.app.close();
   });

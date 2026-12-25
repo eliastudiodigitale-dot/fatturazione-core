@@ -1439,25 +1439,21 @@ describe('guardie sui documenti storici', () => {
     return m;
   }
 
-  it('nessuna azione lato server: 409, nulla cambia', async () => {
+  it('conversione chiusa (409), rotte del pagamento tolte (404): nulla cambia', async () => {
     const m = await importati();
     const prima = await documenti();
     const pf = encodeURIComponent(`storico|${P}|proforma|1`);
     const ft = encodeURIComponent(`storico|${P}|fattura|1`);
-    const pdf = Buffer.from('%PDF-1.4 prova').toString('base64');
-    const prove: ['POST' | 'DELETE', string, object][] = [
-      ['POST', `${pf}/segna-pagata`, {}],
-      ['POST', `${pf}/segna-sdi`, {}],
-      ['POST', `${pf}/annulla`, { motivo: 'altro' }],
-      ['POST', `${pf}/converti`, {}],
-      ['POST', `${ft}/pagamento`, { data: oggiRoma(), metodo: 'bonifico' }],
-      ['DELETE', `${ft}/pagamento`, {}],
-      ['POST', `${ft}/copia-cortesia`, { pdf }],
+    const prove: ['POST' | 'DELETE', string, object, number, string | undefined][] = [
+      ['POST', `${pf}/converti`, {}, 409, 'documento_storico'],
+      ['POST', `${ft}/pagamento`, { data: oggiRoma(), metodo: 'bonifico' }, 404, undefined],
+      ['DELETE', `${ft}/pagamento`, {}, 404, undefined],
     ];
-    for (const [method, coda, payload] of prove) {
+    for (const [method, coda, payload, stato, codice] of prove) {
       const r = await m.app.inject({ method, url: `/dashboard/api/documenti/${coda}`, headers: OWNER, ...(method === 'POST' ? { payload } : {}) });
-      expect([coda, r.statusCode, r.json().codice]).toEqual([coda, 409, 'documento_storico']);
+      expect([coda, r.statusCode, r.json().codice]).toEqual([coda, stato, codice]);
     }
+    // Senza il permesso esplicito delle rotte del portale, il cambio di stato resta rifiutato (API esterna /annulla).
     await expect(cambiaStato(pool, `storico|${P}|proforma|1`, 'annullato', { noteAnnullo: 'x' })).rejects.toMatchObject({ codice: 409 });
     expect(await documenti()).toEqual(prima);
     nienteScritture(m.finto);

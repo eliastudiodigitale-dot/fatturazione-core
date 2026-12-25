@@ -26,16 +26,20 @@ import { mezzanotteRoma } from './api-crm.js';
 import { controllaBusta, type Busta } from './busta.js';
 import { businessAttivo } from './business.js';
 import { businessDiAttivita, norm, opzionePerNome } from './business-clickup.js';
-import { ErroreClickUp, chiaveDocumento, type CampoLista, type NuovaTask } from './clickup.js';
+import { ErroreClickUp, chiaveDocumento, contieneChiave, type CampoLista, type NuovaTask, type TaskCrm } from './clickup.js';
 import { ErroreClickUpNonDisponibile, clickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
 import type { Config } from './config.js';
 import { ErroreCrm } from './crm-ops.js';
 import { inTransazione } from './db.js';
-import { cambiaStato, perRef, refNotaCredito, type Documento, rifiutaStorico } from './documenti.js';
+import { cambiaStato, perRef, refNotaCredito, type Documento } from './documenti.js';
 import { riservaBusta, type ContestoEmissione } from './emissione.js';
 import { T_DATA, T_IMPORTO, T_NUMERO, TIPI_RELAZIONE, scopriCampoClienteDocumenti, trova } from './clickup-campi.js';
 import { conLockDocumento } from './lock-documento.js';
 import type { Notificatore } from './notifiche.js';
+import { controllaStoricaInClickUp, taskDellaFattura } from './fattura-storica.js';
+import { annoTask, testoCampo } from './fattura-sdi.js';
+import { significato } from './storico-clickup.js';
+import { numeroScritto } from './clickup-campi.js';
 import { oggiRoma } from './pagamenti.js';
 import { MOTIVI_ANNULLO, type MotivoAnnullo } from './proforma-annullo.js';
 import { numeroDocumento, type Richiedente } from './proforma-approvazione.js';
@@ -129,7 +133,6 @@ async function caricaFattura(pool: pg.Pool, chi: Pick<Richiedente, 'ambito'>, re
   if (!f || (chi.ambito.business !== null && (f.business === null || !chi.ambito.business.includes(f.business)))) throw ko(404, 'documento_non_trovato', 'documento non trovato');
   if (f.tipo === 'nota_credito') throw ko(400, 'non_fattura', 'Una nota di credito non si storna: si emette solo sulle fatture.');
   if (f.tipo !== 'fattura') throw ko(400, 'non_fattura', 'La nota di credito si emette solo su una fattura: una proforma si annulla.');
-  rifiutaStorico(f); // nota di credito su una fattura importata: per ora no (#189)
   if (!(STATI_FATTURA_CON_NOTA as readonly string[]).includes(f.stato))
     throw ko(409, 'fattura_non_inviata', 'La nota di credito si emette solo su una fattura già inviata allo SDI: questa non lo è ancora.');
   if (!f.clickup_task_id) throw ko(409, 'task_mancante', 'La fattura non ha la task in "proforme e fatture": non si può collegare la nota.');
@@ -207,6 +210,20 @@ export function taskNota(nota: Documento, fattura: Documento, c: CampiNota, chia
   return { nome: `NC-${nota.numero}-${nota.anno}`, descrizione: descrizioneNota(nota, fattura, motivo), campi };
 }
 
+/** Numeri di nota già in ClickUp (anche fatte a mano) oltre il contatore dell'anno: nessun numero, come per le fatture (#4, #117). */
+async function controllaContatoreNote(deps: DepsNota, tutte: TaskCrm[], campiLista: CampoLista[], cu: NonNullable<Config['clickup']>, idNumero: string, idData: string): Promise<void> {
+  const anno = Number(oggiRoma().slice(0, 4));
+  const ultimo = (await deps.pool.query<{ ultimo: number }>(`SELECT ultimo FROM contatori WHERE anno = $1 AND tipo = 'nota_credito'`, [anno])).rows[0]?.ultimo ?? 0;
+  let massimo = 0;
+  for (const t of tutte) {
+    const nr = testoCampo(t as Parameters<typeof testoCampo>[0], idNumero);
+    if (numeroScritto(nr) && annoTask(t, campiLista, cu, idData) === anno) massimo = Math.max(massimo, Number(nr) || 0);
+  }
+  if (massimo <= ultimo) return;
+  deps.notif.anomalia('contatore', { dettaglio: `contatore ${anno}|nota_credito = ${ultimo} < massimo trovato ${massimo}` });
+  throw ko(409, 'contatore_indietro', `In ClickUp c’è già una nota di credito ${anno} con un numero più alto (${massimo}) di quello del contatore (${ultimo}). Nessun numero consumato.`, { massimo, contatore: ultimo, anno });
+}
+
 // ---------------------------------------------------------------- emissione
 
 /**
@@ -239,9 +256,8 @@ export async function emettiNotaCredito(deps: DepsNota, chi: Richiedente, fattur
         throw e;
       }
       if (task.archiviata) throw ko(409, 'task_non_valida', 'La task della fattura è archiviata in ClickUp.');
-      const portaChiave = (task.campi[cu.campi.chiave] ?? '').toString().split(/[\s,;]+/).includes(chiaveDocumento('fattura', f.anno, f.numero));
-      if (!portaChiave) throw ko(409, 'task_non_corrisponde', `La task non porta la chiave della fattura ${numeroDocumento(f)}: la nota non si emette.`);
       campiLista = await deps.portale.campiLista(lista);
+      if (!taskDellaFattura(task, campiLista, cu, f)) throw ko(409, 'task_non_corrisponde', `La task non porta la chiave o il numero della fattura ${numeroDocumento(f)}: la nota non si emette.`);
       campi = await scopriCampiNota(deps.portale, lista, cu, campiLista);
       // La nota legge e scrive la Chiave documento: se quella configurata è sparita dalla lista, nessun numero (#192). Il campo Anno non lo usa.
       if (campiNumerazioneAssenti(campiLista, cu.campi, []).includes('Chiave documento')) campi.mancanti.push('Chiave documento');
@@ -254,6 +270,24 @@ export async function emettiNotaCredito(deps: DepsNota, chi: Richiedente, fattur
       throw ko(422, 'campi_nota_mancanti', `Nella lista "proforme e fatture" mancano i campi ${campi.mancanti.join(', ')} (o sono doppi o di tipo diverso): controlla i campi in ClickUp. Nessun numero consumato.`, { mancanti: campi.mancanti });
     }
     if (!business.ok) deps.notif.anomalia(business.motivo === 'campo_mancante' ? 'clickup_campo_business_mancante' : 'clickup_business_voce_mancante', { attivita: f.business, azione: 'aggiungere il campo o la voce Business alla lista dei documenti' });
+    try {
+      const tutte = await deps.portale.taskDocumenti(lista);
+      if (f.fonte === 'storico') controllaStoricaInClickUp(task, tutte, campiLista, cu, f, { totale: true });
+      // Una nota già in ClickUp (fatta a mano, relazione nota-fatt verso la fattura): sarebbe la seconda.
+      const nostra = esistente ? chiaveDocumento('nota_credito', esistente.anno, esistente.numero) : undefined;
+      const altra = tutte.some(
+        (x) =>
+          !x.archiviata &&
+          significato(x.stato) !== 'annullata' &&
+          (x.relazioni[campi.notaFatt!] ?? []).some((r) => r.id === f.clickup_task_id) &&
+          !(nostra && contieneChiave(testoCampo(x as typeof task, cu.campi.chiave), nostra)) &&
+          x.id !== esistente?.clickup_task_id,
+      );
+      if (altra) throw ko(409, 'nota_gia_in_clickup', 'In ClickUp c’è già una nota di credito collegata a questa fattura: una sola nota per fattura. Nessun numero consumato.');
+      if (!esistente) await controllaContatoreNote(deps, tutte, campiLista, cu, campi.nrNota!, campi.dNota!);
+    } catch (e) {
+      throw guastoPrima(deps, e);
+    }
     const clienti = task.relazioni[campi.clienteRif!] ?? [];
     const avvisi = clienti.length === 0 ? ['La fattura non ha un cliente collegato in ClickUp (campo cliente-rif): collegalo anche alla nota.'] : [];
     // #124: nessuno storno automatico degli incassi, solo un avviso. Solo dati del DB (data pagamento, fonte), mai dati del cliente.

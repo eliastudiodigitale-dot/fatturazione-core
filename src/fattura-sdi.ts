@@ -27,7 +27,7 @@ import { ErroreClickUpNonDisponibile, type PortaleClickUp } from './clickup-cach
 import type { CampiClickUp, Config } from './config.js';
 import { ErroreCrm } from './crm-ops.js';
 import { inTransazione, type Interrogabile } from './db.js';
-import { cambiaStato, perRef, refConversione, rifiutaStorico, type Documento } from './documenti.js';
+import { cambiaStato, perRef, refConversione, type Documento } from './documenti.js';
 import { riservaBusta, type ContestoEmissione } from './emissione.js';
 import { conLockDocumento } from './lock-documento.js';
 import type { Notificatore } from './notifiche.js';
@@ -179,12 +179,33 @@ const eMigrazione007Mancante = (e: unknown): boolean => {
 
 // ---------------------------------------------------------------- letture comuni
 
+/**
+ * La task è quella della fattura: porta la sua Chiave documento oppure, per le fatture prese da ClickUp senza chiave di fattura, lo stesso numero in nr-fattura
+ * e lo stesso anno (d-fattura, poi Anno, poi d-documento).
+ */
+export function taskDellaFattura(task: Pick<TaskCrm, 'campi'>, campiLista: CampoLista[], cu: NonNullable<Config['clickup']>, f: Pick<Documento, 'fonte' | 'anno' | 'numero'>): boolean {
+  const testo = (id?: string): string => testoCampo(task as TaskDettaglio, id);
+  const chiave = testo(cu.campi.chiave);
+  if (contieneChiave(chiave, chiaveDocumento('fattura', f.anno, f.numero))) return true;
+  if (f.fonte !== 'storico' || chiaviIn(chiave).some((k) => k.tipo === 'fattura')) return false;
+  const c = scopriCampiFattura(campiLista, cu.campi);
+  const nr = testo(c.numero.id);
+  return numeroScritto(nr) && Number(nr) === f.numero && annoTask(task, campiLista, cu, c.data.id) === f.anno;
+}
+
+/** L'anno di un documento in una task: dalla data indicata, poi dal campo Anno, poi da d-documento. */
+export function annoTask(task: Pick<TaskCrm, 'campi'>, campiLista: CampoLista[], cu: NonNullable<Config['clickup']>, idData?: string): number | undefined {
+  const testo = (id?: string): string => testoCampo(task as TaskDettaglio, id);
+  const daData = (id?: string): number | undefined => (Number(testo(id)) > 0 ? Number(oggiRoma(new Date(Number(testo(id)))).slice(0, 4)) : undefined);
+  const anno = testo(trova(campiLista, ['Anno'], ['number', 'currency', 'short_text', 'text'], cu.campi.anno).id);
+  return daData(idData) ?? (/^\d{4}$/.test(anno) ? Number(anno) : daData(trova(campiLista, ['d-documento'], T_DATA, cu.campi.dataDocumento).id));
+}
+
 /** Proforma visibile a chi chiede (altrimenti 404: non si rivela che esiste), approvata e con la sua task. */
 async function caricaProforma(deps: DepsFattura, chi: ChiFattura, ref: string): Promise<Documento> {
   const p = await perRef(deps.pool, ref);
   if (!p || (chi.ambito.business !== null && (p.business === null || !chi.ambito.business.includes(p.business)))) throw ko(404, 'documento_non_trovato', 'documento non trovato');
   if (p.tipo !== 'proforma') throw ko(400, 'non_proforma', 'Questo passo vale solo per una proforma.');
-  rifiutaStorico(p);
   if (p.stato === 'annullato') throw ko(409, 'proforma_annullata', 'La proforma è annullata: non si può segnare né pagata né inviata allo SDI.');
   if (p.stato !== 'creato') throw ko(409, 'proforma_non_approvata', 'La proforma non è ancora stata approvata: prima si approva e si crea il documento in ClickUp.');
   if (!p.clickup_task_id) throw ko(409, 'task_mancante', 'La proforma non ha ancora la task in "proforme e fatture".');
@@ -211,8 +232,11 @@ async function leggiContesto(deps: DepsFattura, p: Documento): Promise<{ cu: Non
   }
   const lista = cu.listId.fattura;
   if (task.archiviata || (task.lista !== lista && task.lista !== cu.listId.proforma)) throw ko(409, 'task_non_valida', 'La task della proforma è archiviata o non è nella lista "proforme e fatture".');
-  if (!contieneChiave(testoCampo(task, cu.campi.chiave), chiaveDocumento('proforma', p.anno, p.numero))) throw ko(409, 'task_non_corrisponde', `La task non porta la chiave della proforma ${numeroDocumento(p)}: non si procede.`);
-  return { cu, task, lista, campiLista: await deps.ops.campiLista(lista) };
+  const campiLista = await deps.ops.campiLista(lista);
+  // Una proforma presa da ClickUp può non avere la Chiave documento: vale il numero scritto nella task.
+  const numeroNellaTask = p.fonte === 'storico' ? Number(testoCampo(task, trova(campiLista, ['nr-proforma'], T_NUMERO, cu.campi.numero.proforma).id)) === p.numero : false;
+  if (!numeroNellaTask && !contieneChiave(testoCampo(task, cu.campi.chiave), chiaveDocumento('proforma', p.anno, p.numero))) throw ko(409, 'task_non_corrisponde', `La task non porta la chiave della proforma ${numeroDocumento(p)}: non si procede.`);
+  return { cu, task, lista, campiLista };
 }
 
 /** Importo della proforma = importo del DB. Un t-proforma o un t-fattura diversi bloccano (#111.2): un importo diverso non si gestisce. */
@@ -401,7 +425,7 @@ export async function controllaContatore(deps: Pick<DepsFattura, 'pool' | 'notif
  * GoCardless): nel DB può essere diversa da d-fattura e conta quella di ClickUp, che sovrascrive quando la task ha d-fattura. Le fatture presenti solo in ClickUp
  * contano con il loro d-fattura (se c'è). Il vicino è la fattura con il numero più vicino che ha una data.
  */
-async function controllaOrdineData(db: Interrogabile, f: Pick<Documento, 'anno' | 'numero'>, giorno: string, inClickUp: FatturaInClickUp[]): Promise<void> {
+export async function controllaOrdineData(db: Interrogabile, f: Pick<Documento, 'anno' | 'numero'>, giorno: string, inClickUp: FatturaInClickUp[], coda = 'Nessun numero consumato.'): Promise<void> {
   const r = await db.query<{ numero: number; g: string }>(
     `SELECT d.numero, COALESCE((SELECT s.dettaglio->>'data_fattura' FROM storico s WHERE s.documento_id = d.id AND s.dettaglio ? 'data_fattura' ORDER BY s.id DESC LIMIT 1),
                                to_char(d.data_riserva AT TIME ZONE 'Europe/Rome', 'YYYY-MM-DD')) AS g
@@ -416,7 +440,7 @@ async function controllaOrdineData(db: Interrogabile, f: Pick<Documento, 'anno' 
   const prec = nPrec >= 0 ? { numero: nPrec, g: date.get(nPrec)! } : undefined;
   const succ = Number.isFinite(nSucc) ? { numero: nSucc, g: date.get(nSucc)! } : undefined;
   if (prec && giorno < prec.g)
-    throw ko(409, 'data_fuori_ordine', `La data ${itData(giorno)} è precedente a quella della fattura ${prec.numero}/${f.anno} (${itData(prec.g)}): numero e data devono andare nello stesso ordine. Scegli una data dal ${itData(prec.g)} in poi. Nessun numero consumato.`, { data_minima: prec.g });
+    throw ko(409, 'data_fuori_ordine', `La data ${itData(giorno)} è precedente a quella della fattura ${prec.numero}/${f.anno} (${itData(prec.g)}): numero e data devono andare nello stesso ordine. Scegli una data dal ${itData(prec.g)} in poi. ${coda}`, { data_minima: prec.g });
   if (succ && giorno > succ.g)
     throw ko(409, 'data_fuori_ordine', `La data ${itData(giorno)} è successiva a quella della fattura ${succ.numero}/${f.anno} (${itData(succ.g)}): numero e data devono andare nello stesso ordine. Scegli una data fino al ${itData(succ.g)}.`, { data_massima: succ.g });
 }
@@ -448,6 +472,18 @@ export async function segnaInviataSdi(deps: DepsFattura, proformaRef: string, ch
     const mancanti = [...new Set([...campiNumerazioneAssenti(campiLista, cu.campi, ['fattura']), ...inutilizzabili(c, ['flag', 'numero', 'totale', 'data'])])];
     if (mancanti.length) throw ko(422, 'campi_fattura_mancanti', `Nella lista "proforme e fatture" mancano i campi ${mancanti.join(', ')} (o sono doppi o di tipo diverso): controlla i campi in ClickUp. Nessun numero consumato.`, { mancanti });
     controllaImporti(p, task, c);
+    // Una proforma presa da ClickUp riceve il primo numero dal portale solo da "pf inviata" o "pagata" ("complete" può voler dire fattura già fatta fuori dal
+    // servizio); dallo scanner solo dopo il clic in ClickUp: casella fattura vera, stato "complete", d-fattura compilata e nr-fattura vuoto (#111.1, #205).
+    if (p.fonte === 'storico' && !altra) {
+      const ammessi: readonly string[] = o.origine === 'scanner' ? STATI_COMPLETATO : [STATO_PF_INVIATA, ...STATI_PAGATA];
+      if (!ammessi.some((n) => norm(n) === statoTask(task)))
+        throw ko(409, 'stato_non_ammesso', `La task è nello stato "${task.stato.nome}": si segna inviata SDI solo una proforma "${ammessi.join('" o "')}". Nessun numero consumato.`);
+      if (o.origine === 'scanner') {
+        const nr = testoCampo(task, c.numero.id);
+        if (!vero(testoCampo(task, c.flag.id)) || giornoCampo(task, c.data.id) === undefined || (nr !== '' && nr !== '0'))
+          throw ko(409, 'task_non_pronta', 'La task non ha casella fattura vera, d-fattura compilata e nr-fattura vuoto. Nessun numero consumato.');
+      }
+    }
     // tipo-doc = "fattura" sulla task (#132): se il campo manca o non ha la voce non si blocca, si avvisa soltanto (il numero conta più del campo).
     const tipoDoc = campoTipoDoc(campiLista, 'fattura');
     if (!tipoDoc) deps.notif.anomalia('documento_tipo_doc_non_scritto', { task: task.id, documento: 'fattura', azione: 'aggiungere alla lista "proforme e fatture" il campo tipo-doc con le voci proforma, fattura e nota-credito' });
@@ -467,7 +503,7 @@ export async function segnaInviataSdi(deps: DepsFattura, proformaRef: string, ch
     const incasso = giornoCampo(task, c.dataIncasso.id);
     if (incasso !== undefined && incasso > oggi) throw ko(409, 'data_incasso_non_valida', 'La data di incasso nella task è futura: correggila in ClickUp.');
     if (incasso === undefined && c.pagata.id && vero(testoCampo(task, c.pagata.id)))
-      deps.notif.anomalia('fattura_pagata_senza_data_incasso', { task: task.id, attivita: p.business, azione: 'la task è segnata pagata ma d-incasso è vuota: la fattura nel DB non risulta pagata; compilare d-incasso e registrare il pagamento dal portale' });
+      deps.notif.anomalia('fattura_pagata_senza_data_incasso', { task: task.id, attivita: p.business, azione: 'la task è segnata pagata ma d-incasso è vuota: la fattura nel DB non risulta pagata; compilare d-incasso in ClickUp' });
 
     // Le fatture già in ClickUp (#117, #113): una sola lettura della lista per richiesta (o per giro dello scanner), usata per il contatore e per l'ordine delle date.
     const inClickUp = chiusa ? [] : await leggiListaDocumenti(deps, lista, cu, campiLista, c, task.id, o.lista);

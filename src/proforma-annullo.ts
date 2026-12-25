@@ -14,18 +14,18 @@
 import type pg from 'pg';
 import { scriviAudit, type VoceAudit } from './audit.js';
 import { norm } from './business-clickup.js';
-import { ErroreClickUp, type TaskDettaglio } from './clickup.js';
-import { numeroScritto } from './clickup-campi.js';
+import { ErroreClickUp, chiaveDocumento, contieneChiave, type TaskDettaglio } from './clickup.js';
+import { T_NUMERO, numeroScritto, trova } from './clickup-campi.js';
 import { clickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
 import type { Config } from './config.js';
-import { ErroreStato, perRef, vistaLeggera, type Documento, rifiutaStorico } from './documenti.js';
+import { ErroreStato, perRef, refConversione, vistaLeggera, type Documento, rifiutaStorico } from './documenti.js';
 import { ErroreCrm } from './crm-ops.js';
 import { annullaProforma } from './emissione.js';
 import { STATI_COMPLETATO, scopriCampiFattura, testoCampo } from './fattura-sdi.js';
 import { conLockDocumento } from './lock-documento.js';
 import type { Notificatore } from './notifiche.js';
 import { oggiRoma } from './pagamenti.js';
-import { numeroDocumento, refCorrente, type Richiedente } from './proforma-approvazione.js';
+import { numeroDocumento, refCorrente, scopriRelazioni, type Richiedente } from './proforma-approvazione.js';
 import { scopriCampiProgetto, vero } from './proforme-da-approvare.js';
 import type { ArchivioTransito } from './transito.js';
 
@@ -105,6 +105,16 @@ export async function rifiutaSeFatturataInClickUp(deps: Pick<DepsAnnullo, 'cfg' 
   if (fatturata) throw new ErroreCrm(409, 'In ClickUp la task ha già una fattura: la proforma non si annulla.', { codice: 'fattura_gia_in_clickup' });
 }
 
+/** La task di una proforma presa da ClickUp deve avere ancora quel numero (o la sua Chiave documento): altrimenti "annullata" finirebbe su un altro documento. */
+async function rifiutaSeNonSua(deps: Pick<DepsAnnullo, 'cfg' | 'portale'>, d: Documento): Promise<void> {
+  const cu = deps.cfg.clickup;
+  if (!cu || !deps.portale || !d.clickup_task_id) throw new ErroreCrm(409, 'Senza la task in ClickUp la proforma non si annulla.', { codice: 'task_mancante' });
+  const t = await deps.portale.taskDiretta(d.clickup_task_id);
+  const id = trova(await deps.portale.campiLista(t.lista ?? cu.listId.proforma), ['nr-proforma'], T_NUMERO, cu.campi.numero.proforma).id;
+  if (Number(testoCampo(t, id)) !== d.numero && !contieneChiave(testoCampo(t, cu.campi.chiave), chiaveDocumento('proforma', d.anno, d.numero)))
+    throw new ErroreCrm(409, 'La task in ClickUp non porta il numero di questa proforma: non annullata.', { codice: 'task_non_corrisponde' });
+}
+
 /** Problemi del passo ClickUp (solo codici): vanno nella risposta e nell'avviso, mai valori. */
 export type ProblemaAnnulloClickUp = 'stato_annullata_mancante' | 'clickup_non_disponibile' | 'task_non_trovata' | 'pf_creata_non_trovato' | 'clickup_errore';
 
@@ -153,7 +163,7 @@ async function eUltimaVersione(pool: pg.Pool, progetto: string, versione: number
  * Passo ClickUp, ripetibile. `ripetizione`: la proforma era già annullata, quindi un commento potrebbe esserci già (si controlla); alla prima volta si scrive e basta.
  * Non lancia mai: ogni guasto diventa un problema nella risposta (il DB è già a posto).
  */
-async function aggiornaClickUp(deps: DepsAnnullo, d: Documento, ripetizione: boolean): Promise<{ problemi: ProblemaAnnulloClickUp[]; applicabile: boolean }> {
+async function aggiornaClickUp(deps: DepsAnnullo, d: Documento, ripetizione: boolean): Promise<{ problemi: ProblemaAnnulloClickUp[]; applicabile: boolean; aMano?: boolean }> {
   const cu = deps.cfg.clickup;
   const portale = deps.portale;
   if (!cu || !portale || !d.clickup_task_id) return { problemi: [], applicabile: false };
@@ -169,8 +179,10 @@ async function aggiornaClickUp(deps: DepsAnnullo, d: Documento, ripetizione: boo
 
   // 1 stato della task del documento (letto adesso, mai dalla cache): già "annullata" = niente da scrivere
   let taskEsiste = true;
+  let taskDoc: TaskDettaglio | undefined;
   try {
     const t = await portale.taskDiretta(docId);
+    taskDoc = t;
     if (norm(t.stato.nome) !== norm(STATO_ANNULLATA)) {
       try {
         await portale.aggiorna(docId, lista, { stato: STATO_ANNULLATA });
@@ -199,8 +211,30 @@ async function aggiornaClickUp(deps: DepsAnnullo, d: Documento, ripetizione: boo
   // Solo se questa è l'ultima versione: se ne esiste una successiva (annullata o approvata) il progetto non è più suo e pf-creata non si tocca (altrimenti una ripetizione
   // su una versione vecchia rovinerebbe lo stato della nuova).
   const m = RE_REF_PF.exec(d.ref);
-  const progetto = m?.[1];
-  if (progetto && (await eUltimaVersione(deps.pool, progetto, Number(m![2] ?? 1)))) {
+  let progetto = m && (await eUltimaVersione(deps.pool, m[1]!, Number(m[2] ?? 1))) ? m[1] : undefined;
+  let aMano = false;
+  if (d.fonte === 'storico') {
+    // Preso da ClickUp: il ref non porta il progetto, si legge dalla relazione progetto-rif della task. Se non si legge, pf-creata si toglie a mano.
+    try {
+      const campiDoc = await portale.campiLista(taskDoc?.lista ?? lista);
+      const campo = scopriRelazioni(campiDoc, [], cu.campi).documento.progettoRif;
+      const rif = (campo ? taskDoc?.relazioni[campo] : undefined) ?? [];
+      if (rif.length !== 1) aMano = true;
+      else {
+        const id = rif[0]!.id;
+        // Se il progetto ha un'altra proforma attiva (del servizio o in ClickUp), pf-creata è sua.
+        const c = await refCorrente(deps.pool, id);
+        const altra =
+          Boolean(await perRef(deps.pool, c.ref)) ||
+          (await portale.taskDocumenti(lista)).some((x) => x.id !== docId && !x.archiviata && !['annullata', 'annullato'].includes(norm(x.stato.nome)) && (x.relazioni[campo!] ?? []).some((r) => r.id === id));
+        if (!altra) progetto = id;
+      }
+    } catch (e) {
+      aMano = true;
+      deps.log.warn({ evento: 'proforma_annullo_clickup', passo: 'progetto', ...(e instanceof ErroreClickUp ? { status: e.status } : {}) }, 'annullo proforma: progetto non letto');
+    }
+  }
+  if (progetto) {
     try {
       const p = await portale.taskDiretta(progetto);
       if (p.lista) {
@@ -214,7 +248,7 @@ async function aggiornaClickUp(deps: DepsAnnullo, d: Documento, ripetizione: boo
       if (!(e instanceof ErroreClickUp && e.status === 404)) registra(e, 'scrittura', 'progetto');
     }
   }
-  return { problemi: [...problemi], applicabile: true };
+  return { problemi: [...problemi], applicabile: true, aMano };
 }
 
 /**
@@ -228,13 +262,19 @@ export async function annullaProformaDalPortale(
   motivo: { codice: MotivoAnnullo; nota?: string },
   audit: (d: ReturnType<typeof vistaLeggera>, business: string | null) => VoceAudit,
 ): Promise<EsitoAnnullo> {
-  return conLockDocumento(deps.pool, ref, async () => {
+  // Stessi lock e stesso ordine di "Modifica" (ref, poi conversione): così non si incrocia con "Inviata SDI", che prende il secondo.
+  const trovata = await perRef(deps.pool, ref);
+  const conConversione = <T>(fn: () => Promise<T>): Promise<T> => (trovata?.tipo === 'proforma' ? conLockDocumento(deps.pool, refConversione(trovata.id), fn) : fn());
+  return conLockDocumento(deps.pool, ref, () => conConversione(async () => {
     let gia = false;
     let documento: ReturnType<typeof vistaLeggera> | undefined;
     const prima = await perRef(deps.pool, ref);
     const visibile = prima && (chi.ambito.business === null || (prima.business !== null && chi.ambito.business.includes(prima.business)));
-    // Prima di ogni passo, "Riprova ClickUp" compreso: lo storico non scrive mai in ClickUp (#189).
-    if (visibile) rifiutaStorico(prima);
+    // Documento preso da ClickUp: "Riprova ClickUp" solo se l'annullo è stato fatto dal portale; la task deve portare ancora il suo numero.
+    if (visibile && prima.fonte === 'storico') {
+      if (prima.stato === 'annullato' && !prima.note_annullo) rifiutaStorico(prima);
+      if (prima.tipo === 'proforma') await rifiutaSeNonSua(deps, prima);
+    }
     // Vale anche per "Riprova ClickUp": scriverebbe "annullata" sopra una fattura.
     if (visibile && prima.tipo === 'proforma') await rifiutaSeFatturataInClickUp(deps, prima);
     if (prima?.stato === 'annullato' && prima.tipo === 'proforma') {
@@ -244,7 +284,7 @@ export async function annullaProformaDalPortale(
       documento = vistaLeggera(prima);
     } else {
       try {
-        documento = await annullaProforma(deps.pool, chi.ambito, ref, noteAnnullo(motivo.codice, motivo.nota), chi.sub, (c, doc, business) => scriviAudit(c, audit(doc, business)), deps.transito);
+        documento = await annullaProforma(deps.pool, chi.ambito, ref, noteAnnullo(motivo.codice, motivo.nota), chi.sub, (c, doc, business) => scriviAudit(c, audit(doc, business)), deps.transito, true);
       } catch (e) {
         // Due richieste insieme: la seconda trova la proforma già annullata dalla prima, non è un errore.
         if (!(e instanceof ErroreStato && e.codice === 409)) throw e;
@@ -256,7 +296,7 @@ export async function annullaProformaDalPortale(
     }
     // Il documento com'è adesso (task e ref), per il passo ClickUp.
     const d = (await perRef(deps.pool, ref))!;
-    const { problemi, applicabile } = await aggiornaClickUp(deps, d, gia);
+    const { problemi, applicabile, aMano } = await aggiornaClickUp(deps, d, gia);
     if (problemi.length) {
       deps.notif.anomalia('proforma_annullo_clickup_non_aggiornato', { codice: problemi.join(' | '), task: d.clickup_task_id ?? '', numero: numeroDocumento(d) });
     }
@@ -264,6 +304,7 @@ export async function annullaProformaDalPortale(
     if (problemi.length) {
       esito.messaggio = `La proforma ${numeroDocumento(d)} è annullata (il numero non torna libero), ma ClickUp non è stato aggiornato del tutto: ${problemi.map((p) => FRASE[p]).join('; ')}. Sistema e poi premi "Riprova ClickUp" nel dettaglio: ripete solo il passo ClickUp.`;
     }
+    if (aMano) esito.messaggio = `${esito.messaggio ?? `La proforma ${numeroDocumento(d)} è annullata.`} Il progetto non si legge dalla task: togli pf-creata a mano sul progetto.`;
     return esito;
-  });
+  }));
 }

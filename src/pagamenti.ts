@@ -6,14 +6,12 @@
 // pagamenti e documento insieme, così due richieste uguali non si incrociano e l'audit del chiamante riesce o fallisce nella stessa transazione.
 import { ErroreCrm } from './crm-ops.js';
 import type { Interrogabile } from './db.js';
-import { ErroreStato, rifiutaStorico } from './documenti.js';
+import { ErroreStato } from './documenti.js';
 import type { Notificatore } from './notifiche.js';
 import { CON_NOTA, TOT_DOC, type Ambito } from './sql.js';
 
 export const METODI = ['bonifico', 'stripe', 'gocardless', 'contanti', 'altro'] as const;
 export type Metodo = (typeof METODI)[number];
-/** Dal portale non si segnano pagamenti "stripe" né "gocardless": li registra solo il servizio, dagli eventi veri. */
-export const METODI_PORTALE = ['bonifico', 'contanti', 'altro'] as const;
 export const STATI_PAGAMENTO = ['pagata', 'scaduta', 'da_pagare'] as const;
 export type StatoPagamento = (typeof STATI_PAGAMENTO)[number];
 
@@ -50,7 +48,6 @@ export function importoValido(x: unknown): x is number {
   if (typeof x !== 'number' || !Number.isFinite(x) || x <= 0 || x > 9_999_999_999.99) return false;
   return Math.abs(x * 100 - Math.round(x * 100)) < 1e-6;
 }
-const centesimi = (x: number | string) => Math.round(Number(x) * 100);
 
 // ------------------------------------------------------------------ migrazione 006 non applicata
 /**
@@ -186,61 +183,4 @@ export async function impostaIncasso(db: Interrogabile, docId: string | number, 
 /** L'incasso tolto in ClickUp: le righe di `pagamenti` restano. */
 export async function togliIncasso(db: Interrogabile, docId: string | number): Promise<void> {
   await db.query(`UPDATE documenti SET data_pagamento = NULL, metodo_pagamento = NULL, pagato_registrato_da = NULL WHERE id = $1`, [docId]);
-}
-
-/** Totale di un documento (somma delle righe) in euro, per l'importo predefinito. */
-export const totaleDocumento = (d: Pick<RigaDocumento, 'totale'>): number => Number(d.totale);
-
-/**
- * Tutto ciò che serve alla rotta "registra pagamento": blocca il documento (visibile a chi chiede), controlla tipo, stato e importo, poi registra.
- * 404 fuori ambito, 400 proforma/annullata/data futura/importo diverso dal totale, 409 se è già pagata.
- */
-export async function registraPagamentoDaPortale(
-  db: Interrogabile,
-  ambito: Ambito,
-  ref: string,
-  p: { data: string; metodo: Metodo; importo?: number; da: string },
-): Promise<{ documento: RigaDocumento; importo: number }> {
-  if (!(METODI_PORTALE as readonly string[]).includes(p.metodo)) throw rifiuta('metodo_non_valido', 'dal portale si segnano solo bonifico, contanti o altro');
-  if (!giornoValido(p.data)) throw rifiuta('data_non_valida', 'data non valida (AAAA-MM-GG)');
-  const d = await bloccaDocumento(db, { ref }, ambito);
-  soloFatturaViva(d);
-  rifiutaStorico(d);
-  if (d.data_pagamento !== null) throw new ErroreCrm(409, 'fattura già pagata: per correggere togliere prima il pagamento', { codice: 'gia_pagata', data_pagamento: d.data_pagamento });
-  if (p.data > oggiRoma()) throw rifiuta('data_futura', 'la data del pagamento non può essere nel futuro');
-  const importo = p.importo ?? totaleDocumento(d);
-  // Niente pagamenti parziali (né storni): un pagamento copre tutto il documento. Un importo diverso dal totale si rifiuta, non si arrotonda (#4).
-  if (centesimi(importo) !== centesimi(d.totale)) throw rifiuta('importo_diverso_dal_totale', `l'importo deve essere il totale del documento (${totaleDocumento(d).toFixed(2)}): i pagamenti parziali non sono gestiti`);
-  const esito = await registraPagamento(db, d.id, { importo, data: p.data, metodo: p.metodo, da: p.da });
-  if (!esito.aggiornato) throw new Error('registraPagamentoDaPortale: documento non aggiornato'); // impossibile col lock: meglio fallire (rollback) che mentire
-  return { documento: { ...d, data_pagamento: p.data, metodo_pagamento: p.metodo }, importo };
-}
-
-/**
- * Toglie lo stato pagata (correzione di un errore): riporta a NULL data_pagamento, metodo_pagamento e pagato_registrato_da.
- * La riga in `pagamenti` resta (l'app non ha UPDATE né DELETE) e `scadenza` non si tocca. 404 fuori ambito, 409 se non è pagata.
- */
-export async function annullaPagata(db: Interrogabile, ambito: Ambito, ref: string): Promise<{ documento: RigaDocumento; prima: { data: string; metodo: string | null } }> {
-  const d = await bloccaDocumento(db, { ref }, ambito);
-  soloFatturaViva(d);
-  rifiutaStorico(d);
-  if (d.data_pagamento === null) throw new ErroreCrm(409, 'fattura non pagata: non c’è un pagamento da togliere', { codice: 'non_pagata' });
-  await db.query(`UPDATE documenti SET data_pagamento = NULL, metodo_pagamento = NULL, pagato_registrato_da = NULL WHERE id = $1`, [d.id]);
-  return { documento: { ...d, data_pagamento: null, metodo_pagamento: null }, prima: { data: d.data_pagamento, metodo: d.metodo_pagamento } };
-}
-
-/** Imposta (o toglie, con null) la scadenza di una fattura non annullata. Solo dal portale: nessuna regola automatica. */
-export async function impostaScadenza(db: Interrogabile, ambito: Ambito, ref: string, scadenza: string | null): Promise<{ documento: RigaDocumento; prima: string | null; cambiata: boolean }> {
-  if (scadenza !== null && !giornoValido(scadenza)) throw rifiuta('data_non_valida', 'scadenza non valida (AAAA-MM-GG)');
-  const d = await bloccaDocumento(db, { ref }, ambito);
-  soloFatturaViva(d);
-  const cambiata = d.scadenza !== scadenza;
-  if (cambiata) await db.query(`UPDATE documenti SET scadenza = $2::date WHERE id = $1`, [d.id, scadenza]);
-  return { documento: { ...d, scadenza }, prima: d.scadenza, cambiata };
-}
-
-/** Stato di pagamento di un documento come lo vede il portale (per le risposte delle rotte). */
-export async function statoDocumento(db: Interrogabile, ref: string) {
-  const r = await db.query(`SELECT d.ref, ${COLONNE_PAGAMENTO} FROM documenti d WHERE d.ref = $1`, [ref]);
-  return r.rows[0] as { ref: string; data_pagamento: string | null; scadenza: string | null; metodo_pagamento: string | null; stato_pagamento: StatoPagamento | null };
 }

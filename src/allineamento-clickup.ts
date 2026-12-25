@@ -25,7 +25,7 @@ import { SIGNIFICATO_NASCOSTO, leggiStorico, mappaStorico, significato as signif
 /** Secondi tra due giri automatici. */
 export const INTERVALLO_ALLINEAMENTO_SEC = 300;
 /** Una task modificata da meno di così può essere ancora in scrittura: non si inserisce e non genera avvisi. */
-const FERMA_DA_MS = 5 * 60_000;
+export const FERMA_DA_MS = 5 * 60_000;
 /** Tra due letture chieste con il pulsante "Aggiorna": protegge la quota di ClickUp (#29). */
 export const INTERVALLO_FORZATO_MS = 30_000;
 /** All'apertura di Fatturazione si rilegge solo se l'ultima lettura ha più di 2 minuti. */
@@ -782,7 +782,8 @@ export function creaAllineamento(deps: Deps) {
   const voce = (taskId: string): StatoTask | undefined => {
     const t = stati.get(taskId);
     const x = appena(taskId);
-    return x ? { attivita: null, incassoSegnato: false, ...t, stato: x.stato, significato: x.significato } : t;
+    // Tornata "pf inviata": l'incasso letto prima non vale più.
+    return x ? { attivita: null, incassoSegnato: false, ...t, stato: x.stato, significato: x.significato, ...(x.significato === 'aperta' ? { incassoSegnato: false } : {}) } : t;
   };
   const voci = (): [string, StatoTask][] => [...new Set([...stati.keys(), ...scritti.keys()])].flatMap((id) => {
     const t = voce(id);
@@ -885,10 +886,11 @@ export function creaAllineamento(deps: Deps) {
     /** Id delle task lette, con il nome dello stato: per il filtro Stato. */
     statiNoti: (): [string, string][] => voci().map(([id, t]) => [id, t.stato]),
     /** Task che in ClickUp risultano già fatturate o annullate (non sono "da fatturare") e già incassate. */
-    esclusioni(): { nonDaFatturare: string[]; pagate: string[]; nascosti: string[] } {
+    esclusioni(): { nonDaFatturare: string[]; inCorso: string[]; pagate: string[]; nascosti: string[] } {
       const tutte = voci();
       return {
         nonDaFatturare: tutte.filter(([, t]) => t.numeroFt !== undefined || t.significato === 'annullata').map(([id]) => id),
+        inCorso: tutte.filter(([, t]) => t.significato === 'aperta' || t.significato === 'pagata').map(([id]) => id),
         pagate: tutte.filter(([, t]) => t.incassoSegnato).map(([id]) => id),
         nascosti: nascosti(),
       };

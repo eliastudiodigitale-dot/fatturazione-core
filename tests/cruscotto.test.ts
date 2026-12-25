@@ -294,7 +294,8 @@ describe('cruscotto: periodo e anni scelti', () => {
     expect(c.fatturato).toBeNull();
     expect(c.da_risolvere.fatturazione).toBeNull();
     expect(c.clienti.giorni).toBe(7);
-    expect(JSON.stringify(c)).not.toContain('123');
+    // generato_il è un istante: i millisecondi possono valere 123.
+    expect(JSON.stringify({ ...c, generato_il: undefined })).not.toContain('123');
   });
 });
 

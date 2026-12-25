@@ -80,6 +80,7 @@ function nc_emetti(d,ripresa){
     :'La nota di credito storna TUTTA la fattura '+num+': l’importo è uguale al suo totale e non si cambia. Una fattura ha una sola nota di credito e il numero non torna più libero. Il servizio non genera nessun PDF: dopo la conferma ti dice il numero e la nota la emetti tu sulla piattaforma del commercialista con quello stesso numero. Non storna gli incassi di Stripe e GoCardless.'}));
   [campo('Importo (uguale al totale della fattura, prima del bollo)',importo),campo('Motivo',mt),campo('Nota (facoltativa, al massimo '+ANN_NOTA_MAX+' caratteri)',nota),
     E('p',{class:'mut',id:'nc-nota-h',text:'Niente nomi né dati dei clienti: la nota resta solo nella task della nota di credito in ClickUp.'}),
+    E('p',{text:'Controlla in ClickUp che non ci sia già una nota per questa fattura.'}),
     E('label',{class:'f'},[conf,' Ho capito: la nota storna tutta la fattura '+num]),st,er,E('div',{class:'row w'},[no,ok])].forEach(function(x){corpo.appendChild(x);});
   modale((ripresa?'Riprendi la nota di credito: ':'Emetti nota di credito: ')+fat_nomeDoc(d),corpo,[]);
   mt.focus();
@@ -95,7 +96,7 @@ function nc_blocco(d){
     return E('div',{class:'col'},[E('div',{class:'cap',text:'Nota di credito'}),
       E('p',{class:'mut',text:'Emettila sulla piattaforma del commercialista con il numero '+n+': il servizio non genera nessun PDF e la numerazione deve restare uguale.'})]);
   }
-  if(d.fonte==='storico'||!nc_possibile(d))return null;
+  if(!nc_possibile(d))return null;
   var nc=d.nota_credito_collegata;
   if(nc&&nc.stato!=='riservato'){
     return E('div',{class:'col'},[E('div',{class:'cap',text:'Nota di credito'}),

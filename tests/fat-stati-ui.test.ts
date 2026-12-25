@@ -85,7 +85,7 @@ async function monta(filtro: Record<string, unknown> = {}, esito = 'aggiornato')
     euro: String, euro2: String, num: String, giorno: String, bizDoc: String, tag: (t: string) => E('span', { text: t }), adatta: (n: Nodo) => n,
     fat_tagPagamento: () => null, dettaglioDocumento: () => {}, $: () => ({ hidden: true }), document: { activeElement: null }, carica: () => {},
   };
-  const [fatture, disegnaColonne] = new Function(...Object.keys(amb), `${FAT_PAGAMENTI.slice(FAT_PAGAMENTI.indexOf('function fat_pagamento('), FAT_PAGAMENTI.indexOf('var FAT_METODI='))}\n${FATTURE}\nreturn [fatture,disegnaColonne];`)(...Object.values(amb)) as [() => Promise<void>, (w: number, mesi: unknown[]) => Nodo];
+  const [fatture, disegnaColonne] = new Function(...Object.keys(amb), `${FAT_PAGAMENTI.slice(FAT_PAGAMENTI.indexOf('function fat_pagamento('), FAT_PAGAMENTI.indexOf('var FAT_METODO_TESTO='))}\n${FATTURE}\nreturn [fatture,disegnaColonne];`)(...Object.values(amb)) as [() => Promise<void>, (w: number, mesi: unknown[]) => Nodo];
   const pronta = fatture();
   const risposta = (righe: unknown[], totale = righe.length) => ({ documenti: righe, totale, somma: totale * 10, clienti_stato: 'ok' });
   chiamate[0]!.ok(risposta([riga(1, 'da_pagare'), riga(2, null)]));

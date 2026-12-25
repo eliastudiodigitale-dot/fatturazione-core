@@ -58,7 +58,8 @@ describe('log delle richieste', () => {
     await app.close();
     const log = righe.join('');
     expect(log).toContain('"remoteAddress":"2001:db8:abcd::/48"');
-    expect(log).not.toContain('5678');
+    // Via i campi numerici variabili del logger (ora, processo, durata, porta): possono contenere 5678 per caso.
+    expect(log.replace(/"(time|pid|responseTime|remotePort)":[\d.]+/g, '')).not.toContain('5678');
   });
 
   it('anche una richiesta rifiutata (query non valida) non lascia la query nel log', async () => {

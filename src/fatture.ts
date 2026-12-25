@@ -167,8 +167,10 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
   if (f.fonte?.length) cond.aggiungi('d.fonte = ANY(?)', f.fonte);
   if (f.anno) cond.aggiungi('d.anno = ?', f.anno);
   if (f.daFatturare) {
-    // Stessa regola di sdi_daFatturare in src/ui/fattura-sdi.ts, calcolata nel DB: conta la prima fattura non annullata della proforma. Lo storico non si tocca (#189).
-    cond.fissa(`(d.tipo = 'proforma' AND d.fonte <> 'storico' AND d.stato = 'creato' AND d.clickup_task_id IS NOT NULL
+    // Stessa regola di sdi_daFatturare in src/ui/fattura-sdi.ts, calcolata nel DB: conta la prima fattura non annullata della proforma. Delle proforme prese da
+    // ClickUp solo quelle che lì risultano "pf inviata" o "pagata".
+    const inCorso = al?.esclusioni().inCorso ?? [];
+    cond.fissa(`(d.tipo = 'proforma' AND (d.fonte <> 'storico' OR d.clickup_task_id = ANY(${cond.parametro(inCorso)}::text[])) AND d.stato = 'creato' AND d.clickup_task_id IS NOT NULL
       AND COALESCE((SELECT f.stato FROM documenti f WHERE ${fatturaDiProforma('d', 'f')} ORDER BY f.id LIMIT 1), 'nessuna') IN ('nessuna', 'riservato', 'creato'))`);
     // Già fatturata o annullata in ClickUp: non è da fatturare, salvo una fattura del servizio rimasta a metà (si riprende).
     const no = al?.esclusioni().nonDaFatturare ?? [];

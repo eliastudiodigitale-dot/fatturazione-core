@@ -237,12 +237,6 @@ function fat_stato(x){
   return E('span',{class:'mut',text:'Non verificato'+(c&&!c.verificato&&c.letto_il?' · ultima lettura '+data(c.letto_il):'')});
 }
 function fat_link(url,n){return E('a',{href:url,target:'_blank',rel:'noopener noreferrer',text:'Apri in ClickUp'+(n?' '+n:'')});}
-/** Un documento dello storico ancora aperto si gestisce in ClickUp: al posto dei pulsanti il collegamento. */
-function fat_apriStorico(d){
-  if(d.fonte!=='storico'||!d.clickup||d.stato==='annullato')return null;
-  var aperto=d.tipo==='proforma'?d.stato==='creato'&&!d.fattura_collegata&&!d.clickup.fatturata:d.tipo==='fattura'&&!d.data_pagamento;
-  return aperto?E('div',null,fat_link(d.clickup.url)):null;
-}
 /** Documenti di ClickUp da sistemare (solo owner): le task con lo stesso numero stanno in una voce sola. Nomi letti da ClickUp, non salvati. */
 function fat_daSistemare(voci,senzaNumero){
   voci=voci||[];
@@ -312,7 +306,7 @@ function dettaglioDocumento(ref){
       kv([['Riferimento',d.ref],['Data',data(d.data_riserva)],['Totale (prima del bollo)',euro2(Number(d.totale))],
         fat_collegata(d.fattura_collegata),nc_collegata(d.nota_credito_collegata),d.note_annullo?['Annullo',sdi_annulloTesto(d.note_annullo)]:null]),
       fat_cliente(d),
-      fat_apriStorico(d),
+      fat_modificaBlocco(d),
       fat_blocco(d),
       sdi_blocco(d),
       sdi_copiaBlocco(d),

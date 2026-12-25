@@ -46,11 +46,11 @@ export function vistaLeggera(d: Pick<Documento, 'ref' | 'numero' | 'anno' | 'tip
 }
 
 /**
- * I documenti importati dallo storico di ClickUp (fonte `storico`, #189) sono solo da leggere: nessun cambio di stato, pagamento, numero, email o scrittura in ClickUp
- * parte da loro. Da chiamare dopo il controllo di visibilità.
+ * I documenti presi da ClickUp (fonte `storico`, #189): dal portale si possono modificare, segnare pagati o inviati allo SDI annullare, ricevere la nota di credito e la copia di cortesia (#207); conversione,
+ * email, copia, nota di credito, API esterna e scanner no. Da chiamare dopo il controllo di visibilità.
  */
 export function rifiutaStorico(d: Pick<Documento, 'fonte'>): void {
-  if (d.fonte === 'storico') throw new ErroreCrm(409, 'documento importato dallo storico: si può solo consultare', { codice: 'documento_storico' });
+  if (d.fonte === 'storico') throw new ErroreCrm(409, 'documento preso da ClickUp: questa azione non è disponibile', { codice: 'documento_storico' });
 }
 
 /** Ref della fattura nata dalla conversione di una proforma dal portale (#31): dipende solo dall'id della proforma, quindi non ne nascono due. ':' non è ammesso negli id scelti dal client. */
@@ -139,13 +139,13 @@ export async function cambiaStato(
   pool: pg.Pool,
   ref: string,
   a: Stato,
-  extra: { clickupTaskId?: string; noteAnnullo?: string; dettaglio?: Record<string, unknown>; dopo?: (c: pg.PoolClient, d: Documento) => Promise<void> } = {},
+  extra: { clickupTaskId?: string; noteAnnullo?: string; dettaglio?: Record<string, unknown>; /** Solo l'annullo dal portale: vale anche per i documenti presi da ClickUp. */ storico?: boolean; dopo?: (c: pg.PoolClient, d: Documento) => Promise<void> } = {},
 ): Promise<Documento> {
   return inTransazione(pool, async (c) => {
     const r = await c.query<Documento>('SELECT * FROM documenti WHERE ref = $1 FOR UPDATE', [ref]);
     const d = r.rows[0];
     if (!d) throw new ErroreStato(404, 'documento non trovato');
-    rifiutaStorico(d);
+    if (!extra.storico) rifiutaStorico(d);
     if (!transizioneValida(d.tipo, d.stato, a)) throw new ErroreStato(409, `transizione non consentita: ${d.stato} -> ${a}`);
     const u = await c.query<Documento>(
       `UPDATE documenti SET stato = $2,

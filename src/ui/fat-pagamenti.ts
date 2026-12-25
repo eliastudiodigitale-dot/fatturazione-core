@@ -1,6 +1,6 @@
-// Fatturazione, stato pagata (U-F1, #54.6, #58 D11 D15): blocco "Pagamento" nel dettaglio di una fattura, segna pagata, togli pagata.
+// Fatturazione, stato pagata (U-F1, #54.6, #58 D11 D15): blocco "Pagamento" nel dettaglio di una fattura (sola lettura) e finestra "Modifica" (#207).
 // Convenzioni: prefisso fat_ (o FAT_), nessun backtick né "${" (è String.raw), DOM solo con E/T, niente stili in linea (docs/portale-convenzioni.md).
-// Le rotte sono in src/api-fatture.ts: POST/DELETE /documenti/:ref/pagamento (permesso fatturePagamenti: owner e amministrazione).
+// Le rotte sono in src/api-fatture.ts: GET/POST /documenti/:ref/modifica (permesso fatturePagamenti: owner e amministrazione).
 export const FAT_PAGAMENTI = String.raw`
 // ---------------------------------------------------------------- Fatturazione: pagamenti
 /** Stato di pagamento di una fattura non annullata: [testo, tono del tag]. Per proforme e documenti annullati il server manda null (niente tag). */
@@ -9,17 +9,11 @@ var FAT_PAGST={pagata:['Pagato','verde'],da_pagare:['Da incassare','ambra']};
 var FAT_PAGAMENTO_OPZ=[['da_pagare','Da incassare'],['pagata','Pagato']];
 /** I vecchi valori "scaduta" e "non pagate" (viste salvate) valgono "da incassare". */
 function fat_pagamento(v){return v&&String(v).indexOf('scaduta')>=0&&String(v).indexOf('pagata')<0?'da_pagare':v;}
-var FAT_METODI=[['bonifico','Bonifico'],['contanti','Contanti'],['altro','Altro']];
 var FAT_METODO_TESTO={bonifico:'Bonifico',contanti:'Contanti',altro:'Altro',stripe:'Stripe',gocardless:'GoCardless'};
 /** Errori del servizio (campo codice) in italiano chiaro, per le finestre dei pagamenti. */
 var FAT_ERRORI={
-  gia_pagata:'Questa fattura risulta già pagata. Chiudi la finestra: il documento si aggiorna alla riapertura.',
-  non_pagata:'Questa fattura non risulta pagata, quindi non c’è nulla da togliere.',
-  data_futura:'La data del pagamento non può essere futura.',
-  data_non_valida:'La data non è valida: scegli un giorno del calendario.',
-  importo_diverso_dal_totale:'L’importo non coincide con il totale del documento: il pagamento copre sempre tutta la fattura.',
-  documento_annullato:'Il documento è annullato: non si possono registrare pagamenti.',
-  non_fattura:'Si possono segnare come pagate solo le fatture, non le proforme.'
+  data_futura:'La data di incasso non può essere futura.',
+  data_non_valida:'La data non è valida: scegli un giorno del calendario.'
 };
 var fat_osserva=null;
 
@@ -84,7 +78,7 @@ function fat_occupato(on){
   $$('#modale .az2 button').forEach(function(b){b.disabled=on;b.setAttribute('aria-busy',on?'true':'false');});
 }
 /**
- * Finestra di un'azione sui pagamenti. azioni: [{testo, pri, prepara}] oltre ad "Annulla"; prepara() dà {errore, campo} (controllo lato client, nessuna richiesta)
+ * Finestra di un'azione su un documento. azioni: [{testo, pri, prepara, errore?}] oltre ad "Annulla" (errore(e) vede 400 e 409 prima del messaggio); prepara() dà {errore, campo} (controllo lato client, nessuna richiesta)
  * oppure {richiesta: funzione che dà la promessa, ok: messaggio}. 400 e 409 si mostrano dentro la finestra (regione alert); 401 con rifai_login, 503 e il resto vanno a fallita.
  */
 function fat_modale(titolo,corpo,ref,azioni){
@@ -105,38 +99,66 @@ function fat_modale(titolo,corpo,ref,azioni){
       inCorso=false;chiudiModale();avviso(p.ok);fat_ricarica(ref);
     }).catch(function(e){
       inCorso=false;fat_occupato(false);
-      if(e&&(e.status===409||e.status===400))mostra(fat_errore(e),null);
+      if(e&&(e.status===409||e.status===400)){if(a.errore)a.errore(e);mostra(fat_errore(e),null);}
+      else if(e&&(e.status===422||e.status===502))mostra(fat_errore(e),null);
       else fallita(e);
     });
   }
   modale(titolo,E('div',{class:'col'},[corpo,esito]),[{testo:'Annulla'}].concat(azioni.map(function(a){return {testo:a.testo,pri:a.pri,fn:function(){esegui(a);}};})));
 }
-/** Segna pagata: data (oggi, mai futura) e metodo; l'importo è il totale del documento e si mostra soltanto (non si invia: il servizio usa il totale). */
-function fat_segnaPagata(d){
-  var oggi=fat_oggi(),url='/documenti/'+enc(d.ref)+'/pagamento';
-  var dt=inp('fat-pag-data',oggi,'date',{max:oggi,required:'required'});
-  var corpo=E('div',{class:'campi'},[
-    E('p',{text:'La fattura risulterà pagata per tutto il suo importo. Non ci sono pagamenti parziali.'}),
-    campo('Data del pagamento',dt),
-    campo('Metodo',sel('fat-pag-metodo',FAT_METODI,'bonifico')),
-    E('div',null,[E('div',{class:'cap',text:'Importo'}),E('b',{class:'num',text:euro2(Number(d.totale))}),E('span',{class:'mut',text:' (totale del documento)'})])
-  ]);
-  fat_modale('Segna come pagata: '+fat_nomeDoc(d),corpo,d.ref,[{testo:'Segna pagata',pri:true,prepara:function(){
-    var v=val('fat-pag-data');
-    if(!/^\d{4}-\d{2}-\d{2}$/.test(v))return {errore:'Scegli la data del pagamento.',campo:'fat-pag-data'};
-    if(v>fat_oggi())return {errore:FAT_ERRORI.data_futura,campo:'fat-pag-data'};
-    return {ok:'Fattura segnata come pagata',richiesta:function(){return chiama('POST',url,{data:v,metodo:val('fat-pag-metodo')});}};
+// ---- Modifica (#207): data, totale, stato e data di incasso
+/** Si offre per proforme senza fattura e fatture non inviate; il servizio rilegge ClickUp e ha l'ultima parola. */
+function fat_modificabile(d){
+  if(!puo('fatturePagamenti')||(d.tipo!=='proforma'&&d.tipo!=='fattura')||!d.clickup_task_id)return false;
+  if(d.stato==='annullato'||d.stato==='riservato'||d.gruppo==='completo'||d.gruppo==='annullato')return false;
+  if(!d.gruppo&&(d.stato==='inviato_sdi'||d.stato==='consegnato'))return false;
+  return d.tipo==='fattura'||(!d.fattura_collegata&&!(d.clickup&&d.clickup.fatturata));
+}
+/** Solo i campi cambiati rispetto a ciò che la finestra mostrava. */
+function fat_toccati(prima){
+  var n={},dt=val('fat-mod-data'),tot=val('fat-mod-totale'),st=val('fat-mod-stato'),inc=val('fat-mod-incasso')||null;
+  if(dt&&dt!==prima.data)n.data=dt;
+  if(tot!==''&&Number(tot)!==prima.totale)n.totale=Number(tot);
+  if(st!==prima.stato)n.stato=st;
+  if(inc!==prima.incasso)n.incasso=inc;
+  return n;
+}
+function fat_finestraModifica(d,prima){
+  var url='/documenti/'+enc(d.ref)+'/modifica';
+  var testo=function(v){return v===null||v===undefined?'':String(v);};
+  var dt=inp('fat-mod-data',testo(prima.data),'date'),tot=inp('fat-mod-totale',testo(prima.totale),'number',{step:'0.01',min:'0.01'});
+  var st=sel('fat-mod-stato',[['da_pagare','Da pagare'],['pagato','Pagato']],prima.stato);
+  var inc=inp('fat-mod-incasso',testo(prima.incasso),'date',{max:fat_oggi()});
+  inc.disabled=prima.stato!=='pagato';
+  // "Pagato" propone la data di incasso (quella di prima, altrimenti oggi); "Da pagare" la svuota.
+  function statoCambiato(){
+    var pagato=val('fat-mod-stato')==='pagato',c=$('#fat-mod-incasso');
+    c.disabled=!pagato;
+    c.value=pagato?(c.value||prima.incasso||fat_oggi()):'';
+  }
+  st.addEventListener('change',statoCambiato);
+  var corpo=E('div',{class:'campi'},[campo('Data',dt),campo('Totale (euro)',tot),campo('Stato',st),campo('Data di incasso',inc)]);
+  fat_modale('Modifica: '+fat_nomeDoc(d),corpo,d.ref,[{testo:'Salva',pri:true,prepara:function(){
+    var n=fat_toccati(prima);
+    if(!Object.keys(n).length)return {errore:'Nessuna modifica.'};
+    if('totale' in n&&!(n.totale>0))return {errore:'Il totale deve essere maggiore di zero.',campo:'fat-mod-totale'};
+    return {ok:'Modifica salvata',richiesta:function(){return chiama('POST',url,{prima:prima,nuovi:n});}};
+  },errore:function(e){
+    // Cambiato in ClickUp nel frattempo: si mostrano i valori nuovi di quei campi e si ripete il salvataggio.
+    var x=e&&e.dati;
+    if(!x||x.codice!=='valore_cambiato')return;
+    prima=x.valori;
+    x.campi.forEach(function(k){var c=$('#fat-mod-'+k);if(c)c.value=testo(prima[k]);});
+    if(x.campi.indexOf('stato')>=0){var i=$('#fat-mod-incasso');if(i)i.disabled=prima.stato!=='pagato';}
   }}]);
 }
-/** Togli pagata: conferma esplicita prima della DELETE. Può chiedere di confermare di nuovo l'accesso (401 rifai_login, passa a fallita). */
-function fat_togliPagata(d){
-  var corpo=E('div',{class:'col'},[
-    E('p',{text:fat_nomeDoc(d)+' tornerà da incassare. Lo storico resta.'}),
-    d.data_pagamento?E('p',{class:'mut',text:'Pagata il '+fat_giorno(d.data_pagamento)+(d.metodo_pagamento?' ('+(FAT_METODO_TESTO[d.metodo_pagamento]||'altro metodo')+')':'')+'.'}):null
-  ]);
-  fat_modale('Togliere lo stato pagata?',corpo,d.ref,[{testo:'Togli lo stato pagata',pri:true,prepara:function(){
-    return {ok:'Stato pagata tolto',richiesta:function(){return chiama('DELETE','/documenti/'+enc(d.ref)+'/pagamento');}};
-  }}]);
+/** I valori si leggono da ClickUp al momento di aprire la finestra. */
+function fat_modifica(d){
+  return api('/documenti/'+enc(d.ref)+'/modifica').then(function(r){fat_finestraModifica(d,r.valori);}).catch(fallita);
+}
+function fat_modificaBlocco(d){
+  if(!fat_modificabile(d))return null;
+  return E('div',{class:'row w'},E('button',{type:'button',class:'btn sm','aria-label':'Modifica '+fat_nomeDoc(d),'aria-haspopup':'dialog',on:{click:function(){fat_modifica(d);}},text:'Modifica'}));
 }
 // ---- blocco nel dettaglio
 /** Storico degli incassi registrati (restano anche dopo che lo stato pagata è stato tolto). Registrato da: Stripe, GoCardless o Utente, mai il sub. */
@@ -163,12 +185,6 @@ function fat_blocco(d){
       d.data_pagamento?['Pagata il',fat_giorno(d.data_pagamento)]:null,
       d.data_pagamento?['Metodo',FAT_METODO_TESTO[d.metodo_pagamento]||'-']:null
     ]));
-    if(puo('fatturePagamenti')&&d.fonte!=='storico'){
-      var az=[];
-      if(!d.data_pagamento){if(!(d.clickup&&d.clickup.pagata))az.push(btn('Segna pagata',function(){fat_segnaPagata(d);},'pri sm','fatto'));}
-      else az.push(btn('Togli pagata',function(){fat_togliPagata(d);},'sm rosso'));
-      if(az.length)kids.push(E('div',{class:'row w'},az));
-    }
   }
   kids.push(E('div',{class:'cap',text:'Storico dei pagamenti'}));
   kids.push(fat_storico(d.pagamenti));

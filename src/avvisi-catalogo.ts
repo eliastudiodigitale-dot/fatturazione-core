@@ -226,7 +226,7 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
   documento_tipo_doc_non_scritto: { gravita: 'normale', titolo: 'ClickUp: la lista "proforme e fatture" non ha il campo tipo-doc (o la voce proforma / fattura): la task è stata creata o aggiornata senza' },
   nota_credito_migrazione_010_mancante: { gravita: 'errore', titolo: 'Migrazione 010 mancante: le note di credito non si possono emettere (nessun numero consumato); applicarla col Job (docs/migrazione-010.md)' },
   nota_credito_bloccata: { gravita: 'errore', titolo: 'Nota di credito non emessa: nella lista "proforme e fatture" mancano o sono doppi alcuni campi (tipo-doc, nr-nota, t-nota, d-nota, nota-fatt, cliente-rif) o la voce nota-credito di tipo-doc; nessun numero consumato' },
-  fattura_pagata_senza_data_incasso: { gravita: 'errore', titolo: 'Fattura: la task è segnata pagata ma la data di incasso è vuota, quindi nel DB la fattura non risulta pagata: da registrare dal portale' },
+  fattura_pagata_senza_data_incasso: { gravita: 'errore', titolo: 'Fattura: la task è segnata pagata ma la data di incasso è vuota, quindi nel DB la fattura non risulta pagata: compilare d-incasso in ClickUp' },
   migrazione_012_mancante: { gravita: 'errore', titolo: 'Migrazione 012 mancante: l’attività dei documenti non si aggiorna nel database da ClickUp (a schermo si vede comunque); applicarla col Job (docs/migrazione-012.md)' },
   documento_diverso_in_clickup: { gravita: 'errore', titolo: 'ClickUp: il numero di un documento non coincide con quello registrato; nel database non è stato cambiato nulla' },
   allineamento_frenato: { gravita: 'errore', titolo: 'ClickUp: la lettura trova molte meno task del solito; documenti non aggiornati finché non tornano' },

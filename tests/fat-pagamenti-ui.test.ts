@@ -51,6 +51,20 @@ function crea(opz: { permessi?: string[]; risposta?: (m: string, p: string, b?: 
   const modali: Modale[] = [];
   const valori: Record<string, string> = {};
   const hash: string[] = [];
+  const cambi: (() => void)[] = [];
+  const campi: Record<string, { value: string; disabled: boolean }> = {};
+  const elemento = (id: string) =>
+    (campi[id] ??= {
+      get value() {
+        return valori[id] ?? '';
+      },
+      set value(v: string) {
+        valori[id] = v;
+      },
+      disabled: false,
+      setAttribute: () => undefined,
+      focus: () => undefined,
+    } as { value: string; disabled: boolean });
   const amb = {
     E,
     I: (n: string) => ({ tag: 'icona', a: { n }, k: null }),
@@ -58,10 +72,10 @@ function crea(opz: { permessi?: string[]; risposta?: (m: string, p: string, b?: 
     kv: (r: ([string, unknown] | null)[]) => E('dl', null, r.flatMap((x) => (x ? [E('dt', { text: x[0] }), E('dd', null, x[1])] : []))),
     btn: (testo: string, fn: () => void, cls?: string) => ({ tag: 'btn', a: { text: testo, cls, fn }, k: [] }),
     campo: (t: string, c: unknown) => ({ tag: 'campo', a: { text: t }, k: [c] }),
-    inp: (id: string, v: string, tipo: string, extra?: Record<string, unknown>) => ((valori[id] ??= v ?? ''), { tag: 'input', a: { id, value: v, type: tipo, ...extra }, k: [] }),
-    sel: (id: string, opz2: [string, string][], corrente: string) => ((valori[id] ??= corrente), { tag: 'select', a: { id }, k: opz2 }),
+    inp: (id: string, v: string, tipo: string, extra?: Record<string, unknown>) => ((valori[id] ??= v ?? ''), Object.assign(elemento(id), { tag: 'input', a: { id, value: v, type: tipo, ...extra }, k: [] })),
+    sel: (id: string, opz2: [string, string][], corrente: string) => ((valori[id] ??= corrente), { tag: 'select', a: { id }, k: opz2, addEventListener: (_e: string, fn: () => void) => void cambi.push(fn) }),
     val: (id: string) => valori[id] ?? '',
-    $: () => null,
+    $: (q: string) => (q.startsWith('#fat-mod-') ? elemento(q.slice(1)) : null),
     $$: () => [],
     euro2: (v: number) => `€ ${v.toFixed(2)}`,
     enc: encodeURIComponent,
@@ -70,6 +84,10 @@ function crea(opz: { permessi?: string[]; risposta?: (m: string, p: string, b?: 
     chiudiModale: () => log.push('chiudi'),
     avviso: (m: string) => log.push(`avviso ${m}`),
     fallita: (e: { message: string }) => log.push(`fallita ${e.message}`),
+    api: (path: string) => {
+      chiamate.push({ metodo: 'GET', path, body: undefined });
+      return (opz.risposta ?? (() => Promise.resolve({})))('GET', path);
+    },
     carica: () => log.push('carica'),
     chiama: (metodo: string, path: string, body?: unknown) => {
       chiamate.push({ metodo, path, body });
@@ -83,9 +101,13 @@ function crea(opz: { permessi?: string[]; risposta?: (m: string, p: string, b?: 
   };
   const f = new Function(
     ...Object.keys(amb),
-    `${FAT_PAGAMENTI}\nreturn {fat_giorno,fat_oggi,fat_chi,fat_errore,fat_segnaPagata,fat_togliPagata,fat_pagamento,fat_storico,fat_blocco,fat_hash,fat_ricarica,fat_tagPagamento,FAT_PAGST,FAT_PAGAMENTO_OPZ,FAT_ERRORI};`,
+    `${FAT_PAGAMENTI}\nreturn {fat_giorno,fat_oggi,fat_chi,fat_errore,fat_modificabile,fat_toccati,fat_finestraModifica,fat_modifica,fat_modificaBlocco,fat_pagamento,fat_storico,fat_blocco,fat_hash,fat_ricarica,fat_tagPagamento,FAT_PAGST,FAT_PAGAMENTO_OPZ,FAT_ERRORI};`,
   )(...Object.values(amb)) as Record<string, (...a: never[]) => unknown> & { FAT_PAGST: Record<string, string[]>; FAT_PAGAMENTO_OPZ: string[][]; FAT_ERRORI: Record<string, string> };
-  return { f, log, chiamate, modali, valori, hash, amb };
+  const cambiaStato = (v: string) => {
+    valori['fat-mod-stato'] = v;
+    cambi.forEach((fn) => fn());
+  };
+  return { f, log, chiamate, modali, valori, hash, amb, elemento, cambiaStato };
 }
 const errore = (stato: number, codice: string | undefined, messaggio = 'messaggio del servizio') => Object.assign(new Error(messaggio), { status: stato, dati: codice ? { codice } : {} });
 const FATTURA = { ref: 'dashboard|abc|fattura', tipo: 'fattura', numero: 7, anno: 2026, stato: 'creato', totale: '150.50', data_pagamento: null, scadenza: null, metodo_pagamento: null, stato_pagamento: 'da_pagare', pagamenti: [] };
@@ -119,7 +141,7 @@ describe('regole del portale per il nuovo pezzo', () => {
   });
 
   it('ogni chiamata a chiama è chiusa da un catch (la finestra comune ha il suo)', () => {
-    expect(FAT_PAGAMENTI.split('chiama(').length - 1).toBe(2);
+    expect(FAT_PAGAMENTI.split('chiama(').length - 1).toBe(1);
     expect(FAT_PAGAMENTI).toContain('.catch(function(e)');
     expect(FAT_PAGAMENTI).toMatch(/else fallita\(e\)/);
   });
@@ -176,181 +198,143 @@ describe('date AAAA-MM-GG', () => {
   });
 });
 
-describe('Segna pagata', () => {
-  it('la finestra mostra l’importo in sola lettura, data predefinita oggi non oltre oggi, e metodo bonifico/contanti/altro', () => {
-    const t = crea({ permessi: ['fatturePagamenti'] });
-    t.f.fat_segnaPagata(FATTURA as never);
-    const m = t.modali[0]!;
-    expect(m.titolo).toContain('Fattura 7/2026');
-    const campi = visita(m.corpo);
-    const data = campi.find((n) => n.a.id === 'fat-pag-data')!;
-    expect(data.a).toMatchObject({ type: 'date', value: ora(), max: ora() });
-    expect(campi.find((n) => n.a.id === 'fat-pag-metodo')!.k).toEqual([['bonifico', 'Bonifico'], ['contanti', 'Contanti'], ['altro', 'Altro']]);
-    expect(testi(m.corpo).join('|')).toContain('€ 150.50');
-    expect(campi.some((n) => n.tag === 'input' && String(n.a.id).includes('importo'))).toBe(false); // niente campo importo
-    expect(m.azioni.map((a) => a.testo)).toEqual(['Annulla', 'Segna pagata']);
-    expect(t.chiamate).toEqual([]);
-  });
+const DOC = { ...FATTURA, clickup_task_id: 'task-1', gruppo: 'da_pagare' };
+const PRIMA = { data: '2026-03-01', totale: 150.5, stato: 'da_pagare', incasso: null };
+const bottoni = (n: unknown) => visita(n).filter((x) => x.tag === 'btn' || x.tag === 'button').map((x) => x.a.text);
+const alertDi = (m: Modale) => testi(visita(m.corpo).find((n) => n.a.role === 'alert')).join('|');
+const apri = (opz: Parameters<typeof crea>[0] = {}, prima: Record<string, unknown> = PRIMA) => {
+  const t = crea(opz);
+  t.f.fat_finestraModifica(DOC as never, { ...prima } as never);
+  return { ...t, m: t.modali[0]!, salva: () => t.modali[0]!.azioni[1]!.fn!() };
+};
 
-  it('data futura bloccata: nessuna richiesta e messaggio dentro la finestra', () => {
-    const t = crea();
-    t.f.fat_segnaPagata(FATTURA as never);
-    t.valori['fat-pag-data'] = domani();
-    t.modali[0]!.azioni[1]!.fn!();
-    expect(t.chiamate).toEqual([]);
-    const area = visita(t.modali[0]!.corpo).find((n) => n.a.role === 'alert')!;
-    expect(testi(area).join('|')).toContain('non può essere futura');
-    expect(t.log).toEqual([]);
+describe('pulsante Modifica (#207)', () => {
+  const t = crea({ permessi: ['fatturePagamenti'] });
+  const si = (d: Record<string, unknown>) => expect(bottoni(t.f.fat_modificaBlocco({ ...DOC, ...d } as never)), JSON.stringify(d)).toEqual(['Modifica']);
+  const no = (d: Record<string, unknown>) => expect(t.f.fat_modificaBlocco({ ...DOC, ...d } as never), JSON.stringify(d)).toBeNull();
+  it('c’è su proforme non fatturate e fatture non inviate, anche prese da ClickUp', () => {
+    si({});
+    si({ gruppo: 'pagato' });
+    si({ tipo: 'proforma' });
+    si({ tipo: 'proforma', fonte: 'storico' });
   });
-
-  it('data mancante: nessuna richiesta', () => {
-    const t = crea();
-    t.f.fat_segnaPagata(FATTURA as never);
-    t.valori['fat-pag-data'] = '';
-    t.modali[0]!.azioni[1]!.fn!();
-    expect(t.chiamate).toEqual([]);
-    expect(testi(visita(t.modali[0]!.corpo).find((n) => n.a.role === 'alert')).join('|')).toContain('Scegli la data');
+  it('non c’è su inviate, note di credito, annullati, riservati, proforme fatturate, senza task o senza permesso', () => {
+    no({ gruppo: 'completo' });
+    no({ gruppo: undefined, stato: 'inviato_sdi' });
+    no({ tipo: 'nota_credito' });
+    no({ stato: 'annullato' });
+    no({ gruppo: 'annullato' });
+    no({ stato: 'riservato' });
+    no({ tipo: 'proforma', fattura_collegata: { ref: 'x' } });
+    no({ tipo: 'proforma', clickup: { fatturata: true } });
+    no({ clickup_task_id: null });
+    expect(crea().f.fat_modificaBlocco(DOC as never)).toBeNull();
+    // Lo stato di ClickUp, se noto, vale più di quello del database.
+    si({ stato: 'inviato_sdi', gruppo: 'da_pagare' });
   });
-
-  it('manda solo data e metodo (l’importo lo mette il servizio), poi chiude, avvisa e ricarica riaprendo il documento', async () => {
-    const t = crea();
-    t.f.fat_segnaPagata(FATTURA as never);
-    t.valori['fat-pag-data'] = '2026-03-05';
-    t.valori['fat-pag-metodo'] = 'contanti';
-    t.modali[0]!.azioni[1]!.fn!();
+  it('legge i valori da ClickUp e poi apre la finestra già compilata', async () => {
+    const x = crea({ risposta: () => Promise.resolve({ valori: PRIMA }) });
+    x.f.fat_modifica(DOC as never);
     await flush();
-    expect(t.chiamate).toEqual([{ metodo: 'POST', path: '/documenti/dashboard%7Cabc%7Cfattura/pagamento', body: { data: '2026-03-05', metodo: 'contanti' } }]);
-    expect(t.log).toEqual(['chiudi', 'avviso Fattura segnata come pagata', 'carica']);
-    expect(t.hash).toEqual(['#/fatture/dashboard%7Cabc%7Cfattura']); // l'indirizzo porta il documento, così carica() lo riapre
+    expect(x.chiamate).toEqual([{ metodo: 'GET', path: '/documenti/dashboard%7Cabc%7Cfattura/modifica', body: undefined }]);
+    expect(x.modali[0]!.titolo).toBe('Modifica: Fattura 7/2026');
+    expect(x.valori).toMatchObject({ 'fat-mod-data': '2026-03-01', 'fat-mod-totale': '150.5', 'fat-mod-stato': 'da_pagare', 'fat-mod-incasso': '' });
+    expect(x.elemento('fat-mod-incasso').disabled).toBe(true);
+    expect(x.modali[0]!.azioni.map((a) => a.testo)).toEqual(['Annulla', 'Salva']);
   });
+});
 
-  it('un secondo clic mentre la richiesta è in corso non ne manda un’altra', async () => {
+describe('finestra Modifica', () => {
+  it('manda solo i campi toccati, poi chiude, avvisa e ricarica sul documento', async () => {
+    const t = apri();
+    t.valori['fat-mod-totale'] = '200';
+    t.salva();
+    await flush();
+    expect(t.chiamate).toEqual([{ metodo: 'POST', path: '/documenti/dashboard%7Cabc%7Cfattura/modifica', body: { prima: PRIMA, nuovi: { totale: 200 } } }]);
+    expect(t.log).toEqual(['chiudi', 'avviso Modifica salvata', 'carica']);
+    expect(t.hash).toEqual(['#/fatture/dashboard%7Cabc%7Cfattura']);
+  });
+  it('Pagato propone oggi, Da pagare svuota la data di incasso', () => {
+    const t = apri();
+    t.cambiaStato('pagato');
+    expect(t.valori['fat-mod-incasso']).toBe(ora());
+    expect(t.elemento('fat-mod-incasso').disabled).toBe(false);
+    expect(t.f.fat_toccati(PRIMA as never)).toEqual({ stato: 'pagato', incasso: ora() });
+    t.cambiaStato('da_pagare');
+    expect(t.valori['fat-mod-incasso']).toBe('');
+    expect(t.f.fat_toccati(PRIMA as never)).toEqual({});
+    const p = apri({}, { ...PRIMA, stato: 'pagato', incasso: '2026-03-05' });
+    p.cambiaStato('da_pagare');
+    expect(p.f.fat_toccati({ ...PRIMA, stato: 'pagato', incasso: '2026-03-05' } as never)).toEqual({ stato: 'da_pagare', incasso: null });
+  });
+  it('senza modifiche o con totale non positivo non parte nessuna richiesta', () => {
+    const t = apri();
+    t.salva();
+    expect(alertDi(t.m)).toContain('Nessuna modifica');
+    t.valori['fat-mod-totale'] = '0';
+    t.salva();
+    expect(alertDi(t.m)).toContain('maggiore di zero');
+    expect(t.chiamate).toEqual([]);
+  });
+  it('doppio clic: una sola richiesta', async () => {
     let sblocca: (v: unknown) => void = () => undefined;
-    const t = crea({ risposta: () => new Promise((r) => (sblocca = r)) });
-    t.f.fat_segnaPagata(FATTURA as never);
-    const ok = t.modali[0]!.azioni[1]!.fn!;
-    ok();
-    ok();
-    ok();
+    const t = apri({ risposta: () => new Promise((r) => (sblocca = r)) });
+    t.valori['fat-mod-totale'] = '200';
+    t.salva();
+    t.salva();
     expect(t.chiamate).toHaveLength(1);
     sblocca({});
     await flush();
     expect(t.log.filter((l) => l === 'carica')).toHaveLength(1);
   });
-
-  it('i pulsanti della finestra si spengono durante la richiesta', () => {
-    expect(blocco('fat_modale')).toContain('fat_occupato(true)');
-    expect(blocco('fat_occupato')).toContain('b.disabled=on');
+  it('valore cambiato in ClickUp: mostra il valore nuovo e al secondo Salva manda la nuova base', async () => {
+    const nuovi = { ...PRIMA, totale: 180 };
+    let n = 0;
+    const t = apri({ risposta: () => (n++ ? Promise.resolve({}) : Promise.reject(Object.assign(errore(409, 'valore_cambiato', 'Cambiato in ClickUp'), { dati: { codice: 'valore_cambiato', campi: ['totale'], valori: nuovi } }))) });
+    t.valori['fat-mod-totale'] = '200';
+    t.salva();
+    await flush();
+    expect(t.valori['fat-mod-totale']).toBe('180');
+    expect(alertDi(t.m)).toContain('Cambiato in ClickUp');
+    expect(t.log).toEqual([]);
+    t.valori['fat-mod-totale'] = '200';
+    t.salva();
+    await flush();
+    expect(t.chiamate[1]!.body).toEqual({ prima: nuovi, nuovi: { totale: 200 } });
   });
-});
-
-describe('errori dentro la finestra', () => {
-  const casi: [number, string, RegExp][] = [
-    [409, 'gia_pagata', /già pagata/],
-    [400, 'data_futura', /non può essere futura/],
-    [400, 'data_non_valida', /non è valida/],
-    [400, 'importo_diverso_dal_totale', /non coincide con il totale/],
-    [409, 'documento_annullato', /annullato/],
-    [400, 'non_fattura', /solo le fatture/],
-    [409, 'non_pagata', /non risulta pagata/],
-  ];
-  for (const [stato, codice, atteso] of casi) {
-    it(`${stato} ${codice}: testo in italiano nell’area alert, la finestra resta aperta, niente fallita né ricarica`, async () => {
-      const t = crea({ risposta: () => Promise.reject(errore(stato, codice, 'testo grezzo del servizio')) });
-      t.f.fat_segnaPagata(FATTURA as never);
-      t.valori['fat-pag-data'] = '2026-03-05';
-      t.modali[0]!.azioni[1]!.fn!();
+  it('gli errori del servizio restano nella finestra; la riautenticazione va a fallita', async () => {
+    for (const stato of [400, 409, 422, 502]) {
+      const t = apri({ risposta: () => Promise.reject(errore(stato, 'altro', 'Non salvato: totale')) });
+      t.valori['fat-mod-totale'] = '200';
+      t.salva();
       await flush();
-      const area = visita(t.modali[0]!.corpo).find((n) => n.a.role === 'alert')!;
-      const tt = testi(area).join('|');
-      expect(tt).toMatch(atteso);
-      expect(tt).not.toContain('testo grezzo');
+      expect(alertDi(t.m), String(stato)).toContain('Non salvato: totale');
       expect(t.log).toEqual([]);
-    });
-  }
-
-  it('un 400 senza codice mostra il messaggio del servizio', async () => {
-    const t = crea({ risposta: () => Promise.reject(errore(400, undefined, 'richiesta non valida')) });
-    t.f.fat_segnaPagata(FATTURA as never);
-    t.valori['fat-pag-data'] = '2026-03-05';
-    t.modali[0]!.azioni[1]!.fn!();
-    await flush();
-    expect(testi(visita(t.modali[0]!.corpo).find((n) => n.a.role === 'alert')).join('|')).toContain('richiesta non valida');
-  });
-
-  it('dopo un errore si può riprovare (il blocco del doppio clic si toglie)', async () => {
-    const t = crea({ risposta: () => Promise.reject(errore(409, 'gia_pagata')) });
-    t.f.fat_segnaPagata(FATTURA as never);
-    t.valori['fat-pag-data'] = '2026-03-05';
-    t.modali[0]!.azioni[1]!.fn!();
-    await flush();
-    t.modali[0]!.azioni[1]!.fn!();
-    await flush();
-    expect(t.chiamate).toHaveLength(2);
-  });
-
-  it('401 con rifai_login, 503 ed errori di rete vanno a fallita (nessun testo nella finestra)', async () => {
-    for (const e of [Object.assign(new Error('Conferma di nuovo l’accesso'), { status: 401, dati: { rifai_login: true } }), errore(503, 'migrazione_006_mancante', 'migrazione 006 non applicata'), Object.assign(new Error('rete'), { status: 500 })]) {
-      const t = crea({ risposta: () => Promise.reject(e) });
-      t.f.fat_togliPagata(PAGATA as never);
-      t.modali[0]!.azioni[1]!.fn!();
-      await flush();
-      expect(t.log).toEqual([`fallita ${e.message}`]);
-      expect(testi(visita(t.modali[0]!.corpo).find((n) => n.a.role === 'alert')).join('')).toBe('');
     }
-  });
-});
-
-describe('Togli pagata', () => {
-  it('chiede conferma: la DELETE parte solo dal pulsante principale, e il testo dice che lo storico resta', async () => {
-    const t = crea();
-    t.f.fat_togliPagata(PAGATA as never);
-    expect(t.chiamate).toEqual([]);
-    const m = t.modali[0]!;
-    expect(m.titolo).toMatch(/Togliere lo stato pagata/);
-    expect(m.azioni.map((a) => a.testo)).toEqual(['Annulla', 'Togli lo stato pagata']);
-    expect(m.azioni[0]!.fn).toBeUndefined();
-    const tt = testi(m.corpo).join('|');
-    expect(tt).toMatch(/Lo storico resta/);
-    expect(tt).toContain('05/03/2026');
-    expect(tt).toContain('Bonifico');
-    m.azioni[1]!.fn!();
+    const t = apri({ risposta: () => Promise.reject(Object.assign(new Error('Conferma di nuovo l’accesso'), { status: 401, dati: { rifai_login: true } })) });
+    t.valori['fat-mod-totale'] = '200';
+    t.salva();
     await flush();
-    expect(t.chiamate).toEqual([{ metodo: 'DELETE', path: '/documenti/dashboard%7Cabc%7Cfattura/pagamento', body: undefined }]);
-    expect(t.log).toEqual(['chiudi', 'avviso Stato pagata tolto', 'carica']);
+    expect(t.log).toEqual(['fallita Conferma di nuovo l’accesso']);
+    expect(blocco('fat_modale')).toContain('fat_occupato(true)');
   });
 });
 
-describe('blocco Pagamento nel dettaglio', () => {
-  const bottoni = (n: unknown) => visita(n).filter((x) => x.tag === 'btn').map((x) => x.a.text);
-  it('fattura non pagata: stato e “Segna pagata”, senza scadenza', () => {
+describe('blocco Pagamento nel dettaglio: sola lettura', () => {
+  it('stato, data e metodo, nessun pulsante e nessuna scadenza', () => {
     const t = crea({ permessi: ['fatturePagamenti'] });
     const b = t.f.fat_blocco({ ...FATTURA, scadenza: '2026-02-05' } as never);
-    const tt = testi(b).join('|');
-    expect(tt).toContain('Pagamento');
-    expect(tt).not.toContain('05/02/2026');
-    expect(tt).not.toContain('Scadenza');
     expect(tutto(b)).toContain('Da incassare');
-    expect(bottoni(b)).toEqual(['Segna pagata']);
-  });
-  it('fattura pagata: pagata il, metodo e “Togli pagata”', () => {
-    const t = crea({ permessi: ['fatturePagamenti'] });
-    const b = t.f.fat_blocco(PAGATA as never);
-    const tt = testi(b).join('|');
-    expect(tt).toContain('05/03/2026');
-    expect(tt).toContain('Bonifico');
-    expect(bottoni(b)).toEqual(['Togli pagata']);
-  });
-  it('senza il permesso fatturePagamenti nessuna azione', () => {
-    const t = crea({ permessi: [] });
-    expect(bottoni(t.f.fat_blocco(FATTURA as never))).toEqual([]);
-    expect(bottoni(t.f.fat_blocco(PAGATA as never))).toEqual([]);
-  });
-  it('fattura annullata: nessuna azione, anche con il permesso; proforma: nessun blocco', () => {
-    const t = crea({ permessi: ['fatturePagamenti'] });
-    const b = t.f.fat_blocco({ ...FATTURA, stato: 'annullato', stato_pagamento: null } as never);
+    expect(testi(b).join('|')).not.toContain('Scadenza');
     expect(bottoni(b)).toEqual([]);
-    expect(testi(b).join('|')).toContain('annullato');
+    const p = t.f.fat_blocco(PAGATA as never);
+    expect(testi(p).join('|')).toContain('05/03/2026');
+    expect(testi(p).join('|')).toContain('Bonifico');
+    expect(bottoni(p)).toEqual([]);
+  });
+  it('annullata: solo il messaggio; proforma: nessun blocco', () => {
+    const t = crea({ permessi: ['fatturePagamenti'] });
+    expect(testi(t.f.fat_blocco({ ...FATTURA, stato: 'annullato', stato_pagamento: null } as never)).join('|')).toContain('annullato');
     expect(t.f.fat_blocco({ ...FATTURA, tipo: 'proforma', stato_pagamento: null } as never)).toBeNull();
   });
 });
@@ -397,7 +381,7 @@ describe('dettaglio: link alla fattura collegata, indirizzo e chiusura', () => {
 
   it('dettaglioDocumento usa il link, il blocco pagamento, l’indirizzo e l’osservatore di chiusura', () => {
     const b = blocco('dettaglioDocumento');
-    for (const parte of ['fat_collegata(d.fattura_collegata)', 'fat_blocco(d)', 'fat_hash(d.ref)', 'fat_osservaChiusura()', 'fat_tagPagamento(d.stato_pagamento)']) expect(b, parte).toContain(parte);
+    for (const parte of ['fat_collegata(d.fattura_collegata)', 'fat_blocco(d)', 'fat_modificaBlocco(d)', 'fat_hash(d.ref)', 'fat_osservaChiusura()', 'fat_tagPagamento(d.stato_pagamento)']) expect(b, parte).toContain(parte);
     expect(b).toContain('.catch(function(e)');
     expect(b).toContain('fallita(e)');
   });

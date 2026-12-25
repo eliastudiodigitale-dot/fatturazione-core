@@ -370,7 +370,7 @@ export async function approvaProforma(deps: DepsApprovazione, taskId: string, ch
     if (!d && !EMAIL_VALIDA.test(dati.email)) throw ko(422, 'email_cliente_mancante', 'Nella scheda del cliente manca l’email di lavoro (o non è valida): compilala in ClickUp. Senza, la proforma non si potrebbe inviare e non si consuma nessun numero.');
     const totale = dati.totali.totale; // valorepf del progetto, già positivo (#193): la stessa cifra va nel PDF, nel DB e in t-proforma
     if (d && Number(d.totale).toFixed(2) !== totale.toFixed(2)) {
-      throw ko(409, 'totale_cambiato', `Il totale del progetto è cambiato dopo l'assegnazione del numero ${numeroDocumento(d)}: riporta «valorepf» com'era, oppure annulla quella proforma dal portale.`);
+      throw ko(409, 'totale_cambiato', `Il totale del progetto è cambiato dopo l'assegnazione del numero ${numeroDocumento(d)}: riporta «valorepf» com'era, oppure annulla quella proforma dal portale. Il PDF usa i valori del progetto, anche se il totale è stato modificato a mano.`);
     }
 
     // Attività del Business sulla task: se manca il campo o la voce la task nasce lo stesso e si avvisa (come il worker).
@@ -562,7 +562,7 @@ export async function preparaPdf(deps: DepsApprovazione, taskId: string, d: Docu
   const studio = pre?.studio ?? (await datiStudio(deps));
   const p = pre?.p ?? (await leggiProgetto(deps, taskId));
   const dati = pre?.dati ?? (await leggiDati(deps, p, taskId, { conEmail: false }));
-  if (Number(d.totale).toFixed(2) !== dati.totali.totale.toFixed(2)) throw ko(409, 'totale_cambiato', `Il totale del progetto è cambiato dopo l'assegnazione del numero ${numeroDocumento(d)}.`);
+  if (Number(d.totale).toFixed(2) !== dati.totali.totale.toFixed(2)) throw ko(409, 'totale_cambiato', `Il totale del progetto è cambiato dopo l'assegnazione del numero ${numeroDocumento(d)}. Il PDF usa i valori del progetto, anche se il totale è stato modificato a mano.`);
   const nomeFile = nomeFilePdf(dati.cliente.ragioneSociale, d);
   let pdf: Buffer;
   try {

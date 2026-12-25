@@ -15,12 +15,13 @@
 //
 // Fail closed (#4): nel dubbio l'email non parte. Nei log, negli avvisi e nel registro: solo codici, id di task e numeri di documento, mai nomi, indirizzi o PDF.
 import { scriviAudit } from './audit.js';
-import { ErroreClickUp, chiaveDocumento, contieneChiave, type CampoLista, type TaskDettaglio } from './clickup.js';
+import { ErroreClickUp, type CampoLista, type TaskDettaglio } from './clickup.js';
 import { clickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
 import { scopriCampoClienteDocumenti } from './clickup-campi.js';
 import type { Config } from './config.js';
 import { ErroreCrm } from './crm-ops.js';
-import { perRef, type Documento, rifiutaStorico } from './documenti.js';
+import { perRef, type Documento } from './documenti.js';
+import { controllaStoricaInClickUp, taskDellaFattura } from './fattura-storica.js';
 import { ErroreEmail, type ClienteEmail } from './email-brevo.js';
 import { ErroreEmailCopia, costruisciEmailCopia } from './email-fattura-copia.js';
 import { T_FLAG, testoCampo, trova } from './fattura-sdi.js';
@@ -92,8 +93,7 @@ async function caricaFattura(deps: DepsCopia, chi: Richiedente, ref: string): Pr
   const d = await perRef(deps.pool, ref);
   if (!d || (chi.ambito.business !== null && (d.business === null || !chi.ambito.business.includes(d.business)))) throw ko(404, 'documento_non_trovato', 'documento non trovato');
   if (d.tipo !== 'fattura') throw ko(400, 'non_fattura', 'La copia di cortesia si invia solo per le fatture.');
-  rifiutaStorico(d);
-  if (d.stato !== 'inviato_sdi' && d.stato !== 'consegnato') throw ko(409, 'fattura_non_inviata', 'La copia di cortesia si invia dopo "Segna inviata SDI": questa fattura non è ancora stata inviata allo SDI.');
+  if (d.stato !== 'inviato_sdi' && d.stato !== 'consegnato') throw ko(409, 'fattura_non_inviata', 'La copia di cortesia si invia dopo "Inviata SDI": questa fattura non è ancora stata inviata allo SDI.');
   if (!d.clickup_task_id) throw ko(409, 'task_mancante', 'La fattura non ha la task in "proforme e fatture": la copia non si può segnare come inviata.');
   return d;
 }
@@ -133,8 +133,9 @@ export async function inviaCopiaCortesia(deps: DepsCopia, ref: string, chi: Rich
     }
     const lista = task.lista ?? cu.listId.fattura;
     if (task.archiviata) throw ko(409, 'task_non_valida', 'La task della fattura è archiviata in ClickUp.');
-    if (!contieneChiave(testoCampo(task, cu.campi.chiave), chiaveDocumento('fattura', d.anno, d.numero))) throw ko(409, 'task_non_corrisponde', `La task non porta la chiave della fattura ${numero}: la copia non si invia.`);
     const campiLista: CampoLista[] = await deps.portale.campiLista(lista);
+    if (!taskDellaFattura(task, campiLista, cu, d)) throw ko(409, 'task_non_corrisponde', `La task non porta la chiave o il numero della fattura ${numero}: la copia non si invia.`);
+    if (d.fonte === 'storico') controllaStoricaInClickUp(task, await deps.portale.taskDocumenti(lista), campiLista, cu, d);
     const campo = trova(campiLista, ['invio-copia'], T_FLAG);
     if (!campo.id) throw ko(422, 'campo_invio_copia_mancante', 'Nella lista "proforme e fatture" manca il campo invio-copia (casella), o è doppio o di tipo diverso: senza non si può segnare la copia come inviata, quindi non parte.', { mancanti: ['invio-copia'] });
     const campoId = campo.id;

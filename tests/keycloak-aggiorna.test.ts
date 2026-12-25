@@ -1,9 +1,9 @@
 // Aggiornamento guidato di Keycloak (#175): lo script viene lanciato con sudo, k3s (kubectl, crictl), curl, psql, pg_dump e pg_restore finti. Nessun cluster, nessun DB.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const SCRIPT = new URL('../scripts/vps/keycloak-aggiorna.sh', import.meta.url).pathname;
 const VECCHIA = 'quay.io/keycloak/keycloak:26.0';
@@ -150,16 +150,31 @@ function lancia(comando: string, ingresso = '', rotto = '', altro: Record<string
 const aggiorna = (rotto = '') => lancia('aggiorna', 'AGGIORNA\n', rotto);
 const ritorna = (rotto = '') => lancia('ritorna', 'RITORNA\n', rotto);
 
+// Lo script fa decine di processi per prova: margine largo, sul Mac sotto carico può rallentare molto.
+vi.setConfig({ testTimeout: 180_000, hookTimeout: 120_000 });
+
+// I finti si scrivono una volta sola e ogni prova li collega: macOS controlla ogni eseguibile nuovo alla prima esecuzione e rallenta. Nessuna prova li modifica
+// (lo stato sta nei file di `finto`, proprio di ogni prova).
+let comuni = '';
+beforeAll(() => {
+  comuni = mkdtempSync(join(tmpdir(), 'kc-agg-finti-'));
+  for (const [cartella, elenco] of [['bin', FINTI], ['pod', POD]] as const) {
+    mkdirSync(join(comuni, cartella));
+    for (const [nome, testo] of Object.entries(elenco)) {
+      writeFileSync(join(comuni, cartella, nome), `#!/usr/bin/env bash\n${testo}\n`);
+      chmodSync(join(comuni, cartella, nome), 0o755);
+    }
+  }
+});
+afterAll(() => rmSync(comuni, { recursive: true, force: true }));
+
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'kc-agg-'));
   casa = join(dir, 'casa');
   finto = join(dir, 'finto');
   for (const d of [casa, join(finto, 'bin'), join(finto, 'pod'), join(finto, 'db')]) mkdirSync(d, { recursive: true });
   for (const [cartella, elenco] of [['bin', FINTI], ['pod', POD]] as const) {
-    for (const [nome, testo] of Object.entries(elenco)) {
-      writeFileSync(join(finto, cartella, nome), `#!/usr/bin/env bash\n${testo}\n`);
-      chmodSync(join(finto, cartella, nome), 0o755);
-    }
+    for (const nome of Object.keys(elenco)) symlinkSync(join(comuni, cartella, nome), join(finto, cartella, nome));
   }
   writeFileSync(join(finto, 'immagine'), `${VECCHIA}\n`);
   writeFileSync(join(finto, 'repliche'), '1\n');

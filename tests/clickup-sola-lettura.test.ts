@@ -122,7 +122,6 @@ describe('guardia del proxy locale (lista bianca)', () => {
     ['POST', '/dashboard/api/documenti/ref1/copia-cortesia'],
     ['POST', '/dashboard/api/documenti/ref1/nota-credito'],
     ['DELETE', '/dashboard/api/documenti/ref1/pagamento'],
-    ['PATCH', '/dashboard/api/documenti/ref1/scadenza'],
     ['POST', '/dashboard/api/ticket/bulk'],
     ['PATCH', '/dashboard/api/ticket/ref1'],
     ['POST', '/dashboard/api/ticket/ref1/commenti'],
