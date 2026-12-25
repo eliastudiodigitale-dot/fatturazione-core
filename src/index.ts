@@ -44,7 +44,7 @@ const notif = creaNotificatore(boot, { telegram: cfg.telegram, archivio: archivi
 const stripe = cfg.stripe ? creaStripe(cfg.stripe.apiKey, cfg.stripe.webhookSecret) : undefined;
 const gc = cfg.gocardless ? creaGc(cfg.gocardless.apiUrl, cfg.gocardless.apiToken) : undefined;
 // Ogni scrittura riuscita di uno stato passa anche alla vista di ClickUp in RAM (`allineamento`, creato più sotto).
-const clickup = cfg.clickup ? osservaScritture(creaClickUp({ token: cfg.clickup.token, apiUrl: cfg.clickup.apiUrl, rpm: cfg.clickup.rpm, raffica: cfg.clickup.raffica, campi: cfg.clickup.campi }), (id, stato, lista) => allineamento?.scritto(id, stato, lista)) : undefined;
+const clickup = cfg.clickup ? osservaScritture(creaClickUp({ token: cfg.clickup.token, apiUrl: cfg.clickup.apiUrl, rpm: cfg.clickup.rpm, raffica: cfg.clickup.raffica, campi: cfg.clickup.campi }), (id, stato, lista) => allineamento?.scritto(id, stato, lista), (id): (() => void) | undefined => allineamento?.scrivendo(id)) : undefined;
 
 // Numeri di fattura in ClickUp contro il contatore, prima di riservare per un pagamento (#4, #117).
 const controlloFatture = clickup && cfg.clickup ? creaControlloFatture({ pool, notif, cu: cfg.clickup, ops: opDaApi(clickup) }) : undefined;

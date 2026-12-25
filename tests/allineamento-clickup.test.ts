@@ -18,7 +18,7 @@ import { CONTAINER } from './setup/env.js';
 
 const pool = poolApp();
 afterAll(async () => {
-  await admin.query('GRANT UPDATE (business) ON documenti TO fatturazione_app');
+  await admin.query('GRANT UPDATE (business, totale, data_riserva) ON documenti TO fatturazione_app');
   await pool.end();
   await admin.end();
 });
@@ -147,7 +147,7 @@ async function monta(logger?: unknown, { caldo = true, otp = false, env = {} as 
     orologio.salto = 0;
   }
   // Come in src/index.ts: le scritture riuscite degli stati aggiornano la vista in RAM.
-  const clickup = osservaScritture(finto, (id, stato, lista) => al.scritto(id, stato, lista));
+  const clickup = osservaScritture(finto, (id, stato, lista) => al.scritto(id, stato, lista), (id) => al.scrivendo(id));
   const r = await costruisci({ pool, cfg, clickup, logger, allineamento: al, dashboard: { otpStepUp: otp } });
   const passa = (minuti: number) => void (orologio.salto += minuti * 60_000);
   return { ...r, clickup, finto, al, servizio, avvisi: notif.lista, avvisiApp: r.notif.lista, passa };
@@ -428,7 +428,7 @@ describe('campi della numerazione spariti', () => {
 });
 
 describe('documenti già nel DB', () => {
-  it('attività e stato seguono la task subito, solo in avanti; una riga di storico e di audit per cambiamento', async () => {
+  it('attività e stato seguono la task subito e in tutti i versi; una riga di storico e di audit per cambiamento', async () => {
     const m = await monta();
     await delServizio('dashboard|pf', 'proforma', 'k');
     await delServizio('dashboard|ft', 'fattura', 'f');
@@ -438,7 +438,7 @@ describe('documenti già nel DB', () => {
     expect(await doc('proforma', 1)).toMatchObject({ stato: 'annullato', business: RETI });
     // Per un documento del servizio "completato" non vuol dire pagata.
     expect(await doc('fattura', 1)).toMatchObject({ stato: 'inviato_sdi', business: VISUAL, pagata: null });
-    expect((await admin.query(`SELECT da_stato, a_stato FROM storico WHERE a_stato IN ('annullato', 'inviato_sdi') ORDER BY a_stato`)).rows).toEqual([
+    expect((await admin.query(`SELECT da_stato, a_stato FROM storico WHERE a_stato IN ('annullato', 'inviato_sdi') AND da_stato <> a_stato ORDER BY a_stato`)).rows).toEqual([
       { da_stato: 'creato', a_stato: 'annullato' },
       { da_stato: 'creato', a_stato: 'inviato_sdi' },
     ]);
@@ -446,35 +446,235 @@ describe('documenti già nel DB', () => {
       { chi: 'servizio:clickup', campi: ['business', 'stato'] },
       { chi: 'servizio:clickup', campi: ['stato'] },
     ]);
-    // Indietro non si torna; attività vuota: resta quella di prima.
+    // Lo stato segue ClickUp anche indietro; attività vuota: resta quella di prima.
     k.stato = { nome: 'pf inviata', tipo: 'custom' };
     f.stato = { nome: 'pf inviata', tipo: 'custom' };
     delete k.campi['biz'];
+    await m.al.giro();
+    expect(await doc('proforma', 1)).toMatchObject({ stato: 'creato', business: RETI });
+    expect(await doc('fattura', 1)).toMatchObject({ stato: 'creato', business: VISUAL });
+    // Riannullata e reinviata: ancora ClickUp.
+    k.stato = { nome: 'annullato', tipo: 'custom' };
+    f.stato = { nome: 'complete', tipo: 'closed' };
+    await m.al.giro();
+    expect((await documenti()).map((d) => d.stato)).toEqual(['inviato_sdi', 'annullato']);
     const foto = await fotografia();
     await m.al.giro();
     expect(await fotografia()).toBe(foto);
+    expect(codici(m)).toEqual([]);
     nienteScritture(m.finto);
     await m.app.close();
   });
 
-  it('incasso: d-incasso o casella pagata, aggiunto se manca e mai tolto né rimesso dopo "Togli pagata"', async () => {
+  it('una fattura annullata in ClickUp: a schermo "Annullato", nel DB lo stato non cambia', async () => {
     const m = await monta();
     await delServizio('dashboard|ft', 'fattura', 'f');
-    const f = task(m.finto, 'f', { ft: 1, anno: Y, data: oggiRoma(), pagata: true, dataFt: oggiRoma() });
+    task(m.finto, 'f', { ft: 1, anno: Y, data: oggiRoma(), stato: 'annullata', tipoStato: 'unstarted', pagata: true });
     await m.al.giro();
-    expect(await doc('fattura', 1)).toMatchObject({ pagata: oggiRoma(), metodo_pagamento: 'altro' });
+    expect(await doc('fattura', 1)).toMatchObject({ stato: 'creato', pagata: null });
+    expect((await elenco(m)).documenti[0].gruppo).toBe('annullato');
+    await m.app.close();
+  });
+
+  it('incasso: aggiunto, cambiato, tolto e rimesso come in ClickUp; "Togli pagata" resta finché ClickUp non cambia', async () => {
+    const m = await monta();
+    await delServizio('dashboard|ft', 'fattura', 'f');
+    const g1 = `${P}-05-05`;
+    const g2 = `${P}-06-06`;
+    const f = task(m.finto, 'f', { ft: 1, anno: Y, data: oggiRoma(), pagata: true, dataFt: oggiRoma(), incasso: g1 });
+    await m.al.giro();
+    expect(await doc('fattura', 1)).toMatchObject({ pagata: g1, metodo_pagamento: 'altro' });
     expect((await admin.query('SELECT riferimento_esterno, registrato_da FROM pagamenti')).rows).toEqual([{ riferimento_esterno: `clickup:${Y}|fattura|1`, registrato_da: 'servizio:clickup' }]);
+    f.campi['campo-incasso'] = ms(g2);
+    await m.al.giro();
+    expect((await doc('fattura', 1)).pagata).toBe(g2);
+    delete f.campi['campo-incasso'];
     delete f.campi['campo-pagata'];
     await m.al.giro();
-    expect((await doc('fattura', 1)).pagata).toBe(oggiRoma());
+    expect(await doc('fattura', 1)).toMatchObject({ pagata: null, metodo_pagamento: null });
+    f.campi['campo-incasso'] = ms(g2);
+    await m.al.giro();
+    expect(await doc('fattura', 1)).toMatchObject({ pagata: g2, metodo_pagamento: 'altro' });
+    expect((await admin.query(`SELECT data::text AS d FROM pagamenti ORDER BY id`)).rows.map((x) => x.d)).toEqual([g1, g2, g2]);
+    // "Togli pagata" dal portale (non scrive in ClickUp): con ClickUp fermo non torna.
     await admin.query('UPDATE documenti SET data_pagamento = NULL, metodo_pagamento = NULL, pagato_registrato_da = NULL');
+    await m.al.giro();
+    expect((await doc('fattura', 1)).pagata).toBeNull();
+    f.campi['campo-incasso'] = ms(g1);
+    await m.al.giro();
+    expect((await doc('fattura', 1)).pagata).toBe(g1);
+    // La sola casella, messa e tolta.
+    delete f.campi['campo-incasso'];
+    await m.al.giro();
+    expect((await doc('fattura', 1)).pagata).toBeNull();
     f.campi['campo-pagata'] = 'true';
+    await m.al.giro();
+    expect((await doc('fattura', 1)).pagata).toBe(oggiRoma());
+    expect(codici(m)).toEqual([]);
+    // Le annotazioni tecniche non compaiono tra i passaggi del dettaglio.
+    const storico = (await get(m, `/dashboard/api/documenti/${encodeURIComponent('dashboard|ft')}`)).json().storico as { da_stato: string; a_stato: string }[];
+    expect(storico.every((x) => x.da_stato !== x.a_stato)).toBe(true);
+    nienteScritture(m.finto);
+    await m.app.close();
+  });
+
+  it('pagamento Stripe con la task senza d-incasso: l’incasso resta; compilato e poi svuotato, segue ClickUp', async () => {
+    const m = await monta();
+    const d = await delServizio('dashboard|ft', 'fattura', 'f');
+    await registraPagamento(pool, d.id, { importo: 100, data: `${P}-02-02`, metodo: 'stripe', riferimento: 'stripe:in_finto', da: 'servizio:stripe' });
+    const f = task(m.finto, 'f', { ft: 1, anno: Y, data: oggiRoma(), stato: 'complete', tipoStato: 'closed' });
+    await m.al.giro();
+    await m.al.giro();
+    expect(await doc('fattura', 1)).toMatchObject({ pagata: `${P}-02-02`, metodo_pagamento: 'stripe' });
+    f.campi['campo-incasso'] = ms(`${P}-03-03`);
+    await m.al.giro();
+    expect(await doc('fattura', 1)).toMatchObject({ pagata: `${P}-03-03`, metodo_pagamento: 'stripe' });
+    // Il campo sparito dalla lista non è un incasso tolto.
+    m.finto.campiPerLista.set(DOC, CAMPI.filter((c) => c.id !== 'campo-incasso'));
+    delete f.campi['campo-incasso'];
+    await m.al.giro();
+    expect((await doc('fattura', 1)).pagata).toBe(`${P}-03-03`);
+    m.finto.campiPerLista.set(DOC, CAMPI);
     await m.al.giro();
     expect((await doc('fattura', 1)).pagata).toBeNull();
     await m.app.close();
   });
 
-  it('numero, data e totale diversi: un avviso senza dati del cliente, nulla sovrascritto; task sparita: non si tocca', async () => {
+  it('totale e data seguono la task, anche per Stripe e storico, senza avvisi; numero mai cambiato; campo vuoto: resta', async () => {
+    const m = await monta();
+    await contatore('fattura', 0);
+    await delServizio('dashboard|pf', 'proforma', 'k', VISUAL, 500);
+    await delServizio('dashboard|ft', 'fattura', 'f');
+    await admin.query(`UPDATE documenti SET fonte = 'stripe' WHERE ref = 'dashboard|ft'`);
+    const g1 = `${P}-02-01`;
+    const g2 = `${P}-02-20`;
+    // La data scelta a "Segna inviata SDI" sta nello storico: quella di ClickUp la sostituisce ovunque.
+    await admin.query(`INSERT INTO storico(documento_id, da_stato, a_stato, dettaglio) SELECT id, stato, stato, '{"da":"sdi","data_fattura":"${P}-01-15"}' FROM documenti WHERE ref = 'dashboard|ft'`);
+    const k = task(m.finto, 'k', { pf: 1, anno: Y, data: g1, totale: 999.5, cliente: 'Mario Rossi' });
+    const f = task(m.finto, 'f', { ft: 1, anno: Y, totale: 100, totaleFt: 250, dataFt: g2, modificata: new Date() });
+    await m.al.giro();
+    const date = async () => (await admin.query(`SELECT to_char(data_riserva AT TIME ZONE 'Europe/Rome', 'YYYY-MM-DD') AS g FROM documenti ORDER BY tipo`)).rows.map((x) => x.g);
+    expect((await documenti()).map((d) => [d.tipo, d.numero, d.anno, d.totale])).toEqual([['fattura', 1, Y, '250.00'], ['proforma', 1, Y, '999.50']]);
+    expect(await date()).toEqual([g2, g1]);
+    const righe = (await elenco(m)).documenti as { tipo: string; data_riserva: string; totale: string }[];
+    expect(righe.map((x) => [x.tipo, oggiRoma(new Date(x.data_riserva))]).sort()).toEqual([['fattura', g2], ['proforma', g1]]);
+    expect((await get(m, '/dashboard/api/export/documenti')).body).toContain('999');
+    expect((await admin.query(`SELECT dettaglio->>'data_fattura' AS g FROM storico WHERE dettaglio ? 'data_fattura' ORDER BY id DESC LIMIT 1`)).rows[0].g).toBe(g2);
+    expect((await admin.query(`SELECT dettagli->'campi' AS campi FROM audit_log WHERE azione = 'documento.allineato' ORDER BY id`)).rows.map((x) => x.campi)).toEqual([['totale', 'data'], ['totale', 'data']]);
+    // La verifica 007 non scambia un totale corretto in ClickUp per un errore.
+    expect((await admin.query(`SELECT count(*)::int AS n FROM storico WHERE dettaglio->>'da' = 'clickup' AND dettaglio ? 'totale'`)).rows[0].n).toBe(2);
+    // t-fattura svuotato (t-proforma diverso), illeggibile o campo sparito dalla lista: il totale resta.
+    delete f.campi['campo-tot-f'];
+    await m.al.giro();
+    expect((await doc('fattura', 1)).totale).toBe('250.00');
+    f.campi['campo-tot-f'] = 'boh';
+    await m.al.giro();
+    expect((await doc('fattura', 1)).totale).toBe('250.00');
+    m.finto.campiPerLista.set(DOC, CAMPI.filter((c) => c.id !== 'campo-tot-f'));
+    f.campi['campo-tot-f'] = '7';
+    await m.al.giro();
+    expect((await doc('fattura', 1)).totale).toBe('250.00');
+    m.finto.campiPerLista.set(DOC, CAMPI);
+    delete f.campi['campo-tot-f'];
+    // Vuoto o illeggibile: resta.
+    delete k.campi['campo-tot-p'];
+    delete k.campi['campo-data'];
+    f.campi['campo-tot-p'] = 'boh';
+    delete f.campi['d-fatt'];
+    const foto = await fotografia();
+    await m.al.giro();
+    expect(await fotografia()).toBe(foto);
+    // Numero diverso: non si sovrascrive e la task parla di un altro documento.
+    k.campi = { ...k.campi, 'campo-nr-p': '8', 'campo-tot-p': '1' };
+    await m.al.giro();
+    expect(await doc('proforma', 1)).toMatchObject({ totale: '999.50' });
+    expect(m.avvisi.map((a) => [a.codice, (a.dettagli as { campo: string }).campo])).toEqual([['documento_diverso_in_clickup', 'numero']]);
+    for (const x of SENSIBILI) expect(JSON.stringify([m.avvisi, (await admin.query('SELECT dettaglio FROM storico')).rows])).not.toContain(x);
+    nienteScritture(m.finto);
+    await m.app.close();
+  });
+
+  it('nota di credito: totale e data seguono t-nota e d-nota', async () => {
+    const m = await monta();
+    m.finto.campiPerLista.set(DOC, [...CAMPI, campo('t-nota', 't-nota', 'currency'), campo('d-nota', 'd-nota', 'date')]);
+    await riservaTest(pool, { ref: 'dashboard|nc:1|nota_credito', tipo: 'nota_credito' as never, fonte: 'dashboard', business: VISUAL, payload: { righe: [{ importo: 100 }] } });
+    await cambiaStato(pool, 'dashboard|nc:1|nota_credito', 'creato', { clickupTaskId: 'n' });
+    const t = task(m.finto, 'n', { nota: 1, tipoDoc: 'nota-credito', totale: null, data: null });
+    Object.assign(t.campi, { 't-nota': '80', 'd-nota': ms(`${P}-07-07`) });
+    await m.al.giro();
+    expect(await doc('nota_credito', 1)).toMatchObject({ totale: '80.00', stato: 'creato' });
+    expect((await admin.query(`SELECT to_char(data_riserva AT TIME ZONE 'Europe/Rome', 'YYYY-MM-DD') AS g FROM documenti`)).rows[0].g).toBe(`${P}-07-07`);
+    await m.app.close();
+  });
+
+  it('senza la 013: totale e data restano, nessun avviso; il resto si aggiorna', async () => {
+    await admin.query('REVOKE UPDATE (totale, data_riserva) ON documenti FROM fatturazione_app');
+    try {
+      const m = await monta();
+      await delServizio('dashboard|pf', 'proforma', 'k');
+      task(m.finto, 'k', { pf: 1, anno: Y, data: `${P}-01-01`, totale: 999, stato: 'annullata', tipoStato: 'unstarted' });
+      await m.al.giro();
+      await m.al.giro();
+      expect(await doc('proforma', 1)).toMatchObject({ totale: '100.00', stato: 'annullato' });
+      expect((await admin.query(`SELECT to_char(data_riserva AT TIME ZONE 'Europe/Rome', 'YYYY-MM-DD') AS g FROM documenti`)).rows[0].g).toBe(oggiRoma());
+      expect(codici(m)).toEqual([]);
+      await m.app.close();
+    } finally {
+      await admin.query('GRANT UPDATE (totale, data_riserva) ON documenti TO fatturazione_app');
+    }
+  });
+
+  it.each(['impostaCampo', 'aggiornaTask'] as const)('lettura iniziata prima di una scrittura del portale (%s): non riporta nel DB i valori vecchi', async (metodo) => {
+    const m = await monta();
+    await delServizio('dashboard|ft', 'fattura', 'f');
+    const t = task(m.finto, 'f', { ft: 1, anno: Y, data: oggiRoma(), totaleFt: 999, dataFt: `${P}-01-01`, incasso: `${P}-01-02`, biz: 'reti' });
+    const leggi = m.finto.elencaTaskCrm.bind(m.finto);
+    let fotografata!: () => void, sblocca!: () => void;
+    const partita = new Promise<void>((ok) => (fotografata = ok));
+    const cancello = new Promise<void>((ok) => (sblocca = ok));
+    m.finto.elencaTaskCrm = async (l: string) => {
+      const vecchie = (await leggi(l)).map((x) => ({ ...x, campi: { ...x.campi } }));
+      m.finto.elencaTaskCrm = leggi;
+      fotografata();
+      await cancello;
+      return vecchie;
+    };
+    const foto = await fotografia();
+    const giro = m.al.giro();
+    await partita;
+    m.passa(1);
+    if (metodo === 'impostaCampo') await m.clickup.interattivo().impostaCampo('f', 'campo-tot-f', 100);
+    else await m.clickup.interattivo().aggiornaTask('f', { stato: 'complete' });
+    sblocca();
+    await giro;
+    expect(await fotografia()).toBe(foto);
+    // La lettura successiva è di nuovo buona.
+    t.campi['campo-tot-f'] = '100';
+    m.passa(1);
+    await m.al.giro();
+    expect(await doc('fattura', 1)).toMatchObject({ totale: '100.00', business: RETI, pagata: `${P}-01-02` });
+    await m.app.close();
+  });
+
+  it('proforma annullata dal portale: ClickUp non aggiornato non la riapre; vista annullata e poi riaperta, sì', async () => {
+    const m = await monta();
+    await delServizio('dashboard|pf', 'proforma', 'k');
+    await admin.query(`UPDATE documenti SET stato = 'annullato', note_annullo = 'doppione'`);
+    const t = task(m.finto, 'k', { pf: 1, anno: Y, data: oggiRoma() });
+    await m.al.giro();
+    expect((await doc('proforma', 1)).stato).toBe('annullato');
+    expect((await elenco(m)).documenti[0].gruppo).toBe('annullato');
+    t.stato = { nome: 'annullata', tipo: 'custom' };
+    await m.al.giro();
+    t.stato = { nome: 'pf inviata', tipo: 'custom' };
+    await m.al.giro();
+    expect((await doc('proforma', 1)).stato).toBe('creato');
+    expect((await elenco(m)).documenti[0].gruppo).toBe('da_pagare');
+    expect((await admin.query('SELECT note_annullo FROM documenti')).rows[0].note_annullo).toBeNull();
+    await m.app.close();
+  });
+
+  it('numero diverso e task sparita: un avviso senza dati del cliente, nulla sovrascritto', async () => {
     const m = await monta();
     await delServizio('dashboard|pf', 'proforma', 'k');
     await delServizio('dashboard|pf2', 'proforma', 'sparita');
@@ -483,12 +683,12 @@ describe('documenti già nel DB', () => {
       await delServizio(`dashboard|pf${i}`, 'proforma', `x${i}`);
       task(m.finto, `x${i}`, { pf: i, anno: Y, data: oggiRoma() });
     }
-    task(m.finto, 'k', { pf: 1, anno: Y, data: `${P}-01-01`, totale: 999, cliente: 'Mario Rossi' });
+    task(m.finto, 'k', { pf: 7, anno: Y, data: `${P}-01-01`, totale: 999, cliente: 'Mario Rossi' });
     const foto = await fotografia();
     await m.al.giro();
     await m.al.giro();
     expect(await fotografia()).toBe(foto);
-    expect(m.avvisi.filter((a) => a.codice === 'documento_diverso_in_clickup').map((a) => (a.dettagli as { campo: string }).campo).sort()).toEqual(['data', 'totale']);
+    expect(m.avvisi.filter((a) => a.codice === 'documento_diverso_in_clickup').map((a) => (a.dettagli as { campo: string }).campo)).toEqual(['numero']);
     for (const s of SENSIBILI) expect(JSON.stringify(m.avvisi)).not.toContain(s);
     await m.app.close();
   });
@@ -540,6 +740,24 @@ describe('documenti già nel DB', () => {
     psql(file('migrations/012_attivita_documenti.sql'));
     expect(verifica()).toEqual(['OK', 'OK', 'OK']);
     expect(psql(file('scripts/rilascio/verifica-007.sql'))[5]).toBe('OK');
+  });
+
+  it('migrazione 013: verifica e rollback; 007 e 012 OK prima e dopo', () => {
+    const file = (p: string) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
+    const psql = (sql: string) => {
+      const r = spawnSync('docker', ['exec', '-i', CONTAINER, 'psql', '-q', '-U', 'fatturazione', '-d', 'fatturazione', '-v', 'ON_ERROR_STOP=1', '-1'], { input: sql, encoding: 'utf8' });
+      expect(r.stderr).toBe('');
+      return r.stdout.split('\n').map((x) => x.trim()).filter((x) => /^(OK|KO)/.test(x)).map((x) => x.slice(0, 2));
+    };
+    const verifica = () => psql(file('scripts/rilascio/verifica-013.sql'));
+    const altre = () => [psql(file('scripts/rilascio/verifica-007.sql'))[5], ...psql(file('scripts/rilascio/verifica-012.sql'))];
+    expect(verifica()).toEqual(['OK', 'OK', 'OK']);
+    expect(altre()).toEqual(['OK', 'OK', 'OK', 'OK']);
+    psql(file('scripts/rilascio/rollback-013.sql'));
+    expect(verifica()).toEqual(['KO', 'OK', 'OK']);
+    expect(altre()).toEqual(['OK', 'OK', 'OK', 'OK']);
+    psql(file('migrations/013_totale_data_documenti.sql'));
+    expect(verifica()).toEqual(['OK', 'OK', 'OK']);
   });
 });
 
@@ -621,7 +839,7 @@ describe('a schermo', () => {
       [null, null, 'bozza'],
       ['d', 'pf inviata', 'da_pagare'],
       ['e', 'annullata', 'annullato'],
-      ['f', null, 'annullato'],
+      ['f', 'annullata', 'annullato'],
       ['g', 'pagata', 'pagato'],
       ['h', 'stato mai visto', null],
     ];
@@ -804,7 +1022,7 @@ describe('a schermo', () => {
     const t = task(m.finto, 'a', { pf: 1, anno: P });
     await m.al.giro();
     t.stato = { nome: 'concluso-cash', tipo: 'custom' };
-    t.campi = { ...t.campi, 'campo-tot-p': '999' };
+    t.campi = { ...t.campi, 'campo-nr-p': '8' };
     await m.al.giro();
     expect(m.avvisi.filter((a) => a.codice === 'documento_diverso_in_clickup')).toEqual([]);
     t.stato = { nome: 'pf inviata', tipo: 'custom' };

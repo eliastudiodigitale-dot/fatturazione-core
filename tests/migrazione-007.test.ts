@@ -67,13 +67,13 @@ describe('migrazione 007: schema del DB di prova (001-007)', () => {
     await expect(pool.query(`SELECT * FROM riserva_numero('x', 'fattura', 'clickup', 'b', '{}'::jsonb)`)).rejects.toThrow(/does not exist/);
   });
 
-  it('fatturazione_app non riceve UPDATE nuovi oltre a business (012): il totale non si modifica dall\'app', async () => {
+  it('fatturazione_app gli UPDATE nuovi sono solo business (012), totale e data_riserva (013): il numero non si modifica dall\'app', async () => {
     const r = await admin.query(
       `SELECT column_name FROM information_schema.column_privileges WHERE grantee = 'fatturazione_app' AND table_name = 'documenti' AND privilege_type = 'UPDATE' ORDER BY column_name`,
     );
-    expect(r.rows.map((x) => x.column_name)).toEqual(['business', 'clickup_task_id', 'data_pagamento', 'metodo_pagamento', 'note_annullo', 'pagato_registrato_da', 'scadenza', 'stato']);
+    expect(r.rows.map((x) => x.column_name)).toEqual(['business', 'clickup_task_id', 'data_pagamento', 'data_riserva', 'metodo_pagamento', 'note_annullo', 'pagato_registrato_da', 'scadenza', 'stato', 'totale']);
     await riserva(pool, { ref: 'g1', tipo: 'fattura', fonte: 'clickup', business: RETI, payload: { cliente: {}, righe: [{ descrizione: 'r', importo: 5 }] } });
-    await expect(pool.query(`UPDATE documenti SET totale = 1`)).rejects.toThrow(/permission denied/);
+    await expect(pool.query(`UPDATE documenti SET numero = 1`)).rejects.toThrow(/permission denied/);
   });
 
   it('il trigger documenti_no_delete (001) c\'è ancora e blocca il DELETE, anche per l\'owner', async () => {
@@ -137,6 +137,22 @@ describe('migrazione 007: schema del DB di prova (001-007)', () => {
     // un documento nuovo (S2) ha il totale ma nessuna riga nel payload: il controllo 2 non lo conta come differenza
     expect(righe.find((x) => x.includes('coincide con la somma delle righe'))).toMatch(/^OK /);
     expect(righe).toContain('INFO documenti con righe nel payload (emessi prima di S2, da svuotare con lo script di pulizia): 0');
+  });
+
+  it('verifica 007, controllo 2: fuori solo se il totale coincide con l\'ultimo annotato da ClickUp', async () => {
+    await riserva(pool, { ref: 'v2', tipo: 'fattura', fonte: 'clickup', business: RETI, payload: { cliente: {}, righe: [{ descrizione: 'a', importo: 10 }] } });
+    // Documento di prima di S2: le righe (10) sono nel payload, il totale è diverso.
+    await admin.query(`UPDATE documenti SET totale = 7, payload = '{"righe":[{"importo":10}]}'::jsonb`);
+    const controllo = () => psqlOk('fatturazione', 'fatturazione', file('scripts/rilascio/verifica-007.sql')).stdout.split('\n').find((x) => x.includes('coincide con la somma delle righe'))!.slice(0, 2);
+    const annota = (totale: number) => admin.query(`INSERT INTO storico(documento_id, da_stato, a_stato, dettaglio) SELECT id, stato, stato, $1::jsonb FROM documenti`, [JSON.stringify({ da: 'clickup', totale })]);
+    expect(controllo()).toBe('KO');
+    await annota(7);
+    expect(controllo()).toBe('OK');
+    // Un'annotazione più recente con un altro totale: quella di prima non basta più.
+    await annota(8);
+    expect(controllo()).toBe('KO');
+    await admin.query('UPDATE documenti SET totale = 8');
+    expect(controllo()).toBe('OK');
   });
 });
 

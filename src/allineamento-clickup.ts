@@ -1,7 +1,8 @@
 // Aggiornamento automatico da ClickUp (#189, #191, #192): subito dopo l'avvio, ogni 5 minuti e all'apertura di Fatturazione se il dato ha più di 2 minuti.
 // Una sola lettura alla volta. Nessuna scrittura in ClickUp, nessun numero riservato, contatori mai toccati.
-//  - documenti già nel DB con quella task: attività dal campo Business (serve la migrazione 012), stato solo in avanti, incasso aggiunto e mai tolto,
-//    a ogni lettura; numero, data e totale diversi: solo un avviso;
+//  - documenti già nel DB con quella task seguono ClickUp a ogni lettura (#207): attività (serve la migrazione 012), stato in tutti i versi, incasso
+//    aggiunto, cambiato o tolto, totale e data (serve la 013), senza avvisi. Numero e anno li assegna il servizio e non cambiano: un numero diverso
+//    avvisa soltanto. Campo vuoto o illeggibile: il DB resta com'è. Una task scritta dal servizio dopo l'inizio della lettura si salta.
 //  - documenti di ClickUp che nel DB non ci sono: inseriti (fonte `storico`) quando numero, anno, data e totale sono validi e la task è ferma da almeno
 //    5 minuti (senza data di modifica: due giri uguali); quelli che non si possono inserire stanno nell'elenco "Da sistemare in ClickUp".
 //  - promemoria di incasso e SDI (#203, #205) sugli stessi stati letti, solo nei giri che possono scrivere.
@@ -17,7 +18,7 @@ import { inTransazione, type Interrogabile } from './db.js';
 import { refConversione } from './documenti.js';
 import { provaLockDocumento, type LockDocumento } from './lock-documento.js';
 import type { Notificatore } from './notifiche.js';
-import { oggiRoma, registraPagamento } from './pagamenti.js';
+import { impostaIncasso, oggiRoma, registraPagamento, togliIncasso } from './pagamenti.js';
 import { promemoriaDovuti } from './promemoria-fatturazione.js';
 import { SIGNIFICATO_NASCOSTO, leggiStorico, mappaStorico, significato as significatoStato, type EsclusoStorico, type LettoreStorico, type Mappatura, type RigaStorico, type SignificatoStato, type StatoTask, type TipoStorico } from './storico-clickup.js';
 
@@ -98,26 +99,48 @@ interface Deps {
 export type Allineamento = ReturnType<typeof creaAllineamento>;
 
 /**
- * Il client ClickUp con un osservatore sulle scritture riuscite dello stato di una task (creazione e cambio di stato): serve a `scritto`, così un documento
- * appena creato o cambiato dal portale non resta "Non verificato" (o con lo stato vecchio) fino alla lettura successiva.
+ * Il client ClickUp con un osservatore sulle scritture del servizio. `scritto` riceve quelle riuscite dello stato di una task (creazione e cambio di stato),
+ * così un documento appena creato o cambiato dal portale non resta "Non verificato" (o con lo stato vecchio) fino alla lettura successiva. `scrivendo` è
+ * chiamata prima di ogni scrittura di stato o di campo e restituisce la funzione da chiamare a scrittura finita (riuscita o no): serve a non riportare nel
+ * DB i valori di una lettura superata.
  */
-export function osservaScritture(api: ClickUpApi, scritto: (taskId: string, stato: string | null, lista: string | null) => void): ClickUpApi {
+export function osservaScritture(
+  api: ClickUpApi,
+  scritto: (taskId: string, stato: string | null, lista: string | null) => void,
+  scrivendo?: (taskId: string) => (() => void) | undefined,
+): ClickUpApi {
   return new Proxy(api, {
     get(t, nome) {
       if (nome === 'creaTask') {
         return async (...[lista, task]: Parameters<ClickUpApi['creaTask']>) => {
           const id = await t.creaTask(lista, task);
           scritto(id, task.stato ?? null, lista);
+          scrivendo?.(id)?.();
           return id;
         };
       }
       if (nome === 'aggiornaTask') {
         return async (...[id, mod]: Parameters<ClickUpApi['aggiornaTask']>) => {
-          await t.aggiornaTask(id, mod);
+          const finita = scrivendo?.(id);
+          try {
+            await t.aggiornaTask(id, mod);
+          } finally {
+            finita?.();
+          }
           if (mod.stato !== undefined) scritto(id, mod.stato, null);
         };
       }
-      if (nome === 'interattivo') return () => osservaScritture(t.interattivo(), scritto);
+      if (nome === 'impostaCampo') {
+        return async (...args: Parameters<ClickUpApi['impostaCampo']>) => {
+          const finita = scrivendo?.(args[0]);
+          try {
+            await t.impostaCampo(...args);
+          } finally {
+            finita?.();
+          }
+        };
+      }
+      if (nome === 'interattivo') return () => osservaScritture(t.interattivo(), scritto, scrivendo);
       const v: unknown = Reflect.get(t, nome, t);
       return typeof v === 'function' ? v.bind(t) : v;
     },
@@ -135,7 +158,12 @@ interface RigaDb {
   business: string | null;
   clickup_task_id: string | null;
   totale: string;
+  /** La data della fattura scritta nello storico, se c'è, altrimenti il giorno di data_riserva. */
   data: string;
+  /** Il giorno di data_riserva: quello che il portale mostra. */
+  giorno: string;
+  /** Cosa diceva ClickUp dell'incasso all'ultima lettura usata; null: mai letto. */
+  incasso_visto: IncassoVisto | null;
   data_pagamento: string | null;
   /** Ha già una riga in `pagamenti`, di qualunque origine: l'incasso è già passato di qui e non si aggiunge più. */
   ha_pagamento: boolean;
@@ -144,6 +172,8 @@ interface RigaDb {
 const COLONNE = `d.id::text AS id, d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, d.business, d.clickup_task_id, d.totale::text AS totale,
   COALESCE((SELECT s.dettaglio->>'data_fattura' FROM storico s WHERE s.documento_id = d.id AND s.dettaglio ? 'data_fattura' ORDER BY s.id DESC LIMIT 1),
            to_char(d.data_riserva AT TIME ZONE 'Europe/Rome', 'YYYY-MM-DD')) AS data,
+  to_char(d.data_riserva AT TIME ZONE 'Europe/Rome', 'YYYY-MM-DD') AS giorno,
+  (SELECT s.dettaglio->'incasso_clickup' FROM storico s WHERE s.documento_id = d.id AND s.dettaglio ? 'incasso_clickup' ORDER BY s.id DESC LIMIT 1) AS incasso_visto,
   to_char(d.data_pagamento, 'YYYY-MM-DD') AS data_pagamento,
   EXISTS (SELECT 1 FROM pagamenti p WHERE p.documento_id = d.id) AS ha_pagamento`;
 
@@ -290,45 +320,107 @@ export async function confrontaStorico(db: Interrogabile, m: Mappatura, oggi: st
 const chiaveCandidato = (r: RigaStorico) => `${r.tipo}|${r.anno}|${r.numero}|${r.task_id}`;
 const firmaCandidato = (r: RigaStorico) => `${r.data}|${r.totale.toFixed(2)}`;
 
-interface Cambi {
-  business?: string;
-  stato?: 'annullato' | 'inviato_sdi';
-  incasso?: string;
+/** L'incasso come lo dice la task: se è segnato e con quale data. */
+interface IncassoVisto {
+  segnato: boolean;
+  data: string | null;
 }
 
-/** Cosa cambia in un documento secondo la sua task. `haFattura` serve solo alle proforme. */
-function cambiPer(d: RigaDb, t: StatoTask, oggi: string, haFattura: boolean): Cambi {
+/** "completato" vale pagata solo per lo storico: per i documenti del servizio servono d-incasso o la casella pagata. */
+const incassoDi = (fonte: string, t: StatoTask): IncassoVisto => ({
+  segnato: t.incassoSegnato || (fonte === 'storico' && (t.significato === 'pagata' || t.significato === 'completata' || t.significato === 'conclusa_contanti')),
+  data: t.incasso ?? null,
+});
+
+interface Cambi {
+  business?: string;
+  stato?: 'creato' | 'annullato' | 'inviato_sdi';
+  totale?: number;
+  data?: string;
+  /** Incasso nuovo (mai registrato nulla), data da impostare, incasso da togliere. */
+  incasso?: { nuovo: string } | { data: string } | { togli: true };
+  /** Ciò che ClickUp dice ora dell'incasso, da annotare perché è cambiato. */
+  visto?: IncassoVisto;
+}
+
+interface Contesto {
+  oggi: string;
+  /** Solo proforme: c'è la fattura della proforma; c'è un'altra proforma non annullata sulla stessa task. */
+  haFattura: boolean;
+  altraProforma: boolean;
+  /** Solo proforme annullate: l'annullo è stato fatto dal servizio e ClickUp non è ancora stato visto "annullata". */
+  annulloNonVisto: boolean;
+  campiIncasso: Mappatura['campiIncasso'];
+}
+
+/** Numero, totale e data della task per il tipo del documento. */
+const valoriDi = (tipo: RigaDb['tipo'], t: StatoTask) =>
+  tipo === 'proforma'
+    ? { numero: t.numeroPf, totale: t.totalePf, data: t.dataPf }
+    : tipo === 'fattura'
+      ? { numero: t.numeroFt, totale: t.tFattura, data: t.dataFt }
+      : { numero: t.numeroNota, totale: t.totaleNota, data: t.dataNota };
+
+/** Cosa cambia in un documento secondo la sua task. */
+function cambiPer(d: RigaDb, t: StatoTask, c: Contesto): Cambi {
   const out: Cambi = {};
   // Un documento 'riservato' è in lavorazione (approvazione, SDI, n8n): non si tocca.
   if (d.stato === 'riservato') return out;
   if (t.attivita !== null && t.attivita !== d.business) out.business = t.attivita;
-  if (d.stato === 'annullato') return out;
-  if (d.tipo === 'proforma' && d.stato === 'creato' && t.significato === 'annullata' && !haFattura && t.numeroFt === undefined && (t.numeroPf === undefined || t.numeroPf === d.numero)) out.stato = 'annullato';
-  // Incasso e invio allo SDI solo se la task porta proprio il numero di questa fattura.
-  if (d.tipo === 'fattura' && t.numeroFt === d.numero && t.significato !== 'annullata') {
-    if (d.stato === 'creato' && t.significato === 'completata') out.stato = 'inviato_sdi';
-    // "completato" vale pagata solo per lo storico: per i documenti del servizio servono d-incasso o la casella pagata.
-    const pagata = t.incassoSegnato || (d.fonte === 'storico' && (t.significato === 'pagata' || t.significato === 'completata' || t.significato === 'conclusa_contanti'));
-    const giorno = t.incasso ?? t.dataFt ?? d.data;
-    if (d.data_pagamento === null && !d.ha_pagamento && pagata && giorno <= oggi && Number(d.totale) > 0) out.incasso = giorno;
+
+  // Totale e data: solo se la task porta proprio il numero di questo documento. Vuoto o illeggibile: resta quello che c'è.
+  const v = valoriDi(d.tipo, t);
+  // Fattura: vale solo d-fattura. Senza (anche se importata con la data del documento) la data resta quella che c'è.
+  if (v.numero === d.numero) {
+    if (v.totale !== undefined && Math.round(v.totale * 100) !== Math.round(Number(d.totale) * 100)) out.totale = v.totale;
+    if (v.data !== undefined && (v.data !== d.data || v.data !== d.giorno)) out.data = v.data;
   }
+
+  if (d.tipo === 'proforma') {
+    if (d.stato === 'creato' && t.significato === 'annullata' && !c.haFattura && t.numeroFt === undefined && (t.numeroPf === undefined || t.numeroPf === d.numero)) out.stato = 'annullato';
+    // Riaperta in ClickUp. Un annullo del portale che in ClickUp non è mai arrivato non si disfa da solo.
+    if (d.stato === 'annullato' && t.significato !== undefined && t.significato !== 'annullata' && t.numeroPf === d.numero && !c.altraProforma && !c.annulloNonVisto) out.stato = 'creato';
+  }
+  // Stato e incasso di una fattura solo se la task porta il suo numero. Una fattura non si annulla mai (#9): su una task annullata non cambia.
+  if (d.tipo !== 'fattura' || d.stato === 'annullato' || t.numeroFt !== d.numero || t.significato === 'annullata' || t.significato === undefined) return out;
+  if (d.stato === 'creato' && t.significato === 'completata') out.stato = 'inviato_sdi';
+  if ((d.stato === 'inviato_sdi' || d.stato === 'consegnato') && (t.significato === 'aperta' || t.significato === 'pagata' || t.significato === 'bozza')) out.stato = 'creato';
+
+  if (!c.campiIncasso.data) return out;
+  const ora = incassoDi(d.fonte, t);
+  const prima = d.incasso_visto;
+  const cambiato = !prima || prima.segnato !== ora.segnato || prima.data !== ora.data;
+  const rimesso = prima !== null && !prima.segnato;
+  if (ora.segnato) {
+    const giorno = t.incasso ?? t.dataFt ?? d.data;
+    const nuovaData = t.incasso !== undefined && t.incasso !== prima?.data ? t.incasso : undefined;
+    if (d.data_pagamento === null) {
+      // Un incasso tolto dal portale non torna finché in ClickUp non cambia qualcosa.
+      const torna = rimesso || (prima !== null && nuovaData !== undefined);
+      if (torna || !d.ha_pagamento) {
+        if (giorno > c.oggi) return out;
+        if (!d.ha_pagamento && Number(out.totale ?? d.totale) > 0) out.incasso = { nuovo: giorno };
+        else if (torna) out.incasso = { data: giorno };
+      }
+    } else if (cambiato && nuovaData !== undefined && nuovaData !== d.data_pagamento) {
+      if (nuovaData > c.oggi) return out;
+      out.incasso = { data: nuovaData };
+    }
+  } else if (prima?.segnato) {
+    // Era segnato e non lo è più: tolto. Se l'unica prova era la casella e il campo non si trova, non si sa.
+    if (prima.data === null && !c.campiIncasso.pagata) return out;
+    if (d.data_pagamento !== null) out.incasso = { togli: true };
+  }
+  // Mai compilato (mai visto segnato): l'incasso registrato resta.
+  if (cambiato) out.visto = ora;
   return out;
 }
 
-/** Campi della task che non coincidono col documento. I documenti annullati non si confrontano. */
-function divergenze(d: RigaDb, t: StatoTask): string[] {
-  if (d.stato === 'annullato' || d.stato === 'riservato' || d.tipo === 'nota_credito') return [];
-  const pf = d.tipo === 'proforma';
-  const numero = pf ? t.numeroPf : t.numeroFt;
-  const data = pf ? t.dataPf : t.dataFt;
-  const totale = pf ? t.totalePf : t.totaleFt;
-  if (numero === undefined) return [];
-  // Se il numero è diverso la task parla di un altro documento: data e totale non si confrontano.
-  if (numero !== d.numero) return ['numero'];
-  const out: string[] = [];
-  if (data !== undefined && data !== d.data) out.push('data');
-  if (totale !== undefined && Math.round(totale * 100) !== Math.round(Number(d.totale) * 100)) out.push('totale');
-  return out;
+/** Il numero diverso da quello del documento: il servizio non lo sovrascrive, avvisa. */
+function numeroDiverso(d: RigaDb, t: StatoTask): boolean {
+  if (d.stato === 'annullato' || d.stato === 'riservato' || d.tipo === 'nota_credito') return false;
+  const { numero } = valoriDi(d.tipo, t);
+  return numero !== undefined && numero !== d.numero;
 }
 
 export function creaAllineamento(deps: Deps) {
@@ -358,6 +450,10 @@ export function creaAllineamento(deps: Deps) {
   const sistemareVisti = new Set<string>();
   const avvisati = new Set<string>();
   let inVolo: Promise<void> | null = null;
+  /** Task che il servizio sta scrivendo adesso (quante scritture) e quando ha finito l'ultima. */
+  const inScritturaNostra = new Map<string, number>();
+  const toccate = new Map<string, number>();
+  let avvisata013 = false;
   let prontoDa: number | null = null;
   let scadenzaNomi = 0;
   let timerNomi: ReturnType<typeof setTimeout> | undefined;
@@ -399,14 +495,29 @@ export function creaAllineamento(deps: Deps) {
     notif.anomalia(codice, dettagli);
   };
 
+  /** Il servizio ha scritto la task dall'inizio della lettura in poi, o la sta scrivendo: ciò che è stato letto può essere vecchio o a metà. */
+  const superata = (taskId: string, inizio: number) => inScritturaNostra.has(taskId) || (toccate.get(taskId) ?? -Infinity) >= inizio;
+
   /** Un documento già nel DB: cambia solo ciò che serve, sotto lo stesso lock di approvazione, SDI e annullo. Lock occupato: al giro dopo. */
-  async function allinea(d: RigaDb, t: StatoTask, haFattura: boolean, scriveBusiness: boolean, oggi: string): Promise<void> {
-    const prima = cambiPer(d, t, oggi, haFattura);
-    if (prima.business !== undefined && !scriveBusiness) {
-      unaVolta('012', 'migrazione_012_mancante', {});
-      delete prima.business;
+  async function allinea(d: RigaDb, t: StatoTask, o: { inizio: number; oggi: string; campiIncasso: Mappatura['campiIncasso']; haFattura: boolean; scriveBusiness: boolean; scriveValori: boolean }): Promise<void> {
+    const togliNonPermessi = (c: Cambi) => {
+      if (!o.scriveBusiness) delete c.business;
+      if (!o.scriveValori) {
+        delete c.totale;
+        delete c.data;
+      }
+      return c;
+    };
+    // Primo sguardo senza lock: il contesto delle proforme è quello largo, quello vero si rilegge sotto lock.
+    const prima = cambiPer(d, t, { oggi: o.oggi, campiIncasso: o.campiIncasso, haFattura: o.haFattura, altraProforma: false, annulloNonVisto: false });
+    if (prima.business !== undefined && !o.scriveBusiness) unaVolta('012', 'migrazione_012_mancante', {});
+    if ((prima.totale !== undefined || prima.data !== undefined) && !o.scriveValori && !avvisata013) {
+      avvisata013 = true;
+      log.warn({ evento: 'migrazione_013_mancante' }, 'ClickUp: totale o data diversi, ma senza la migrazione 013 non si aggiornano');
     }
-    if (!prima.business && !prima.stato && !prima.incasso) return;
+    // Anche un documento annullato dal servizio che in ClickUp risulta annullato va annotato.
+    const annullatoVisto = d.tipo === 'proforma' && d.stato === 'annullato' && t.significato === 'annullata';
+    if (!Object.keys(togliNonPermessi(prima)).length && !annullatoVisto) return;
     const refs = d.tipo === 'proforma' ? [d.ref, refConversione(d.id)] : [d.ref];
     const lock: LockDocumento[] = [];
     try {
@@ -416,12 +527,25 @@ export function creaAllineamento(deps: Deps) {
         lock.push(l);
       }
       await inTransazione(pool, async (db) => {
-        const x = (await db.query<RigaDb>(`SELECT ${COLONNE} FROM documenti d WHERE d.id = $1 FOR UPDATE OF d`, [d.id])).rows[0]!;
-        const conFattura =
-          x.tipo === 'proforma' &&
-          (await db.query(`SELECT 1 FROM documenti WHERE tipo = 'fattura' AND stato <> 'annullato' AND (ref = $1 OR clickup_task_id = $2) LIMIT 1`, [refConversione(x.id), x.clickup_task_id])).rows.length > 0;
-        const c = cambiPer(x, t, oggi, conFattura);
-        if (!scriveBusiness) delete c.business;
+        const x = (await db.query<RigaDb & { note_annullo: string | null }>(`SELECT ${COLONNE}, d.note_annullo FROM documenti d WHERE d.id = $1 FOR UPDATE OF d`, [d.id])).rows[0]!;
+        // Sotto il lock: una scrittura del servizio può essere arrivata dopo l'avvio della lettura.
+        if (superata(x.clickup_task_id!, o.inizio)) return;
+        const esiste = async (sql: string, p: unknown[]) => (await db.query(sql, p)).rows.length > 0;
+        const proforma = x.tipo === 'proforma';
+        const conFattura = proforma && (await esiste(`SELECT 1 FROM documenti WHERE tipo = 'fattura' AND stato <> 'annullato' AND (ref = $1 OR clickup_task_id = $2) LIMIT 1`, [refConversione(x.id), x.clickup_task_id]));
+        const altraProforma = proforma && (await esiste(`SELECT 1 FROM documenti WHERE tipo = 'proforma' AND stato <> 'annullato' AND clickup_task_id = $1 AND id <> $2 LIMIT 1`, [x.clickup_task_id, x.id]));
+        // "Visto annullata" dopo l'ultimo annullo registrato nello storico.
+        const visto =
+          proforma &&
+          x.stato === 'annullato' &&
+          (await esiste(
+            `SELECT 1 FROM storico s WHERE s.documento_id = $1 AND s.dettaglio ? 'task_annullata'
+               AND s.id > COALESCE((SELECT max(a.id) FROM storico a WHERE a.documento_id = $1 AND a.a_stato = 'annullato' AND a.da_stato IS DISTINCT FROM 'annullato'), 0) LIMIT 1`,
+            [x.id],
+          ));
+        const annota = (stato: string, dettaglio: object) => db.query('INSERT INTO storico(documento_id, da_stato, a_stato, dettaglio) VALUES ($1, $2, $2, $3)', [x.id, stato, JSON.stringify({ da: 'clickup', ...dettaglio })]);
+        const c = togliNonPermessi(cambiPer(x, t, { oggi: o.oggi, campiIncasso: o.campiIncasso, haFattura: conFattura, altraProforma, annulloNonVisto: x.note_annullo !== null && !visto }));
+        if (proforma && x.stato === 'annullato' && t.significato === 'annullata' && x.note_annullo !== null && !visto) await annota(x.stato, { task_annullata: true });
         const campi: string[] = [];
         if (c.business) {
           await db.query('UPDATE documenti SET business = $2 WHERE id = $1', [x.id, c.business]);
@@ -429,14 +553,40 @@ export function creaAllineamento(deps: Deps) {
         }
         if (c.stato) {
           await db.query('UPDATE documenti SET stato = $2 WHERE id = $1', [x.id, c.stato]);
+          // Riaperta: la nota dell'annullo non vale più.
+          if (x.stato === 'annullato') await db.query('UPDATE documenti SET note_annullo = NULL WHERE id = $1', [x.id]);
           await db.query('INSERT INTO storico(documento_id, da_stato, a_stato) VALUES ($1, $2, $3)', [x.id, x.stato, c.stato]);
           campi.push('stato');
         }
-        if (c.incasso) {
-          const riferimento = `${x.fonte === 'storico' ? 'storico' : 'clickup'}:${x.anno}|fattura|${x.numero}`;
-          const esito = await registraPagamento(db, x.id, { importo: Number(x.totale), data: c.incasso, metodo: 'altro', riferimento, da: CHI_ALLINEAMENTO });
-          if (esito.aggiornato) campi.push('pagamento');
+        const stato = c.stato ?? x.stato;
+        if (c.totale !== undefined) {
+          await db.query('UPDATE documenti SET totale = $2 WHERE id = $1', [x.id, c.totale.toFixed(2)]);
+          campi.push('totale');
         }
+        if (c.data !== undefined) {
+          if (c.data !== x.giorno) await db.query('UPDATE documenti SET data_riserva = $2 WHERE id = $1', [x.id, mezzanotteRoma(c.data)]);
+          campi.push('data');
+        }
+        if (c.totale !== undefined || c.data !== undefined) {
+          await annota(stato, {
+            ...(c.totale !== undefined ? { totale: c.totale, totale_prima: Number(x.totale) } : {}),
+            // `data_fattura` è la data che contano l'ordine delle date e "Segna inviata SDI": una sola con data_riserva.
+            ...(c.data !== undefined ? { data: c.data, data_prima: x.data, ...(x.tipo === 'fattura' ? { data_fattura: c.data } : {}) } : {}),
+          });
+        }
+        if (c.incasso) {
+          const totale = c.totale ?? Number(x.totale);
+          if ('nuovo' in c.incasso) {
+            const riferimento = `${x.fonte === 'storico' ? 'storico' : 'clickup'}:${x.anno}|fattura|${x.numero}`;
+            const esito = await registraPagamento(db, x.id, { importo: totale, data: c.incasso.nuovo, metodo: 'altro', riferimento, da: CHI_ALLINEAMENTO });
+            if (esito.aggiornato) campi.push('pagamento');
+          } else {
+            if ('togli' in c.incasso) await togliIncasso(db, x.id);
+            else await impostaIncasso(db, x.id, { data: c.incasso.data, totale, da: CHI_ALLINEAMENTO });
+            campi.push('pagamento');
+          }
+        }
+        if (c.visto) await annota(stato, { incasso_clickup: c.visto });
         if (!campi.length) return;
         await scriviAudit(db, {
           chi: CHI_ALLINEAMENTO,
@@ -474,6 +624,9 @@ export function creaAllineamento(deps: Deps) {
           );
           const id = x.rows[0]?.id;
           if (!id) throw new Error('riga in conflitto');
+          // Il punto di partenza per riconoscere un incasso tolto o cambiato in ClickUp.
+          if (r.tipo === 'fattura')
+            await db.query('INSERT INTO storico(documento_id, da_stato, a_stato, dettaglio) VALUES ($1, $2, $2, $3)', [id, r.stato, JSON.stringify({ da: 'clickup', incasso_clickup: incassoDi('storico', m.stati.get(r.task_id)!) })]);
           if (r.incasso !== null) {
             await registraPagamento(db, id, { importo: r.totale, data: r.incasso, metodo: 'altro', riferimento: `storico:${r.anno}|fattura|${r.numero}`, da: CHI_ALLINEAMENTO });
           }
@@ -520,6 +673,7 @@ export function creaAllineamento(deps: Deps) {
     stati = m.stati;
     // Una lettura iniziata prima di una scrittura può avere ancora il valore vecchio: quella scrittura resta.
     for (const [id, x] of scritti) if (x.quando < inizio) scritti.delete(id);
+    for (const [id, quando] of toccate) if (quando < inizio) toccate.delete(id);
     lettoIl = inizio;
     verificato = true;
 
@@ -532,6 +686,7 @@ export function creaAllineamento(deps: Deps) {
     // Servizio non ancora pronto da abbastanza, o bloccato: si legge e si mostra, non si scrive nessun documento.
     const scrive = await osserva();
     const scriveBusiness = (await pool.query<{ ok: boolean }>(`SELECT has_column_privilege(current_user, 'documenti', 'business', 'UPDATE') AS ok`)).rows[0]!.ok;
+    const scriveValori = (await pool.query<{ ok: boolean }>(`SELECT has_column_privilege(current_user, 'documenti', 'totale', 'UPDATE') AND has_column_privilege(current_user, 'documenti', 'data_riserva', 'UPDATE') AS ok`)).rows[0]!.ok;
     const righe = (await pool.query<RigaDb>(`SELECT ${COLONNE} FROM documenti d WHERE d.clickup_task_id IS NOT NULL ORDER BY d.id`)).rows;
     const conFattura = new Set(righe.filter((r) => r.tipo === 'fattura' && r.stato !== 'annullato').map((r) => r.clickup_task_id));
     for (const d of righe) {
@@ -539,10 +694,10 @@ export function creaAllineamento(deps: Deps) {
       const t = m.stati.get(task);
       if (!t) continue; // task sparita: non si tocca nulla
       // Un documento che il portale non mostra non genera avvisi.
-      if (!inScrittura(task) && t.significato !== SIGNIFICATO_NASCOSTO) for (const campo of divergenze(d, t)) unaVolta(`${d.id}|${campo}`, 'documento_diverso_in_clickup', { task, tipo: d.tipo, numero: d.numero, anno: d.anno, campo });
+      if (!inScrittura(task) && t.significato !== SIGNIFICATO_NASCOSTO && numeroDiverso(d, t)) unaVolta(`${d.id}|numero`, 'documento_diverso_in_clickup', { task, tipo: d.tipo, numero: d.numero, anno: d.anno, campo: 'numero' });
       if (!scrive) continue;
       try {
-        await allinea(d, t, conFattura.has(task), scriveBusiness, oggi);
+        await allinea(d, t, { inizio, oggi, campiIncasso: m.campiIncasso, haFattura: conFattura.has(task), scriveBusiness, scriveValori });
       } catch (e) {
         log.warn({ evento: 'allineamento_documento_fallito', documento: d.id, pg: (e as { code?: string }).code }, 'Documento non allineato: si riprova alla prossima lettura');
       }
@@ -644,6 +799,16 @@ export function creaAllineamento(deps: Deps) {
       if (stato === null && lista !== cu.listId.fattura && lista !== cu.listId.proforma) return;
       const nome = stato ?? 'bozza';
       scritti.set(taskId, { stato: nome, significato: significatoStato({ nome, tipo: 'custom' }), quando: ora() });
+    },
+    /** Il servizio sta per scrivere una task (stato o campo); la funzione restituita si chiama a scrittura finita, riuscita o no. */
+    scrivendo(taskId: string): () => void {
+      inScritturaNostra.set(taskId, (inScritturaNostra.get(taskId) ?? 0) + 1);
+      return () => {
+        const quante = (inScritturaNostra.get(taskId) ?? 1) - 1;
+        if (quante > 0) inScritturaNostra.set(taskId, quante);
+        else inScritturaNostra.delete(taskId);
+        toccate.set(taskId, ora());
+      };
     },
     /** Controllo periodico della prontezza (INTERVALLO_PRONTEZZA_SEC): una caduta tra due giri riazzera il conto. */
     async osserva(): Promise<void> {

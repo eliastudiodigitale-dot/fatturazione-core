@@ -1,0 +1,12 @@
+-- 013: totale e data di un documento si possono aggiornare (decisioni #207, #195, #191, #54.7).
+-- BOZZA, NON APPLICATA sul VPS: la approva e la applica Elia col Job di migrazione (#54.7).
+-- Eseguire come ruolo owner `fatturazione` sul DB `fatturazione`, una sola transazione (psql -1): per questo il file non contiene BEGIN/COMMIT.
+--
+-- COSA FA: solo il permesso di UPDATE sulle colonne `totale` e `data_riserva` di `documenti` al ruolo del servizio, perché totale e data seguano ClickUp.
+-- Nessuna colonna, tabella o funzione nuova; numero, anno, tipo, ref e payload restano non modificabili; niente DELETE.
+--
+-- PREREQUISITI: 001-008, 010, 012. Ripeterla non cambia nulla (GRANT è idempotente).
+-- Senza la 013 il servizio funziona lo stesso: totale e data nel DB restano quelli di prima.
+--
+-- VERIFICA: scripts/rilascio/verifica-013.sh. Ritorno indietro: scripts/rilascio/rollback-013.sh. Guida: docs/migrazione-013.md.
+GRANT UPDATE (totale, data_riserva) ON documenti TO fatturazione_app;

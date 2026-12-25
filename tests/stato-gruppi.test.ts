@@ -1,4 +1,4 @@
-// I cinque stati mostrati in Fatturazione (#197): tabella completa della funzione dei gruppi.
+// I cinque stati mostrati in Fatturazione (#197, #207: lo stato noto di ClickUp comanda): tabella completa della funzione dei gruppi.
 import { describe, expect, it } from 'vitest';
 import { _perTest } from '../src/dashboard-ui.js';
 import { ETICHETTE, GRUPPI, gruppoDocumento, gruppoStato, type Gruppo } from '../src/stato-gruppi.js';
@@ -12,9 +12,9 @@ const STATI: Stato[] = ['riservato', 'creato', 'inviato_sdi', 'consegnato', 'ann
 /** Una colonna per significato, nell'ordine di SIGNIFICATI; prima senza data_pagamento, poi con. */
 const CON_TASK: Record<Stato, [string, string]> = {
   riservato: ['BBBBBAB', 'BBBBBAB'],
-  creato: ['-DPC-AD', 'PPPCPAP'],
-  inviato_sdi: ['-DPC-A-', 'PPPCPAP'],
-  consegnato: ['-DPC-A-', 'PPPCPAP'],
+  creato: ['-DPC-AD', 'PDPCPAP'],
+  inviato_sdi: ['-DPC-A-', 'PDPCPAP'],
+  consegnato: ['-DPC-A-', 'PDPCPAP'],
   annullato: ['AAAAAAA', 'AAAAAAA'],
 };
 /** Senza task: [senza data_pagamento, con]. */

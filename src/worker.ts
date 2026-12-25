@@ -1,4 +1,5 @@
 import type { FastifyBaseLogger } from 'fastify';
+import { mezzanotteRoma } from './api-crm.js';
 import type pg from 'pg';
 import { tipoLista, type Config, type CrmConfig, type Tipo } from './config.js';
 import { LOCK_CLICKUP } from './db.js';
@@ -76,6 +77,10 @@ export interface OpzioniTask {
   stato?: string;
 }
 
+/** Una colonna `date` come AAAA-MM-GG: pg la legge come Date a mezzanotte locale, quindi valgono i componenti locali. */
+const giornoDb = (g: Date | string): string =>
+  typeof g === 'string' ? g.slice(0, 10) : `${g.getFullYear()}-${String(g.getMonth() + 1).padStart(2, '0')}-${String(g.getDate()).padStart(2, '0')}`;
+
 export function taskDaDocumento(d: Documento, cfg: DepsWorker['cfg'], o: OpzioniTask = {}): NuovaTask {
   const etichetta: Record<Tipo, string> = { fattura: 'Fattura', proforma: 'Proforma', nota_credito: 'Nota di credito' };
   const dati = o.dati;
@@ -111,7 +116,8 @@ export function taskDaDocumento(d: Documento, cfg: DepsWorker['cfg'], o: Opzioni
   // Pagamenti già incassati (Stripe, GoCardless): la task nasce pagata.
   if (d.fonte === 'stripe' || d.fonte === 'gocardless') {
     metti(c.pagata, true);
-    metti(c.dataIncasso, quando, true);
+    // Il giorno dell'incasso, non quello della riserva del numero; senza incasso registrato resta la data del documento.
+    metti(c.dataIncasso, d.data_pagamento ? mezzanotteRoma(giornoDb(d.data_pagamento)).getTime() : quando, true);
   }
   // Attività (#67, #80): campo a tendina "Business". Il campo AREA classifica il cliente, non l'attività: non si scrive qui.
   if (o.business) metti(o.business.campoId, o.business.opzioneId);

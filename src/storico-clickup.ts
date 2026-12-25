@@ -63,6 +63,8 @@ export interface Mappatura {
   conclusi_senza_fattura: number;
   /** Stato di ogni task della lista, per seguire i documenti già nel DB. Nessun nome. */
   stati: Map<string, StatoTask>;
+  /** I campi d'incasso ci sono nella lista: senza, un incasso "vuoto" non vuol dire "tolto". */
+  campiIncasso: { data: boolean; pagata: boolean };
 }
 
 /** Ciò che una task dice di un documento: stato, attività, numeri, date, importi, incasso. Nessun nome. */
@@ -76,6 +78,12 @@ export interface StatoTask {
   dataFt?: string;
   totalePf?: number;
   totaleFt?: number;
+  /** Il solo t-fattura, senza ripiego: è quello che seguono i documenti già nel DB (vuoto o illeggibile: non cambiano). */
+  tFattura?: number;
+  /** Nota di credito: nr-nota, t-nota, d-nota. */
+  numeroNota?: number;
+  totaleNota?: number;
+  dataNota?: string;
   /** d-incasso, se valorizzata. */
   incasso?: string;
   /** d-incasso valorizzata o casella pagata: le sole prove d'incasso per i documenti del servizio. */
@@ -141,11 +149,13 @@ export function mappaStorico(lettura: LetturaStorico, cu: ClickUpCfg, oggi: stri
   const idDocumento = trova(campi, ['d-documento'], T_DATA, cu.campi.dataDocumento).id;
   const idTipoDoc = trova(campi, ['tipo-doc'], ['drop_down', 'short_text', 'text']).id;
   const idNota = trova(campi, ['nr-nota'], T_NUMERO).id;
+  const idTotaleNota = trova(campi, ['t-nota'], ['currency', 'number']).id;
+  const idDataNota = trova(campi, ['d-nota'], T_DATA).id;
   const idBusiness = campoBusiness(campi)?.id;
   const idCliente = scopriRelazioni(campi, [], cu.campi).documento.clienteRif;
   const idChiave = trova(campi, ['Chiave documento', 'chiave'], ['short_text', 'text'], cu.campi.chiave).id;
 
-  const out: Mappatura = { righe: [], esclusi: [], note_credito: [], senza_numero: [], conclusi_senza_fattura: 0, stati: new Map() };
+  const out: Mappatura = { righe: [], esclusi: [], note_credito: [], senza_numero: [], conclusi_senza_fattura: 0, stati: new Map(), campiIncasso: { data: Boolean(c.dataIncasso.id), pagata: Boolean(c.pagata.id) } };
   for (const t of task) {
     const testo = (id?: string): string => {
       const v = id ? t.campi[id] : null;
@@ -178,6 +188,10 @@ export function mappaStorico(lettura: LetturaStorico, cu: ClickUpCfg, oggi: stri
       dataFt: giorno(c.data.id),
       totalePf: importo(c.totaleProforma.id),
       totaleFt: importo(testo(c.totale.id) !== '' ? c.totale.id : c.totaleProforma.id),
+      tFattura: importo(c.totale.id),
+      numeroNota: intero(idNota),
+      totaleNota: importo(idTotaleNota),
+      dataNota: giorno(idDataNota),
       incasso: incassoScritto,
       incassoSegnato: testo(c.dataIncasso.id) !== '' || vero(t.campi[c.pagata.id ?? '']),
       ...(/^\d{4}$/.test(testo(idAnno)) ? { anno: Number(testo(idAnno)) } : {}),
@@ -216,7 +230,8 @@ export function mappaStorico(lettura: LetturaStorico, cu: ClickUpCfg, oggi: stri
         const g = incassoScritto ?? giorno(c.data.id) ?? data!;
         if (g <= oggi) incasso = g;
       }
-      const statoRiga = tipo === 'fattura' ? 'inviato_sdi' : stato === 'annullata' ? 'annullato' : 'creato';
+      // Fattura "pf inviata" o "pagata": non ancora inviata allo SDI, come la seguirà l'allineamento (#207).
+      const statoRiga = tipo === 'fattura' ? (stato === 'aperta' || stato === 'pagata' ? 'creato' : 'inviato_sdi') : stato === 'annullata' ? 'annullato' : 'creato';
       out.righe.push({ ...voce, tipo, anno: anno!, numero, data: data!, totale: totale!, stato: statoRiga, attivita, incasso });
     };
 

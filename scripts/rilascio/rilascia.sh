@@ -145,7 +145,7 @@ metti_file conta_storico.sql < "$S/scripts/rilascio/conta-storico.sql"
 # si spengono dal portale (#187). Qui si toglie quel controllo e resta ciò che garantisce lo schema.
 sed '/UNION ALL SELECT 7,/,/= ARRAY\[/d' "$S/scripts/rilascio/verifica-007.sql" > "$CARTELLA_TMP/verifica_007.sql"
 metti_file verifica_007.sql < "$CARTELLA_TMP/verifica_007.sql"
-for n in 008 010 012; do metti_file "verifica_$n.sql" < "$S/scripts/rilascio/verifica-$n.sql"; done
+for n in 008 010 012 013; do metti_file "verifica_$n.sql" < "$S/scripts/rilascio/verifica-$n.sql"; done
 # La 005 non ha uno script di verifica proprio: si controlla qui, in sola lettura, che le sue tabelle ci siano.
 metti_file verifica_005.sql <<'SQL'
 SET TRANSACTION READ ONLY;
@@ -206,7 +206,7 @@ richiedi fatturazione-secrets PG_DB PG_USER PG_PASS APP_PG_USER APP_PG_PASS
 [ "$MANCA" = 0 ] || { echo "STOP: mancano dei Secret. Non ho cambiato nulla."; exit 1; }
 if [ "$FASE" = controlla ]; then echo "ESITO: OK controlla $TAG (commit, immagini protette e Secret)"; exit 0; fi
 
-for n in 005 007 008 010 012; do
+for n in 005 007 008 010 012 013; do
   echo "== verifica migrazione $n"
   verifica_sql "verifica_$n.sql" || { echo "STOP: la migrazione $n non risulta applicata e verificata. Non ho cambiato il servizio."; exit 1; }
 done

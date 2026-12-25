@@ -228,7 +228,7 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
   nota_credito_bloccata: { gravita: 'errore', titolo: 'Nota di credito non emessa: nella lista "proforme e fatture" mancano o sono doppi alcuni campi (tipo-doc, nr-nota, t-nota, d-nota, nota-fatt, cliente-rif) o la voce nota-credito di tipo-doc; nessun numero consumato' },
   fattura_pagata_senza_data_incasso: { gravita: 'errore', titolo: 'Fattura: la task è segnata pagata ma la data di incasso è vuota, quindi nel DB la fattura non risulta pagata: da registrare dal portale' },
   migrazione_012_mancante: { gravita: 'errore', titolo: 'Migrazione 012 mancante: l’attività dei documenti non si aggiorna nel database da ClickUp (a schermo si vede comunque); applicarla col Job (docs/migrazione-012.md)' },
-  documento_diverso_in_clickup: { gravita: 'errore', titolo: 'ClickUp: numero, data o totale di un documento non coincidono con quelli registrati; nel database non è stato cambiato nulla' },
+  documento_diverso_in_clickup: { gravita: 'errore', titolo: 'ClickUp: il numero di un documento non coincide con quello registrato; nel database non è stato cambiato nulla' },
   allineamento_frenato: { gravita: 'errore', titolo: 'ClickUp: la lettura trova molte meno task del solito; documenti non aggiornati finché non tornano' },
   allineamento_fallito: { gravita: 'errore', titolo: 'ClickUp: l’aggiornamento dei documenti non riesce da più tentativi; in Fatturazione lo stato risulta "Non verificato"' },
   clickup_documenti_da_sistemare: { gravita: 'normale', titolo: 'ClickUp: ci sono documenti da sistemare (elenco in Fatturazione)' },

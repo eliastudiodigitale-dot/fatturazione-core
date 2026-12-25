@@ -170,6 +170,24 @@ export async function registraPagamento(db: Interrogabile, docId: string | numbe
   return { inserito: true, aggiornato: true };
 }
 
+/**
+ * L'incasso di una fattura come lo dice ClickUp (#207), quando cambia: data nuova, cambiata o rimessa. `pagamenti` è append-only (solo INSERT): ogni data
+ * nuova è una riga in più, senza riferimento esterno; un documento con totale 0 non ne ha. Il metodo di un incasso già registrato resta.
+ */
+export async function impostaIncasso(db: Interrogabile, docId: string | number, p: { data: string; totale: number; da: string }): Promise<void> {
+  await db.query(`UPDATE documenti SET data_pagamento = $2::date, metodo_pagamento = COALESCE(metodo_pagamento, 'altro'), pagato_registrato_da = $3 WHERE id = $1`, [docId, p.data, p.da]);
+  if (p.totale > 0)
+    await db.query(
+      `INSERT INTO pagamenti (documento_id, importo, data, metodo, registrato_da) SELECT id, $2, $3::date, metodo_pagamento, $4 FROM documenti WHERE id = $1`,
+      [docId, p.totale, p.data, p.da],
+    );
+}
+
+/** L'incasso tolto in ClickUp: le righe di `pagamenti` restano. */
+export async function togliIncasso(db: Interrogabile, docId: string | number): Promise<void> {
+  await db.query(`UPDATE documenti SET data_pagamento = NULL, metodo_pagamento = NULL, pagato_registrato_da = NULL WHERE id = $1`, [docId]);
+}
+
 /** Totale di un documento (somma delle righe) in euro, per l'importo predefinito. */
 export const totaleDocumento = (d: Pick<RigaDocumento, 'totale'>): number => Number(d.totale);
 

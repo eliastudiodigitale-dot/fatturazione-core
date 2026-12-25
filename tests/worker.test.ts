@@ -2,7 +2,9 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import pg from 'pg';
 import { transitoProcesso } from '../src/transito.js';
-import { FONTI_INTERNE, giroWorker, type DepsWorker } from '../src/worker.js';
+import { mezzanotteRoma } from '../src/api-crm.js';
+import type { Documento } from '../src/documenti.js';
+import { FONTI_INTERNE, giroWorker, taskDaDocumento, type DepsWorker } from '../src/worker.js';
 import { riconcilia } from '../src/riconciliazione.js';
 import { LOCK_CLICKUP } from '../src/db.js';
 import { ClickUpFinto, admin, cfgTest, logMuto, notificheFinte, poolApp, riservaTest, svuota } from './helpers.js';
@@ -131,5 +133,22 @@ describe('worker ClickUp: campi della numerazione configurati (#192)', () => {
     expect(await giroWorker(d, FONTI_INTERNE)).toEqual({ creati: 0 });
     expect(api.task.size).toBe(0);
     expect((await stati())[0]!.stato).toBe('riservato');
+  });
+});
+
+describe('d-incasso delle task di Stripe e GoCardless', () => {
+  const campi = { ...cfgTest().clickup!.campi, dataIncasso: 'campo-incasso', dataDocumento: 'campo-doc' };
+  const doc = (fonte: string, data_pagamento: Date | string | null): Documento =>
+    ({ ref: 'x', tipo: 'fattura', anno: 2030, numero: 1, fonte, totale: '10.00', business: null, payload: {}, data_riserva: new Date('2030-03-01T10:00:00Z'), data_pagamento }) as unknown as Documento;
+  const valore = (d: Documento, id: string) => taskDaDocumento(d, { campi } as unknown as DepsWorker['cfg']).campi.find((c) => c.id === id)?.value;
+
+  it.each(['stripe', 'gocardless'])('%s: è il giorno di data_pagamento, non quello della riserva', (fonte) => {
+    // Come la legge pg (Date a mezzanotte locale) e come testo.
+    for (const g of [new Date(2030, 2, 5), '2030-03-05']) expect(valore(doc(fonte, g), 'campo-incasso')).toBe(mezzanotteRoma('2030-03-05').getTime());
+    expect(valore(doc(fonte, '2030-03-05'), 'campo-doc')).toBe(Date.parse('2030-03-01T10:00:00Z'));
+  });
+
+  it('senza data_pagamento resta la data del documento', () => {
+    expect(valore(doc('stripe', null), 'campo-incasso')).toBe(Date.parse('2030-03-01T10:00:00Z'));
   });
 });
