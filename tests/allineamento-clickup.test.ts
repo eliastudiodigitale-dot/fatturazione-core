@@ -131,10 +131,10 @@ function task(finto: ClickUpFinto, id: string, o: T): TaskCrm {
   });
 }
 
-async function monta(logger?: unknown, { caldo = true, otp = false } = {}) {
+async function monta(logger?: unknown, { caldo = true, otp = false, env = {} as Record<string, string> } = {}) {
   const finto = new ClickUpFinto();
   finto.campiPerLista.set(DOC, CAMPI);
-  const cfg = cfgTest(ENV);
+  const cfg = cfgTest({ ...ENV, ...env });
   const notif = notificheFinte();
   const orologio = { salto: 0 };
   const lettore = { campiLista: (l: string) => finto.campiLista(l), nomeSpazio: (s: string) => finto.nomeSpazio(s), taskDocumenti: (l: string) => finto.elencaTaskCrm(l) };
@@ -1309,6 +1309,207 @@ describe('POST /v1/documenti: attività controllata anche per la fonte clickup',
     expect(await contatori()).toEqual([]);
     const si = await m.app.inject({ method: 'POST', url: '/v1/documenti', headers: AUTH.n8n, payload: busta(VISUAL) });
     expect(si.statusCode).toBe(200);
+    await m.app.close();
+  });
+});
+
+describe('numeri doppi in elenco (#194)', () => {
+  type Solo = { tipo: string; anno: number; numero: number; url: string; gruppo: string | null; business: string | null; totale: number | null; data_riserva: string | null; cliente: string | null; numero_doppio: boolean };
+  type Riga = { numero: number; numero_doppio?: boolean };
+  const solo = (o: { solo_clickup?: Solo[] }) => (o.solo_clickup ?? []).map((x) => x.url.split('/').pop()!).sort();
+  const segnati = (o: { documenti: Riga[] }) => o.documenti.filter((d) => d.numero_doppio).map((d) => d.numero);
+  const nove = (o: Partial<T> = {}): T => ({ pf: 9, anno: P, biz: 'visual', ...o });
+  const giro = async (tasks: Record<string, T>) => {
+    const m = await monta();
+    for (const [id, o] of Object.entries(tasks)) task(m.finto, id, o);
+    await m.al.giro();
+    return m;
+  };
+
+  it('nessuna riga nel DB: le due task stanno in elenco a parte, con i dati di ClickUp; il DB e i conteggi restano vuoti', async () => {
+    const m = await giro({ una: nove({ cliente: 'Mario Rossi' }), due: nove({ totale: null, data: null, stato: 'pagata', tipoStato: 'done', biz: undefined }) });
+    const o = await elenco(m);
+    expect(o).toMatchObject({ documenti: [], totale: 0, somma: 0 });
+    expect(solo(o)).toEqual(['due', 'una']);
+    expect(o.solo_clickup[0]).toEqual({ tipo: 'proforma', anno: P, numero: 9, data_riserva: `${P}-03-10`, totale: 100, business: VISUAL, gruppo: 'da_pagare', numero_doppio: true, url: 'https://app.clickup.com/t/una', cliente: 'Mario Rossi' });
+    expect(o.solo_clickup[1]).toMatchObject({ data_riserva: null, totale: null, business: null, gruppo: 'pagato', cliente: null });
+    expect(await documenti()).toEqual([]);
+    nienteScritture(m.finto);
+    await m.app.close();
+  });
+
+  it('una nel DB: la riga ha il segnale, le altre (tre in tutto) stanno solo in ClickUp; totale, somma, CSV, riepilogo e Oggi invariati', async () => {
+    const m = await giro({ prima: { pf: 9, ft: 3, anno: P, biz: 'visual', stato: 'completato' } });
+    const viste = async () => ({
+      csv: (await get(m, '/dashboard/api/export/documenti')).body,
+      riepilogo: (await get(m, `/dashboard/api/documenti-riepilogo?anno=${P}`)).json(),
+      oggi: { ...(await get(m, '/dashboard/api/oggi')).json(), generato_il: null },
+    });
+    const prima = await viste();
+    const e0 = await elenco(m);
+    expect([segnati(e0), solo(e0)]).toEqual([[], []]);
+    task(m.finto, 'due', nove());
+    task(m.finto, 'tre', nove({ ft: 3, stato: 'complete', tipoStato: 'closed' }));
+    await m.al.giro();
+    const o = await elenco(m);
+    expect(segnati(o).sort()).toEqual([3, 9]);
+    expect([o.totale, o.somma]).toEqual([e0.totale, e0.somma]);
+    expect(o.solo_clickup.map((x: Solo) => `${x.tipo} ${x.numero} ${x.url.split('/').pop()}`).sort()).toEqual(['fattura 3 tre', 'proforma 9 due', 'proforma 9 tre']);
+    expect(await viste()).toEqual(prima);
+    expect(await documenti()).toHaveLength(2);
+    // Con la seconda pagina le righe solo ClickUp ci sono ancora e il segnale resta.
+    const pagina = await elenco(m, '?limite=1&offset=1');
+    expect([pagina.documenti.length, pagina.totale, pagina.solo_clickup.length]).toEqual([1, 2, 3]);
+    await m.app.close();
+  });
+
+  it('archiviate superate, note di credito, task senza anno sicuro e concluso-cash non fanno un doppio; due sole archiviate sì', async () => {
+    const m = await giro({
+      viva: nove(), copia: nove({ archiviata: true }),
+      nc: { pf: 9, anno: P, nota: 1, tipoDoc: 'nota-credito' },
+      senzaAnno: { pf: 9, data: null, biz: 'visual' },
+      sporca: { pf: 9, anno: 24, biz: 'visual' },
+      sola: { pf: 5, anno: P, biz: 'visual' }, cash: { pf: 5, anno: P, biz: 'visual', stato: 'concluso-cash', tipoStato: 'done' },
+      a: { pf: 6, anno: P, archiviata: true }, b: { pf: 6, anno: P, archiviata: true },
+    });
+    const o = await elenco(m);
+    expect(solo(o)).toEqual(['a', 'b']);
+    expect(segnati(o)).toEqual([]);
+    // La concluso-cash non si vede, ma per l'ingresso nel DB il numero resta doppio come prima.
+    expect((await sistemare(m))['sola']).toBe('numero doppio in ClickUp');
+    await m.app.close();
+  });
+
+  it('la bozza si conta e si mostra "Bozza"; dopo la correzione in ClickUp "Aggiorna" toglie il segnale', async () => {
+    const m = await giro({ viva: nove() });
+    const b = task(m.finto, 'bz', nove({ stato: 'bozza', tipoStato: 'open' }));
+    await m.al.giro();
+    const o = await elenco(m);
+    expect(segnati(o)).toEqual([9]);
+    expect(o.solo_clickup).toEqual([expect.objectContaining({ gruppo: 'bozza', url: 'https://app.clickup.com/t/bz' })]);
+    b.campi['campo-nr-p'] = '10';
+    b.modificata = new Date();
+    const r = await m.app.inject({ method: 'POST', url: '/dashboard/api/documenti-aggiornamento', headers: OWNER });
+    expect(r.json()).toEqual({ esito: 'aggiornato' });
+    const dopo = await elenco(m);
+    expect(segnati(dopo)).toEqual([]);
+    expect(dopo.solo_clickup).toBeUndefined();
+    await m.app.close();
+  });
+
+  it('gli stessi filtri dell’elenco, sul solo ClickUp; origine, pagamento, scadenza e "da fatturare" la svuotano', async () => {
+    // Con la lista CLIENTI il filtro per nome funziona come sulle righe del DB.
+    const m = await monta(undefined, { env: { CLICKUP_LIST_ID_CLIENTI: 'lista-clienti' } });
+    m.finto.aggiungiCrm('lista-clienti', { id: 'c1', nome: 'Mario Rossi' });
+    for (const [id, o] of Object.entries({
+      una: nove({ cliente: 'Mario Rossi', data: `${P}-03-10` }),
+      due: nove({ totale: 300, data: `${P}-05-20`, stato: 'completato', biz: 'reti' }),
+      tre: nove({ totale: 50, data: `${P}-04-01`, stato: 'annullata', tipoStato: 'unstarted' }),
+    })) task(m.finto, id, o);
+    await m.al.giro();
+    const casi: [string, string[]][] = [
+      ['', ['due', 'tre', 'una']],
+      ['tipo=proforma', ['due', 'tre', 'una']],
+      ['tipo=fattura', []],
+      [`anno=${P}`, ['due', 'tre', 'una']],
+      [`anno=${P - 1}`, []],
+      [`da=${P}-04-01`, ['due', 'tre']],
+      [`a=${P}-04-01`, ['tre', 'una']],
+      ['importo_min=100', ['due', 'una']],
+      ['importo_max=100', ['tre', 'una']],
+      [`q=9/${P}`, ['due', 'tre', 'una']],
+      ['q=77', []],
+      [`business=${RETI}`, ['due']],
+      ['gruppo=completo', ['due']],
+      ['gruppo=annullato,da_pagare', ['tre', 'una']],
+      ['stato=annullato', ['tre']],
+      ['stato=cu:completato', ['due']],
+      ['stato=creato', []],
+      ['cliente=rossi', ['una']],
+      ['fonte=storico', []],
+      ['pagamento=da_pagare', []],
+      [`scadenza_da=${P}-01-01`, []],
+      ['da_fatturare=1', []],
+    ];
+    for (const [q, attese] of casi) {
+      const r = await get(m, `/dashboard/api/documenti?${q}`);
+      expect([q, r.statusCode, solo(r.json())]).toEqual([q, 200, attese]);
+    }
+    const ordine = async (o: string) => ((await elenco(m, `?ordine=${o}`)).solo_clickup as Solo[]).map((x) => x.url.split('/').pop());
+    expect(await ordine('recenti')).toEqual(['due', 'tre', 'una']);
+    expect(await ordine('vecchi')).toEqual(['una', 'tre', 'due']);
+    expect(await ordine('importo')).toEqual(['due', 'una', 'tre']);
+    await m.app.close();
+  });
+
+  it('chi non è owner: contano solo le task delle sue attività, mai quelle ignote; con una sola visibile nessun segnale', async () => {
+    const m = await giro({ mia: nove() });
+    task(m.finto, 'altrui', nove({ biz: 'reti' }));
+    task(m.finto, 'ignota', nove({ biz: undefined }));
+    await m.al.giro();
+    for (const chi of [AMM, AMM_VECCHIA]) {
+      const o = await elenco(m, '', chi);
+      expect(o.documenti).toHaveLength(1);
+      expect([segnati(o), o.solo_clickup]).toEqual([[], undefined]);
+    }
+    expect(solo(await elenco(m))).toEqual(['altrui', 'ignota']);
+    task(m.finto, 'seconda', nove());
+    await m.al.giro();
+    const o = await elenco(m, '', AMM);
+    expect([segnati(o), solo(o)]).toEqual([[9], ['seconda']]);
+    expect(JSON.stringify(o)).not.toMatch(/altrui|ignota/);
+    expect(solo(await elenco(m))).toEqual(['altrui', 'ignota', 'seconda']);
+    await m.app.close();
+  });
+
+  it('documento nel portale con il numero cambiato in ClickUp, già di un’altra task: tutte e due in elenco, la riga del DB senza segnale', async () => {
+    const m = await monta();
+    const mia = task(m.finto, 'mia', nove({ chiave: `proforma|${P}|9` }));
+    await m.al.giro();
+    expect((await doc('proforma', 9)).clickup_task_id).toBe('mia');
+    mia.campi['campo-nr-p'] = '10';
+    task(m.finto, 'altra', nove({ pf: 10 }));
+    await m.al.giro();
+    const o = await elenco(m);
+    expect(o.documenti.map((d: Riga) => [d.numero, d.numero_doppio ?? false])).toEqual([[9, false]]);
+    expect(solo(o)).toEqual(['altra', 'mia']);
+    expect(o.solo_clickup.map((x: Solo) => x.numero)).toEqual([10, 10]);
+    await m.app.close();
+  });
+
+  it('la task con la Chiave di un documento in lavorazione con quel numero conta, ma non ha una riga a parte', async () => {
+    const m = await monta();
+    await contatore('proforma', 6);
+    await delServizio('dashboard|riservato', 'proforma', null); // 7, riservato e senza task
+    task(m.finto, 'sua', { pf: 7, anno: Y, data: oggiRoma(), biz: 'visual', chiave: `proforma|${Y}|7` });
+    task(m.finto, 'altra', { pf: 7, anno: Y, data: oggiRoma(), biz: 'visual' });
+    await m.al.giro();
+    const o = await elenco(m);
+    expect([segnati(o), solo(o)]).toEqual([[7], ['altra']]);
+    await m.app.close();
+  });
+
+  it('chi non è owner conta anche la task che vede solo perché è di un suo documento del DB', async () => {
+    const m = await monta();
+    const mia = task(m.finto, 'mia', nove());
+    await m.al.giro();
+    delete mia.campi['biz']; // in ClickUp non ha più l'attività: resta quella del documento
+    task(m.finto, 'seconda', nove());
+    await m.al.giro();
+    const o = await elenco(m, '', AMM);
+    expect([segnati(o), solo(o)]).toEqual([[9], ['seconda']]);
+    await m.app.close();
+  });
+
+  it('"Anno" non valido o lontano dalla data: non conta, anche se la task è scartata prima per un altro motivo', async () => {
+    const m = await giro({
+      viva: nove(),
+      bozza: nove({ anno: 24, stato: 'bozza', tipoStato: 'open' }),
+      ignoto: nove({ stato: 'stato nuovo', tipoStato: 'closed', data: `${P - 5}-03-10` }),
+      manca: nove({ totale: null, data: `${P - 5}-03-10` }),
+    });
+    const o = await elenco(m);
+    expect([segnati(o), o.solo_clickup]).toEqual([[], undefined]);
     await m.app.close();
   });
 });

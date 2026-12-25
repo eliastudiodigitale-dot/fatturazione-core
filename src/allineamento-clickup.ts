@@ -5,6 +5,7 @@
 //  - documenti di ClickUp che nel DB non ci sono: inseriti (fonte `storico`) quando numero, anno, data e totale sono validi e la task è ferma da almeno
 //    5 minuti (senza data di modifica: due giri uguali); quelli che non si possono inserire stanno nell'elenco "Da sistemare in ClickUp".
 //  - promemoria di incasso e SDI (#203, #205) sugli stessi stati letti, solo nei giri che possono scrivere.
+//  - numeri doppi (#194): quali task hanno lo stesso tipo, anno e numero, per mostrarle in elenco (src/fatture.ts). Solo in RAM, mai nel DB.
 // In RAM: id della task -> stato, attività, numeri (mai nomi). I nomi compaiono solo nell'elenco "Da sistemare", in RAM, rifatto a ogni lettura (#59, #74).
 import type pg from 'pg';
 import { mezzanotteRoma } from './api-crm.js';
@@ -18,7 +19,7 @@ import { provaLockDocumento, type LockDocumento } from './lock-documento.js';
 import type { Notificatore } from './notifiche.js';
 import { oggiRoma, registraPagamento } from './pagamenti.js';
 import { promemoriaDovuti } from './promemoria-fatturazione.js';
-import { SIGNIFICATO_NASCOSTO, leggiStorico, mappaStorico, significato as significatoStato, type EsclusoStorico, type LettoreStorico, type Mappatura, type RigaStorico, type StatoTask } from './storico-clickup.js';
+import { SIGNIFICATO_NASCOSTO, leggiStorico, mappaStorico, significato as significatoStato, type EsclusoStorico, type LettoreStorico, type Mappatura, type RigaStorico, type SignificatoStato, type StatoTask, type TipoStorico } from './storico-clickup.js';
 
 /** Secondi tra due giri automatici. */
 export const INTERVALLO_ALLINEAMENTO_SEC = 300;
@@ -59,6 +60,26 @@ export interface VistaClickUp {
 }
 
 export const urlTask = (taskId: string) => `https://app.clickup.com/t/${encodeURIComponent(taskId)}`;
+
+/** Una task di un numero doppio. `propria`: la sua Chiave documento dice che è di un documento del portale con quello stesso tipo, anno e numero. */
+export interface TaskNumero {
+  task_id: string;
+  tipo: TipoStorico;
+  anno: number;
+  numero: number;
+  propria: boolean;
+}
+
+/** La stessa con ciò che ClickUp dice di lei, com'è in RAM. Nessun nome. */
+export interface TaskDoppia extends TaskNumero {
+  data: string | null;
+  totale: number | null;
+  /** null: stato non riconosciuto, o lettura non recente. */
+  significato: SignificatoStato | null;
+  attivita: string | null;
+  incassoSegnato: boolean;
+  url: string;
+}
 
 interface Deps {
   pool: pg.Pool;
@@ -131,6 +152,8 @@ interface PianoStorico {
   da_sistemare: EsclusoStorico[];
   /** Task senza numero che il DB non conosce: solo per il conteggio. */
   senza_numero: number;
+  /** Numeri che in ClickUp stanno su due o più task (#194): un gruppo per tipo, anno e numero. */
+  doppi: TaskNumero[][];
 }
 
 const NON_COLLEGATA = 'numero già nel portale, senza task collegata';
@@ -188,7 +211,22 @@ export async function confrontaStorico(db: Interrogabile, m: Mappatura, oggi: st
     return altre.length === 1 && (perChiave.has(k) || !conTaskETipo.has(`${e.tipo}|${altre[0]}`));
   };
 
-  const piano: PianoStorico = { da_importare: [], da_sistemare: [], senza_numero: m.senza_numero.filter((id) => !conTask.has(id)).length };
+  // Numeri doppi da mostrare (#194): le task non archiviate e le archiviate non superate. Fuori le note di credito, le task senza anno sicuro e le
+  // "concluso-cash", che il portale non mostra; non cambia nulla di ciò che entra nel DB o finisce in "da sistemare".
+  const perNumero = new Map<string, Map<string, TaskNumero>>();
+  for (const x of [...m.righe, ...m.esclusi]) {
+    const { task_id, tipo, anno, numero } = x;
+    if (tipo === 'nota_credito' || anno === null || numero === null || numero <= 0 || ('annoSporco' in x && x.annoSporco)) continue;
+    if (superata(x) || m.stati.get(task_id)?.significato === SIGNIFICATO_NASCOSTO) continue;
+    const k = chiaveDocumento(tipo, anno, numero);
+    // Chiave di un documento di quel numero, della task o in lavorazione: è lui. Con un altro numero la task si mostra.
+    const d = x.chiavi.includes(k) ? perChiave.get(k) : undefined;
+    const propria = d !== undefined && (d.clickup_task_id === task_id || inLavorazione(d));
+    perNumero.set(k, (perNumero.get(k) ?? new Map()).set(task_id, { task_id, tipo, anno, numero, propria }));
+  }
+  const doppi = [...perNumero.values()].filter((g) => g.size > 1).map((g) => [...g.values()]);
+
+  const piano: PianoStorico = { da_importare: [], da_sistemare: [], senza_numero: m.senza_numero.filter((id) => !conTask.has(id)).length, doppi };
   for (const e of [...m.esclusi, ...m.note_credito]) {
     if (superata(e)) continue;
     if (conTaskETipo.has(`${e.tipo}|${e.task_id}`)) continue;
@@ -316,6 +354,7 @@ export function creaAllineamento(deps: Deps) {
   let fallimenti = 0;
   let sistemare: EsclusoStorico[] = [];
   let senzaNumero = 0;
+  let doppi: TaskNumero[][] = [];
   const sistemareVisti = new Set<string>();
   const avvisati = new Set<string>();
   let inVolo: Promise<void> | null = null;
@@ -532,6 +571,7 @@ export function creaAllineamento(deps: Deps) {
     // Le voci di un documento nascosto non compaiono: di un numero doppio restano solo le altre.
     sistemare = [...piano.da_sistemare, ...nonEntrate].filter((e) => !inScrittura(e.task_id) && !nascosta(e.task_id));
     senzaNumero = piano.senza_numero;
+    doppi = piano.doppi;
     scadenzaNomi = inizio + NOMI_MAX_MS;
     clearTimeout(timerNomi);
     timerNomi = setTimeout(scordaNomi, Math.max(0, scadenzaNomi - ora()));
@@ -689,6 +729,27 @@ export function creaAllineamento(deps: Deps) {
       };
     },
     senzaNumero: (): number => senzaNumero,
+    /** Numeri doppi dell'ultima lettura (#194), con i dati delle task. Il significato vale solo se la lettura è recente, come per le righe del DB. */
+    doppi: (): TaskDoppia[][] =>
+      doppi.map((g) =>
+        g.flatMap((x) => {
+          const t = voce(x.task_id);
+          if (!t) return [];
+          const pf = x.tipo === 'proforma';
+          return [
+            {
+              ...x,
+              // Come in mappaStorico: una fattura senza d-fattura ha la data del documento.
+              data: (pf ? t.dataPf : (t.dataFt ?? t.dataPf)) ?? null,
+              totale: (pf ? t.totalePf : t.totaleFt) ?? null,
+              significato: appena(x.task_id) || fresco() ? (t.significato ?? null) : null,
+              attivita: t.attivita,
+              incassoSegnato: t.incassoSegnato,
+              url: urlTask(x.task_id),
+            },
+          ];
+        }),
+      ),
     daSistemare(): EsclusoStorico[] {
       if (ora() >= scadenzaNomi) scordaNomi();
       return sistemare;

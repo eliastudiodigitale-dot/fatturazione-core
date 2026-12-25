@@ -50,9 +50,19 @@ function fat_pillole(legenda,voci,acceso,scegli){
   fs.segna();
   return fs;
 }
+function fat_doppio(x){return x.numero_doppio?E('span',null,[T(' '),tag('Numero doppio','ambra')]):null;}
+/** Task di ClickUp con un numero doppio che nel portale non c'è (#194): solo lettura, con il collegamento; nessun dettaglio e nessuna azione. */
+function fat_rigaClickUp(x,clientiStato){
+  return E('tr',{class:x.gruppo==='annullato'?'ann':''},[
+    E('td',{class:'nb'},[E('b',{text:(x.tipo==='fattura'?'Fattura ':'Proforma ')+x.numero+'/'+x.anno}),fat_doppio(x)]),E('td',null,fat_cellaCliente(x,clientiStato)),E('td',{class:'mut',text:giorno(x.data_riserva)}),
+    E('td',{text:bizDoc(x.business)}),E('td',null,fat_link(x.url)),E('td',null,fat_stato(x)),
+    E('td'),
+    E('td',{class:'n num',text:x.totale==null?'-':euro2(x.totale)})
+  ]);
+}
 function fat_riga(x,clientiStato){
   return E('tr',{class:'cl'+(x.gruppo==='annullato'?' ann':''),on:{click:function(){dettaglioDocumento(x.ref);}}},[
-    E('td',{class:'nb'},E('b',null,E('button',{type:'button',class:'rl',text:(x.tipo==='fattura'?'Fattura ':x.tipo==='nota_credito'?'Nota di credito ':'Proforma ')+x.numero+'/'+x.anno,on:{click:function(ev){ev.stopPropagation();dettaglioDocumento(x.ref);}}}))),E('td',null,fat_cellaCliente(x,clientiStato)),E('td',{class:'mut',text:giorno(x.data_riserva)}),
+    E('td',{class:'nb'},[E('b',null,E('button',{type:'button',class:'rl',text:(x.tipo==='fattura'?'Fattura ':x.tipo==='nota_credito'?'Nota di credito ':'Proforma ')+x.numero+'/'+x.anno,on:{click:function(ev){ev.stopPropagation();dettaglioDocumento(x.ref);}}})),fat_doppio(x)]),E('td',null,fat_cellaCliente(x,clientiStato)),E('td',{class:'mut',text:giorno(x.data_riserva)}),
     E('td',{text:bizDoc(x.business)}),E('td',null,tag(x.fonte)),E('td',null,fat_stato(x)),
     E('td',{class:'nb'},fat_cellaPagamento(x)),
     E('td',{class:'n num',text:euro2(Number(x.totale))})
@@ -123,9 +133,11 @@ function fatture(){
     };
     var vuotoBox=E('div'),altriBox=E('div'),sisBox=E('div');
     var disegna=function(x){
-      corpo.textContent='';f.righe.forEach(function(r){corpo.appendChild(fat_riga(r,x.clienti_stato));});
+      var soloCu=x.solo_clickup||[];
+      corpo.textContent='';soloCu.forEach(function(r){corpo.appendChild(fat_rigaClickUp(r,x.clienti_stato));});
+      f.righe.forEach(function(r){corpo.appendChild(fat_riga(r,x.clienti_stato));});
       vuotoBox.textContent='';
-      if(!f.righe.length)vuotoBox.appendChild(vuoto('Nessun documento con questi filtri','I documenti compaiono quando Stripe, GoCardless, n8n o il portale li emettono.','fatture'));
+      if(!f.righe.length&&!soloCu.length)vuotoBox.appendChild(vuoto('Nessun documento con questi filtri','I documenti compaiono quando Stripe, GoCardless, n8n o il portale li emettono.','fatture'));
       altriBox.textContent='';
       if(f.righe.length<x.totale)altriBox.appendChild(E('div',{class:'more'},btn('Carica altri ('+num(x.totale-f.righe.length)+')',function(){f.offset=f.righe.length;carica();},'sm')));
       var sistemare=fat_daSistemare(x.da_sistemare,x.senza_numero);

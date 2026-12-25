@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Rilascio manuale di fatturazione-core (lo lancia solo Elia, dal Mac). Senza registry (decisione #23). Guida: docs/deploy.manifest.md.
-#   scripts/rilascio/rilascia.sh 0.2.3 prepara     test e build dal contenuto di HEAD, immagine per il VPS, import in k3s e protezione. Non cambia il servizio in funzione.
-#   scripts/rilascio/rilascia.sh 0.2.3 invia       solo se l'invio di `prepara` è caduto: rimanda l'immagine già costruita, se porta il commit di HEAD (senza rifare i test).
-#   scripts/rilascio/rilascia.sh 0.2.3 controlla   stesso commit, immagini (nuova e in funzione) presenti e protette, Secret presenti. Sola lettura.
-#   scripts/rilascio/rilascia.sh 0.2.3 applica     verifica le migrazioni 005, 007, 008, 010, 012, salva la configurazione attuale, applica i manifest, attende /readyz.
+#   scripts/rilascio/rilascia.sh 0.2.4 prepara     test e build dal contenuto di HEAD, immagine per il VPS, import in k3s e protezione. Non cambia il servizio in funzione.
+#   scripts/rilascio/rilascia.sh 0.2.4 invia       solo se l'invio di `prepara` è caduto: rimanda l'immagine già costruita, se porta il commit di HEAD (senza rifare i test).
+#   scripts/rilascio/rilascia.sh 0.2.4 controlla   stesso commit, immagini (nuova e in funzione) presenti e protette, Secret presenti. Sola lettura.
+#   scripts/rilascio/rilascia.sh 0.2.4 applica     verifica le migrazioni 005, 007, 008, 010, 012, salva la configurazione attuale, applica i manifest, attende /readyz.
 # Questo script non tocca il database (nessuna migrazione nuova: la 012 è già applicata) e il ritorno è solo l'immagine precedente.
 # Le immagini si proteggono (io.cri-containerd.pinned): sopra il 70% di disco il kubelet cancella quelle non in uso.
 # Si usano solo i file del commit HEAD, che deve essere uguale a origin/main: i file non tracciati non contano. In caso di errore stampa i passi di ritorno
@@ -91,7 +91,7 @@ invia_e_importa() {
   docker save "fatturazione-core:$TAG" | gzip | ssh "$VPS" "umask 077; cat > /tmp/fatturazione-core-$TAG.tar.gz"
   echo "== import in k3s"
   nuovo_remoto
-  printf 'TAG=%s COMMIT=%s\n' "$TAG" "$COMMIT" >> "$CORPO"
+  printf 'TAG=%s COMMIT=%s FASE=%s\n' "$TAG" "$COMMIT" "$FASE" >> "$CORPO"
   corpo_protetta
   cat >> "$CORPO" <<'EOF'
 A="/tmp/fatturazione-core-$TAG.tar.gz"
@@ -106,7 +106,7 @@ sudo k3s ctr -n k8s.io images label "docker.io/library/fatturazione-core:$TAG" i
 protetta "$TAG" || { echo "STOP: l'immagine fatturazione-core:$TAG non risulta protetta (crictl, campo pinned): rifai la fase prepara"; exit 1; }
 mkdir -p "$HOME/rilascio-fatturazione"
 echo "$COMMIT" > "$M"
-echo "ESITO: OK prepara $TAG (commit $COMMIT), immagine protetta. Il servizio in funzione non è cambiato."
+echo "ESITO: OK $FASE $TAG (commit $COMMIT), immagine protetta. Il servizio in funzione non è cambiato."
 EOF
   lancia_remoto
 }

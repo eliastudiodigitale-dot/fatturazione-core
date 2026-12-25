@@ -229,3 +229,24 @@ describe('pillole di Fatturazione', () => {
     expect(FATTURE).toContain("fchip('Anno',anni,f.anno,function(v){f.anno=v;rifai();})");
   });
 });
+
+describe('numeri doppi in elenco (#194)', () => {
+  const soloCu = { tipo: 'proforma', numero: 2, anno: 2000, gruppo: 'bozza', totale: null, data_riserva: null, business: null, numero_doppio: true, url: 'https://app.clickup.com/t/b', cliente: 'Cliente Finto' };
+  const conClickUp = async (righe: unknown[], extra: Record<string, unknown>) => {
+    const t = await monta();
+    t.clic('Stato:bozza');
+    t.chiamate[0]!.ok({ ...t.risposta(righe), ...extra });
+    await t.attesa();
+    return t;
+  };
+
+  it('riga solo ClickUp in testa con etichetta e collegamento; da sola non dice "Nessun documento"', async () => {
+    const t = await conClickUp([{ ...riga(2, 'da_pagare'), numero_doppio: true }], { solo_clickup: [soloCu] });
+    expect(t.righe()).toHaveLength(2);
+    expect(t.righe()[0]).toMatch(/Proforma 2\/2000.*Numero doppio.*Cliente Finto.*Apri in ClickUp.*Bozza/);
+    expect(t.righe()[1]).toContain('Numero doppio');
+    const solo = await conClickUp([], { solo_clickup: [soloCu] });
+    expect(solo.righe()).toHaveLength(1);
+    expect(solo.pg.textContent).not.toContain('Nessun documento');
+  });
+});

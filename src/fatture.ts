@@ -1,9 +1,11 @@
 // Sezione Fatturazione del portale (#46): letture filtrabili (le scritture stanno in api-fatture.ts e pagamenti.ts). Chi non vede gli importi (ruolo assistenza) non ha questa sezione.
-import type { Allineamento, VistaClickUp } from './allineamento-clickup.js';
+import type { Allineamento, TaskDoppia, VistaClickUp } from './allineamento-clickup.js';
+import { mezzanotteRoma } from './api-crm.js';
 import type { Interrogabile } from './db.js';
 import type { Tipo } from './config.js';
 import { ErroreCrm, nonDisponibile } from './crm-ops.js';
 import type { ClientiDocumenti, SchedaCliente, StatoClienti } from './clienti-documenti.js';
+import { chiaveDocumento } from './clickup.js';
 import { COLONNE_PAGAMENTO, STATO_PAGAMENTO, type StatoPagamento } from './pagamenti.js';
 import { gruppoDocumento, gruppoStato, type Gruppo } from './stato-gruppi.js';
 import type { Stato } from './stati.js';
@@ -79,6 +81,71 @@ function conClickUp<T extends Record<string, unknown>>(x: T, ambito: Ambito, al?
   return { ...x, business, ...(vista ? { clickup: vista } : {}) };
 }
 
+type RigaClickUp = TaskDoppia & { gruppo: Gruppo | null };
+
+/**
+ * Numeri doppi in ClickUp per chi chiede (#194): le chiavi `tipo|anno|numero` da segnalare e le task di quei numeri che nel DB non ci sono con quel numero. A chi non è
+ * owner contano solo le task delle sue attività (o di un documento che già vede): con una sola task visibile non c'è segnale, che rivelerebbe l'altra.
+ */
+async function numeriDoppi(pool: Interrogabile, ambito: Ambito, al?: Allineamento): Promise<{ chiavi: Set<string>; soloClickUp: RigaClickUp[] }> {
+  const gruppi = al?.doppi() ?? [];
+  if (!al || !gruppi.length) return { chiavi: new Set(), soloClickUp: [] };
+  const nelDb = (
+    await pool.query('SELECT tipo, anno, numero, clickup_task_id, business FROM documenti WHERE clickup_task_id = ANY($1::text[])', [gruppi.flat().map((t) => t.task_id)])
+  ).rows as { tipo: string; anno: number; numero: number; clickup_task_id: string; business: string | null }[];
+  const suoi = await businessDocumenti(pool, ambito);
+  const nascosti = new Set(al.nascosti());
+  const documentiDi = (t: TaskDoppia) => nelDb.filter((d) => d.tipo === t.tipo && d.clickup_task_id === t.task_id);
+  const visibile = (t: TaskDoppia) =>
+    !nascosti.has(t.task_id) && (suoi === null || (t.attivita !== null && suoi.includes(t.attivita)) || documentiDi(t).some((d) => d.business !== null && suoi.includes(d.business)));
+  const doppi = gruppi.map((g) => g.filter(visibile)).filter((g) => g.length > 1);
+  return {
+    chiavi: new Set(doppi.map((g) => chiaveDocumento(g[0]!.tipo, g[0]!.anno, g[0]!.numero))),
+    soloClickUp: doppi
+      .flat()
+      // Fuori solo se il suo documento ha quello stesso numero: cambiato in ClickUp, il numero nuovo non lo mostrerebbe nessuna riga.
+      .filter((t) => !t.propria && !documentiDi(t).some((d) => d.anno === t.anno && d.numero === t.numero))
+      // La bozza di ClickUp si mostra "Bozza"; per il resto valgono le regole di un documento con la sua task.
+      .map((t) => ({ ...t, gruppo: gruppoStato({ stato: t.significato === 'bozza' ? 'riservato' : 'creato', conTask: true, significato: t.significato, pagato: t.tipo === 'fattura' && t.incassoSegnato }) })),
+  };
+}
+
+const ORDINI_CLICKUP: Record<keyof typeof ORDINI, (a: RigaClickUp, b: RigaClickUp) => number> = {
+  recenti: (a, b) => (b.data ?? '').localeCompare(a.data ?? ''),
+  vecchi: (a, b) => (a.data ?? '9999').localeCompare(b.data ?? '9999'),
+  importo: (a, b) => (b.totale ?? -1) - (a.totale ?? -1),
+  numero: (a, b) => b.anno - a.anno || a.tipo.localeCompare(b.tipo) || b.numero - a.numero,
+};
+
+/**
+ * Gli stessi filtri dell'elenco sulle righe che stanno solo in ClickUp. `b` e `delCliente` sono quelli già calcolati per il DB. Origine, pagamento,
+ * scadenza e "da fatturare" esistono solo per i documenti del DB: con uno di questi non ce n'è nessuna.
+ */
+function filtraClickUp(righe: RigaClickUp[], f: FiltroDocumenti, b: string[] | null, delCliente: string[] | null, stati: [string, string][]): RigaClickUp[] {
+  if (f.fonte?.length || f.pagamento?.length || f.scadenzaDa || f.scadenzaA || f.daFatturare) return [];
+  const nomeStato = new Map(stati);
+  const cliente = delCliente && new Set(delCliente);
+  const q = f.q?.toLowerCase();
+  const passa = (x: RigaClickUp) => {
+    if (b !== null && (x.attivita === null || !b.includes(x.attivita))) return false;
+    if (f.tipo?.length && !f.tipo.includes(x.tipo)) return false;
+    // Come per il DB: un annullato vale il valore "annullato", gli altri lo stato di ClickUp (`cu:<nome>`).
+    if (f.stato?.length && !f.stato.includes(x.significato === 'annullata' ? 'annullato' : `cu:${nomeStato.get(x.task_id)}`)) return false;
+    if (f.gruppo?.length && !(x.gruppo && f.gruppo.includes(x.gruppo))) return false;
+    if (f.anno && x.anno !== f.anno) return false;
+    if (f.da || f.a) {
+      if (!x.data) return false;
+      const quando = mezzanotteRoma(x.data).getTime();
+      if ((f.da && quando < Date.parse(f.da)) || (f.a && quando >= Date.parse(f.a))) return false;
+    }
+    if (f.importoMin !== undefined && !(x.totale !== null && x.totale >= f.importoMin)) return false;
+    if (f.importoMax !== undefined && !(x.totale !== null && x.totale <= f.importoMax)) return false;
+    if (q && !`${x.numero}/${x.anno}`.includes(q)) return false;
+    return !cliente || cliente.has(x.task_id);
+  };
+  return righe.filter(passa).sort(ORDINI_CLICKUP[f.ordine ?? 'recenti']);
+}
+
 /** `al` (#191): lo stato mostrato e il filtro Stato seguono ClickUp; i valori `cu:<nome>` del filtro sono gli stati di ClickUp. */
 export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: FiltroDocumenti, esporta = false, clienti?: ClientiDocumenti, al?: Allineamento) {
   richiedi(ambito);
@@ -111,9 +178,11 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
   if (f.a) cond.aggiungi('d.data_riserva < ?::timestamptz', f.a);
   // Il filtro per cliente non passa più dalla copia dei clienti nel DB (#59, #74): si cerca il nome tra i clienti di ClickUp, si prendono i documenti
   // collegati (relazione cliente-rif) e si restringe il DB per id della task. ClickUp giù = 502: un filtro non si ignora in silenzio.
+  let delCliente: string[] | null = null;
   if (f.cliente) {
     if (!clienti) throw nonDisponibile();
-    cond.aggiungi('d.clickup_task_id = ANY(?)', await clienti.documentiDelCliente(f.cliente));
+    delCliente = await clienti.documentiDelCliente(f.cliente);
+    cond.aggiungi('d.clickup_task_id = ANY(?)', delCliente);
   }
   if (f.q) {
     cond.aggiungi(
@@ -153,14 +222,29 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
   const pulite = righe.map(({ n_totale: _n, somma_totale: _s, ...resto }) => resto);
   const mostra = <T extends (typeof pulite)[number]>(x: T) => ({ ...conClickUp(x, ambito, al), gruppo: gruppoDocumento(x as unknown as Parameters<typeof gruppoDocumento>[0], al) });
   if (esporta) return { ...base, documenti: pulite.map(mostra) };
+  // Numeri doppi (#194): il segnale sulle righe del DB e, a parte, le task che stanno solo in ClickUp. Totale, somma e pagine restano quelli del DB.
+  const doppi = await numeriDoppi(pool, ambito, al);
+  const soloClickUp = filtraClickUp(doppi.soloClickUp, f, b, delCliente, noti);
   const letti: { stato: StatoClienti; nomi: Map<string, string> } = clienti
-    ? await clienti.nomi(pulite.map((x) => x.clickup_task_id).filter((t): t is string => Boolean(t)))
+    ? await clienti.nomi([...pulite.map((x) => x.clickup_task_id), ...soloClickUp.map((x) => x.task_id)].filter((t): t is string => Boolean(t)))
     : { stato: 'non_disponibile', nomi: new Map() };
   return {
     ...base,
     /** `ok` o `non_disponibile` (ClickUp non risponde o non è configurato): le righe hanno comunque tutti i dati del DB. */
     clienti_stato: letti.stato,
-    documenti: pulite.map((x) => ({ ...mostra(x), cliente: (x.clickup_task_id && letti.nomi.get(x.clickup_task_id)) || null })),
+    documenti: pulite.map((x) => ({
+      ...mostra(x),
+      cliente: (x.clickup_task_id && letti.nomi.get(x.clickup_task_id)) || null,
+      ...(doppi.chiavi.has(chiaveDocumento(x.tipo as 'proforma' | 'fattura', x.anno as number, x.numero as number)) ? { numero_doppio: true } : {}),
+    })),
+    ...(soloClickUp.length
+      ? {
+          solo_clickup: soloClickUp.map((x) => ({
+            tipo: x.tipo, anno: x.anno, numero: x.numero, data_riserva: x.data, totale: x.totale, business: x.attivita, gruppo: x.gruppo,
+            numero_doppio: true, url: x.url, cliente: letti.nomi.get(x.task_id) ?? null,
+          })),
+        }
+      : {}),
   };
 }
 

@@ -46,6 +46,8 @@ export interface EsclusoStorico {
   anno: number | null;
   numero: number | null;
   motivo: string;
+  /** Il campo "Anno" non è valido o non sta con la data, qualunque sia il motivo dell'esclusione. */
+  annoSporco?: boolean;
   chiavi: string[];
   documento: string;
   cliente: string | null;
@@ -201,7 +203,7 @@ export function mappaStorico(lettura: LetturaStorico, cu: ClickUpCfg, oggi: stri
     const annoSporco = (data?: string): boolean => annoScritto !== '' && (!/^\d{4}$/.test(annoScritto) || (data !== undefined && Math.abs(Number(annoScritto) - Number(data.slice(0, 4))) > 1));
 
     const riga = (tipo: TipoStorico, numero: number, anno: number | undefined, data: string | undefined, totale: number | undefined) => {
-      const escludi = (motivo: string) => void out.esclusi.push({ ...voce, tipo, anno: anno ?? null, numero: Number.isInteger(numero) ? numero : null, motivo });
+      const escludi = (motivo: string) => void out.esclusi.push({ ...voce, tipo, anno: anno ?? null, numero: Number.isInteger(numero) ? numero : null, motivo, ...(annoSporco(data) ? { annoSporco: true } : {}) });
       if (stato === 'bozza') return escludi('in bozza');
       if (stato === undefined) return escludi(`stato non riconosciuto: ${t.stato.nome}`);
       const assenti = [!(Number.isInteger(numero) && numero > 0 && numero < 1e9) && 'numero', anno === undefined && 'anno', !data && 'data', totale === undefined && 'totale'].filter(Boolean);
