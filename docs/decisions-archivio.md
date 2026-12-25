@@ -94,3 +94,4 @@ Formato: #N | sostituita il AAAA-MM-GG da #M | decisione originale (breve) | mot
 #122 | precisata il 2026-12-25 (in place) | motivo e nota per l'annullo | valgono per l'annullo dal portale; da ClickUp nessun motivo (#191)
 #188 | precisata il 2026-12-25 (in place) | riavvio di Keycloak per il tema da confermare | riavvio confermato da Elia, lo lancia lui
 #191 | precisata il 2026-12-25 (in place) | annullo da ClickUp: comportamento del codice da confermare | confermato da Elia
+#194 | precisata il 2026-12-25 (in place) | numeri doppi visibili solo in "Da sistemare" (questione aperta) | nell'elenco con un segnale accanto, confermato da Elia
