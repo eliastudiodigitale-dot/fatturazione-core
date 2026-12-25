@@ -3,6 +3,7 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { catalogoVariabili } from '../src/config-store.js';
 import { firma } from '../src/dashboard-auth.js';
+import { htmlProforma } from '../src/proforma-html.js';
 import { CAMPI_STUDIO, CAMPI_STUDIO_OBBLIGATORI, ErroreStudio, LOGO_MAX_BYTE, ibanValido, leggiStudio, validaDatiStudio, validaLogo } from '../src/studio.js';
 import { admin, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
 
@@ -110,6 +111,84 @@ describe('validazioni', () => {
     const r = await app.inject({ method: 'PUT', url: '/dashboard/api/impostazioni/variabili/studio.dati', headers: OWNER, payload: { valore: 'x' } });
     expect(r.statusCode).toBe(400);
     await app.close();
+  });
+});
+
+describe('testo fiscale su più righe', () => {
+  // Il testo così come è stato incollato dal portale: apostrofo tipografico e un a capo in mezzo alla frase.
+  const TESTO =
+    'Operazione effettuata ai sensi dell’art. 1, co. 54-89 della L. 190/2014 non soggetta ad IVA - Regime forfettario. Prestazione non soggetta a ritenuta\nd’acconto ai sensi del co. 67, art. 1 L. 190/2014.';
+
+  it('si salva e si rilegge identico; \\r\\n vale un a capo', async () => {
+    const { app } = await portale();
+    for (const inviato of [TESTO, TESTO.replace('\n', '\r\n')]) {
+      const r = await app.inject({ method: 'PUT', url: P, headers: OWNER, payload: { dati: { ...DATI, testo_fiscale: inviato } } });
+      expect(r.statusCode).toBe(200);
+      expect(r.json().dati.testo_fiscale).toBe(TESTO);
+    }
+    expect((await leggiStudio(pool)).dati.testo_fiscale).toBe(TESTO);
+    await app.close();
+  });
+
+  it('virgolette tipografiche, trattini lunghi, accenti ed euro ammessi in tutti i campi di testo libero', () => {
+    const t = '“Studio” ‘però’ – — € àèéìòù';
+    for (const campo of ['ragione_sociale', 'indirizzo', 'citta', 'testo_fiscale'] as const) expect(validaDatiStudio({ [campo]: t })[campo]).toBe(t);
+  });
+
+  it('i caratteri di controllo restano rifiutati, anche nel testo lungo', () => {
+    for (const c of ['\u0000', '\u0007', '\t', '\r', '\u007f', '\u0085', '\u2028', '\u2029']) {
+      expect(() => validaDatiStudio({ testo_fiscale: `a${c}b` }), c.codePointAt(0)!.toString(16)).toThrow(ErroreStudio);
+      expect(() => validaDatiStudio({ indirizzo: `a${c}b` }), c.codePointAt(0)!.toString(16)).toThrow(ErroreStudio);
+    }
+  });
+
+  it('invisibili e direzione del testo si tolgono in silenzio; un campo fatto solo di questi è vuoto', () => {
+    for (const c of ['\u00ad', '\u200b', '\u200e', '\u202e', '\u2066', '\ufeff']) {
+      expect(validaDatiStudio({ testo_fiscale: `a${c}b`, indirizzo: `a${c}b`, iban: `IT60X05428111010000001${c}23456` })).toEqual({ testo_fiscale: 'ab', indirizzo: 'ab', iban: DATI.iban });
+      expect(validaDatiStudio({ citta: `${c}${c}` })).toEqual({});
+    }
+  });
+
+  it('un valore già salvato con caratteri invisibili resta valido e completo; il salvataggio successivo lo ripulisce', async () => {
+    const vecchi = { ...DATI, ragione_sociale: 'Studio\u00ad Prova', testo_fiscale: 'Testo\u200b fiscale' };
+    await admin.query(`INSERT INTO impostazioni (chiave, valore, aggiornato_da) VALUES ('studio.dati', $1::jsonb, 'u:prima')`, [JSON.stringify(vecchi)]);
+    const { app } = await portale();
+    const letto = (await app.inject({ method: 'GET', url: P, headers: OWNER })).json();
+    expect(letto).toMatchObject({ completo: true, mancanti: [], dati: vecchi });
+    // Il modulo rimanda ciò che ha letto.
+    const r = await app.inject({ method: 'PUT', url: P, headers: OWNER, payload: { dati: letto.dati } });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().cambiati).toEqual(['ragione_sociale', 'testo_fiscale']);
+    expect((await admin.query(`SELECT valore FROM impostazioni WHERE chiave = 'studio.dati'`)).rows[0].valore).toEqual({ ...DATI, ragione_sociale: 'Studio Prova', testo_fiscale: 'Testo fiscale' });
+    await app.close();
+  });
+
+  it('i campi di una riga restano come prima: a capo in mezzo rifiutato, ai bordi tolto', () => {
+    for (const campo of CAMPI_STUDIO.filter((k) => k !== 'testo_fiscale')) {
+      expect(validaDatiStudio({ [campo]: `${DATI[campo]}\r\n  ` })[campo], campo).toBe(validaDatiStudio({ [campo]: DATI[campo] })[campo]);
+      expect(() => validaDatiStudio({ [campo]: `${DATI[campo].slice(0, 3)}\n${DATI[campo].slice(3)}` }), campo).toThrow(ErroreStudio);
+    }
+    // Il limite di lunghezza vale anche con gli a capo.
+    expect(() => validaDatiStudio({ testo_fiscale: 'a\n'.repeat(300) + 'aa' })).toThrow(ErroreStudio);
+    expect(validaDatiStudio({ testo_fiscale: 'a\n'.repeat(300) }).testo_fiscale).toHaveLength(599);
+  });
+
+  it('nel documento va a capo e l’HTML resta testo', () => {
+    const h = htmlProforma({
+      studio: { ...DATI, testo_fiscale: `${TESTO}\n<img src=x onerror=alert(1)>` },
+      logo: null,
+      cliente: { ragioneSociale: 'Cliente di prova', indirizzo: '', partitaIva: '', codiceFiscale: '', email: '', pec: '', sdi: '' },
+      righe: [],
+      totali: { imponibile: 0, spese: 0, sconto: 0, totale: 0 },
+      numero: 'B1',
+      anteprima: true,
+      data: new Date('2000-01-01T12:00:00Z'),
+    } as unknown as Parameters<typeof htmlProforma>[0]);
+    expect(h).toContain('.fiscale { white-space:pre-line; }');
+    expect(h).toContain('<div class="fiscale">Operazione effettuata ai sensi dell’art. 1');
+    expect(h).toContain('a ritenuta\nd’acconto');
+    expect(h).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(h).not.toContain('<img src=x');
   });
 });
 

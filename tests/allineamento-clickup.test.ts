@@ -4,7 +4,7 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { creaAllineamento } from '../src/allineamento-clickup.js';
+import { creaAllineamento, osservaScritture } from '../src/allineamento-clickup.js';
 import { mezzanotteRoma } from '../src/api-crm.js';
 import type { CampoLista, TaskCrm } from '../src/clickup.js';
 import { firma } from '../src/dashboard-auth.js';
@@ -131,7 +131,7 @@ function task(finto: ClickUpFinto, id: string, o: T): TaskCrm {
   });
 }
 
-async function monta(logger?: unknown, { caldo = true } = {}) {
+async function monta(logger?: unknown, { caldo = true, otp = false } = {}) {
   const finto = new ClickUpFinto();
   finto.campiPerLista.set(DOC, CAMPI);
   const cfg = cfgTest(ENV);
@@ -146,9 +146,11 @@ async function monta(logger?: unknown, { caldo = true } = {}) {
     await al.osserva();
     orologio.salto = 0;
   }
-  const r = await costruisci({ pool, cfg, clickup: finto, logger, allineamento: al });
+  // Come in src/index.ts: le scritture riuscite degli stati aggiornano la vista in RAM.
+  const clickup = osservaScritture(finto, (id, stato, lista) => al.scritto(id, stato, lista));
+  const r = await costruisci({ pool, cfg, clickup, logger, allineamento: al, dashboard: { otpStepUp: otp } });
   const passa = (minuti: number) => void (orologio.salto += minuti * 60_000);
-  return { ...r, finto, al, servizio, avvisi: notif.lista, avvisiApp: r.notif.lista, passa };
+  return { ...r, clickup, finto, al, servizio, avvisi: notif.lista, avvisiApp: r.notif.lista, passa };
 }
 type M = Awaited<ReturnType<typeof monta>>;
 const get = async (m: M, url: string, headers = OWNER) => m.app.inject({ method: 'GET', url, headers });
@@ -586,7 +588,7 @@ describe('a schermo', () => {
     task(m.finto, 'j', { pf: 2, anno: Y, data: g, pagata: true, stato: 'pagata', tipoStato: 'done' });
     await m.al.giro();
     const tutti = await elenco(m);
-    expect(tutti.stati_clickup).toEqual(['completato', 'pagata']);
+    expect(tutti.documenti.map((x: { numero: number; gruppo: string }) => [x.numero, x.gruppo]).sort()).toEqual([[1, 'completo'], [2, 'pagato'], [3, 'bozza']]);
     const per = (r: { documenti: { numero: number; tipo: string }[] }, n: number) => r.documenti.find((x) => x.tipo === 'proforma' && x.numero === n) as never as Record<string, never>;
     expect(per(tutti, 1).clickup).toMatchObject({ stato: 'completato', verificato: true, fatturata: true, url: 'https://app.clickup.com/t/k' });
     expect(per(tutti, 2).clickup).toMatchObject({ stato: 'pagata', pagata: true, fatturata: false });
@@ -599,7 +601,7 @@ describe('a schermo', () => {
     expect(oggi).toContain('"dashboard|pf2"');
     expect(JSON.parse(oggi).da_risolvere.fatturazione.da_fatturare.righe.map((x: { numero: number }) => x.numero)).toEqual([2]);
     expect((await get(m, `/dashboard/api/documenti/${encodeURIComponent('dashboard|pf')}`)).json().clickup.stato).toBe('completato');
-    expect((await get(m, '/dashboard/api/export/documenti')).body).toContain('completato');
+    expect((await get(m, '/dashboard/api/export/documenti')).body).toContain('Completo');
     // ClickUp giù: "non verificato" con l'ora dell'ultima lettura.
     m.finto.giu = true;
     m.passa(6);
@@ -607,6 +609,273 @@ describe('a schermo', () => {
     const giu = per(await elenco(m), 1).clickup as never as { verificato: boolean; stato: string | null; letto_il: string };
     expect(giu).toMatchObject({ verificato: false, stato: null });
     expect(Date.parse(giu.letto_il)).toBeGreaterThan(0);
+    await m.app.close();
+  });
+
+  it('i cinque gruppi: filtro con conteggio e pagine coerenti, CSV senza nomi grezzi, tutti gli anni', async () => {
+    const m = await monta();
+    // [task, stato in ClickUp, gruppo atteso]; senza task il documento resta riservato.
+    const casi: [string | null, string | null, string | null][] = [
+      ['a', 'completato', 'completo'],
+      ['b', 'pagata', 'pagato'],
+      [null, null, 'bozza'],
+      ['d', 'pf inviata', 'da_pagare'],
+      ['e', 'annullata', 'annullato'],
+      ['f', null, 'annullato'],
+      ['g', 'pagata', 'pagato'],
+      ['h', 'stato mai visto', null],
+    ];
+    for (const [i, [id, stato]] of casi.entries()) {
+      await delServizio(`dashboard|g${i + 1}`, 'proforma', id);
+      if (id) task(m.finto, id, { pf: i + 1, anno: Y, data: oggiRoma(), stato: stato ?? 'pf inviata' });
+    }
+    await admin.query(`UPDATE documenti SET stato = 'annullato' WHERE ref = 'dashboard|g6'`);
+    await m.al.giro();
+    const tutti = await elenco(m);
+    const coppie = (r: { documenti: { numero: number; gruppo: string | null }[] }) => r.documenti.map((x) => [x.numero, x.gruppo]).sort((a, b) => Number(a[0]) - Number(b[0]));
+    expect(coppie(tutti)).toEqual(casi.map(([, , g], i) => [i + 1, g]));
+    for (const gruppo of ['bozza', 'da_pagare', 'pagato', 'completo', 'annullato']) {
+      const attesi = casi.flatMap(([, , g], i) => (g === gruppo ? [[i + 1, g]] : []));
+      const r = await elenco(m, `?gruppo=${gruppo}`);
+      expect(coppie(r), gruppo).toEqual(attesi);
+      expect(r.totale, gruppo).toBe(attesi.length);
+      const pagine = [];
+      for (let offset = 0; offset < attesi.length; offset++) {
+        const p = await elenco(m, `?gruppo=${gruppo}&limite=1&offset=${offset}`);
+        expect(p.totale, gruppo).toBe(attesi.length);
+        pagine.push(...coppie(p));
+      }
+      expect(pagine.sort((a, b) => Number(a[0]) - Number(b[0])), gruppo).toEqual(attesi);
+    }
+    expect((await elenco(m, '?gruppo=pagato,completo&tipo=proforma')).totale).toBe(3);
+    expect((await elenco(m, '?gruppo=pagato&tipo=fattura')).totale).toBe(0);
+    expect((await get(m, '/dashboard/api/documenti?gruppo=creato')).statusCode).toBe(400);
+    const csv = (await get(m, '/dashboard/api/export/documenti')).body;
+    for (const e of ['Bozza', 'Da pagare', 'Pagato', 'Completo', 'Annullato', 'Non verificato']) expect(csv).toContain(e);
+    expect(csv).not.toMatch(/riservato|concluso-cash|\bcreato\b|pf inviata|stato mai visto/i);
+    expect((await get(m, '/dashboard/api/export/documenti?gruppo=completo')).body).not.toContain('Pagato');
+    const dettaglio = (await get(m, `/dashboard/api/documenti/${encodeURIComponent('dashboard|g1')}`)).json();
+    expect(dettaglio.gruppo).toBe('completo');
+    expect(dettaglio.storico.map((x: { a_gruppo: string }) => x.a_gruppo)).toEqual(['bozza', 'da_pagare']);
+    // Senza filtro di anno ci sono tutti gli anni.
+    await admin.query(`UPDATE documenti SET anno = $1 WHERE ref = 'dashboard|g1'`, [P]);
+    expect((await elenco(m)).totale).toBe(8);
+    expect((await elenco(m, `?anno=${P}`)).totale).toBe(1);
+    // ClickUp giù: i gruppi che dipendono da ClickUp non si indovinano, quelli del DB restano.
+    m.finto.giu = true;
+    m.passa(11);
+    await m.al.giro();
+    expect((await elenco(m, '?gruppo=completo,pagato,da_pagare')).totale).toBe(0);
+    expect((await elenco(m, '?gruppo=bozza')).totale).toBe(1);
+    expect((await elenco(m, '?gruppo=annullato')).documenti.map((x: { numero: number }) => x.numero)).toContain(6);
+    await m.app.close();
+  });
+
+  it('"concluso-cash" non si mostra da nessuna parte; le righe restano e il documento ricompare se cambia stato', async () => {
+    const m = await monta();
+    await contatore('proforma', 0);
+    await delServizio('dashboard|c1', 'proforma', 'c1');
+    await delServizio('dashboard|c2', 'proforma', 'c2');
+    await delServizio('dashboard|c3', 'proforma', 'c3');
+    await admin.query(`UPDATE documenti SET data_riserva = now() - interval '40 days'`);
+    const g = oggiRoma(new Date(Date.now() - 40 * 86_400_000));
+    task(m.finto, 'c1', { pf: 1, anno: Y, data: g });
+    task(m.finto, 'c2', { pf: 2, anno: Y, data: g, stato: 'concluso-cash', tipoStato: 'closed' });
+    const t3 = task(m.finto, 'c3', { pf: 3, anno: Y, data: g, stato: 'concluso-cash', tipoStato: 'closed' });
+    // Numero doppio con un documento nascosto, e una task nascosta senza numero.
+    task(m.finto, 'doppia-a', { pf: 9, anno: P, stato: 'pf inviata' });
+    task(m.finto, 'doppia-b', { pf: 9, anno: P, stato: 'concluso-cash', tipoStato: 'closed' });
+    task(m.finto, 'muta', { stato: 'concluso-cash', tipoStato: 'closed' });
+    await m.al.giro();
+    const tutti = await elenco(m);
+    expect(tutti.documenti.map((x: { numero: number }) => x.numero)).toEqual([1]);
+    expect(tutti.totale).toBe(1);
+    expect(tutti.somma).toBe(100);
+    expect(tutti.da_sistemare.map((e: { url: string }) => e.url.split('/').pop())).toEqual(['doppia-a']);
+    expect(JSON.stringify(tutti)).not.toContain('concluso');
+    expect(tutti.senza_numero).toBe(0);
+    expect((await elenco(m, '?limite=1&offset=1')).documenti).toEqual([]);
+    for (const q of ['?gruppo=pagato', '?stato=cu:concluso-cash', '?q=c2']) expect((await elenco(m, q)).totale, q).toBe(0);
+    const uno = await get(m, `/dashboard/api/documenti/${encodeURIComponent('dashboard|c2')}`);
+    const nessuno = await get(m, `/dashboard/api/documenti/${encodeURIComponent('dashboard|inesistente')}`);
+    expect([uno.statusCode, uno.body]).toEqual([404, nessuno.body]);
+    expect((await get(m, '/dashboard/api/cerca?q=dashboard')).json().documenti.map((x: { ref: string }) => x.ref)).toEqual(['dashboard|c1']);
+    const csv = (await get(m, '/dashboard/api/export/documenti')).body;
+    expect(csv).toContain('dashboard|c1');
+    expect(csv).not.toMatch(/dashboard\|c2|dashboard\|c3|concluso/);
+    const oggi = (await get(m, '/dashboard/api/oggi')).body;
+    expect(oggi).toContain('dashboard|c1');
+    expect(oggi).not.toMatch(/dashboard\|c2|dashboard\|c3/);
+    // Le righe nel DB restano tutte, con il loro stato.
+    expect((await documenti()).filter((d) => d.clickup_task_id?.startsWith('c')).map((d) => d.stato)).toEqual(['creato', 'creato', 'creato']);
+    // ClickUp giù: si resta sull'ultima lettura, i nascosti non ricompaiono.
+    m.finto.giu = true;
+    m.passa(11);
+    await m.al.giro();
+    expect((await elenco(m)).totale).toBe(1);
+    m.finto.giu = false;
+    t3.stato = { nome: 'pf inviata', tipo: 'custom' };
+    await m.al.giro();
+    expect((await elenco(m)).documenti.map((x: { numero: number }) => x.numero).sort()).toEqual([1, 3]);
+    await m.app.close();
+  });
+
+  it('uno stato appena scritto dal portale si vede subito, anche se una lettura iniziata prima riporta quello vecchio', async () => {
+    const m = await monta();
+    task(m.finto, 'a', { pf: 1, anno: P });
+    await m.al.giro();
+    const gruppi = async () => (await elenco(m)).documenti.map((x: { gruppo: string | null }) => x.gruppo);
+    expect(await gruppi()).toEqual(['da_pagare']);
+    // Una lettura parte (e fotografa lo stato vecchio), poi il portale scrive, poi la lettura finisce.
+    const leggi = m.finto.elencaTaskCrm.bind(m.finto);
+    let fotografata!: () => void, sblocca!: () => void;
+    const partita = new Promise<void>((ok) => (fotografata = ok));
+    const cancello = new Promise<void>((ok) => (sblocca = ok));
+    m.finto.elencaTaskCrm = async (l: string) => {
+      const vecchie = await leggi(l);
+      fotografata();
+      await cancello;
+      return vecchie;
+    };
+    m.passa(1);
+    const giro = m.al.giro();
+    await partita;
+    m.passa(1);
+    await m.clickup.interattivo().aggiornaTask('a', { stato: 'pagata' });
+    expect(await gruppi()).toEqual(['pagato']);
+    sblocca();
+    await giro;
+    expect(await gruppi()).toEqual(['pagato']);
+    // Una lettura iniziata dopo la scrittura comanda di nuovo: qui lo stato è cambiato in ClickUp.
+    m.finto.elencaTaskCrm = leggi;
+    await m.clickup.aggiornaTask('a', { stato: 'complete' });
+    expect(await gruppi()).toEqual(['completo']);
+    m.finto.crm.get(DOC)![0]!.stato = { nome: 'pf inviata', tipo: 'custom' };
+    m.passa(1);
+    await m.al.giro();
+    expect(await gruppi()).toEqual(['da_pagare']);
+    // Una scrittura fallita non cambia nulla.
+    m.finto.giu = true;
+    await expect(m.clickup.aggiornaTask('a', { stato: 'pagata' })).rejects.toThrow();
+    expect(await gruppi()).toEqual(['da_pagare']);
+    await m.app.close();
+  });
+
+  it('una task creata dal servizio senza stato vale bozza, anche prima della prima lettura: proforma "Da pagare"', async () => {
+    const m = await monta();
+    const id = await m.clickup.creaTask(DOC, { nome: 'F-nuova', descrizione: '', campi: [] });
+    expect(m.al.significato(id)).toBe('bozza');
+    await admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, data_riserva, stato, fonte, business, payload, clickup_task_id, totale) VALUES ('dashboard|n1', $1, 'proforma', 1, now(), 'creato', 'dashboard', $2, '{}'::jsonb, $3, 100)`, [Y, VISUAL, id]);
+    expect((await elenco(m)).documenti.map((x: { gruppo: string | null }) => x.gruppo)).toEqual(['da_pagare']);
+    // Le creazioni fuori dalle liste dei documenti non riguardano questa vista.
+    const altra = await m.clickup.creaTask('lista-ticket', { nome: 'ticket', descrizione: '', campi: [] });
+    expect(m.al.significato(altra)).toBeNull();
+    await m.app.close();
+  });
+
+  it('"Aggiorna" durante una lettura: la modifica fatta in ClickUp dopo il suo avvio si vede', async () => {
+    const m = await monta();
+    const t = task(m.finto, 'a', { pf: 1, anno: P });
+    await m.al.giro();
+    const leggi = m.finto.elencaTaskCrm.bind(m.finto);
+    let fotografata!: () => void, sblocca!: () => void;
+    const partita = new Promise<void>((ok) => (fotografata = ok));
+    const cancello = new Promise<void>((ok) => (sblocca = ok));
+    m.finto.elencaTaskCrm = async (l: string) => {
+      const vecchie = (await leggi(l)).map((x) => ({ ...x }));
+      m.finto.elencaTaskCrm = leggi;
+      fotografata();
+      await cancello;
+      return vecchie;
+    };
+    const giro = m.al.giro();
+    await partita;
+    t.stato = { nome: 'pagata', tipo: 'custom' };
+    const esito = m.al.forza();
+    sblocca();
+    expect(await esito).toBe('aggiornato');
+    await giro;
+    expect((await elenco(m)).documenti.map((x: { gruppo: string }) => x.gruppo)).toEqual(['pagato']);
+    await m.app.close();
+  });
+
+  it('un documento "concluso-cash" diverso in ClickUp non genera avvisi', async () => {
+    const m = await monta();
+    const t = task(m.finto, 'a', { pf: 1, anno: P });
+    await m.al.giro();
+    t.stato = { nome: 'concluso-cash', tipo: 'custom' };
+    t.campi = { ...t.campi, 'campo-tot-p': '999' };
+    await m.al.giro();
+    expect(m.avvisi.filter((a) => a.codice === 'documento_diverso_in_clickup')).toEqual([]);
+    t.stato = { nome: 'pf inviata', tipo: 'custom' };
+    await m.al.giro();
+    expect(m.avvisi.filter((a) => a.codice === 'documento_diverso_in_clickup')).toHaveLength(1);
+    await m.app.close();
+  });
+
+  it('"Aggiorna": si aggancia al giro in corso, rispetta l’intervallo minimo, dice se ClickUp non risponde e non salta le cautele', async () => {
+    const m = await monta();
+    task(m.finto, 'a', { pf: 1, anno: P });
+    task(m.finto, 'fresca', { pf: 2, anno: P, modificata: new Date() });
+    let prima = m.finto.chiamate;
+    await m.al.giro();
+    const unaLettura = m.finto.chiamate - prima;
+    expect((await documenti()).map((d) => d.numero)).toEqual([1]); // la task modificata adesso non entra
+    // Con una lettura in corso, chi preme "Aggiorna" condivide una sola lettura successiva.
+    prima = m.finto.chiamate;
+    const giro = m.al.giro();
+    expect(await Promise.all([m.al.forza(), m.al.forza()])).toEqual(['aggiornato', 'aggiornato']);
+    await giro;
+    expect(m.finto.chiamate - prima).toBe(2 * unaLettura);
+    // Entro l'intervallo minimo non se ne accoda un'altra.
+    prima = m.finto.chiamate;
+    const altro = m.al.giro();
+    expect(await m.al.forza()).toBe('recente');
+    await altro;
+    expect(m.finto.chiamate - prima).toBe(unaLettura);
+    m.passa(1);
+    prima = m.finto.chiamate;
+    expect(await m.al.forza()).toBe('aggiornato');
+    expect(m.finto.chiamate - prima).toBe(unaLettura);
+    prima = m.finto.chiamate;
+    expect(await m.al.forza()).toBe('recente');
+    expect(m.finto.chiamate).toBe(prima);
+    m.finto.giu = true;
+    m.passa(1);
+    expect(await m.al.forza()).toBe('clickup_non_risponde');
+    expect(await m.al.forza()).toBe('clickup_non_risponde');
+    await m.app.close();
+  });
+
+  it('"Aggiorna" con il servizio non pronto da 4 minuti legge ma non scrive', async () => {
+    const m = await monta(undefined, { caldo: false });
+    task(m.finto, 'a', { pf: 1, anno: P });
+    expect(await m.al.forza()).toBe('aggiornato');
+    expect(await documenti()).toEqual([]);
+    await m.app.close();
+  });
+
+  it('rotta "Aggiorna": sessione, CSRF, ruolo e OTP; la risposta non porta dati', async () => {
+    const m = await monta(undefined, { otp: true });
+    task(m.finto, 'a', { pf: 1, anno: P, biz: 'reti' });
+    const url = '/dashboard/api/documenti-aggiornamento';
+    const post = (headers: Record<string, string>) => m.app.inject({ method: 'POST', url, headers });
+    const { 'x-richiesta': _x, ...senzaCsrf } = OWNER;
+    expect((await post({})).statusCode).toBe(401);
+    expect((await post(senzaCsrf)).statusCode).toBe(403);
+    expect((await post(cookie(['assistenza'], [VISUAL], 'ass'))).statusCode).toBe(403);
+    const vecchio = {
+      ...OWNER,
+      cookie: `__Host-dash_sess=${firma({ sub: 'o', nome: 'o', email: 'o@example.org', ruoli: ['owner'], business: null, exp: adesso() + 3600, auth_time: adesso() - 600 }, SEGRETO)}`,
+    };
+    const otp = await post(vecchio);
+    expect([otp.statusCode, otp.json().rifai_login]).toEqual([401, true]);
+    expect(m.finto.chiamate).toBe(0);
+    const ok = await post(AMM);
+    expect([ok.statusCode, ok.json()]).toEqual([200, { esito: 'aggiornato' }]);
+    // Chi non è owner continua a vedere solo le sue attività.
+    expect((await elenco(m, '', AMM)).documenti).toEqual([]);
+    expect((await elenco(m)).documenti).toHaveLength(1);
     await m.app.close();
   });
 

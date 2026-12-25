@@ -9,19 +9,21 @@ import type pg from 'pg';
 import { mezzanotteRoma } from './api-crm.js';
 import { scriviAudit } from './audit.js';
 import type { Config } from './config.js';
-import { chiaveDocumento } from './clickup.js';
+import { chiaveDocumento, type ClickUpApi } from './clickup.js';
 import { campiNumerazioneAssenti } from './clickup-campi.js';
 import { inTransazione, type Interrogabile } from './db.js';
 import { refConversione } from './documenti.js';
 import { provaLockDocumento, type LockDocumento } from './lock-documento.js';
 import type { Notificatore } from './notifiche.js';
 import { oggiRoma, registraPagamento } from './pagamenti.js';
-import { leggiStorico, mappaStorico, type EsclusoStorico, type LettoreStorico, type Mappatura, type RigaStorico, type StatoTask } from './storico-clickup.js';
+import { SIGNIFICATO_NASCOSTO, leggiStorico, mappaStorico, significato as significatoStato, type EsclusoStorico, type LettoreStorico, type Mappatura, type RigaStorico, type StatoTask } from './storico-clickup.js';
 
 /** Secondi tra due giri automatici. */
 export const INTERVALLO_ALLINEAMENTO_SEC = 300;
 /** Una task modificata da meno di così può essere ancora in scrittura: non si inserisce e non genera avvisi. */
 const FERMA_DA_MS = 5 * 60_000;
+/** Tra due letture chieste con il pulsante "Aggiorna": protegge la quota di ClickUp (#29). */
+export const INTERVALLO_FORZATO_MS = 30_000;
 /** All'apertura di Fatturazione si rilegge solo se l'ultima lettura ha più di 2 minuti. */
 const VECCHIO_MS = 120_000;
 /** Freno: una lettura con meno di questa quota delle task della precedente non scrive nulla. */
@@ -40,6 +42,8 @@ const NOMI_MAX_MS = 180_000;
 export const FALLIMENTI_PRIMA_DELL_AVVISO = 3;
 /** Utente di servizio nel registro e nei pagamenti. */
 export const CHI_ALLINEAMENTO = 'servizio:clickup';
+
+export type EsitoForzato = 'aggiornato' | 'recente' | 'clickup_non_risponde' | 'lettura_non_usata';
 
 export interface VistaClickUp {
   /** Nome dello stato in ClickUp; null se non ancora letto o non verificato. */
@@ -69,6 +73,33 @@ interface Deps {
 }
 
 export type Allineamento = ReturnType<typeof creaAllineamento>;
+
+/**
+ * Il client ClickUp con un osservatore sulle scritture riuscite dello stato di una task (creazione e cambio di stato): serve a `scritto`, così un documento
+ * appena creato o cambiato dal portale non resta "Non verificato" (o con lo stato vecchio) fino alla lettura successiva.
+ */
+export function osservaScritture(api: ClickUpApi, scritto: (taskId: string, stato: string | null, lista: string | null) => void): ClickUpApi {
+  return new Proxy(api, {
+    get(t, nome) {
+      if (nome === 'creaTask') {
+        return async (...[lista, task]: Parameters<ClickUpApi['creaTask']>) => {
+          const id = await t.creaTask(lista, task);
+          scritto(id, task.stato ?? null, lista);
+          return id;
+        };
+      }
+      if (nome === 'aggiornaTask') {
+        return async (...[id, mod]: Parameters<ClickUpApi['aggiornaTask']>) => {
+          await t.aggiornaTask(id, mod);
+          if (mod.stato !== undefined) scritto(id, mod.stato, null);
+        };
+      }
+      if (nome === 'interattivo') return () => osservaScritture(t.interattivo(), scritto);
+      const v: unknown = Reflect.get(t, nome, t);
+      return typeof v === 'function' ? v.bind(t) : v;
+    },
+  });
+}
 
 interface RigaDb {
   id: string;
@@ -265,9 +296,16 @@ export function creaAllineamento(deps: Deps) {
   const ora = deps.ora ?? Date.now;
 
   let stati = new Map<string, StatoTask>();
+  /** Stati appena scritti dal servizio in ClickUp: valgono sulla lettura finché non se ne accetta una iniziata dopo la scrittura. */
+  const scritti = new Map<string, { stato: string; significato: StatoTask['significato']; quando: number }>();
   let lettoIl: number | null = null;
   let verificato = false;
   let ultimoTentativo: number | null = null;
+  let ultimaForzata: number | null = null;
+  /** La lettura in coda per "Aggiorna" dopo quella già in corso, condivisa da chi la aspetta. */
+  let successiva: Promise<EsitoForzato> | null = null;
+  let ultimaSuccessiva: number | null = null;
+  let ultimaFallita = false;
   let taskPrima: number | null = null;
   /** Solo per le task senza data di modifica: firma vista al giro precedente. */
   let senzaData = new Map<string, string>();
@@ -439,6 +477,8 @@ export function creaAllineamento(deps: Deps) {
     taskPrima = lettura.task.length;
     avvisati.delete('freno');
     stati = m.stati;
+    // Una lettura iniziata prima di una scrittura può avere ancora il valore vecchio: quella scrittura resta.
+    for (const [id, x] of scritti) if (x.quando < inizio) scritti.delete(id);
     lettoIl = inizio;
     verificato = true;
 
@@ -457,7 +497,8 @@ export function creaAllineamento(deps: Deps) {
       const task = d.clickup_task_id!;
       const t = m.stati.get(task);
       if (!t) continue; // task sparita: non si tocca nulla
-      if (!inScrittura(task)) for (const campo of divergenze(d, t)) unaVolta(`${d.id}|${campo}`, 'documento_diverso_in_clickup', { task, tipo: d.tipo, numero: d.numero, anno: d.anno, campo });
+      // Un documento che il portale non mostra non genera avvisi.
+      if (!inScrittura(task) && t.significato !== SIGNIFICATO_NASCOSTO) for (const campo of divergenze(d, t)) unaVolta(`${d.id}|${campo}`, 'documento_diverso_in_clickup', { task, tipo: d.tipo, numero: d.numero, anno: d.anno, campo });
       if (!scrive) continue;
       try {
         await allinea(d, t, conFattura.has(task), scriveBusiness, oggi);
@@ -466,7 +507,8 @@ export function creaAllineamento(deps: Deps) {
       }
     }
 
-    const piano = await confrontaStorico(pool, m, oggi);
+    const nascosta = (taskId: string) => m.stati.get(taskId)?.significato === SIGNIFICATO_NASCOSTO;
+    const piano = await confrontaStorico(pool, { ...m, senza_numero: m.senza_numero.filter((id) => !nascosta(id)) }, oggi);
     const pronte = new Set<string>();
     const visti = new Map<string, string>();
     for (const r of piano.da_importare) {
@@ -485,7 +527,8 @@ export function creaAllineamento(deps: Deps) {
     if (scrive && pronte.size) await inserisci(m, pronte, oggi);
 
     const nonEntrate = piano.da_importare.filter((r) => fallite.has(chiaveCandidato(r))).map((r) => esclusione(r, 'salvataggio non riuscito'));
-    sistemare = [...piano.da_sistemare, ...nonEntrate].filter((e) => !inScrittura(e.task_id));
+    // Le voci di un documento nascosto non compaiono: di un numero doppio restano solo le altre.
+    sistemare = [...piano.da_sistemare, ...nonEntrate].filter((e) => !inScrittura(e.task_id) && !nascosta(e.task_id));
     senzaNumero = piano.senza_numero;
     scadenzaNomi = inizio + NOMI_MAX_MS;
     clearTimeout(timerNomi);
@@ -501,10 +544,12 @@ export function creaAllineamento(deps: Deps) {
     ultimoTentativo = ora();
     inVolo = leggi(lettore, periodico)
       .then(() => {
+        ultimaFallita = false;
         fallimenti = 0;
         avvisati.delete('fallito');
       })
       .catch((e: unknown) => {
+        ultimaFallita = true;
         verificato = false;
         senzaData = new Map();
         log.warn({ evento: 'allineamento_fallito', errore: (e as Error).name, codice: (e as { codice?: unknown }).codice }, 'Aggiornamento da ClickUp non riuscito');
@@ -517,7 +562,36 @@ export function creaAllineamento(deps: Deps) {
     return inVolo;
   }
 
+  /** L'ultima lettura è riuscita ed è recente: solo allora lo stato di ClickUp si mostra. */
+  const fresco = () => verificato && lettoIl !== null && ora() - lettoIl <= 2 * INTERVALLO_ALLINEAMENTO_SEC * 1000;
+
+  /** Lo stato scritto dal servizio, finché è recente quanto lo deve essere una lettura. */
+  const appena = (taskId: string) => {
+    const x = scritti.get(taskId);
+    return x && ora() - x.quando <= 2 * INTERVALLO_ALLINEAMENTO_SEC * 1000 ? x : undefined;
+  };
+  /** La task come si mostra: l'ultima lettura con sopra lo stato appena scritto. */
+  const voce = (taskId: string): StatoTask | undefined => {
+    const t = stati.get(taskId);
+    const x = appena(taskId);
+    return x ? { attivita: null, incassoSegnato: false, ...t, stato: x.stato, significato: x.significato } : t;
+  };
+  const voci = (): [string, StatoTask][] => [...new Set([...stati.keys(), ...scritti.keys()])].flatMap((id) => {
+    const t = voce(id);
+    return t ? [[id, t] as [string, StatoTask]] : [];
+  });
+  const nascosti = (): string[] => voci().filter(([, t]) => t.significato === SIGNIFICATO_NASCOSTO).map(([id]) => id);
+
   return {
+    /**
+     * Il servizio ha appena scritto, con esito positivo, lo stato di una task. `stato` null: task creata senza stato (parte da quello iniziale della lista,
+     * cioè bozza); vale solo per le liste dei documenti.
+     */
+    scritto(taskId: string, stato: string | null, lista: string | null): void {
+      if (stato === null && lista !== cu.listId.fattura && lista !== cu.listId.proforma) return;
+      const nome = stato ?? 'bozza';
+      scritti.set(taskId, { stato: nome, significato: significatoStato({ nome, tipo: 'custom' }), quando: ora() });
+    },
     /** Controllo periodico della prontezza (INTERVALLO_PRONTEZZA_SEC): una caduta tra due giri riazzera il conto. */
     async osserva(): Promise<void> {
       await osserva();
@@ -532,18 +606,53 @@ export function creaAllineamento(deps: Deps) {
       if (!inVolo && (ultimoTentativo === null || ora() - ultimoTentativo > VECCHIO_MS)) void lancia(deps.lettorePagina ?? deps.lettore, false);
       return inVolo !== null;
     },
+    /**
+     * Pulsante "Aggiorna": lo stesso giro, subito. Se una lettura è già in corso (partita prima del clic) al suo termine se ne fa una nuova, una sola per
+     * tutti quelli che aspettano e al massimo una ogni INTERVALLO_FORZATO_MS; a lettura ferma, tra due letture chieste passa lo stesso intervallo.
+     * Non conta come giro periodico: le cautele sull'ingresso dei documenti restano tutte.
+     */
+    forza(): Promise<EsitoForzato> {
+      if (successiva) return successiva;
+      const nuova = () => {
+        ultimaForzata = ora();
+        void lancia(deps.lettorePagina ?? deps.lettore, false);
+      };
+      const esito = async (letta: boolean): Promise<EsitoForzato> => {
+        await inVolo;
+        if (ultimaFallita) return 'clickup_non_risponde';
+        if (!verificato) return 'lettura_non_usata';
+        return letta ? 'aggiornato' : 'recente';
+      };
+      if (!inVolo) {
+        const letta = ultimaForzata === null || ora() - ultimaForzata >= INTERVALLO_FORZATO_MS;
+        if (letta) nuova();
+        return esito(letta);
+      }
+      if (ultimaSuccessiva !== null && ora() - ultimaSuccessiva < INTERVALLO_FORZATO_MS) return esito(false);
+      ultimaSuccessiva = ora();
+      successiva = (async () => {
+        await inVolo;
+        // Se intanto è partito il giro automatico, è già una lettura successiva al clic: vale quella.
+        if (!inVolo) nuova();
+        successiva = null;
+        return esito(true);
+      })();
+      return successiva;
+    },
+    /** Task dei documenti che il portale non mostra, dall'ultima lettura riuscita (anche se ora non è più recente). Vuoto prima della prima lettura. */
+    nascosti,
     /** Risolve quando la lettura in corso è finita (subito se non ce n'è). */
     attendi: async (): Promise<void> => {
       await inVolo;
     },
     /** Stato di ClickUp di una task, per lo schermo. undefined: la task non è nella lista (vale lo stato del DB). */
     vista(taskId: string): VistaClickUp | undefined {
-      const t = stati.get(taskId);
+      const t = voce(taskId);
       if (!t && lettoIl !== null) return undefined;
-      const fresco = verificato && lettoIl !== null && ora() - lettoIl <= 2 * INTERVALLO_ALLINEAMENTO_SEC * 1000;
+      const recente = appena(taskId) !== undefined || fresco();
       return {
-        stato: t && fresco ? t.stato : null,
-        verificato: fresco,
+        stato: t && recente ? t.stato : null,
+        verificato: recente,
         letto_il: lettoIl === null ? null : new Date(lettoIl).toISOString(),
         fatturata: t?.numeroFt !== undefined,
         pagata: t !== undefined && (t.incassoSegnato || t.significato === 'pagata' || t.significato === 'conclusa_contanti'),
@@ -551,16 +660,19 @@ export function creaAllineamento(deps: Deps) {
         url: urlTask(taskId),
       };
     },
+    /** Significato dello stato di una task per i gruppi mostrati (src/stato-gruppi.ts). null: non letto di recente o non riconosciuto. */
+    significato: (taskId: string) => (appena(taskId) || fresco() ? (voce(taskId)?.significato ?? null) : null),
     /** Attività letta in ClickUp (null: campo vuoto o ambiguo, vale il DB). */
     attivita: (taskId: string): string | null => stati.get(taskId)?.attivita ?? null,
     /** Id delle task lette, con il nome dello stato: per il filtro Stato. */
-    statiNoti: (): [string, string][] => [...stati].map(([id, t]) => [id, t.stato]),
+    statiNoti: (): [string, string][] => voci().map(([id, t]) => [id, t.stato]),
     /** Task che in ClickUp risultano già fatturate o annullate (non sono "da fatturare") e già incassate. */
-    esclusioni(): { nonDaFatturare: string[]; pagate: string[] } {
-      const voci = [...stati];
+    esclusioni(): { nonDaFatturare: string[]; pagate: string[]; nascosti: string[] } {
+      const tutte = voci();
       return {
-        nonDaFatturare: voci.filter(([, t]) => t.numeroFt !== undefined || t.significato === 'annullata').map(([id]) => id),
-        pagate: voci.filter(([, t]) => t.incassoSegnato).map(([id]) => id),
+        nonDaFatturare: tutte.filter(([, t]) => t.numeroFt !== undefined || t.significato === 'annullata').map(([id]) => id),
+        pagate: tutte.filter(([, t]) => t.incassoSegnato).map(([id]) => id),
+        nascosti: nascosti(),
       };
     },
     senzaNumero: (): number => senzaNumero,

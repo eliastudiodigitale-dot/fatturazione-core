@@ -81,17 +81,13 @@ describe('cruscotto: da risolvere', () => {
     expect(f.buchi_numerazione!.n).toBe(0);
   });
 
-  it('fatture scadute: non pagate con scadenza passata, anche oltre i 90 giorni; pagate, annullate e senza scadenza no', async () => {
+  it('la scadenza non crea una seconda voce: una fattura scaduta è "da incassare" e conta una volta', async () => {
     await scenario();
-    await admin.query(`UPDATE documenti SET scadenza = current_date - 3 WHERE ref IN ('fa-clickup', 'fa-clickup-vecchia', 'fa-stripe')`); // fa-stripe è pagata
-    await admin.query(`UPDATE documenti SET scadenza = current_date + 3 WHERE ref = 'fa-dashboard'`);
-    const f = (await cruscotto(pool, AMBITO_TOTALE, opz())).da_risolvere.fatturazione!;
-    expect(f.pagamenti_scaduti.n).toBe(2);
-    expect(f.pagamenti_scaduti.righe.map((x) => x.ref).sort()).toEqual(['fa-clickup', 'fa-clickup-vecchia']);
-    expect(f.pagamento_non_tracciato.scadute).toBe(2);
-    expect(f.pagamento_non_tracciato.n).toBe(2); // fa-clickup e fa-dashboard: la vecchia è fuori dai 90 giorni
-    // distinti: fa-clickup, fa-dashboard, fa-clickup-vecchia
-    expect((await cruscotto(pool, AMBITO_TOTALE, opz())).da_risolvere.gruppi.pagamenti).toEqual({ n_unici: 3 });
+    await admin.query(`UPDATE documenti SET scadenza = current_date - 3 WHERE ref IN ('fa-clickup', 'fa-clickup-vecchia', 'fa-stripe')`);
+    const d = (await cruscotto(pool, AMBITO_TOTALE, opz())).da_risolvere;
+    expect(d.fatturazione).not.toHaveProperty('pagamenti_scaduti');
+    expect(d.fatturazione!.pagamento_non_tracciato.n).toBe(2); // fa-clickup e fa-dashboard: la vecchia è fuori dai 90 giorni
+    expect(d.gruppi.pagamenti).toEqual({ n_unici: 2 });
   });
 
   it('filtro per attività: solo le sue cose; eventi e buchi (non appartengono a un\'attività) spariscono', async () => {

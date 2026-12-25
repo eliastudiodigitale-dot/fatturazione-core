@@ -111,7 +111,7 @@ function costruisciFatturato(P){
         {t:'Fattura',f:function(x){return E('a',{href:'#/fatture/'+enc(x.ref),text:'Fattura '+x.numero+'/'+x.anno,title:'Apri il documento'});}},
         {t:'Data',f:function(x){return giorno(x.data_riserva);}},
         {t:'Origine',f:function(x){return tag(x.fonte);}},
-        {t:'Stato',f:function(x){return E('span',{class:'dot '+(x.stato==='consegnato'?'verde':x.stato==='inviato_sdi'?'blu':''),text:DOCST[x.stato]||x.stato});}},
+        {t:'Stato',f:function(x){return fat_stato(x);}},
         {t:'Importo',n:1,f:function(x){return euro2(Number(x.totale));}}
       ];
       var piede=E('div',{class:'es-pie s13'},[E('span',{class:'mut',text:r.totale>r.documenti.length?'Prime '+r.documenti.length+' di '+num(r.totale)+' fatture · totale del mese':num(r.totale)+(r.totale===1?' fattura':' fatture')+' · totale'}),E('b',{class:'num',text:euro2(r.somma)}),E('span',{class:'sp'}),
@@ -150,8 +150,7 @@ function estendiCoda(Q,D){
       sost(F2,'riservati_vecchi',r.documenti.filter(function(d){return Date.parse(d.data_riserva)<lim;}));
     }));
     var nt=F.pagamento_non_tracciato;
-    if(manca(nt))lav.push(api('/documenti',{business:b,tipo:'fattura',pagamento:'da_pagare,scaduta',da:giorniFa(nt.giorni),ordine:'recenti',limite:50}).then(function(r){sost(F2,'pagamento_non_tracciato',r.documenti);}));
-    if(manca(F.pagamenti_scaduti))lav.push(api('/documenti',{business:b,tipo:'fattura',pagamento:'scaduta',ordine:'vecchi',limite:50}).then(function(r){sost(F2,'pagamenti_scaduti',r.documenti);}));
+    if(manca(nt))lav.push(api('/documenti',{business:b,tipo:'fattura',pagamento:'da_pagare',da:giorniFa(nt.giorni),ordine:'recenti',limite:50}).then(function(r){sost(F2,'pagamento_non_tracciato',r.documenti);}));
     D2.fatturazione=F2;
   }
   Q.esteso=Promise.all(lav.map(function(p){return p.catch(function(){});})).then(function(){

@@ -604,16 +604,16 @@ describe('letture: stato_pagamento, filtri, CSV, cruscotto e KPI', () => {
   }
   const refs = (r: { json: () => { documenti: { ref: string }[] } }) => r.json().documenti.map((d) => d.ref).sort();
 
-  it('ogni riga ha data_pagamento, scadenza, metodo_pagamento e stato_pagamento (pagata, scaduta, da_pagare; null per proforme e annullate)', async () => {
+  it('ogni riga ha data_pagamento, scadenza, metodo_pagamento e stato_pagamento (pagata o da_pagare, anche con la scadenza passata; null per proforme e annullate)', async () => {
     const { app } = await portale();
     const s = await scenario(app);
     const r = await leggi(app, '/dashboard/api/documenti?limite=100');
     expect(r.statusCode).toBe(200);
     const per = Object.fromEntries(r.json().documenti.map((d: { ref: string }) => [d.ref, d]));
     expect(per[s.A]).toMatchObject({ stato_pagamento: 'pagata', data_pagamento: '2026-03-10', metodo_pagamento: 'bonifico', scadenza: s.ieri });
-    expect(per[s.B]).toMatchObject({ stato_pagamento: 'scaduta', data_pagamento: null, scadenza: s.ieri });
+    expect(per[s.B]).toMatchObject({ stato_pagamento: 'da_pagare', data_pagamento: null, scadenza: s.ieri });
     expect(per[s.C]).toMatchObject({ stato_pagamento: 'da_pagare', scadenza: s.fra10 });
-    expect(per[s.D]).toMatchObject({ stato_pagamento: 'da_pagare', scadenza: null }); // senza scadenza non è mai scaduta
+    expect(per[s.D]).toMatchObject({ stato_pagamento: 'da_pagare', scadenza: null });
     expect(per[s.PF].stato_pagamento).toBeNull();
     expect(per[s.X].stato_pagamento).toBeNull();
     const dettaglio = await leggi(app, `/dashboard/api/documenti/${encodeURIComponent(s.A)}`);
@@ -622,13 +622,13 @@ describe('letture: stato_pagamento, filtri, CSV, cruscotto e KPI', () => {
     await app.close();
   });
 
-  it('filtro pagamento (uno o più valori) e intervallo di scadenza', async () => {
+  it('filtro pagamento ("scaduta" delle viste salvate vale da_pagare) e intervallo di scadenza nell’API', async () => {
     const { app } = await portale();
     const s = await scenario(app);
     const q = async (qs: string) => refs(await leggi(app, `/dashboard/api/documenti?limite=100&${qs}`));
     expect(await q('pagamento=pagata')).toEqual([s.A]);
-    expect(await q('pagamento=scaduta')).toEqual([s.B]);
-    expect(await q('pagamento=da_pagare')).toEqual([s.C, s.D].sort());
+    expect(await q('pagamento=scaduta')).toEqual([s.B, s.C, s.D].sort());
+    expect(await q('pagamento=da_pagare')).toEqual([s.B, s.C, s.D].sort());
     expect(await q('pagamento=da_pagare,scaduta')).toEqual([s.B, s.C, s.D].sort()); // "non pagate"
     expect(await q(`scadenza_da=${s.fra10}`)).toEqual([s.C]);
     expect(await q(`scadenza_a=${s.ieri}`)).toEqual([s.A, s.B, s.X].sort()); // estremo incluso; il filtro sulla scadenza non guarda lo stato (X è annullata)
@@ -657,24 +657,25 @@ describe('letture: stato_pagamento, filtri, CSV, cruscotto e KPI', () => {
     await app.close();
   });
 
-  it('CSV: colonne Pagata il, Scadenza, Metodo; filtri applicati', async () => {
+  it('CSV: colonne Pagata il e Metodo, senza la scadenza; filtri applicati', async () => {
     const { app } = await portale();
     const s = await scenario(app);
     const r = await leggi(app, '/dashboard/api/export/documenti');
     expect(r.statusCode).toBe(200);
     const righe = r.body.replace(/^﻿/, '').trim().split('\r\n');
     const testa = righe[0]!.split(';');
-    expect(testa.slice(-3)).toEqual(['Pagata il', 'Scadenza', 'Metodo']);
+    expect(testa.slice(-2)).toEqual(['Pagata il', 'Metodo']);
+    expect(testa).not.toContain('Scadenza');
     const a = righe.find((x) => x.startsWith(`${s.A};`))!.split(';');
-    expect(a.slice(-3)).toEqual(['2026-03-10', s.ieri, 'bonifico']);
+    expect(a.slice(-2)).toEqual(['2026-03-10', 'bonifico']);
     const d = righe.find((x) => x.startsWith(`${s.D};`))!.split(';');
-    expect(d.slice(-3)).toEqual(['', '', '']);
+    expect(d.slice(-2)).toEqual(['', '']);
     const solo = await leggi(app, '/dashboard/api/export/documenti?pagamento=scaduta');
-    expect(solo.body.replace(/^﻿/, '').trim().split('\r\n')).toHaveLength(2);
+    expect(solo.body.replace(/^﻿/, '').trim().split('\r\n')).toHaveLength(4);
     await app.close();
   });
 
-  it('cruscotto: "non pagata" = data_pagamento nulla (anche Stripe/GoCardless non segnate), più il conteggio delle scadute; i campi usati dall\'interfaccia restano', async () => {
+  it('cruscotto: "non pagata" = data_pagamento nulla (anche Stripe/GoCardless non segnate), una sola voce anche per quelle con la scadenza passata; i campi usati dall\'interfaccia restano', async () => {
     const { app } = await portale();
     const s = await scenario(app);
     // una fattura Stripe già incassata (con pagamento registrato) non è da incassare
@@ -686,8 +687,7 @@ describe('letture: stato_pagamento, filtri, CSV, cruscotto e KPI', () => {
     expect(np.n).toBe(3);
     expect(np.giorni).toBe(90);
     expect(np.fonti).toEqual(['dashboard']);
-    expect(np.scadute).toBe(1);
-    expect(f.pagamenti_scaduti).toMatchObject({ n: 1, righe: [{ ref: s.B }] });
+    expect(f).not.toHaveProperty('pagamenti_scaduti');
     expect(c.da_risolvere.gruppi.pagamenti).toEqual({ n_unici: 3 });
     await app.close();
   });
@@ -701,15 +701,13 @@ describe('letture: stato_pagamento, filtri, CSV, cruscotto e KPI', () => {
     });
   }
 
-  it('cruscotto: una scaduta più vecchia di 90 giorni resta nelle scadute ma non nelle non pagate', async () => {
+  it('cruscotto: la scadenza non riporta in "da incassare" una fattura più vecchia di 90 giorni', async () => {
     const { app } = await portale();
     const vecchia = await emetti(app);
     await scadenza(app, vecchia, { scadenza: await giorno(-5) });
     await admin.query(`UPDATE documenti SET data_riserva = now() - interval '200 days' WHERE ref = $1`, [vecchia]);
     const f = (await cruscotto(pool, AMBITO_TOTALE, { chi: 'x', riservatoMaxOre: 24 })).da_risolvere.fatturazione!;
     expect(f.pagamento_non_tracciato.n).toBe(0);
-    expect(f.pagamento_non_tracciato.scadute).toBe(1);
-    expect(f.pagamenti_scaduti.righe.map((x) => x.ref)).toEqual([vecchia]);
     await app.close();
   });
 

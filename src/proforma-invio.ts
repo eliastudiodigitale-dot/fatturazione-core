@@ -13,6 +13,7 @@
 //
 // Fail closed (#4): senza email del cliente, senza Brevo, con un errore di Brevo, nessun cambio di stato e un avviso senza dati personali.
 // Nei log, negli avvisi e nel registro: solo codici, id di task e numeri di documento, mai nomi, importi, indirizzi o testi (#59, #74, #97).
+import { SIGNIFICATO_NASCOSTO, significato } from './storico-clickup.js';
 import { scriviAudit } from './audit.js';
 import { ErroreClickUp, type TaskCrm } from './clickup.js';
 import { clickUpNonDisponibile } from './clickup-cache.js';
@@ -134,7 +135,7 @@ export async function elencaDaInviare(deps: DepsInvio): Promise<{ documenti: Doc
   for (const r of righe) {
     const progetto = RE_REF.exec(r.ref)?.[1];
     const t = perId.get(r.clickup_task_id);
-    if (!progetto || !t || t.archiviata || giaInviata(t.stato) || statoFinito(t.stato)) continue;
+    if (!progetto || !t || t.archiviata || giaInviata(t.stato) || statoFinito(t.stato) || significato(t.stato) === SIGNIFICATO_NASCOSTO) continue;
     const voce = deps.contesto.transito.leggi<VocePf>(refVocePf(r.ref));
     documenti.push({
       task_id: progetto,

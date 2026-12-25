@@ -26,6 +26,14 @@ export class Condizioni {
   }
 }
 
+/**
+ * Toglie i documenti che il portale non mostra (task ClickUp nascoste, Allineamento.nascosti()): va prima di conteggi e paginazione. È l'unico punto:
+ * elenco, dettaglio, ricerca, CSV, scheda cliente e Oggi passano di qui. `alias` è quello di `documenti`.
+ */
+export function escludiNascosti(cond: Condizioni, nascosti: readonly string[], alias = 'd'): void {
+  if (nascosti.length) cond.aggiungi(`(${alias}.clickup_task_id IS NULL OR ${alias}.clickup_task_id <> ALL(?::text[]))`, nascosti);
+}
+
 /** Cosa può vedere chi chiede: elenco di attività (null = tutte) e se vede gli importi. */
 export interface Ambito {
   business: string[] | null;

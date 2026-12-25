@@ -261,7 +261,7 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
   const clientiDocumenti = creaClientiDocumenti({ portale: d.clickup, cfg: d.appCfg, log: app.log });
   // Ambito e campi dei clienti: una sola istanza per lettura (S3-B) e scrittura (S3-C), così la regola è una e gli avvisi non si ripetono.
   const ambitoClienti = creaAmbitoClienti({ pool: d.pool, portale: d.clickup, cfg: d.appCfg, log: app.log });
-  const clientiCrm = creaClientiCrm({ pool: d.pool, portale: d.clickup, cfg: d.appCfg, documenti: clientiDocumenti, ambito: ambitoClienti, log: app.log });
+  const clientiCrm = creaClientiCrm({ pool: d.pool, portale: d.clickup, cfg: d.appCfg, documenti: clientiDocumenti, ambito: ambitoClienti, log: app.log, allineamento: d.allineamento });
   const clientiScrittura = creaClientiScrittura({ pool: d.pool, portale: d.clickup, cfg: d.appCfg, ambito: ambitoClienti, log: app.log });
   // Ticketing in ClickUp (S3-E, #126): stesso strato del portale, regole SLA dal DB, clienti con l'ambito del CRM.
   const ticket = creaServizioTicket({ pool: d.pool, portale: d.clickup, cfg: d.appCfg, sla: d.sla, ambitoClienti, log: app.log });

@@ -157,6 +157,7 @@ const CSS = `
     .paygrid .v { font-weight:700; }
 
     .footer { margin-top:10px; font-size:10px; color:#222; }
+    .fiscale { white-space:pre-line; }
     .footerbar { margin-top:8px; padding:6px 8px; background:#e9e9e9; border-radius:4px; }
 `;
 
@@ -275,7 +276,7 @@ ${s.telefono ? `      <div class="muted">Tel. ${escapeHtml(s.telefono)}</div>\n`
     </div>
 
     <div class="footer">
-      <div>${escapeHtml(s.testo_fiscale)}</div>
+      <div class="fiscale">${escapeHtml(s.testo_fiscale)}</div>
       <div class="footerbar">${pie}</div>
     </div>
   </div>

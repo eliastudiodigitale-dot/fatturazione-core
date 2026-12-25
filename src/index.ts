@@ -19,7 +19,7 @@ import { creaStratoPortale } from './clickup-cache.js';
 import { FONTI_ESTERNE, FONTI_INTERNE, giroWorker, type DepsWorker } from './worker.js';
 import { riconcilia } from './riconciliazione.js';
 import { SlaStore } from './sla.js';
-import { INTERVALLO_ALLINEAMENTO_SEC, INTERVALLO_PRONTEZZA_SEC, creaAllineamento } from './allineamento-clickup.js';
+import { INTERVALLO_ALLINEAMENTO_SEC, INTERVALLO_PRONTEZZA_SEC, creaAllineamento, osservaScritture } from './allineamento-clickup.js';
 import { INTERVALLO_PROFORME_SEC, creaFlussoProforme } from './proforme-flusso.js';
 import { INTERVALLO_FATTURE_SEC, creaScannerFatture } from './fatture-scanner.js';
 import { contestoEmissione } from './emissione.js';
@@ -43,7 +43,8 @@ const notif = creaNotificatore(boot, { telegram: cfg.telegram, archivio: archivi
 
 const stripe = cfg.stripe ? creaStripe(cfg.stripe.apiKey, cfg.stripe.webhookSecret) : undefined;
 const gc = cfg.gocardless ? creaGc(cfg.gocardless.apiUrl, cfg.gocardless.apiToken) : undefined;
-const clickup = cfg.clickup ? creaClickUp({ token: cfg.clickup.token, apiUrl: cfg.clickup.apiUrl, rpm: cfg.clickup.rpm, raffica: cfg.clickup.raffica, campi: cfg.clickup.campi }) : undefined;
+// Ogni scrittura riuscita di uno stato passa anche alla vista di ClickUp in RAM (`allineamento`, creato più sotto).
+const clickup = cfg.clickup ? osservaScritture(creaClickUp({ token: cfg.clickup.token, apiUrl: cfg.clickup.apiUrl, rpm: cfg.clickup.rpm, raffica: cfg.clickup.raffica, campi: cfg.clickup.campi }), (id, stato, lista) => allineamento?.scritto(id, stato, lista)) : undefined;
 
 // Numeri di fattura in ClickUp contro il contatore, prima di riservare per un pagamento (#4, #117).
 const controlloFatture = clickup && cfg.clickup ? creaControlloFatture({ pool, notif, cu: cfg.clickup, ops: opDaApi(clickup) }) : undefined;

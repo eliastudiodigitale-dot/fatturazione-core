@@ -83,7 +83,7 @@ function crea(opz: { permessi?: string[]; risposta?: (m: string, p: string, b?: 
   };
   const f = new Function(
     ...Object.keys(amb),
-    `${FAT_PAGAMENTI}\nreturn {fat_giorno,fat_oggi,fat_chi,fat_errore,fat_segnaPagata,fat_togliPagata,fat_impostaScadenza,fat_storico,fat_blocco,fat_hash,fat_ricarica,fat_tagPagamento,FAT_PAGST,FAT_PAGAMENTO_OPZ,FAT_ERRORI};`,
+    `${FAT_PAGAMENTI}\nreturn {fat_giorno,fat_oggi,fat_chi,fat_errore,fat_segnaPagata,fat_togliPagata,fat_pagamento,fat_storico,fat_blocco,fat_hash,fat_ricarica,fat_tagPagamento,FAT_PAGST,FAT_PAGAMENTO_OPZ,FAT_ERRORI};`,
   )(...Object.values(amb)) as Record<string, (...a: never[]) => unknown> & { FAT_PAGST: Record<string, string[]>; FAT_PAGAMENTO_OPZ: string[][]; FAT_ERRORI: Record<string, string> };
   return { f, log, chiamate, modali, valori, hash, amb };
 }
@@ -119,37 +119,39 @@ describe('regole del portale per il nuovo pezzo', () => {
   });
 
   it('ogni chiamata a chiama è chiusa da un catch (la finestra comune ha il suo)', () => {
-    expect(FAT_PAGAMENTI.split('chiama(').length - 1).toBe(4);
+    expect(FAT_PAGAMENTI.split('chiama(').length - 1).toBe(2);
     expect(FAT_PAGAMENTI).toContain('.catch(function(e)');
     expect(FAT_PAGAMENTI).toMatch(/else fallita\(e\)/);
   });
 });
 
 describe('elenco: parametri, filtro e colonna Pagamento', () => {
-  it('parametriFatture passa pagamento, scadenza_da e scadenza_a', () => {
+  it('parametriFatture passa il pagamento e non la scadenza', () => {
     const f = { q: 'x', pagamento: 'da_pagare,scaduta', scadenza_da: '2026-01-01', scadenza_a: '2026-01-31' };
     const parametri = new Function('S', 'bz', `${blocco('parametriFatture')}\nreturn parametriFatture;`)({ f }, () => undefined) as () => Record<string, unknown>;
-    expect(parametri()).toMatchObject({ pagamento: 'da_pagare,scaduta', scadenza_da: '2026-01-01', scadenza_a: '2026-01-31', ordine: 'recenti' });
+    expect(parametri()).toMatchObject({ pagamento: 'da_pagare,scaduta', ordine: 'recenti' });
+    expect(parametri()).not.toHaveProperty('scadenza_da');
+    expect(parametri()).not.toHaveProperty('scadenza_a');
   });
 
-  it('il chip Pagamento ha le quattro opzioni e scrive S.f.pagamento (la chiave che imposta la home)', () => {
+  it('il chip Pagamento ha le due opzioni e scrive S.f.pagamento (la chiave che imposta la home)', () => {
     const t = crea();
-    expect(t.f.FAT_PAGAMENTO_OPZ).toEqual([['da_pagare', 'Da incassare'], ['scaduta', 'Scadute'], ['pagata', 'Pagate'], ['da_pagare,scaduta', 'Non pagate']]);
+    expect(t.f.FAT_PAGAMENTO_OPZ).toEqual([['da_pagare', 'Da incassare'], ['pagata', 'Pagato']]);
     expect(blocco('fatture')).toContain("fchip('Pagamento',FAT_PAGAMENTO_OPZ,f.pagamento,function(v){f.pagamento=v;rifai();})");
     expect(blocco('fatture')).toContain("'Stato','Pagamento'");
   });
 
-  it('gli stati hanno etichetta e colore: pagata verde, scaduta rosso, da incassare ambra', () => {
+  it('gli stati hanno etichetta e colore: pagato verde, da incassare ambra', () => {
     const t = crea();
-    expect(t.f.FAT_PAGST).toEqual({ pagata: ['Pagata', 'verde'], scaduta: ['Scaduta', 'rosso'], da_pagare: ['Da incassare', 'ambra'] });
-    expect(t.f.fat_tagPagamento('pagata' as never)).toMatchObject({ a: { text: 'Pagata', tono: 'verde' } });
+    expect(t.f.FAT_PAGST).toEqual({ pagata: ['Pagato', 'verde'], da_pagare: ['Da incassare', 'ambra'] });
+    expect(t.f.fat_tagPagamento('pagata' as never)).toMatchObject({ a: { text: 'Pagato', tono: 'verde' } });
     expect(t.f.fat_tagPagamento(null as never)).toBeNull(); // proforme e annullate: niente tag
   });
 
-  it('la cella Pagamento mostra il tag e la scadenza (o la data di incasso se pagata), formattata senza fusi', () => {
+  it('la cella Pagamento mostra il tag e la data di incasso se pagata, mai la scadenza, formattata senza fusi', () => {
     const amb = { E, tag: (t: string, tono: string) => ({ tag: 'tag', a: { text: t, tono }, k: [] }), fat_tagPagamento: (s: string) => (s ? { tag: 'tag', a: { text: s }, k: [] } : null), fat_giorno: (s: string) => s.split('-').reverse().join('/') };
     const cella = new Function(...Object.keys(amb), `${blocco('fat_cellaPagamento')}\nreturn fat_cellaPagamento;`)(...Object.values(amb)) as (x: unknown) => unknown;
-    expect(testi(cella({ stato_pagamento: 'scaduta', scadenza: '2026-02-05' }))).toContain('scade il 05/02/2026');
+    expect(testi(cella({ stato_pagamento: 'da_pagare', scadenza: '2026-02-05' })).join()).not.toContain('05/02/2026');
     expect(testi(cella({ stato_pagamento: 'pagata', data_pagamento: '2026-03-05', scadenza: '2026-02-05' }))).toContain('il 05/03/2026');
     expect(cella({ stato_pagamento: null })).toBeNull();
     expect(blocco('fatture')).toContain("'Stato','Pagamento'");
@@ -309,7 +311,7 @@ describe('Togli pagata', () => {
     expect(m.azioni.map((a) => a.testo)).toEqual(['Annulla', 'Togli lo stato pagata']);
     expect(m.azioni[0]!.fn).toBeUndefined();
     const tt = testi(m.corpo).join('|');
-    expect(tt).toMatch(/Storico e scadenza restano/);
+    expect(tt).toMatch(/Lo storico resta/);
     expect(tt).toContain('05/03/2026');
     expect(tt).toContain('Bonifico');
     m.azioni[1]!.fn!();
@@ -319,40 +321,17 @@ describe('Togli pagata', () => {
   });
 });
 
-describe('Imposta scadenza', () => {
-  it('salva una data; senza data chiede di sceglierla; “Rimuovi scadenza” c’è solo se esiste e manda null', async () => {
-    const t = crea();
-    t.f.fat_impostaScadenza(FATTURA as never);
-    expect(t.modali[0]!.azioni.map((a) => a.testo)).toEqual(['Annulla', 'Salva scadenza']);
-    t.valori['fat-scad-data'] = '';
-    t.modali[0]!.azioni[1]!.fn!();
-    expect(t.chiamate).toEqual([]);
-    expect(testi(visita(t.modali[0]!.corpo).find((n) => n.a.role === 'alert')).join('|')).toContain('Rimuovi scadenza');
-    t.valori['fat-scad-data'] = '2026-04-30';
-    t.modali[0]!.azioni[1]!.fn!();
-    await flush();
-    expect(t.chiamate).toEqual([{ metodo: 'PATCH', path: '/documenti/dashboard%7Cabc%7Cfattura/scadenza', body: { scadenza: '2026-04-30' } }]);
-
-    const u = crea();
-    u.f.fat_impostaScadenza({ ...FATTURA, scadenza: '2026-02-05' } as never);
-    expect(u.modali[0]!.azioni.map((a) => a.testo)).toEqual(['Annulla', 'Rimuovi scadenza', 'Salva scadenza']);
-    u.modali[0]!.azioni[1]!.fn!();
-    await flush();
-    expect(u.chiamate[0]).toMatchObject({ metodo: 'PATCH', body: { scadenza: null } });
-    expect(u.log).toEqual(['chiudi', 'avviso Scadenza rimossa', 'carica']);
-  });
-});
-
 describe('blocco Pagamento nel dettaglio', () => {
   const bottoni = (n: unknown) => visita(n).filter((x) => x.tag === 'btn').map((x) => x.a.text);
-  it('fattura non pagata: stato, scadenza e “Segna pagata” + “Imposta scadenza”', () => {
+  it('fattura non pagata: stato e “Segna pagata”, senza scadenza', () => {
     const t = crea({ permessi: ['fatturePagamenti'] });
     const b = t.f.fat_blocco({ ...FATTURA, scadenza: '2026-02-05' } as never);
     const tt = testi(b).join('|');
     expect(tt).toContain('Pagamento');
-    expect(tt).toContain('05/02/2026');
+    expect(tt).not.toContain('05/02/2026');
+    expect(tt).not.toContain('Scadenza');
     expect(tutto(b)).toContain('Da incassare');
-    expect(bottoni(b)).toEqual(['Segna pagata', 'Imposta scadenza']);
+    expect(bottoni(b)).toEqual(['Segna pagata']);
   });
   it('fattura pagata: pagata il, metodo e “Togli pagata”', () => {
     const t = crea({ permessi: ['fatturePagamenti'] });
@@ -360,7 +339,7 @@ describe('blocco Pagamento nel dettaglio', () => {
     const tt = testi(b).join('|');
     expect(tt).toContain('05/03/2026');
     expect(tt).toContain('Bonifico');
-    expect(bottoni(b)).toEqual(['Togli pagata', 'Imposta scadenza']);
+    expect(bottoni(b)).toEqual(['Togli pagata']);
   });
   it('senza il permesso fatturePagamenti nessuna azione', () => {
     const t = crea({ permessi: [] });

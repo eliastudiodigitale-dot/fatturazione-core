@@ -97,7 +97,10 @@ const SIGNIFICATI: ReadonlyMap<string, SignificatoStato> = new Map<string, Signi
   [norm('bozza'), 'bozza'],
   [norm(STATO_BOZZA), 'bozza'],
 ]);
-const significato = (s: TaskCrm['stato']): SignificatoStato | undefined => SIGNIFICATI.get(norm(s.nome)) ?? (s.tipo === 'open' ? 'bozza' : undefined);
+export const significato = (s: TaskCrm['stato']): SignificatoStato | undefined => SIGNIFICATI.get(norm(s.nome)) ?? (s.tipo === 'open' ? 'bozza' : undefined);
+
+/** I documenti con questo significato ("concluso-cash") il portale non li mostra: elenchi, dettaglio, ricerca, CSV. Righe nel DB, contatori e controlli restano. */
+export const SIGNIFICATO_NASCOSTO: SignificatoStato = 'conclusa_contanti';
 
 /**
  * Proforma "concluso-cash" senza numero di fattura: conclusa, senza fattura, fuori dal fatturato (si importa solo la proforma, che nel fatturato non entra).

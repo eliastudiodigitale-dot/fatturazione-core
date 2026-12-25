@@ -1,12 +1,14 @@
-// Fatturazione, stato pagata (U-F1, #54.6, #58 D11 D15): blocco "Pagamento" nel dettaglio di una fattura, segna pagata, togli pagata, imposta scadenza.
+// Fatturazione, stato pagata (U-F1, #54.6, #58 D11 D15): blocco "Pagamento" nel dettaglio di una fattura, segna pagata, togli pagata.
 // Convenzioni: prefisso fat_ (o FAT_), nessun backtick né "${" (è String.raw), DOM solo con E/T, niente stili in linea (docs/portale-convenzioni.md).
-// Le rotte sono in src/api-fatture.ts: POST/DELETE /documenti/:ref/pagamento e PATCH /documenti/:ref/scadenza (permesso fatturePagamenti: owner e amministrazione).
+// Le rotte sono in src/api-fatture.ts: POST/DELETE /documenti/:ref/pagamento (permesso fatturePagamenti: owner e amministrazione).
 export const FAT_PAGAMENTI = String.raw`
 // ---------------------------------------------------------------- Fatturazione: pagamenti
 /** Stato di pagamento di una fattura non annullata: [testo, tono del tag]. Per proforme e documenti annullati il server manda null (niente tag). */
-var FAT_PAGST={pagata:['Pagata','verde'],scaduta:['Scaduta','rosso'],da_pagare:['Da incassare','ambra']};
-/** Opzioni del filtro "Pagamento": la chiave in S.f è pagamento; "Non pagate" è da_pagare,scaduta (lo imposta anche la home). */
-var FAT_PAGAMENTO_OPZ=[['da_pagare','Da incassare'],['scaduta','Scadute'],['pagata','Pagate'],['da_pagare,scaduta','Non pagate']];
+var FAT_PAGST={pagata:['Pagato','verde'],da_pagare:['Da incassare','ambra']};
+/** Opzioni del filtro "Pagamento": la chiave in S.f è pagamento. */
+var FAT_PAGAMENTO_OPZ=[['da_pagare','Da incassare'],['pagata','Pagato']];
+/** I vecchi valori "scaduta" e "non pagate" (viste salvate) valgono "da incassare". */
+function fat_pagamento(v){return v&&String(v).indexOf('scaduta')>=0&&String(v).indexOf('pagata')<0?'da_pagare':v;}
 var FAT_METODI=[['bonifico','Bonifico'],['contanti','Contanti'],['altro','Altro']];
 var FAT_METODO_TESTO={bonifico:'Bonifico',contanti:'Contanti',altro:'Altro',stripe:'Stripe',gocardless:'GoCardless'};
 /** Errori del servizio (campo codice) in italiano chiaro, per le finestre dei pagamenti. */
@@ -129,30 +131,13 @@ function fat_segnaPagata(d){
 /** Togli pagata: conferma esplicita prima della DELETE. Può chiedere di confermare di nuovo l'accesso (401 rifai_login, passa a fallita). */
 function fat_togliPagata(d){
   var corpo=E('div',{class:'col'},[
-    E('p',{text:fat_nomeDoc(d)+' tornerà da incassare. Storico e scadenza restano.'}),
+    E('p',{text:fat_nomeDoc(d)+' tornerà da incassare. Lo storico resta.'}),
     d.data_pagamento?E('p',{class:'mut',text:'Pagata il '+fat_giorno(d.data_pagamento)+(d.metodo_pagamento?' ('+(FAT_METODO_TESTO[d.metodo_pagamento]||'altro metodo')+')':'')+'.'}):null
   ]);
   fat_modale('Togliere lo stato pagata?',corpo,d.ref,[{testo:'Togli lo stato pagata',pri:true,prepara:function(){
     return {ok:'Stato pagata tolto',richiesta:function(){return chiama('DELETE','/documenti/'+enc(d.ref)+'/pagamento');}};
   }}]);
 }
-/** Imposta scadenza: una data, oppure "Rimuovi scadenza" (null). */
-function fat_impostaScadenza(d){
-  var url='/documenti/'+enc(d.ref)+'/scadenza';
-  var corpo=E('div',{class:'campi'},[
-    E('p',{text:'Senza scadenza una fattura non risulta mai scaduta.'}),
-    campo('Scadenza',inp('fat-scad-data',d.scadenza||'','date'))
-  ]);
-  var azioni=[];
-  if(d.scadenza)azioni.push({testo:'Rimuovi scadenza',prepara:function(){return {ok:'Scadenza rimossa',richiesta:function(){return chiama('PATCH',url,{scadenza:null});}};}});
-  azioni.push({testo:'Salva scadenza',pri:true,prepara:function(){
-    var v=val('fat-scad-data');
-    if(!/^\d{4}-\d{2}-\d{2}$/.test(v))return {errore:'Scegli la data di scadenza, oppure usa “Rimuovi scadenza”.',campo:'fat-scad-data'};
-    return {ok:'Scadenza salvata',richiesta:function(){return chiama('PATCH',url,{scadenza:v});}};
-  }});
-  fat_modale('Scadenza di '+fat_nomeDoc(d),corpo,d.ref,azioni);
-}
-
 // ---- blocco nel dettaglio
 /** Storico degli incassi registrati (restano anche dopo che lo stato pagata è stato tolto). Registrato da: Stripe, GoCardless o Utente, mai il sub. */
 function fat_storico(righe){
@@ -176,15 +161,13 @@ function fat_blocco(d){
     kids.push(kv([
       ['Stato',fat_tagPagamento(d.stato_pagamento)||'-'],
       d.data_pagamento?['Pagata il',fat_giorno(d.data_pagamento)]:null,
-      d.data_pagamento?['Metodo',FAT_METODO_TESTO[d.metodo_pagamento]||'-']:null,
-      ['Scadenza',fat_giorno(d.scadenza)]
+      d.data_pagamento?['Metodo',FAT_METODO_TESTO[d.metodo_pagamento]||'-']:null
     ]));
     if(puo('fatturePagamenti')&&d.fonte!=='storico'){
       var az=[];
       if(!d.data_pagamento){if(!(d.clickup&&d.clickup.pagata))az.push(btn('Segna pagata',function(){fat_segnaPagata(d);},'pri sm','fatto'));}
       else az.push(btn('Togli pagata',function(){fat_togliPagata(d);},'sm rosso'));
-      az.push(btn('Imposta scadenza',function(){fat_impostaScadenza(d);},'sm','calendario'));
-      kids.push(E('div',{class:'row w'},az));
+      if(az.length)kids.push(E('div',{class:'row w'},az));
     }
   }
   kids.push(E('div',{class:'cap',text:'Storico dei pagamenti'}));

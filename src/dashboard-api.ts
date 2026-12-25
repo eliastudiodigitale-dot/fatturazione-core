@@ -25,6 +25,7 @@ import { registraCrmPipeline } from './api-crm-pipeline.js';
 import { inCsv, nonDisponibile, utentiAssegnabili } from './crm-ops.js';
 import { cruscotto, ticketPerHome } from './cruscotto.js';
 import { creaClientiDocumenti, type ClientiDocumenti } from './clienti-documenti.js';
+import { ETICHETTE, GRUPPI, type Gruppo } from './stato-gruppi.js';
 import type { ClientiCrm } from './clienti-crm.js';
 import type { ClientiScrittura } from './clienti-scrittura.js';
 import type { ConfigStore } from './config-store.js';
@@ -128,6 +129,12 @@ const giornoCalendario = (v: unknown, nome: string): string | undefined => {
   return s;
 };
 /** pagamento=pagata,scaduta,da_pagare (uno o più, separati da virgola). */
+const gruppiStato = (v: unknown): Gruppo[] | undefined => {
+  const l = lista(unico(v, 'gruppo'));
+  for (const x of l ?? []) if (!(GRUPPI as readonly string[]).includes(x)) throw new ErroreRichiesta(`gruppo non valido: ${x} (${GRUPPI.join(', ')})`);
+  return l as Gruppo[] | undefined;
+};
+
 const statiPagamento = (v: unknown): StatoPagamento[] | undefined => {
   const l = lista(unico(v, 'pagamento'));
   for (const x of l ?? []) if (!(STATI_PAGAMENTO as readonly string[]).includes(x)) throw new ErroreRichiesta(`pagamento non valido: ${x} (pagata, scaduta, da_pagare)`);
@@ -250,7 +257,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
   );
 
   app.get<{ Querystring: Q }>(`${P}/cerca`, { preHandler: lettura, schema: { querystring: obj({ q: { type: 'string', maxLength: 100 }, business: { type: 'string', maxLength: 200 } }) } }, async (req) => {
-    return cerca(pool, ctx(req).ambito, req.query.q ?? '', lista(req.query.business));
+    return cerca(pool, ctx(req).ambito, req.query.q ?? '', lista(req.query.business), d.allineamento?.nascosti());
   });
 
   app.get(`${P}/risposte-rapide`, { preHandler: lettura }, async (req) => ({ risposte: await elencoRisposte(pool, ctx(req).ambito) }));
@@ -287,7 +294,7 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
     if (ordine && !['recenti', 'vecchi', 'importo', 'numero'].includes(ordine)) throw new ErroreRichiesta('ordine non valido');
     const anno = numero(q.anno, 'anno');
     return {
-      tipo: lista(q.tipo), stato: lista(q.stato), fonte: lista(q.fonte), business: lista(q.business), anno, q: unico(q.q, 'q')?.trim() || undefined, cliente: unico(q.cliente, 'cliente')?.trim() || undefined,
+      tipo: lista(q.tipo), stato: lista(q.stato), gruppo: gruppiStato(q.gruppo), fonte: lista(q.fonte), business: lista(q.business), anno, q: unico(q.q, 'q')?.trim() || undefined, cliente: unico(q.cliente, 'cliente')?.trim() || undefined,
       da: giorno(q.da, 'da'), a: giorno(q.a, 'a', true), importoMin: numero(q.importo_min, 'importo_min'), importoMax: numero(q.importo_max, 'importo_max'), ordine,
       pagamento: statiPagamento(q.pagamento), scadenzaDa: giornoCalendario(q.scadenza_da, 'scadenza_da'), scadenzaA: giornoCalendario(q.scadenza_a, 'scadenza_a'),
       limite: numero(q.limite, 'limite'), offset: numero(q.offset, 'offset'), daFatturare: booleano(q.da_fatturare, 'da_fatturare'),
@@ -308,6 +315,12 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
     await d.allineamento?.attendi();
     return {};
   });
+  // Pulsante "Aggiorna": rilegge ClickUp con lo stesso giro di quello automatico. Risponde solo l'esito: l'elenco si richiede a parte, con l'ambito di chi chiede.
+  app.post(`${P}/documenti-aggiornamento`, { preHandler: scrittura }, async (req, reply) => {
+    if (!ctx(req).ambito.soldi) return reply.code(403).send({ errore: 'la sezione Fatturazione non è disponibile per questo ruolo' });
+    if (!d.allineamento) return reply.code(503).send({ errore: 'ClickUp non è configurato' });
+    return { esito: await d.allineamento.forza() };
+  });
   app.get<{ Params: { ref: string } }>(`${P}/documenti/:ref`, { preHandler: lettura }, async (req, reply) => {
     const x = await dettaglioDocumento(pool, ctx(req).ambito, req.params.ref, clienti, d.allineamento);
     if (!x) return reply.code(404).send({ errore: 'documento non trovato' });
@@ -324,10 +337,10 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
     let csv: string;
     if (req.params.cosa === 'documenti') {
       const r = await elencoDocumenti(pool, ambito, filtroDocumenti(q), true, clienti, d.allineamento);
-      csv = inCsv(r.documenti.map((x) => (x.clickup ? { ...x, stato: x.clickup.verificato ? x.clickup.stato : 'Non verificato' } : x)), [
+      csv = inCsv(r.documenti.map((x) => ({ ...x, stato: x.gruppo ? ETICHETTE[x.gruppo] : 'Non verificato' })), [
         { chiave: 'ref', titolo: 'Rif' }, { chiave: 'tipo', titolo: 'Tipo' }, { chiave: 'anno', titolo: 'Anno' }, { chiave: 'numero', titolo: 'Numero' }, { chiave: 'data_riserva', titolo: 'Data' },
         { chiave: 'stato', titolo: 'Stato' }, { chiave: 'business', titolo: 'Attività' }, { chiave: 'totale', titolo: 'Importo' },
-        { chiave: 'data_pagamento', titolo: 'Pagata il' }, { chiave: 'scadenza', titolo: 'Scadenza' }, { chiave: 'metodo_pagamento', titolo: 'Metodo' },
+        { chiave: 'data_pagamento', titolo: 'Pagata il' }, { chiave: 'metodo_pagamento', titolo: 'Metodo' },
       ]);
     } else if (req.params.cosa === 'ticket' && d.ticket?.attivo) {
       // Stessi filtri dell'elenco, tutti i ticket che li soddisfano (massimo 5000), senza dati del cliente oltre al nome.

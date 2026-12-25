@@ -67,7 +67,8 @@ var S={me:null,opz:null,utenti:[],piani:{per_business:{},predefiniti:{},business
 var ST={bozza:'Bozza',aperto:'Da prendere',in_lavorazione:'In lavorazione',in_attesa_cliente:'In attesa cliente',risolto:'Risolto',chiuso:'Chiuso'};
 var STT={bozza:'',aperto:'blu',in_lavorazione:'blu',in_attesa_cliente:'ambra',risolto:'verde',chiuso:''};
 var PR={urgente:'Urgente',alta:'Alta',normale:'Normale',bassa:'Bassa'};
-var DOCST={riservato:'Riservato',creato:'Creato',inviato_sdi:'Inviato SDI',consegnato:'Consegnato',annullato:'Annullato'};
+/* Stati mostrati dei documenti (#197): gli stessi gruppi di src/stato-gruppi.ts, nell'ordine delle pillole. */
+var DOCST={bozza:'Bozza',da_pagare:'Da pagare',pagato:'Pagato',completo:'Completo',annullato:'Annullato'};
 var APERTI='aperto,in_lavorazione,in_attesa_cliente';
 function puo(n){return Boolean(S.me&&S.me.permessi&&S.me.permessi[n]);}
 function bz(){return S.business||undefined;}

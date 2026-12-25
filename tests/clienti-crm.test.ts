@@ -357,6 +357,9 @@ describe('scheda cliente', () => {
     // Documenti del cliente (non quello con due clienti): per l'owner anche quello di un'altra attività; dal più recente.
     expect((c.documenti as { ref: string }[]).map((d) => d.ref).sort()).toEqual(['d1', 'd2', 'd3']);
     expect(c.documenti[0]).toEqual(expect.objectContaining({ tipo: expect.any(String), anno: expect.any(Number), numero: expect.any(Number), stato: expect.any(String), totale: '100.00' }));
+    // Lo schermo usa il gruppo, con la stessa funzione di Fatturazione (#197): mai il valore del DB.
+    for (const d of c.documenti) expect(['bozza', 'da_pagare', 'pagato', 'completo', 'annullato', null]).toContain(d.gruppo);
+    expect(Object.keys(c.documenti[0]).sort()).not.toContain('clickup_task_id');
     // /clienti/:id è la stessa scheda.
     const alt = await a.inject({ method: 'GET', url: '/dashboard/api/clienti/c-reti1', headers: OWNER });
     expect(alt.statusCode).toBe(200);

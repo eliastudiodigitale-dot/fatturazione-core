@@ -1,4 +1,4 @@
-// Home (U-H): voci "Fatture da incassare" e "Pagamenti scaduti" di Oggi e colore delle attività (S.opz.colori_business).
+// Home (U-H): voce "Fatture da incassare" di Oggi e colore delle attività (S.opz.colori_business).
 // Prove statiche sullo script del portale: le funzioni si estraggono dal sorgente e si compilano con new Function, con finti E, S2, vai (stesso stile di imp-business-ui.test.ts).
 import { describe, expect, it } from 'vitest';
 import { _perTest } from '../src/dashboard-ui.js';
@@ -42,31 +42,15 @@ function funzioni() {
 }
 
 describe('Oggi: voci dei pagamenti', () => {
-  it('"Fatture da incassare" con il suo link (da_pagare e scaduta, senza fonte) e "Pagamenti scaduti" separata e rossa', () => {
+  it('una sola voce "Fatture da incassare" con il suo link (da_pagare, senza fonte)', () => {
     const { vociOggi, S: st, rotte } = funzioni();
-    const F = fatBase({ pagamento_non_tracciato: { n: 3, righe: [], giorni: 90, fonti: ['clickup', 'stripe'] }, pagamenti_scaduti: { n: 1, righe: [] } });
-    const v = vociOggi(dati(F));
-    const inc = v.find((x) => x.id === 'pag:incassare')!;
-    expect(inc).toMatchObject({ g: 'pag', n: 3, tono: 'amb', chip: 'da incassare', titolo: 'Fatture da incassare: ultimi 90 giorni' });
-    inc.vai!();
+    const F = fatBase({ pagamento_non_tracciato: { n: 3, righe: [], giorni: 90, fonti: ['clickup', 'stripe'] } });
+    const v = vociOggi(dati(F)).filter((x) => x.g === 'pag');
+    expect(v).toHaveLength(1);
+    expect(v[0]).toMatchObject({ id: 'pag:incassare', n: 3, tono: 'amb', chip: 'da incassare', titolo: 'Fatture da incassare: ultimi 90 giorni' });
+    v[0]!.vai!();
     expect(rotte).toEqual(['fatture']);
-    expect(st.f).toEqual({ anno: '', tipo: 'fattura', pagamento: 'da_pagare,scaduta', da: 'g-90', ordine: 'recenti' });
-    expect(st.f).not.toHaveProperty('fonte');
-    expect(st.f).not.toHaveProperty('stato');
-    const sc = v.find((x) => x.id === 'pag:scadute')!;
-    expect(sc).toMatchObject({ g: 'pag', n: 1, tono: 'red', chip: 'scadute', titolo: 'Pagamenti scaduti' });
-    sc.vai!();
-    expect(st.f).toEqual({ anno: '', tipo: 'fattura', pagamento: 'scaduta', ordine: 'vecchi' });
-    expect(v.some((x) => x.id === 'pag:verificare')).toBe(false);
-  });
-
-  it('una risposta vecchia senza pagamenti_scaduti non rompe nulla: voce a zero e coda senza righe', () => {
-    const { vociOggi, codaOggi } = funzioni();
-    const D = dati(fatBase());
-    const v = vociOggi(D);
-    expect(v.find((x) => x.id === 'pag:scadute')!.n).toBe(0);
-    expect(() => codaOggi(D)).not.toThrow();
-    expect(codaOggi(D)).toEqual([]);
+    expect(st.f).toEqual({ anno: '', tipo: 'fattura', pagamento: 'da_pagare', da: 'g-90', ordine: 'recenti' });
   });
 
   it('senza importi (fatturazione null) non ci sono voci di pagamento', () => {
@@ -75,33 +59,23 @@ describe('Oggi: voci dei pagamenti', () => {
     expect(codaOggi(dati(null))).toEqual([]);
   });
 
-  it('la coda: le scadute hanno gravità 0 e voce pag:scadute; una fattura anche non tracciata conserva tutte e due le voci', () => {
+  it('la coda: una riga per fattura da incassare, con la sola voce pag:incassare', () => {
     const { codaOggi } = funzioni();
-    const a = doc('a', 1);
-    const b = doc('b', 2);
-    const F = fatBase({
-      pagamento_non_tracciato: { n: 2, righe: [a, b], giorni: 90, fonti: ['clickup'] },
-      pagamenti_scaduti: { n: 1, righe: [a] },
-    });
+    const F = fatBase({ pagamento_non_tracciato: { n: 2, righe: [doc('a', 1), doc('b', 2)], giorni: 90, fonti: ['clickup'] } });
     const righe = codaOggi(dati(F));
-    const ra = righe.find((r) => r.k === 'Da')!;
-    const rb = righe.find((r) => r.k === 'Db')!;
-    expect(ra.grav).toBe(0);
-    expect(ra.voci).toEqual(['pag:scadute', 'pag:incassare']);
-    expect(ra.scad).toContain('scaduta');
-    expect(rb).toMatchObject({ grav: 1, voci: ['pag:incassare'] });
-    expect(righe).toHaveLength(2);
+    expect(righe.map((r) => [r.k, r.grav, r.voci])).toEqual([['Da', 1, ['pag:incassare']], ['Db', 1, ['pag:incassare']]]);
+    expect(righe.map((r) => r.scad).join()).not.toContain('scaduta');
   });
 });
 
 describe('espansione della coda: documenti da incassare', () => {
   const b = blocco('estendiCoda');
-  it('chiede /documenti con il filtro pagamento (non più stato e fonte) e le scadute da sole', () => {
-    expect(b).toContain("pagamento:'da_pagare,scaduta'");
-    expect(b).toContain("pagamento:'scaduta',ordine:'vecchi'");
+  it('chiede /documenti con il filtro pagamento (non più stato e fonte)', () => {
+    expect(b).toContain("pagamento:'da_pagare'");
+    expect(b).not.toContain('scaduta');
     expect(b).not.toMatch(/nt\.fonti/);
     expect(b).not.toMatch(/fonte:nt/);
-    expect(b).toContain("sost(F2,'pagamenti_scaduti'");
+    expect(b).not.toContain('pagamenti_scaduti');
   });
 });
 

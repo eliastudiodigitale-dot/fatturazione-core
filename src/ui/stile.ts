@@ -86,7 +86,7 @@ svg.i.s{width:14px;height:14px}svg.i.l{width:20px;height:20px}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 12px;background:var(--sup);border:1px solid var(--line2);border-radius:var(--r);box-shadow:var(--sh1);cursor:pointer;font-weight:500;color:var(--ink);white-space:nowrap;transition:background .12s,border-color .12s,box-shadow .12s,transform .06s}
 .btn:hover:not(:disabled){background:var(--hov)}
 .btn:active:not(:disabled){transform:translateY(.5px)}
-.btn:disabled{opacity:.5;cursor:default}
+.btn:disabled,.btn[aria-disabled=true]{opacity:.5;cursor:default}
 .btn.pri{background:var(--acc);border-color:var(--acc);color:var(--onacc);box-shadow:0 1px 2px rgba(31,79,184,.3)}
 .btn.pri:hover:not(:disabled){background:var(--acc2);border-color:var(--acc2)}
 .btn.ghost{background:transparent;border-color:transparent;box-shadow:none;color:var(--ink2)}
@@ -748,6 +748,8 @@ svg.ch.gx .hit[data-clic]{cursor:pointer}
 .av-gruppo{display:flex;flex-wrap:wrap;gap:6px;align-items:center;border:0;margin:0;padding:0;min-width:0}
 .av-gruppo legend{float:left;margin-right:4px;padding:0;color:var(--ink2);font-size:14px;font-weight:500}
 .av-gruppo .fchip{border-style:solid;font-size:14px;height:30px}
+.kpis.fat-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+.fat-pillole{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-bottom:1px solid var(--line)}
 .av-lista{list-style:none;margin:0;padding:0}
 .av-voce{border-bottom:1px solid var(--line);padding:12px 16px}
 .av-voce:last-child{border-bottom:0}

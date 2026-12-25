@@ -1,7 +1,7 @@
 // Home del portale (#51): cruscotto unico con ciò che va risolto adesso e, in lettura, andamento del fatturato, clienti e ticket.
 // Una sola chiamata. Le parti economiche (fatturazione, fatturato, clienti attivi) escono solo se l'ambito vede gli importi.
 // La fatturazione con problemi si calcola solo con SQL: nessun dato inventato. "Non pagata" = fattura non annullata con data_pagamento nulla (A-F1, #54.6);
-// "scaduta" = non pagata con una scadenza già passata (la scadenza si imposta solo dal portale: senza scadenza non è mai scaduta).
+// Il pagamento ha due valori (pagata o da incassare): la scadenza non si usa.
 // Attività del CRM, trattative e ticket NON sono nel DB (#59, #74): le loro sezioni tornano vuote (stessa forma di prima) finché non
 // saranno lette da ClickUp (S3, #72).
 // La chiave `pagamento_non_tracciato` si chiama ancora così perché l'interfaccia la legge con questo nome: ora contiene le fatture non pagate.
@@ -10,8 +10,8 @@ import { kpiClienti, kpiTicket, perBusiness, type FiltroKpi } from './kpi.js';
 import { ErroreClickUpNonDisponibile } from './clickup-cache.js';
 import { guasto } from './clienti-documenti.js';
 import type { KpiTicketClickUp, RigheHome, ServizioTicket } from './ticket-clickup.js';
-import { NON_PAGATA, SCADUTA } from './pagamenti.js';
-import { Condizioni, ATTIVITA_DOC, IN_FATTURATO, TOT_DOC, TOT_FIRMATO, businessDocumenti, fatturaDiProforma, type Ambito } from './sql.js';
+import { NON_PAGATA } from './pagamenti.js';
+import { Condizioni, ATTIVITA_DOC, IN_FATTURATO, TOT_DOC, TOT_FIRMATO, businessDocumenti, escludiNascosti, fatturaDiProforma, type Ambito } from './sql.js';
 
 export const GIORNI_TRATTATIVE_FERME = 14;
 export const GIORNI_PROFORMA_DA_FATTURARE = 30;
@@ -36,7 +36,7 @@ export interface OpzioniCruscotto {
   /** Solo per i test. */
   adesso?: Date;
   /** Cosa risulta in ClickUp (#191): task già fatturate o annullate e task già incassate, per id. */
-  clickup?: { nonDaFatturare: string[]; pagate: string[] };
+  clickup?: { nonDaFatturare: string[]; pagate: string[]; nascosti?: string[] };
   /** Ticket letti da ClickUp (S3-E): da risolvere, KPI del periodo e del precedente. Assente = sezioni ticket vuote come prima. */
   ticket?: DatiTicketHome;
 }
@@ -121,26 +121,26 @@ function rinumera(filtro: string, base: number): string {
 }
 
 /** Documenti distinti (per ref) che soddisfano almeno uno dei filtri, con lo stesso filtro business delle liste. */
-async function documentiUnici(pool: Interrogabile, b: string[] | null, filtri: FiltroDoc[]): Promise<number> {
+async function documentiUnici(pool: Interrogabile, b: string[] | null, filtri: FiltroDoc[], nascosti: readonly string[]): Promise<number> {
   const c = new Condizioni();
   if (b !== null) c.aggiungi('d.business = ANY(?)', b);
   const parti = filtri.map(({ filtro, params }) => {
     for (const p of params) c.parametro(p);
     return `(${rinumera(filtro, c.params.length - params.length)})`;
   });
-  const r = await pool.query<{ n: number }>(
-    `SELECT count(DISTINCT d.ref)::int AS n FROM documenti d ${c.where ? `${c.where} AND` : 'WHERE'} (${parti.join(' OR ')})`,
-    c.params,
-  );
+  c.fissa(`(${parti.join(' OR ')})`);
+  escludiNascosti(c, nascosti);
+  const r = await pool.query<{ n: number }>(`SELECT count(DISTINCT d.ref)::int AS n FROM documenti d ${c.where}`, c.params);
   return r.rows[0]?.n ?? 0;
 }
 
-async function listaDocumenti(pool: Interrogabile, b: string[] | null, { filtro, params }: FiltroDoc, ordine: string) {
+async function listaDocumenti(pool: Interrogabile, b: string[] | null, { filtro, params }: FiltroDoc, ordine: string, nascosti: readonly string[]) {
   const c = new Condizioni();
   if (b !== null) c.aggiungi('d.business = ANY(?)', b);
   for (const p of params) c.parametro(p);
   // i segnaposto del filtro ($1...) sono dopo quelli dell'ambito: si rinumerano
   const f = rinumera(filtro, c.params.length - params.length);
+  escludiNascosti(c, nascosti);
   const r = await pool.query(
     `SELECT ${COLONNE_DOC}, count(*) OVER()::int AS n FROM documenti d ${c.where ? `${c.where} AND` : 'WHERE'} ${f} ORDER BY ${ordine} LIMIT ${RIGHE}`,
     c.params,
@@ -176,6 +176,7 @@ async function eventiInSospeso(pool: Interrogabile) {
 
 async function fatturazioneDaRisolvere(pool: Interrogabile, ambito: Ambito, business: string[] | undefined, riservatoMaxOre: number, adesso: Date, clickup: OpzioniCruscotto['clickup']) {
   const b = await businessDocumenti(pool, ambito, business);
+  const nascosti = clickup?.nascosti ?? [];
   // i filtri sono condivisi tra le liste (prime righe) e i conteggi dei distinti
   const fRiservati: FiltroDoc = { filtro: `d.stato = 'riservato' AND d.data_riserva < now() - make_interval(hours => $1::int)`, params: [riservatoMaxOre] };
   // proforma non annullata e non riservata (le annullate restano documenti ma non vanno fatturate; le riservate vecchie sono già in "documenti bloccati"), mai collegata a una fattura (ref della conversione o stessa task ClickUp, #83)
@@ -191,29 +192,27 @@ async function fatturazioneDaRisolvere(pool: Interrogabile, ambito: Ambito, busi
     filtro: `${NON_PAGATA} AND d.data_riserva > now() - make_interval(days => $1::int) AND (d.clickup_task_id IS NULL OR d.clickup_task_id <> ALL($2::text[]))`,
     params: [GIORNI_PAGAMENTO_NON_TRACCIATO, clickup?.pagate ?? []],
   };
-  // scadute: non pagate con scadenza già passata, di qualunque età (la scadenza l'ha scelta una persona)
-  const fScadute: FiltroDoc = { filtro: `${SCADUTA} AND (d.clickup_task_id IS NULL OR d.clickup_task_id <> ALL($1::text[]))`, params: [clickup?.pagate ?? []] };
-  const [riservati, daFatturare, nonTracciati, scadute, buchi, eventi, docFatturazione, docPagamenti] = await Promise.all([
-    listaDocumenti(pool, b, fRiservati, 'd.data_riserva, d.id'),
-    listaDocumenti(pool, b, fDaFatturare, 'd.data_riserva, d.id'),
-    listaDocumenti(pool, b, fNonPagate, 'd.data_riserva DESC, d.id DESC'),
-    listaDocumenti(pool, b, fScadute, 'd.scadenza, d.id'),
+  const [riservati, daFatturare, nonTracciati, buchi, eventi, docFatturazione, docPagamenti] = await Promise.all([
+    listaDocumenti(pool, b, fRiservati, 'd.data_riserva, d.id', nascosti),
+    listaDocumenti(pool, b, fDaFatturare, 'd.data_riserva, d.id', nascosti),
+    listaDocumenti(pool, b, fNonPagate, 'd.data_riserva DESC, d.id DESC', nascosti),
     // numeri ed eventi non appartengono a un'attività: si mostrano solo quando si guarda tutto
     b === null ? buchiNumerazione(pool, annoMeseRoma(adesso).anno) : Promise.resolve(null),
     b === null ? eventiInSospeso(pool) : Promise.resolve(null),
-    documentiUnici(pool, b, [fRiservati, fDaFatturare]),
-    documentiUnici(pool, b, [fNonPagate, fScadute]),
+    documentiUnici(pool, b, [fRiservati, fDaFatturare], nascosti),
+    documentiUnici(pool, b, [fNonPagate], nascosti),
   ]);
-  const fonti = await pool.query<{ f: string }>(
-    `SELECT DISTINCT d.fonte AS f FROM documenti d ${b !== null ? 'WHERE d.business = ANY($2::text[]) AND' : 'WHERE'} ${NON_PAGATA} AND d.data_riserva > now() - make_interval(days => $1::int) ORDER BY 1`,
-    b !== null ? [GIORNI_PAGAMENTO_NON_TRACCIATO, b] : [GIORNI_PAGAMENTO_NON_TRACCIATO],
-  );
+  const cf = new Condizioni();
+  cf.fissa(NON_PAGATA);
+  cf.aggiungi('d.data_riserva > now() - make_interval(days => ?::int)', GIORNI_PAGAMENTO_NON_TRACCIATO);
+  if (b !== null) cf.aggiungi('d.business = ANY(?)', b);
+  escludiNascosti(cf, nascosti);
+  const fonti = await pool.query<{ f: string }>(`SELECT DISTINCT d.fonte AS f FROM documenti d ${cf.where} ORDER BY 1`, cf.params);
   return {
     dati: {
       riservati_vecchi: { ...riservati, ore: riservatoMaxOre },
       da_fatturare: { ...daFatturare, giorni: GIORNI_PROFORMA_DA_FATTURARE },
-      pagamento_non_tracciato: { ...nonTracciati, giorni: GIORNI_PAGAMENTO_NON_TRACCIATO, fonti: fonti.rows.map((x) => x.f), scadute: scadute.n },
-      pagamenti_scaduti: scadute,
+      pagamento_non_tracciato: { ...nonTracciati, giorni: GIORNI_PAGAMENTO_NON_TRACCIATO, fonti: fonti.rows.map((x) => x.f) },
       buchi_numerazione: buchi,
       eventi_non_elaborati: eventi,
     },

@@ -1,7 +1,7 @@
 // Funzioni di servizio del portale: conteggi delle viste dei ticket (vuoti, S3), ricerca globale, risposte rapide.
 import type { Interrogabile } from './db.js';
 import { ErroreCrm } from './crm-ops.js';
-import { ATTIVITA_DOC, TOT_DOC, businessDocumenti, perIlike, type Ambito } from './sql.js';
+import { ATTIVITA_DOC, TOT_DOC, Condizioni, businessDocumenti, escludiNascosti, perIlike, type Ambito } from './sql.js';
 
 /** Numeri accanto alle viste dei ticket: tutti a zero, i ticket non sono nel DB (#74) e saranno su ClickUp (S3, #72). */
 export async function conteggiViste(_pool: Interrogabile, _ambito: Ambito, _chi: string, _business?: string[]) {
@@ -9,19 +9,21 @@ export async function conteggiViste(_pool: Interrogabile, _ambito: Ambito, _chi:
 }
 
 /** Ricerca globale: solo documenti, per numero o riferimento (nome e P.IVA del cliente non sono nel DB, #84; ticket e clienti sono in ClickUp, S3: gruppi vuoti), pochi risultati, solo nell'ambito di chi cerca. */
-export async function cerca(pool: Interrogabile, ambito: Ambito, q: string, business?: string[]) {
+export async function cerca(pool: Interrogabile, ambito: Ambito, q: string, business?: string[], nascosti: readonly string[] = []) {
   const testo = q.trim();
   if (testo.length < 2) return { ticket: [], clienti: [], documenti: [] };
   const like = perIlike(testo);
   const b = await businessDocumenti(pool, ambito, business);
+  const cond = new Condizioni();
+  if (b !== null) cond.aggiungi('d.business = ANY(?)', b);
+  cond.aggiungi(`(d.ref ILIKE ? OR (d.numero::text || '/' || d.anno::text) ILIKE ?)`, like);
+  escludiNascosti(cond, nascosti);
   const d = ambito.soldi
     ? await pool.query(
         `SELECT d.ref, d.tipo, d.numero, d.anno, d.stato, ${ATTIVITA_DOC} AS business, ${TOT_DOC} AS totale
-           FROM documenti d
-          WHERE ($1::text[] IS NULL OR d.business = ANY($1::text[]))
-            AND (d.ref ILIKE $2 OR (d.numero::text || '/' || d.anno::text) ILIKE $2)
+           FROM documenti d ${cond.where}
           ORDER BY d.data_riserva DESC LIMIT 6`,
-        [b, like],
+        cond.params,
       )
     : { rows: [] };
   return { ticket: [], clienti: [], documenti: d.rows };

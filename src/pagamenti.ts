@@ -19,13 +19,12 @@ export type StatoPagamento = (typeof STATI_PAGAMENTO)[number];
 
 /**
  * Stato di pagamento di un documento (alias d): null per proforme e documenti annullati (non si pagano), 'pagata' se data_pagamento non è nullo,
- * 'scaduta' se c'è una scadenza già passata (oggi a Roma) e non è pagata, altrimenti 'da_pagare'. Senza scadenza una fattura non è mai "scaduta".
+ * altrimenti 'da_pagare' ("Da incassare"), anche con la scadenza passata: i valori mostrati sono due.
  * Una fattura non pagata che ha una nota di credito (#124) non è più da incassare: stato null (come per le note e le proforme), la nota si vede nel dettaglio.
  */
 export const STATO_PAGAMENTO = `(CASE WHEN d.tipo <> 'fattura' OR d.stato = 'annullato' THEN NULL
   WHEN d.data_pagamento IS NOT NULL THEN 'pagata'
   WHEN ${CON_NOTA} THEN NULL
-  WHEN d.scadenza < (now() AT TIME ZONE 'Europe/Rome')::date THEN 'scaduta'
   ELSE 'da_pagare' END)`;
 /** Fattura non annullata e non pagata (alias d): "da incassare". */
 export const NON_PAGATA = `(d.tipo = 'fattura' AND d.stato <> 'annullato' AND d.data_pagamento IS NULL AND NOT ${CON_NOTA})`;

@@ -53,7 +53,17 @@ export const LOGO_MAX_CARATTERI = 30000;
 export const LOGO_MAX_BYTE = 22000;
 const TIPI_LOGO = ['image/png', 'image/jpeg', 'image/webp'] as const;
 
-const CONTROLLO = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+// Rifiutati i caratteri di controllo e i separatori di riga e paragrafo Unicode, in scrittura e in lettura.
+const CONTROLLO = /[\p{Cc}\u2028\u2029]/u;
+/** Come sopra, ma l'a capo è ammesso: solo per i campi di testo lungo. */
+const CONTROLLO_LUNGO = /(?!\n)[\p{Cc}\u2028\u2029]/u;
+/**
+ * Caratteri invisibili o di direzione del testo: al salvataggio si tolgono senza errore (il modulo rimanda anche i valori già salvati). In lettura non si
+ * toccano: un valore già salvato resta valido.
+ */
+const INVISIBILI = /\p{Cf}/gu;
+/** Campi di testo lungo (nel portale una textarea, nel documento vanno a capo). */
+const CAMPI_LUNGHI: readonly CampoStudio[] = ['testo_fiscale'];
 
 export type ErroriCampi = Partial<Record<string, string>>;
 /** 400 con un messaggio per ogni campo sbagliato (mai il valore). */
@@ -84,8 +94,9 @@ export function ibanValido(iban: string): boolean {
 }
 
 function riga(campo: CampoStudio, v: string): string {
-  const t = v.trim();
-  if (CONTROLLO.test(t)) throw new ErroreStudio({ [campo]: `${ETICHETTE_STUDIO[campo]}: contiene caratteri non ammessi` });
+  const lungo = CAMPI_LUNGHI.includes(campo);
+  const t = (lungo ? v.replace(/\r\n/g, '\n') : v).trim();
+  if ((lungo ? CONTROLLO_LUNGO : CONTROLLO).test(t)) throw new ErroreStudio({ [campo]: `${ETICHETTE_STUDIO[campo]}: contiene caratteri non ammessi` });
   if (t.length > LUNGHEZZE_STUDIO[campo]) throw new ErroreStudio({ [campo]: `${ETICHETTE_STUDIO[campo]}: troppo lungo (al massimo ${LUNGHEZZE_STUDIO[campo]} caratteri)` });
   return t;
 }
@@ -137,9 +148,10 @@ export function validaDatiStudio(grezzi: Record<string, unknown>): DatiStudio {
       errori[campo] = `${ETICHETTE_STUDIO[campo]}: deve essere un testo`;
       continue;
     }
-    if (v.trim() === '') continue;
+    const pulito = v.replace(INVISIBILI, '');
+    if (pulito.trim() === '') continue;
     try {
-      out[campo] = normalizzaCampo(campo, v);
+      out[campo] = normalizzaCampo(campo, pulito);
     } catch (e) {
       if (!(e instanceof ErroreStudio)) throw e;
       Object.assign(errori, e.campi);

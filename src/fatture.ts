@@ -5,11 +5,15 @@ import type { Tipo } from './config.js';
 import { ErroreCrm, nonDisponibile } from './crm-ops.js';
 import type { ClientiDocumenti, SchedaCliente, StatoClienti } from './clienti-documenti.js';
 import { COLONNE_PAGAMENTO, STATO_PAGAMENTO, type StatoPagamento } from './pagamenti.js';
-import { TOT_DOC, TOT_FIRMATO, NOTA_DI_FATTURA, Condizioni, ATTIVITA_DOC, DA_VERIFICARE, businessDocumenti, fatturaDiProforma, limiteOffset, perIlike, type Ambito } from './sql.js';
+import { gruppoDocumento, gruppoStato, type Gruppo } from './stato-gruppi.js';
+import type { Stato } from './stati.js';
+import { TOT_DOC, TOT_FIRMATO, NOTA_DI_FATTURA, Condizioni, escludiNascosti, ATTIVITA_DOC, DA_VERIFICARE, businessDocumenti, fatturaDiProforma, limiteOffset, perIlike, type Ambito } from './sql.js';
 
 export interface FiltroDocumenti {
   tipo?: string[];
   stato?: string[];
+  /** Stato mostrato (#197, src/stato-gruppi.ts); i documenti "Non verificato" non rientrano in nessun gruppo. */
+  gruppo?: Gruppo[];
   fonte?: string[];
   business?: string[];
   anno?: number;
@@ -81,6 +85,7 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
   const cond = new Condizioni();
   const b = await businessDocumenti(pool, ambito, f.business);
   if (b !== null) cond.aggiungi('d.business = ANY(?)', b);
+  escludiNascosti(cond, al?.nascosti() ?? []);
   if (f.tipo?.length) cond.aggiungi('d.tipo = ANY(?)', f.tipo);
   const noti = al?.statiNoti() ?? [];
   if (f.stato?.length) {
@@ -118,9 +123,18 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
   }
   if (f.importoMin !== undefined) cond.aggiungi(`${TOT_DOC} >= ?`, f.importoMin);
   if (f.importoMax !== undefined) cond.aggiungi(`${TOT_DOC} <= ?`, f.importoMax);
-  if (f.pagamento?.length) cond.aggiungi(`${STATO_PAGAMENTO} = ANY(?)`, f.pagamento);
+  // "scaduta" (viste salvate, vecchi collegamenti) vale "da incassare": i valori mostrati sono due.
+  if (f.pagamento?.length) cond.aggiungi(`${STATO_PAGAMENTO} = ANY(?)`, [...new Set(f.pagamento.map((x) => (x === 'scaduta' ? 'da_pagare' : x)))]);
   if (f.scadenzaDa) cond.aggiungi('d.scadenza >= ?::date', f.scadenzaDa);
   if (f.scadenzaA) cond.aggiungi('d.scadenza <= ?::date', f.scadenzaA);
+  // Il gruppo dipende anche dallo stato di ClickUp in RAM: si calcola con la stessa funzione dello schermo sui documenti che superano gli altri filtri,
+  // poi si restringe la query, così totale, somma e pagine restano coerenti. Va per ultimo tra le condizioni.
+  if (f.gruppo?.length) {
+    const voluti = new Set<Gruppo | null>(f.gruppo);
+    const candidati = await pool.query(`SELECT d.id, d.stato, d.clickup_task_id, d.data_pagamento FROM documenti d ${cond.where}`, [...cond.params]);
+    const ids = (candidati.rows as { id: string; stato: string; clickup_task_id: string | null; data_pagamento: unknown }[]).filter((x) => voluti.has(gruppoDocumento(x, al))).map((x) => x.id);
+    cond.aggiungi('d.id = ANY(?::bigint[])', ids);
+  }
   const { limite, offset } = esporta ? { limite: 5000, offset: 0 } : limiteOffset(f.limite, f.offset);
   // Il cliente non è nel DB (#84, #92): si legge da ClickUp solo per le righe della pagina (sotto), mai per riga.
   const r = await pool.query(
@@ -137,7 +151,8 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
     somma: Number(righe[0]?.somma_totale ?? 0),
   };
   const pulite = righe.map(({ n_totale: _n, somma_totale: _s, ...resto }) => resto);
-  if (esporta) return { ...base, documenti: pulite.map((x) => conClickUp(x, ambito, al)) };
+  const mostra = <T extends (typeof pulite)[number]>(x: T) => ({ ...conClickUp(x, ambito, al), gruppo: gruppoDocumento(x as unknown as Parameters<typeof gruppoDocumento>[0], al) });
+  if (esporta) return { ...base, documenti: pulite.map(mostra) };
   const letti: { stato: StatoClienti; nomi: Map<string, string> } = clienti
     ? await clienti.nomi(pulite.map((x) => x.clickup_task_id).filter((t): t is string => Boolean(t)))
     : { stato: 'non_disponibile', nomi: new Map() };
@@ -145,8 +160,7 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
     ...base,
     /** `ok` o `non_disponibile` (ClickUp non risponde o non è configurato): le righe hanno comunque tutti i dati del DB. */
     clienti_stato: letti.stato,
-    ...(al ? { stati_clickup: [...new Set(noti.map(([, n]) => n))].sort() } : {}),
-    documenti: pulite.map((x) => ({ ...conClickUp(x, ambito, al), cliente: (x.clickup_task_id && letti.nomi.get(x.clickup_task_id)) || null })),
+    documenti: pulite.map((x) => ({ ...mostra(x), cliente: (x.clickup_task_id && letti.nomi.get(x.clickup_task_id)) || null })),
   };
 }
 
@@ -157,6 +171,8 @@ export async function dettaglioDocumento(pool: Interrogabile, ambito: Ambito, re
   cond.aggiungi('d.ref = ?', ref);
   const b = await businessDocumenti(pool, ambito);
   if (b !== null) cond.aggiungi('d.business = ANY(?)', b);
+  // Un documento nascosto risponde come uno che non esiste.
+  escludiNascosti(cond, al?.nascosti() ?? []);
   const r = await pool.query(
     `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, d.fonte, ${ATTIVITA_DOC} AS business, d.data_riserva, d.clickup_task_id, d.note_annullo, ${COLONNE_PAGAMENTO}, ${fatturaCollegata(ambito)} AS fattura_collegata, ${NOTA_DI_FATTURA} AS nota_credito_collegata, ${TOT_DOC} AS totale FROM documenti d ${cond.where}`,
     cond.params,
@@ -178,7 +194,11 @@ export async function dettaglioDocumento(pool: Interrogabile, ambito: Ambito, re
     : taskId
       ? await clienti.scheda(taskId, d.tipo as Tipo)
       : { stato: 'ok', scheda: null };
-  return { ...conClickUp(d, ambito, al), storico: storico.rows, pagamenti: pagamenti.rows, scheda_cliente: cliente.scheda, cliente_stato: cliente.stato };
+  // Lo storico del DB non ha lo stato di ClickUp: ogni valore passa dalla stessa funzione, senza task.
+  const gruppoPassato = (s: Stato | null) => (s ? gruppoStato({ stato: s, conTask: false, significato: null, pagato: false }) : null);
+  const passi = (storico.rows as { quando: Date; da_stato: Stato | null; a_stato: Stato }[]).map((s) => ({ ...s, da_gruppo: gruppoPassato(s.da_stato), a_gruppo: gruppoPassato(s.a_stato) }));
+  const gruppo = gruppoDocumento(d as unknown as Parameters<typeof gruppoDocumento>[0], al);
+  return { ...conClickUp(d, ambito, al), gruppo, storico: passi, pagamenti: pagamenti.rows, scheda_cliente: cliente.scheda, cliente_stato: cliente.stato };
 }
 
 /** Totali per mese e tipo, per la barra di riepilogo della sezione (non annullati). */

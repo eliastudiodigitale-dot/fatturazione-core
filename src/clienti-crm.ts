@@ -13,7 +13,9 @@ import { norm } from './business-clickup.js';
 import { creaAmbitoClienti, idDi, DA_CLICKUP, type AmbitoClienti, type ChiaveRisposta, type IdCampi, type MenuCrm } from './clienti-ambito.js';
 import { nomeDi, testoDi, type ClientiDocumenti, type StatoClienti } from './clienti-documenti.js';
 import { ErroreCrm, nonDisponibile } from './crm-ops.js';
-import { Condizioni, TOT_DOC, businessEffettivi, type Ambito, ATTIVITA_DOC, businessDocumenti } from './sql.js';
+import type { Allineamento } from './allineamento-clickup.js';
+import { gruppoDocumento, type Gruppo } from './stato-gruppi.js';
+import { Condizioni, TOT_DOC, businessEffettivi, type Ambito, ATTIVITA_DOC, businessDocumenti, escludiNascosti } from './sql.js';
 
 const MINIMO_RICERCA = 2;
 const NOTE_MAX = 4000;
@@ -76,6 +78,8 @@ export interface DocumentoCliente {
   business: string | null;
   data_riserva: Date;
   totale: string;
+  /** Gruppo mostrato (#197); null: "Non verificato". */
+  gruppo: Gruppo | null;
 }
 
 export interface SchedaClienteCrm extends ClienteElenco {
@@ -114,6 +118,8 @@ export interface DepsClientiCrm {
   cfg: Pick<Config, 'clickup' | 'crm'>;
   /** Il collegamento documento-cliente è quello di Fatturazione (S3-D): una sola mappa. */
   documenti: ClientiDocumenti;
+  /** Task dei documenti che il portale non mostra. */
+  allineamento?: Pick<Allineamento, 'nascosti' | 'significato'>;
   /** Regole di ambito e campi condivise con la scrittura; se manca se ne crea una (stessi `pool`, `portale`, `cfg`, `log`). */
   ambito?: AmbitoClienti;
   /** Solo codici e nomi di campi: mai valori. */
@@ -155,13 +161,14 @@ export function creaClientiCrm(deps: DepsClientiCrm): ClientiCrm {
     cond.aggiungi('d.clickup_task_id = ANY(?)', taskIds.slice(0, DOCUMENTI_ID_MAX));
     const b = await businessDocumenti(pool, ambito);
     if (b !== null) cond.aggiungi('d.business = ANY(?)', b);
+    escludiNascosti(cond, deps.allineamento?.nascosti() ?? []);
     const r = await pool.query(
-      `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, ${ATTIVITA_DOC} AS business, d.data_riserva, ${TOT_DOC} AS totale, count(*) OVER()::int AS n_totale
+      `SELECT d.ref, d.tipo, d.anno, d.numero, d.stato, ${ATTIVITA_DOC} AS business, d.data_riserva, d.clickup_task_id, d.data_pagamento, ${TOT_DOC} AS totale, count(*) OVER()::int AS n_totale
          FROM documenti d ${cond.where} ORDER BY d.data_riserva DESC, d.id DESC LIMIT ${cond.parametro(DOCUMENTI_PAGINA)}`,
       cond.params,
     );
-    const righe = r.rows as (DocumentoCliente & { n_totale: number })[];
-    return { stato: 'ok', righe: righe.map(({ n_totale: _n, ...d }) => d), totale: righe[0]?.n_totale ?? 0 };
+    const righe = r.rows as (Omit<DocumentoCliente, 'gruppo'> & { n_totale: number; clickup_task_id: string | null; data_pagamento: unknown })[];
+    return { stato: 'ok', righe: righe.map(({ n_totale: _n, clickup_task_id, data_pagamento, ...d }) => ({ ...d, gruppo: gruppoDocumento({ ...d, clickup_task_id, data_pagamento }, deps.allineamento) })), totale: righe[0]?.n_totale ?? 0 };
   };
 
   return {
