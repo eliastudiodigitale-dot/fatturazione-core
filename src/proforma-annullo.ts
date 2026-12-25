@@ -15,6 +15,7 @@ import type pg from 'pg';
 import { scriviAudit, type VoceAudit } from './audit.js';
 import { norm } from './business-clickup.js';
 import { ErroreClickUp, type TaskDettaglio } from './clickup.js';
+import { numeroScritto } from './clickup-campi.js';
 import { clickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
 import type { Config } from './config.js';
 import { ErroreStato, perRef, vistaLeggera, type Documento, rifiutaStorico } from './documenti.js';
@@ -100,7 +101,7 @@ export async function rifiutaSeFatturataInClickUp(deps: Pick<DepsAnnullo, 'cfg' 
   const mancanti = [...(c.numero.id ? [] : ['nr-fattura']), ...(c.flag.id ? [] : ['fattura'])];
   if (mancanti.length)
     throw new ErroreCrm(422, `Nella lista "proforme e fatture" mancano (o sono doppi) i campi ${mancanti.join(', ')}: proforma non annullata.`, { codice: 'campi_fattura_mancanti', mancanti });
-  const fatturata = testoCampo(t, c.numero.id) !== '' || vero(testoCampo(t, c.flag.id)) || STATI_FATTURATA.includes(norm(t.stato.nome));
+  const fatturata = numeroScritto(testoCampo(t, c.numero.id)) || vero(testoCampo(t, c.flag.id)) || STATI_FATTURATA.includes(norm(t.stato.nome));
   if (fatturata) throw new ErroreCrm(409, 'In ClickUp la task ha già una fattura: la proforma non si annulla.', { codice: 'fattura_gia_in_clickup' });
 }
 

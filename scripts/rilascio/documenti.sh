@@ -19,6 +19,7 @@ printf 'header = "Authorization: Bearer %s"\n' "$T" | curl -sS --config - http:/
     "servizio bloccato: \(.servizio.bloccato)",
     "== ultimi numeri", (.ultimi[] | "  \(.tipo) \(.anno): \(.ultimo)"),
     "== per stato", (.conteggi[] | "  \(.tipo) \(.anno) \(.stato): \(.n)"),
+    "== righe prese da ClickUp", (if .storico == null then "  non disponibile con la versione in funzione" elif (.storico | length) == 0 then "  nessuna" else (.storico[] | "  \(.tipo) \(.anno): \(.n)") end),
     "== ultimi documenti", (.recenti[] | "  \(.tipo) \(.numero)/\(.anno)  \(.stato)  fonte=\(.fonte)  attività=\(.business)  ref=\(.ref)")'
 EOF
 lancia_remoto

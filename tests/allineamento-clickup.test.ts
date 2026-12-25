@@ -8,7 +8,8 @@ import { creaAllineamento } from '../src/allineamento-clickup.js';
 import { mezzanotteRoma } from '../src/api-crm.js';
 import type { CampoLista, TaskCrm } from '../src/clickup.js';
 import { firma } from '../src/dashboard-auth.js';
-import { cambiaStato, perRef } from '../src/documenti.js';
+import { voceDi } from '../src/avvisi-catalogo.js';
+import { cambiaStato, perRef, riepilogo } from '../src/documenti.js';
 import { provaLockDocumento } from '../src/lock-documento.js';
 import { oggiRoma, registraPagamento } from '../src/pagamenti.js';
 import { riconcilia } from '../src/riconciliazione.js';
@@ -96,6 +97,7 @@ interface T {
   nota?: number;
   chiave?: string;
   modificata?: Date | null;
+  archiviata?: boolean;
 }
 function campiTask(o: T): Record<string, string> {
   const campi: Record<string, string> = {};
@@ -124,6 +126,7 @@ function task(finto: ClickUpFinto, id: string, o: T): TaskCrm {
     stato: { nome: o.stato ?? 'pf inviata', tipo: o.tipoStato ?? 'custom' },
     campi: campiTask(o),
     modificata: o.modificata === undefined ? FERMA : o.modificata,
+    ...(o.archiviata ? { archiviata: true } : {}),
     ...(o.cliente ? { relazioni: { cli: [{ id: 'c1', nome: o.cliente }] } } : {}),
   });
 }
@@ -208,7 +211,7 @@ describe('inserimento dei documenti di ClickUp', () => {
 
   it('modificata da meno di 5 minuti: aspetta senza avvisi né elenco; entra quando è ferma', async () => {
     const m = await monta();
-    task(m.finto, 'a', { pf: 1, anno: P, modificata: new Date() });
+    task(m.finto, 'a', { pf: 1, anno: P, biz: 'visual', modificata: new Date() });
     task(m.finto, 'meta', { pf: 2, anno: P, totale: null, modificata: new Date() });
     await m.al.giro();
     expect(await documenti()).toEqual([]);
@@ -264,17 +267,21 @@ describe('inserimento dei documenti di ClickUp', () => {
     expect(await doc('fattura', 2)).toMatchObject({ totale: '100.00', pagata: `${P}-05-05` });
     expect(await doc('fattura', 3)).toMatchObject({ pagata: null });
     expect((await documenti()).map((d) => `${d.tipo} ${d.numero}`)).toEqual(['fattura 1', 'fattura 2', 'fattura 3', 'proforma 1', 'proforma 2', 'proforma 3', 'proforma 4', 'proforma 5']);
+    const senzaBiz = 'Business vuoto o non riconosciuto';
     expect(await sistemare(m)).toEqual({
-      boh: 'stato non riconosciuto: stato nuovo', nd: 'dati mancanti: data', nt: 'dati mancanti: totale', vuota: 'dati mancanti: numero',
+      bz: 'in bozza', nc: 'nota di credito: non importata', c: senzaBiz, d: senzaBiz, e: senzaBiz,
+      boh: 'stato non riconosciuto: stato nuovo', nd: 'dati mancanti: data', nt: 'dati mancanti: totale',
       fa: 'fattura su una task annullata', fut: 'anno nel futuro', sporco: 'campo Anno non valido', sporco2: 'campo Anno non valido',
     });
     await m.al.giro();
+    expect((await elenco(m)).senza_numero).toBe(1); // 'vuota': solo nel conteggio
     expect(codici(m)).toEqual(['clickup_documenti_da_sistemare']);
     nt.campi['campo-tot-p'] = '33';
     await m.al.giro();
     expect((await doc('proforma', 9)).totale).toBe('33.00');
-    expect(Object.keys(await sistemare(m))).not.toContain('nt');
-    expect(codici(m)).toEqual(['clickup_documenti_da_sistemare']);
+    expect((await sistemare(m))['nt']).toBe(senzaBiz); // entrata: resta solo il Business da scegliere
+    // Voce nuova, nuovo avviso: il centro avvisi vero lo unisce a quello già aperto (stesso codice, nessun dettaglio).
+    expect(codici(m)).toEqual(['clickup_documenti_da_sistemare', 'clickup_documenti_da_sistemare']);
     await m.app.close();
   });
 
@@ -631,7 +638,7 @@ describe('a schermo', () => {
   it('da sistemare e nomi solo all’owner; mai nel DB, nei log e nel registro', async () => {
     const log = logCatturato();
     const m = await monta(log.logger);
-    task(m.finto, 'a', { pf: 1, ft: 1, anno: P, cliente: 'Mario Rossi', stato: 'pagata', tipoStato: 'done' });
+    task(m.finto, 'a', { pf: 1, ft: 1, anno: P, biz: 'visual', cliente: 'Mario Rossi', stato: 'pagata', tipoStato: 'done' });
     task(m.finto, 'b', { pf: 2, anno: P, totale: null, cliente: 'Mario Rossi' });
     await m.al.giro();
     const o = await elenco(m);
@@ -659,6 +666,279 @@ describe('a schermo', () => {
     expect(FATTURE).toContain('Apri in ClickUp');
     expect(FATTURE).not.toMatch(/Importa\b|'visual|visual\.|reti\.|heyciar|gazzolaelia/);
     expect(() => new Function(FATTURE)).not.toThrow();
+  });
+});
+
+describe('0 vale come vuoto', () => {
+  it('nr-fattura 0: entra la proforma, nessuna voce "Fattura 0", non risulta fatturata e l’annullo passa', async () => {
+    const m = await monta();
+    await delServizio('dashboard|pf', 'proforma', 'k');
+    task(m.finto, 'k', { pf: 1, ft: 0, anno: Y, data: oggiRoma(), biz: 'visual', stato: 'annullata', tipoStato: 'unstarted' });
+    task(m.finto, 'z', { pf: 4, ft: 0, anno: P, biz: 'visual', nota: 0 });
+    await m.al.giro();
+    expect((await documenti()).map((d) => [d.tipo, d.numero, d.stato])).toEqual([['proforma', 4, 'creato'], ['proforma', 1, 'annullato']]);
+    expect(m.al.daSistemare()).toEqual([]);
+    expect(m.al.vista('z')).toMatchObject({ fatturata: false });
+    expect(m.al.esclusioni().nonDaFatturare).toEqual(['k']); // solo perché annullata
+    await m.app.close();
+  });
+
+  it('solo zeri: come con i campi vuoti, la task si conta soltanto', async () => {
+    const m = await monta();
+    task(m.finto, 'z', { pf: 0, ft: 0, anno: P });
+    await m.al.giro();
+    expect(await elenco(m)).toMatchObject({ da_sistemare: [], senza_numero: 1 });
+    expect(await documenti()).toEqual([]);
+    await m.app.close();
+  });
+});
+
+describe('task senza numero', () => {
+  it('fattura complessiva e due singole svuotate: entra una volta, nessuna voce per le singole, solo il conteggio e nessun avviso', async () => {
+    const m = await monta();
+    await contatore('fattura', 3);
+    task(m.finto, 'tutte', { ft: 3, anno: Y, dataFt: `${Y}-01-02`, data: `${Y}-01-02`, totale: null, totaleFt: 300, biz: 'visual' });
+    // nome che inizia con un numero, Chiave della complessiva e cliente collegato: i numeri vengono solo da nr-fattura e nr-proforma di quella task
+    task(m.finto, 'una', { anno: Y, chiave: `fattura|${Y}|3`, cliente: 'Mario Rossi' }).nome = '18-scala';
+    task(m.finto, 'due', { anno: Y, ft: 0, stato: 'annullata', tipoStato: 'unstarted' });
+    const riga = task(m.finto, 'riga', {});
+    riga.parent = 'tutte'; // le subtask sono righe: non si contano
+    await m.al.giro();
+    await m.al.giro();
+    expect((await documenti()).map((d) => [d.tipo, d.numero, d.totale])).toEqual([['fattura', 3, '300.00']]);
+    expect(await elenco(m)).toMatchObject({ da_sistemare: [], senza_numero: 2 });
+    expect(codici(m)).toEqual([]);
+    // documenti.sh: conteggio delle righe prese da ClickUp, per anno e tipo
+    expect((await riepilogo(pool, 24)).storico).toEqual([{ anno: Y, tipo: 'fattura', n: 1 }]);
+    await m.app.close();
+  });
+
+  it('a schermo: una riga sola in fondo, fuori dal numero del titolo, senza nomi né pulsanti', async () => {
+    const { FATTURE } = await import('../src/ui/fatture.js');
+    type N = { tag: string; attr: Record<string, unknown>; figli: (N | null)[] };
+    const E = (tag: string, attr: Record<string, unknown> | null, figli?: unknown): N => ({ tag, attr: attr ?? {}, figli: ([] as unknown[]).concat(figli ?? []) as N[] });
+    const testi = (n: N | null): string[] => (n === null ? [] : [...(n.attr['text'] ? [String(n.attr['text'])] : []), ...n.figli.flatMap(testi)]);
+    const card = new Function('E', 'fat_link', `${FATTURE.slice(FATTURE.indexOf('function fat_daSistemare'), FATTURE.indexOf('/** Cella "Cliente"'))}; return fat_daSistemare;`)(E, () => null) as (v: object[], n: number) => N | null;
+    expect(card([], 0)).toBeNull();
+    expect(testi(card([], 2))).toEqual(['Da sistemare in ClickUp', '2 task senza numero']);
+    const una = { tipo: 'proforma', numero: 1, anno: P, motivo: 'numero doppio in ClickUp', cosa: '', documento: 'F-a', cliente: null, url: 'u' };
+    const t = testi(card([una], 3));
+    expect(t[0]).toBe('Da sistemare in ClickUp (1)');
+    expect(t[t.length - 1]).toBe('3 task senza numero');
+  });
+});
+
+describe('niente scarti silenziosi', () => {
+  it('bozza o stato aperto con numero, numero senza task, chiave copiata, nota di credito che il portale non ha', async () => {
+    const m = await monta();
+    await contatore('proforma', 6);
+    await delServizio('dashboard|pf', 'proforma', 'mia'); // 7
+    await delServizio('dashboard|pf-sola', 'proforma', 'x'); // 8, poi senza task
+    await admin.query(`UPDATE documenti SET clickup_task_id = NULL WHERE numero = 8`);
+    await contatore('nota_credito', 0);
+    await delServizio('dashboard|nc:1|nota_credito', 'nota_credito' as never, 'nota-mia');
+    task(m.finto, 'mia', { pf: 7, anno: Y, data: oggiRoma(), biz: 'visual' });
+    task(m.finto, 'bz', { pf: 2, anno: P, stato: 'da creare pf', tipoStato: 'custom' });
+    task(m.finto, 'ap', { pf: 3, anno: P, stato: 'nuovo', tipoStato: 'open' });
+    task(m.finto, 'sola', { pf: 8, anno: Y, data: oggiRoma() });
+    task(m.finto, 'copia', { pf: 7, anno: Y, data: oggiRoma(), chiave: `proforma|${Y}|7` });
+    task(m.finto, 'copia2', { pf: 5, anno: P, chiave: `proforma|${Y}|7` });
+    task(m.finto, 'nota-mia', { nota: 1, tipoDoc: 'nota-credito' });
+    task(m.finto, 'nota-altra', { nota: 9, tipoDoc: 'nota-credito' });
+    const prima = (await documenti()).length;
+    await m.al.giro();
+    expect(await documenti()).toHaveLength(prima);
+    expect(await sistemare(m)).toEqual({
+      bz: 'in bozza', ap: 'in bozza', sola: 'numero già nel portale, senza task collegata', copia: 'Chiave documento di un’altra task', copia2: 'Chiave documento di un’altra task',
+      'nota-altra': 'nota di credito: non importata',
+    });
+    const voci = (await elenco(m)).da_sistemare as { motivo: string; cosa: string; tipo: string }[];
+    for (const v of voci) expect(v.cosa).not.toBe('');
+    expect(voci.find((v) => v.tipo === 'nota_credito')).toMatchObject({ numero: 9 });
+    await m.app.close();
+  });
+
+  it('attività non ricavabile: il documento entra ed è segnalato finché il Business non c’è', async () => {
+    const m = await monta();
+    const t = task(m.finto, 'a', { pf: 1, anno: P });
+    await m.al.giro();
+    await m.al.giro();
+    expect((await doc('proforma', 1)).business).toBeNull();
+    expect(await sistemare(m)).toEqual({ a: 'Business vuoto o non riconosciuto' });
+    t.campi['biz'] = 'reti';
+    await m.al.giro();
+    expect((await doc('proforma', 1)).business).toBe(RETI);
+    expect(await sistemare(m)).toEqual({});
+    await m.app.close();
+  });
+
+  it('il "cosa fare" nomina il campo da compilare', async () => {
+    const m = await monta();
+    task(m.finto, 'nt', { pf: 9, anno: P, totale: null });
+    task(m.finto, 'nd', { pf: 8, anno: P, data: null });
+    await m.al.giro();
+    const voci = (await elenco(m)).da_sistemare as { url: string; cosa: string }[];
+    expect(Object.fromEntries(voci.map((v) => [v.url.split('/').pop(), v.cosa]))).toEqual({ nt: 'Compila t-proforma', nd: 'Compila d-documento' });
+    await m.app.close();
+  });
+});
+
+describe('copie archiviate con lo stesso numero', () => {
+  const proforma = (o: Partial<T> = {}): T => ({ pf: 9, anno: P, biz: 'visual', ...o });
+  const arch = (o: Partial<T> = {}) => proforma({ archiviata: true, ...o });
+  const entrate = async () => (await admin.query(`SELECT tipo, numero, clickup_task_id AS task FROM documenti ORDER BY id`)).rows;
+  const giro = async (tasks: Record<string, T>) => {
+    const m = await monta();
+    for (const [id, o] of Object.entries(tasks)) task(m.finto, id, o);
+    await m.al.giro();
+    return m;
+  };
+
+  it('una attiva e due archiviate (una incompleta): entra l’attiva, nessuna voce e nessun avviso', async () => {
+    const m = await giro({ viva: proforma(), vecchia: arch(), altra: arch({ totale: null }) });
+    expect(await entrate()).toEqual([{ tipo: 'proforma', numero: 9, task: 'viva' }]);
+    expect(await sistemare(m)).toEqual({});
+    expect(codici(m)).toEqual([]);
+    // al giro dopo il documento è nel DB: le copie restano mute e il documento non cambia
+    await m.al.giro();
+    expect(await sistemare(m)).toEqual({});
+    expect(await entrate()).toHaveLength(1);
+    await m.app.close();
+  });
+
+  it('due attive: numero doppio, nessuna entra; l’archiviata è indicata come tale', async () => {
+    const m = await giro({ una: proforma(), due: proforma(), vecchia: arch() });
+    expect(await entrate()).toEqual([]);
+    const voci = (await elenco(m)).da_sistemare as { url: string; motivo: string; archiviata?: boolean }[];
+    expect(voci.map((v) => [v.url.split('/').pop(), v.motivo, v.archiviata ?? false]).sort()).toEqual([
+      ['due', 'numero doppio in ClickUp', false],
+      ['una', 'numero doppio in ClickUp', false],
+      ['vecchia', 'numero doppio in ClickUp', true],
+    ]);
+    await m.app.close();
+  });
+
+  it('due attive di cui una incompleta: non entra nessuna', async () => {
+    const m = await giro({ una: proforma(), due: proforma({ totale: null }) });
+    expect(await entrate()).toEqual([]);
+    expect(await sistemare(m)).toEqual({ una: 'numero doppio in ClickUp', due: 'dati mancanti: totale' });
+    await m.app.close();
+  });
+
+  it('tutte archiviate: numero doppio', async () => {
+    const m = await giro({ a: arch(), b: arch() });
+    expect(await entrate()).toEqual([]);
+    expect(await sistemare(m)).toEqual({ a: 'numero doppio in ClickUp', b: 'numero doppio in ClickUp' });
+    await m.app.close();
+  });
+
+  it('attiva incompleta e archiviata completa: l’archiviata non entra al suo posto', async () => {
+    const m = await giro({ viva: proforma({ totale: null }), vecchia: arch() });
+    expect(await entrate()).toEqual([]);
+    expect(await sistemare(m)).toEqual({ viva: 'dati mancanti: totale' });
+    await m.app.close();
+  });
+
+  it('attiva senza anno sicuro: l’archiviata non entra e resta il dubbio su tutte e due', async () => {
+    const m = await giro({ viva: { pf: 9, data: null, biz: 'visual' }, vecchia: arch() });
+    expect(await entrate()).toEqual([]);
+    expect(await sistemare(m)).toEqual({ viva: 'dati mancanti: anno, data', vecchia: 'numero doppio in ClickUp' });
+    await m.app.close();
+  });
+
+  it('archiviata con numero unico: entra come prima; un documento già nel DB non cambia con la regola', async () => {
+    const m = await giro({ sola: arch() });
+    expect(await entrate()).toEqual([{ tipo: 'proforma', numero: 9, task: 'sola' }]);
+    task(m.finto, 'nuova', proforma());
+    await m.al.giro();
+    expect(await entrate()).toEqual([{ tipo: 'proforma', numero: 9, task: 'sola' }]);
+    expect(await sistemare(m)).toEqual({ nuova: 'nel portale questo numero è di un’altra task' });
+    await m.app.close();
+  });
+});
+
+describe('una riga che dà errore', () => {
+  const rompi = () =>
+    admin.query(`CREATE FUNCTION rompi_riga() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.numero = 2 THEN RAISE EXCEPTION 'guasto di prova'; END IF; RETURN NEW; END $$;
+      CREATE TRIGGER rompi_riga BEFORE INSERT ON documenti FOR EACH ROW EXECUTE FUNCTION rompi_riga()`);
+  const ripara = () => admin.query('DROP TRIGGER IF EXISTS rompi_riga ON documenti; DROP FUNCTION IF EXISTS rompi_riga()');
+
+  it('non annulla le altre, compare in "da sistemare" e al giro dopo entra', async () => {
+    const m = await monta();
+    for (const n of [1, 2, 3]) task(m.finto, `t${n}`, { pf: n, anno: P, biz: 'visual' });
+    await rompi();
+    try {
+      await m.al.giro();
+      expect((await documenti()).map((d) => d.numero)).toEqual([1, 3]);
+      expect(await sistemare(m)).toEqual({ t2: 'salvataggio non riuscito' });
+      // Una lettura che non scrive non fa sparire la voce.
+      m.servizio.pronto = false;
+      await m.al.giro();
+      expect(await sistemare(m)).toEqual({ t2: 'salvataggio non riuscito' });
+    } finally {
+      await ripara();
+    }
+    m.servizio.pronto = true;
+    await m.al.osserva();
+    m.passa(5);
+    await m.al.giro();
+    expect((await documenti()).map((d) => d.numero)).toEqual([1, 2, 3]);
+    expect(await sistemare(m)).toEqual({});
+    await m.app.close();
+  });
+});
+
+describe('giro fallito', () => {
+  it('avvisa solo alla terza lettura periodica fallita di fila, una volta, senza dati', async () => {
+    const m = await monta();
+    task(m.finto, 'a', { pf: 1, anno: P, biz: 'visual', cliente: 'Mario Rossi' });
+    const falliti = () => codici(m).filter((c) => c === 'allineamento_fallito');
+    m.finto.giu = true;
+    await m.al.giro();
+    await m.al.giro();
+    m.passa(3);
+    m.al.allApertura(); // le letture da apertura pagina non contano
+    await m.al.attendi();
+    expect(falliti()).toEqual([]);
+    m.finto.giu = false;
+    await m.al.giro(); // un successo azzera il conto
+    m.finto.giu = true;
+    await m.al.giro();
+    await m.al.giro();
+    expect(falliti()).toEqual([]);
+    await m.al.giro();
+    await m.al.giro();
+    expect(falliti()).toHaveLength(1);
+    expect(voceDi('allineamento_fallito')).toMatchObject({ gravita: 'errore', noto: true });
+    for (const s of SENSIBILI) expect(JSON.stringify(m.avvisi)).not.toContain(s);
+    await m.app.close();
+  });
+});
+
+describe('"Da sistemare" a schermo', () => {
+  type N = { tag: string; attr: Record<string, unknown>; figli: (N | string | null)[] };
+  const E = (tag: string, attr: Record<string, unknown> | null, figli?: unknown): N => ({ tag, attr: attr ?? {}, figli: ([] as unknown[]).concat(figli ?? []) as N[] });
+  const testo = (n: N | string | null): string => (n === null ? '' : typeof n === 'string' ? n : [String(n.attr['text'] ?? ''), ...n.figli.map(testo)].join(' '));
+  const tutti = (n: N | string | null, tag: string): N[] => (n === null || typeof n === 'string' ? [] : [...(n.tag === tag ? [n] : []), ...n.figli.flatMap((f) => tutti(f, tag))]);
+
+  it('le task con lo stesso numero stanno in una voce sola con i loro link', async () => {
+    const { FATTURE } = await import('../src/ui/fatture.js');
+    const { CSS } = await import('../src/ui/stile.js');
+    const card = new Function('E', `${FATTURE}; return fat_daSistemare;`)(E) as (v: object[], senzaNumero: number) => N;
+    const voce = (id: string, numero: number | null, motivo: string, cosa: string) => ({ tipo: 'fattura', numero, anno: P, motivo, cosa, documento: `F-${id}`, cliente: null, url: `https://app.clickup.com/t/${id}` });
+    const n = card([voce('a', 3, 'numero doppio in ClickUp', 'Lascia il numero su una sola task'), voce('b', 3, 'numero doppio in ClickUp', 'Lascia il numero su una sola task'), voce('c', null, 'stato non riconosciuto: x', 'Usa uno stato previsto')], 0);
+    const righe = tutti(n, 'li');
+    expect(righe).toHaveLength(2);
+    expect(testo(n)).toContain('Da sistemare in ClickUp (2)');
+    expect(tutti(righe[0]!, 'a').map((a) => a.attr['href'])).toEqual(['https://app.clickup.com/t/a', 'https://app.clickup.com/t/b']);
+    expect(tutti(righe[0]!, 'a').map((a) => a.attr['text'])).toEqual(['Apri in ClickUp 1', 'Apri in ClickUp 2']);
+    expect(testo(righe[0]!).match(/Lascia il numero su una sola task/g)).toHaveLength(1);
+    expect(tutti(n, 'button')).toEqual([]);
+    // La task archiviata è indicata accanto al suo link, e solo lei.
+    const conArchiviata = card([voce('a', 3, 'x', 'y'), { ...voce('b', 3, 'x', 'y'), archiviata: true }], 0);
+    expect(tutti(conArchiviata, 'span').map(testo).map((t) => t.replace(/\s+/g, ' ').trim())).toEqual(['Apri in ClickUp 2 archiviata', 'archiviata']);
+    // Tre colonne su desktop, con i link in una colonna loro.
+    expect(CSS).toContain('.ds li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 13rem');
   });
 });
 

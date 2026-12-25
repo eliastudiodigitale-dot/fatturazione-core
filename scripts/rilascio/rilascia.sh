@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Rilascio manuale di fatturazione-core (lo lancia solo Elia, dal Mac). Senza registry (decisione #23). Guida: docs/deploy.manifest.md.
-#   scripts/rilascio/rilascia.sh 0.2.2 prepara     test e build dal contenuto di HEAD, immagine per il VPS, import in k3s e protezione. Non cambia il servizio in funzione.
-#   scripts/rilascio/rilascia.sh 0.2.2 controlla   stesso commit, immagini (nuova e in funzione) presenti e protette, Secret presenti. Sola lettura.
-#   scripts/rilascio/rilascia.sh 0.2.2 applica     verifica le migrazioni 005, 007, 008, 010, 012, salva la configurazione attuale, applica i manifest, attende /readyz.
-# Questo script non tocca il database (la 012 si applica prima, a parte) e il ritorno è solo l'immagine precedente.
+#   scripts/rilascio/rilascia.sh 0.2.3 prepara     test e build dal contenuto di HEAD, immagine per il VPS, import in k3s e protezione. Non cambia il servizio in funzione.
+#   scripts/rilascio/rilascia.sh 0.2.3 invia       solo se l'invio di `prepara` è caduto: rimanda l'immagine già costruita, se porta il commit di HEAD (senza rifare i test).
+#   scripts/rilascio/rilascia.sh 0.2.3 controlla   stesso commit, immagini (nuova e in funzione) presenti e protette, Secret presenti. Sola lettura.
+#   scripts/rilascio/rilascia.sh 0.2.3 applica     verifica le migrazioni 005, 007, 008, 010, 012, salva la configurazione attuale, applica i manifest, attende /readyz.
+# Questo script non tocca il database (nessuna migrazione nuova: la 012 è già applicata) e il ritorno è solo l'immagine precedente.
 # Le immagini si proteggono (io.cri-containerd.pinned): sopra il 70% di disco il kubelet cancella quelle non in uso.
 # Si usano solo i file del commit HEAD, che deve essere uguale a origin/main: i file non tracciati non contano. In caso di errore stampa i passi di ritorno
 # e NON li esegue. Il VPS chiede la password di sudo (#172).
@@ -12,9 +13,9 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 TAG="${1:-}"
 FASE="${2:-}"
-uso() { echo "uso: rilascia.sh 0.X.Y prepara|controlla|applica"; exit 1; }
+uso() { echo "uso: rilascia.sh 0.X.Y prepara|invia|controlla|applica"; exit 1; }
 [[ "$TAG" =~ ^0\.[0-9]+\.[0-9]+$ ]] || uso
-[[ "$FASE" =~ ^(prepara|controlla|applica)$ ]] || uso
+[[ "$FASE" =~ ^(prepara|invia|controlla|applica)$ ]] || uso
 ARCH="${ARCH:-amd64}" # VPS x86_64 (ricognizione del 2026-11-07)
 # In "applica" ogni arresto prima dei manifest lascia tutto com'era.
 avviso_fermo() {
@@ -73,11 +74,19 @@ protetta() {
 EOF
 }
 
-if [ "$FASE" = prepara ]; then
-  echo "== test e build del commit $COMMIT (Docker acceso: i test usano un Postgres di prova)"
-  (cd "$S" && npm ci --ignore-scripts >/dev/null && npm run -s typecheck && npm run -s typecheck:test && npm test && npm run -s build) || ferma "test o build falliti"
-  echo "== immagine fatturazione-core:$TAG (linux/$ARCH)"
-  docker build --platform "linux/$ARCH" -t "fatturazione-core:$TAG" "$S"
+# Il collegamento si apre prima del lavoro lungo: la password della chiave si chiede subito e la chiave resta nell'agente per l'invio, al massimo un'ora.
+apri_collegamento() {
+  echo "== collegamento al VPS"
+  ssh -o AddKeysToAgent=1h "$VPS" true || ferma "non mi collego al VPS (WireGuard acceso?)"
+}
+suggerisci_invia() {
+  echo
+  echo "L'immagine fatturazione-core:$TAG è pronta sul Mac (test e build passati). Per riprendere dall'invio, senza rifare i test, dal Mac:"
+  echo "  cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/rilascia.sh $TAG invia"
+}
+# Invio dell'immagine già costruita, import in k3s e protezione. Se qualcosa cade stampa il comando per riprendere da qui.
+invia_e_importa() {
+  trap 'r=$?; [ "$r" = 0 ] || suggerisci_invia; (exit "$r") || pulizia; pulizia' EXIT
   echo "== invio dell'immagine al VPS"
   docker save "fatturazione-core:$TAG" | gzip | ssh "$VPS" "umask 077; cat > /tmp/fatturazione-core-$TAG.tar.gz"
   echo "== import in k3s"
@@ -100,6 +109,25 @@ echo "$COMMIT" > "$M"
 echo "ESITO: OK prepara $TAG (commit $COMMIT), immagine protetta. Il servizio in funzione non è cambiato."
 EOF
   lancia_remoto
+}
+
+# L'etichetta col commit la mette solo la build di `prepara`, che costruisce dopo i test: se è quella di HEAD l'immagine è già verificata.
+if [ "$FASE" = prepara ]; then
+  apri_collegamento
+  echo "== test e build del commit $COMMIT (Docker acceso: i test usano un Postgres di prova)"
+  (cd "$S" && npm ci --ignore-scripts >/dev/null && npm run -s typecheck && npm run -s typecheck:test && npm test && npm run -s build) || ferma "test o build falliti"
+  echo "== immagine fatturazione-core:$TAG (linux/$ARCH)"
+  docker build --platform "linux/$ARCH" --label "fatturazione.commit=$COMMIT" -t "fatturazione-core:$TAG" "$S"
+  invia_e_importa
+  exit 0
+fi
+
+if [ "$FASE" = invia ]; then
+  FATTA=$(docker image inspect --format '{{index .Config.Labels "fatturazione.commit"}} {{.Architecture}}' "fatturazione-core:$TAG" 2>/dev/null) \
+    || ferma "sul Mac non c'è l'immagine fatturazione-core:$TAG (o Docker è spento): lancia la fase prepara"
+  [ "$FATTA" = "$COMMIT $ARCH" ] || ferma "l'immagine fatturazione-core:$TAG sul Mac non porta il commit $COMMIT per $ARCH: lancia la fase prepara"
+  apri_collegamento
+  invia_e_importa
   exit 0
 fi
 
@@ -220,6 +248,22 @@ ritorno() {
   local n
   echo
   echo "== IL RILASCIO NON È RIUSCITO. Non ho annullato nulla. Manda questo output e NON andare avanti."
+  # Dalla 0.2.2 in poi la versione di prima conosce le righe prese da ClickUp e il database è lo stesso: si rimette l'immagine senza contare nulla.
+  case "${PREC##*:}" in
+    0.1.* | 0.2.0 | 0.2.1) ;;
+    *)
+      cat <<RITORNO
+La versione di prima ($PREC) va bene anche con le righe già prese da ClickUp. Tutto dal Mac, un passo alla volta.
+a) Guarda perché non parte (sola lettura):
+   cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform logs deployment/fatturazione-core --tail=50'
+   Se vedi "modalità bloccata" o "controllo contatori", fermati qui: vedi "Se è fermo per la numerazione" in docs/deploy.manifest.md.
+b) Solo altrimenti rimetti l'immagine di prima:
+   cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform set image deployment/fatturazione-core app=$PREC && sudo k3s kubectl -n platform rollout status deployment/fatturazione-core --timeout=300s && sudo k3s kubectl -n platform get deployment fatturazione-core -o wide'
+   Atteso: READY 1/1 con l'immagine $PREC.
+RITORNO
+      return 0
+      ;;
+  esac
   echo "Controllo se l'aggiornamento da ClickUp ha già inserito righe (sola lettura)..."
   n=$(conta_storico) || n=""
   if [ "$n" != 0 ]; then avviso_storico "$n"; return 0; fi

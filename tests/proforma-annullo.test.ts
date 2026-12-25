@@ -293,6 +293,14 @@ describe('annullo: DB, ClickUp, registro', () => {
     }
   });
 
+  it('nr-fattura 0 sulla task vale come vuoto: la proforma si annulla', async () => {
+    const { m, d, taskId } = await approvata();
+    await m.finto.impostaCampo(taskId, 'campo-nr-f', 0);
+    expect((await annulla(m, d.ref)).statusCode).toBe(200);
+    expect((await documenti())[0]).toMatchObject({ stato: 'annullato' });
+    await m.app.close();
+  });
+
   const annullaV1 = (m: Montato, ref: string, headers: Record<string, string> = AUTH.owner) =>
     m.app.inject({ method: 'POST', url: `/v1/documenti/${encodeURIComponent(ref)}/annulla`, headers, payload: { motivo: 'importo errato' } });
 

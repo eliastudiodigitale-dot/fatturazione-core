@@ -10,6 +10,7 @@
 import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import { chiaviIn, type ClickUpApi, type TaskCrm } from './clickup.js';
+import { numeroScritto } from './clickup-campi.js';
 import type { Config } from './config.js';
 import { ErroreCrm } from './crm-ops.js';
 import type { Documento } from './documenti.js';
@@ -81,7 +82,7 @@ export function creaScannerFatture(deps: DepsScanner) {
           }
           // Filtro sulla casella (una richiesta per pagina, come per le proforme); il numero vuoto si ricontrolla qui (ClickUp può ignorare un filtro).
           const vere = await api.elencaTaskCrm(lista, { campi: [{ campoId: campi.flag.id, valore: true }], archiviate: false });
-          const candidate = vere.filter((t) => !t.parent && vero(t.campi[campi.flag.id!]) && String(t.campi[campi.numero.id!] ?? '').trim() === '');
+          const candidate = vere.filter((t) => !t.parent && vero(t.campi[campi.flag.id!]) && !numeroScritto(String(t.campi[campi.numero.id!] ?? '')));
           const r = { stato: 'ok' as const, candidate: candidate.length, assegnate: 0, bloccate: 0, rimandate: 0 };
           // Con almeno una candidata si legge la lista intera una volta sola (anche chiuse e archiviate): serve al controllo del contatore e delle date di ogni numero (#117, #113).
           const tutte = candidate.length ? await api.elencaTaskCrm(lista) : [];

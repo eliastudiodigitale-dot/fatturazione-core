@@ -90,16 +90,16 @@ conta_storico() (
 avviso_storico() {
   echo
   if [ -n "$1" ]; then
-    echo "== NON TORNARE ALLA VERSIONE DI PRIMA: nel database ci sono $1 righe importate da ClickUp, che la 0.2.1 non conosce (creerebbe task doppie in ClickUp)."
+    echo "== NON TORNARE SOTTO LA 0.2.2: nel database ci sono $1 righe importate da ClickUp, che la 0.2.1 non conosce (creerebbe task doppie in ClickUp)."
   else
-    echo "== NON TORNARE ALLA VERSIONE DI PRIMA: non sono riuscito a controllare se ci sono righe importate da ClickUp."
+    echo "== NON TORNARE SOTTO LA 0.2.2: non sono riuscito a controllare se ci sono righe importate da ClickUp."
   fi
-  echo "Mai rimettere l'immagine precedente: il servizio resta fermo, oppure si riaccende la 0.2.2 per correggere in avanti. Incolla tutto questo output."
+  echo "Si può rimettere la 0.2.2 (conosce quelle righe), mai una versione più vecchia. Altrimenti il servizio resta fermo, o si riaccende la versione nuova per correggere in avanti. Incolla tutto questo output."
   echo "Per fermare il servizio (o lasciarlo fermo) in attesa della correzione, dal Mac:"
   echo "  cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform scale deployment/fatturazione-core --replicas=0 && sudo k3s kubectl -n platform get deployment fatturazione-core'"
   echo "Da fermo non funzionano: il portale; l'API dei documenti (n8n non riceve numeri); i webhook di Stripe e GoCardless (gli incassi non arrivano: i due fornitori"
   echo "ritentano solo per un tempo limitato, poi controlla nei loro pannelli); il flusso delle proforme, l'aggiornamento da ClickUp e gli avvisi."
-  echo "Per riaccendere la 0.2.2 (serve anche subito prima di applicare la correzione), dal Mac:"
+  echo "Per riaccendere il servizio (serve anche subito prima di applicare la correzione), dal Mac:"
   echo "  cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform scale deployment/fatturazione-core --replicas=1 && sudo k3s kubectl -n platform rollout status deployment/fatturazione-core --timeout=300s'"
 }
 PREAMBOLO

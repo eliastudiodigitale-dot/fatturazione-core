@@ -9,7 +9,7 @@ import { Rifiuto, type Giro } from './eventi.js';
 import { ErroreClickUp, ErroreCodaClickUpPiena, listeUniche, type TaskCrm } from './clickup.js';
 import { clickUpNonDisponibile } from './clickup-cache.js';
 import { controllaContatore, fattureInClickUp, scopriCampiFattura, type FatturaInClickUp, type OpClickUp } from './fattura-sdi.js';
-import { campiNumerazioneAssenti } from './clickup-campi.js';
+import { campiNumerazioneAssenti, numeroScritto } from './clickup-campi.js';
 import type { Notificatore } from './notifiche.js';
 import { oggiRoma } from './pagamenti.js';
 
@@ -73,7 +73,7 @@ export function creaControlloFatture(deps: DepsControlloFatture): ControlloFattu
     for (const l of await lettura) {
       trovate.push(...l.trovate);
       const t = o.taskProforma ? l.task.find((x) => x.id === o.taskProforma) : undefined;
-      if (t && l.campiNumero && String(t.campi[l.campiNumero] ?? '').trim() !== '') giaNellaTask = true;
+      if (t && l.campiNumero && numeroScritto(String(t.campi[l.campiNumero] ?? ''))) giaNellaTask = true;
     }
     if (giaNellaTask) {
       notif.anomalia('fattura_gia_nella_task', { task: o.taskProforma! });

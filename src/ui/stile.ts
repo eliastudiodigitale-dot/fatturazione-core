@@ -79,7 +79,7 @@ svg.i.s{width:14px;height:14px}svg.i.l{width:20px;height:20px}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:var(--line2);border-radius:8px;border:2px solid transparent;background-clip:content-box}::-webkit-scrollbar-thumb:hover{background:var(--mut);background-clip:content-box;border:2px solid transparent}
 .mut{color:var(--mut)}.ink2{color:var(--ink2)}.nb{white-space:nowrap}.sp{flex:1}.num{font-variant-numeric:tabular-nums}
 .cap{font:var(--t-micro);letter-spacing:.04em;text-transform:uppercase;color:var(--mut)}
-.row{display:flex;align-items:center;gap:8px}.row.w{flex-wrap:wrap}.col{display:flex;flex-direction:column;gap:10px}
+.row{display:flex;align-items:center;gap:8px}.row.w{flex-wrap:wrap}.ds{list-style:none;margin:0}.ds li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 13rem;gap:4px 16px;align-items:start;padding:8px 0;overflow-wrap:anywhere}.ds li+li{border-top:1px solid var(--line)}.ds .ln{display:flex;flex-direction:column;align-items:flex-end;white-space:nowrap}@media(max-width:700px){.ds li{grid-template-columns:minmax(0,1fr)}.ds .ln{align-items:flex-start}}.col{display:flex;flex-direction:column;gap:10px}
 .n{text-align:right;font-variant-numeric:tabular-nums}.tc{text-align:center}.hid{display:none!important}
 
 /* ---------- pulsanti, campi, interruttori */

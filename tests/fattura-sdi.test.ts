@@ -442,6 +442,14 @@ describe('Segna inviata SDI', () => {
     await m2.app.close();
   });
 
+  it('nr-fattura 0 nella task vale come vuoto: il numero si assegna e si scrive', async () => {
+    const { finto, ref, taskId } = await prepara({ campi: [{ id: 'campo-nr-f', value: 0 }] });
+    const m = await monta({ finto });
+    expect((await sdi(m, ref)).statusCode).toBe(200);
+    expect(campoFinale(finto, taskId, 'campo-nr-f')).toBe(1);
+    await m.app.close();
+  });
+
   it('campi mancanti, doppi o di tipo diverso: 422 senza numero', async () => {
     for (const o of [{ senzaDataFattura: true }, { doppioNumero: true }]) {
       await svuota();
@@ -797,6 +805,13 @@ describe('scanner delle fatture (casella fattura vera in ClickUp)', () => {
     expect(await scanner.giro()).toMatchObject({ stato: 'ok', candidate: 0, assegnate: 0 });
     expect(a.finto.campiImpostati.length).toBe(scritte);
     expect((await admin.query(`SELECT chi FROM audit_log WHERE azione = 'fattura.numero_assegnato'`)).rows[0].chi).toBe('servizio:fatture');
+  });
+
+  it('nr-fattura 0 con la casella vera: per lo scanner il numero manca', async () => {
+    const a = await prepara({ id: 'a', campi: [{ id: 'campo-flag-f', value: true }, { id: 'campo-nr-f', value: 0 }] });
+    const { scanner } = costruisciScanner(a.finto);
+    expect(await scanner.giro()).toMatchObject({ stato: 'ok', candidate: 1, assegnate: 1 });
+    expect((await fatture()).map((f) => f.numero)).toEqual([1]);
   });
 
   it('non tocca una task con nr-fattura già scritto, né una subtask, né una task con la casella falsa', async () => {

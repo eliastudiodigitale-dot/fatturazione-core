@@ -1,4 +1,4 @@
-# fatturazione-core 0.2.2: Deployment + Service + ConfigMap. Lo applica SOLO Elia con scripts/rilascio/rilascia.sh (docs/deploy.manifest.md).
+# fatturazione-core 0.2.3: Deployment + Service + ConfigMap. Lo applica SOLO Elia con scripts/rilascio/rilascia.sh (docs/deploy.manifest.md).
 # Segreti: dal Secret esistente 'fatturazione-secrets' si prendono SOLO le chiavi dell'app (mai PG_USER/PG_PASS owner);
 # il resto dal nuovo Secret 'fatturazione-api-secrets' (vedi secret-api.example.yaml, solo nomi).
 apiVersion: apps/v1
@@ -32,7 +32,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: app
-          image: fatturazione-core:0.2.2   # importata in k3s, nessun registry (decisione #23); tag fisso, mai latest
+          image: fatturazione-core:0.2.3   # importata in k3s, nessun registry (decisione #23); tag fisso, mai latest
           imagePullPolicy: Never
           ports:
             - {name: http, containerPort: 8080}

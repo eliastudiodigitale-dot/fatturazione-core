@@ -214,6 +214,17 @@ describe('portale: Nuova fattura e Converti', () => {
     expect((await converti(m, pf.ref)).json().numero).toBe(10);
     await m.app.close();
   });
+
+  it('Converti: nr-fattura 0 sulla task della proforma non è un numero', async () => {
+    const finto = casoReale();
+    const m = await monta(finto);
+    await contatori(9);
+    const pf = (await nuova(m, 'richiesta-pf0', 'proforma')).json();
+    finto.aggiungiCrm(LISTA, { id: 'T0', nome: 'F-zero', stato: { nome: 'pf inviata', tipo: 'custom' }, campi: { 'campo-nr-f': '0' } });
+    await admin.query(`UPDATE documenti SET clickup_task_id = 'T0' WHERE ref = $1`, [pf.ref]);
+    expect((await converti(m, pf.ref)).json().numero).toBe(10);
+    await m.app.close();
+  });
 });
 
 describe('pagamenti Stripe e GoCardless', () => {

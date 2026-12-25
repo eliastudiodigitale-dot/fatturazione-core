@@ -34,7 +34,7 @@ import type { Notificatore } from './notifiche.js';
 import { giornoValido, oggiRoma, registraPagamento, traduciErrorePagamenti } from './pagamenti.js';
 import { STATO_PF_INVIATA, numeroDocumento, type Richiedente } from './proforma-approvazione.js';
 import { vero } from './proforme-da-approvare.js';
-import { T_DATA, T_FLAG, T_IMPORTO, T_NUMERO, campiNumerazioneAssenti, campoTipoDoc, trova, type Tipi, type Trovato } from './clickup-campi.js';
+import { T_DATA, T_FLAG, T_IMPORTO, T_NUMERO, campiNumerazioneAssenti, campoTipoDoc, numeroScritto, trova, type Tipi, type Trovato } from './clickup-campi.js';
 import { fatturaDiProforma } from './sql.js';
 
 /** Stati della task in ClickUp (#111.1): li imposta il servizio (o, da ClickUp, l'automazione al clic). Il confronto ignora maiuscole e punteggiatura. */
@@ -445,8 +445,8 @@ export async function segnaInviataSdi(deps: DepsFattura, proformaRef: string, ch
 
     const esistente = altra; // la fattura di questa proforma, se è già nata
     const nrNellaTask = testoCampo(task, c.numero.id);
-    if (!esistente && nrNellaTask !== '') throw ko(409, 'numero_gia_nella_task', 'La task ha già un numero di fattura (nr-fattura) scritto senza passare dal servizio: non si assegna un secondo numero. Se è giusto, la fattura è già fatta; altrimenti svuota il campo e riprova.');
-    if (esistente && nrNellaTask !== '' && Number(nrNellaTask) !== esistente.numero) throw ko(409, 'numero_diverso_nella_task', `La task ha un numero di fattura diverso da quello assegnato (${numeroDocumento(esistente)}): sistema il campo nr-fattura in ClickUp.`);
+    if (!esistente && numeroScritto(nrNellaTask)) throw ko(409, 'numero_gia_nella_task', 'La task ha già un numero di fattura (nr-fattura) scritto senza passare dal servizio: non si assegna un secondo numero. Se è giusto, la fattura è già fatta; altrimenti svuota il campo e riprova.');
+    if (esistente && numeroScritto(nrNellaTask) && Number(nrNellaTask) !== esistente.numero) throw ko(409, 'numero_diverso_nella_task', `La task ha un numero di fattura diverso da quello assegnato (${numeroDocumento(esistente)}): sistema il campo nr-fattura in ClickUp.`);
 
     const oggi = oggiDi(deps);
     const dataNellaTask = giornoCampo(task, c.data.id);

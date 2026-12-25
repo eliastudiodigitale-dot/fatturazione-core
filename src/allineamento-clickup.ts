@@ -36,6 +36,8 @@ export const ATTESA_PRONTO_MS = 4 * 60_000;
 export const INTERVALLO_PRONTEZZA_SEC = 15;
 /** I nomi delle task e dei clienti in "Da sistemare" restano in RAM al massimo così (#65, #87). */
 const NOMI_MAX_MS = 180_000;
+/** Letture periodiche fallite di fila prima dell'avviso nel portale: un singhiozzo di ClickUp non avvisa. */
+export const FALLIMENTI_PRIMA_DELL_AVVISO = 3;
 /** Utente di servizio nel registro e nei pagamenti. */
 export const CHI_ALLINEAMENTO = 'servizio:clickup';
 
@@ -94,32 +96,76 @@ const COLONNE = `d.id::text AS id, d.ref, d.tipo, d.anno, d.numero, d.stato, d.f
 interface PianoStorico {
   da_importare: RigaStorico[];
   da_sistemare: EsclusoStorico[];
+  /** Task senza numero che il DB non conosce: solo per il conteggio. */
+  senza_numero: number;
 }
+
+const NON_COLLEGATA = 'numero già nel portale, senza task collegata';
+const CHIAVE_ALTRUI = 'Chiave documento di un’altra task';
+const SENZA_ATTIVITA = 'Business vuoto o non riconosciuto';
+
+const esclusione = (r: RigaStorico, motivo: string): EsclusoStorico => ({ task_id: r.task_id, tipo: r.tipo, anno: r.anno, numero: r.numero, motivo, chiavi: r.chiavi, documento: r.documento, cliente: r.cliente, ...(r.archiviata ? { archiviata: true } : {}) });
 
 /**
  * Confronta la mappatura con il DB: cosa si può inserire e cosa va sistemato in ClickUp. Solo letture.
- * Si salta in silenzio ciò che il DB ha già: stessa task, numero di un documento ancora senza task, o task che porta la chiave di un documento del DB
- * dello stesso tipo (documento del servizio, anche riservato o in lavorazione).
+ * Si salta in silenzio solo ciò che il DB ha già per quella task (stessa task, o chiave di un suo documento) e il documento ancora riservato senza task, cioè in
+ * lavorazione. Tutto il resto che non entra finisce in "da sistemare": numero di un'altra task o senza task, chiave copiata da un'altra task, bozze con un numero,
+ * note di credito che il portale non ha. Si segnala anche l'attività che non si ricava (il documento entra lo stesso).
+ * Task archiviate con lo stesso tipo, anno e numero di una sola task non archiviata: sono copie superate, non entrano e non fanno dubbio (quella non
+ * archiviata segue le regole di sempre: se è incompleta resta lei il dubbio). Con più task non archiviate, o tutte archiviate, il numero è doppio.
+ * Un documento già nel DB non cambia.
  */
 export async function confrontaStorico(db: Interrogabile, m: Mappatura, oggi: string): Promise<PianoStorico> {
-  const esistenti = (await db.query<{ tipo: string; anno: number; numero: number; stato: string; clickup_task_id: string | null }>('SELECT tipo, anno, numero, stato, clickup_task_id FROM documenti')).rows;
+  const esistenti = (
+    await db.query<{ tipo: string; anno: number; numero: number; stato: string; clickup_task_id: string | null; nota_attivita: boolean }>(
+      `SELECT tipo, anno, numero, stato, clickup_task_id, EXISTS (SELECT 1 FROM business b WHERE b.id = documenti.business) AS nota_attivita FROM documenti`,
+    )
+  ).rows;
   const perChiave = new Map(esistenti.map((d) => [`${d.tipo}|${d.anno}|${d.numero}`, d]));
   const perTask = new Map(esistenti.filter((d) => d.clickup_task_id && d.stato !== 'annullato').map((d) => [`${d.tipo}|${d.clickup_task_id}`, d]));
   const conTask = new Set(esistenti.map((d) => d.clickup_task_id).filter(Boolean));
   const conTaskETipo = new Set(esistenti.map((d) => `${d.tipo}|${d.clickup_task_id}`));
   const contatori = new Map((await db.query<{ tipo: string; anno: number; ultimo: number }>('SELECT tipo, anno, ultimo FROM contatori')).rows.map((c) => [`${c.tipo}|${c.anno}`, c.ultimo]));
   const annoCorrente = Number(oggi.slice(0, 4));
-  const delServizio = (tipo: string, chiavi: string[]) => chiavi.some((k) => k.startsWith(`${tipo}|`) && perChiave.has(k));
+  const inLavorazione = (d: { clickup_task_id: string | null; stato: string }) => d.clickup_task_id === null && d.stato === 'riservato';
+  /** Di chi sono i documenti indicati dalla Chiave documento della task, per questo tipo. null: la chiave non ne indica nessuno che il DB abbia. */
+  const dallaChiave = (tipo: string, chiavi: string[], taskId: string): 'sua' | 'non_collegata' | 'altrui' | null => {
+    const docs = chiavi.filter((k) => k.startsWith(`${tipo}|`)).flatMap((k) => perChiave.get(k) ?? []);
+    if (!docs.length) return null;
+    if (docs.some((d) => d.clickup_task_id === taskId || inLavorazione(d))) return 'sua';
+    return docs.some((d) => d.clickup_task_id === null) ? 'non_collegata' : 'altrui';
+  };
+  const motivoChiave = { non_collegata: NON_COLLEGATA, altrui: CHIAVE_ALTRUI } as const;
 
-  const piano: PianoStorico = { da_importare: [], da_sistemare: [] };
+  // Task non archiviate per numero. Senza un anno sicuro (mancante, o campo Anno non valido) non si sa quale numero occupano: stanno a parte, per tipo e numero.
+  const attive = new Map<string, Set<string>>();
+  const attiveSenzaAnno = new Set<string>();
+  const aggiungi = (k: string, taskId: string) => attive.set(k, (attive.get(k) ?? new Set()).add(taskId));
+  for (const r of m.righe) if (!r.archiviata) aggiungi(chiaveDocumento(r.tipo, r.anno, r.numero), r.task_id);
   for (const e of m.esclusi) {
-    if (e.motivo === 'bozza') continue;
-    if (e.tipo === null ? conTask.has(e.task_id) : conTaskETipo.has(`${e.tipo}|${e.task_id}`)) continue;
-    if (e.tipo !== null && (delServizio(e.tipo, e.chiavi) || (e.anno !== null && e.numero !== null && perChiave.has(chiaveDocumento(e.tipo, e.anno, e.numero))))) continue;
-    piano.da_sistemare.push(e);
+    if (e.archiviata || e.tipo === 'nota_credito' || e.numero === null) continue;
+    if (e.anno === null || e.motivo === 'campo Anno non valido') attiveSenzaAnno.add(`${e.tipo}|${e.numero}`);
+    else aggiungi(chiaveDocumento(e.tipo, e.anno, e.numero), e.task_id);
   }
-  const escludi = (r: RigaStorico, motivo: string) =>
-    piano.da_sistemare.push({ task_id: r.task_id, tipo: r.tipo, anno: r.anno, numero: r.numero, motivo, chiavi: r.chiavi, documento: r.documento, cliente: r.cliente });
+  /** Copia archiviata di una sola task non archiviata che il DB ha, o che qui viene valutata: mai scartata se l'altra resterebbe muta. */
+  const superata = (e: RigaStorico | EsclusoStorico): boolean => {
+    if (!e.archiviata || e.tipo === 'nota_credito' || e.anno === null || e.numero === null) return false;
+    const k = chiaveDocumento(e.tipo, e.anno, e.numero);
+    const altre = [...(attive.get(k) ?? [])];
+    return altre.length === 1 && (perChiave.has(k) || !conTaskETipo.has(`${e.tipo}|${altre[0]}`));
+  };
+
+  const piano: PianoStorico = { da_importare: [], da_sistemare: [], senza_numero: m.senza_numero.filter((id) => !conTask.has(id)).length };
+  for (const e of [...m.esclusi, ...m.note_credito]) {
+    if (superata(e)) continue;
+    if (conTaskETipo.has(`${e.tipo}|${e.task_id}`)) continue;
+    const chi = dallaChiave(e.tipo, e.chiavi, e.task_id);
+    if (chi === 'sua') continue;
+    const d = e.anno !== null && e.numero !== null ? perChiave.get(chiaveDocumento(e.tipo, e.anno, e.numero)) : undefined;
+    if (d && inLavorazione(d)) continue;
+    piano.da_sistemare.push(chi ? { ...e, motivo: motivoChiave[chi] } : e);
+  }
+  const escludi = (r: RigaStorico, motivo: string) => piano.da_sistemare.push(esclusione(r, motivo));
 
   const gruppi = new Map<string, RigaStorico[]>();
   for (const r of m.righe) {
@@ -129,23 +175,44 @@ export async function confrontaStorico(db: Interrogabile, m: Mappatura, oggi: st
   for (const [chiave, candidati] of gruppi) {
     const d = perChiave.get(chiave);
     if (d) {
-      // Il numero nel DB è di una sola task: le altre che lo portano vanno sistemate. Un documento ancora senza task è in lavorazione: si aspetta.
+      // Il numero nel DB è di una sola task. Un documento ancora riservato e senza task è in lavorazione: si aspetta.
       for (const r of candidati) {
-        if (d.clickup_task_id !== null && d.clickup_task_id !== r.task_id && !delServizio(r.tipo, r.chiavi)) escludi(r, 'nel portale questo numero è di un’altra task');
+        if (d.clickup_task_id === r.task_id || inLavorazione(d) || superata(r)) continue;
+        const chi = dallaChiave(r.tipo, r.chiavi, r.task_id);
+        if (chi === 'sua') continue;
+        escludi(r, chi === 'altrui' ? CHIAVE_ALTRUI : d.clickup_task_id === null ? NON_COLLEGATA : 'nel portale questo numero è di un’altra task');
       }
       continue;
     }
     const buoni = candidati.filter((r) => {
-      if (delServizio(r.tipo, r.chiavi)) return false;
+      if (superata(r)) return false;
+      const chi = dallaChiave(r.tipo, r.chiavi, r.task_id);
+      if (chi === 'sua') return false;
       const gia = perTask.get(`${r.tipo}|${r.task_id}`);
-      if (gia) escludi(r, `la task ha già nel portale la ${r.tipo} ${gia.numero}/${gia.anno}`);
+      if (chi) escludi(r, motivoChiave[chi]);
+      else if (gia) escludi(r, `la task ha già nel portale la ${r.tipo} ${gia.numero}/${gia.anno}`);
       else if (r.anno >= annoCorrente && r.numero > (contatori.get(`${r.tipo}|${r.anno}`) ?? 0)) escludi(r, 'numero oltre il contatore');
       else return true;
       return false;
     });
-    if (buoni.length === 1) piano.da_importare.push(buoni[0]!);
+    const [primo] = buoni;
+    const quante = attive.get(chiave)?.size ?? 0;
+    // Un solo candidato entra se nessun'altra task non archiviata ha quel numero; uno archiviato, solo se non ce n'è nemmeno una (anche senza anno sicuro).
+    const solo = buoni.length === 1 && quante < 2 && !(primo!.archiviata && (quante > 0 || attiveSenzaAnno.has(`${primo!.tipo}|${primo!.numero}`)));
+    if (solo) piano.da_importare.push(primo!);
     else for (const r of buoni) escludi(r, 'numero doppio in ClickUp');
   }
+
+  // Attività non ricavabile: una voce per task, per i documenti che entrano e per quelli già nel DB senza un'attività registrata.
+  const segnalate = new Set<string>();
+  const senzaAttivita = (r: RigaStorico) => {
+    if (segnalate.has(r.task_id)) return;
+    segnalate.add(r.task_id);
+    escludi(r, SENZA_ATTIVITA);
+  };
+  for (const r of piano.da_importare) if (r.attivita === null && r.stato !== 'annullato') senzaAttivita(r);
+  const vive = new Set(esistenti.filter((d) => d.clickup_task_id && d.stato !== 'annullato' && !d.nota_attivita).map((d) => `${d.tipo}|${d.clickup_task_id}`));
+  for (const r of m.righe) if (r.attivita === null && vive.has(`${r.tipo}|${r.task_id}`)) senzaAttivita(r);
   return piano;
 }
 
@@ -204,7 +271,11 @@ export function creaAllineamento(deps: Deps) {
   let taskPrima: number | null = null;
   /** Solo per le task senza data di modifica: firma vista al giro precedente. */
   let senzaData = new Map<string, string>();
+  /** Candidati il cui inserimento ha dato errore: restano in "da sistemare" finché non entrano. */
+  const fallite = new Set<string>();
+  let fallimenti = 0;
   let sistemare: EsclusoStorico[] = [];
+  let senzaNumero = 0;
   const sistemareVisti = new Set<string>();
   const avvisati = new Set<string>();
   let inVolo: Promise<void> | null = null;
@@ -301,27 +372,44 @@ export function creaAllineamento(deps: Deps) {
     }
   }
 
-  /** Inserisce le righe mature, rileggendo il DB sotto il lock delle assegnazioni dei numeri di fattura. */
+  /**
+   * Inserisce le righe mature, rileggendo il DB sotto il lock delle assegnazioni dei numeri di fattura. Ogni riga ha il suo savepoint: una che dà errore non
+   * annulla le altre.
+   */
   async function inserisci(m: Mappatura, pronte: Set<string>, oggi: string): Promise<void> {
+    const riuscite: string[] = [];
+    const nonRiuscite: string[] = [];
     await inTransazione(pool, async (db) => {
       await db.query(`SELECT pg_advisory_xact_lock(hashtext('sdi|ordine-data'))`);
       const piano = await confrontaStorico(db, m, oggi);
       for (const r of piano.da_importare) {
-        if (!pronte.has(chiaveCandidato(r))) continue;
-        const ref = `storico|${r.anno}|${r.tipo}|${r.numero}`;
-        const x = await db.query<{ id: string }>(
-          `INSERT INTO documenti (ref, anno, tipo, numero, data_riserva, stato, fonte, business, payload, clickup_task_id, totale)
-           VALUES ($1, $2, $3, $4, $5, $6, 'storico', $7, '{}'::jsonb, $8, $9) ON CONFLICT DO NOTHING RETURNING id`,
-          [ref, r.anno, r.tipo, r.numero, mezzanotteRoma(r.data), r.stato, r.attivita, r.task_id, r.totale.toFixed(2)],
-        );
-        const id = x.rows[0]?.id;
-        if (!id) continue;
-        if (r.incasso !== null) {
-          await registraPagamento(db, id, { importo: r.totale, data: r.incasso, metodo: 'altro', riferimento: `storico:${r.anno}|fattura|${r.numero}`, da: CHI_ALLINEAMENTO });
+        const k = chiaveCandidato(r);
+        if (!pronte.has(k)) continue;
+        await db.query('SAVEPOINT riga');
+        try {
+          const ref = `storico|${r.anno}|${r.tipo}|${r.numero}`;
+          const x = await db.query<{ id: string }>(
+            `INSERT INTO documenti (ref, anno, tipo, numero, data_riserva, stato, fonte, business, payload, clickup_task_id, totale)
+             VALUES ($1, $2, $3, $4, $5, $6, 'storico', $7, '{}'::jsonb, $8, $9) ON CONFLICT DO NOTHING RETURNING id`,
+            [ref, r.anno, r.tipo, r.numero, mezzanotteRoma(r.data), r.stato, r.attivita, r.task_id, r.totale.toFixed(2)],
+          );
+          const id = x.rows[0]?.id;
+          if (!id) throw new Error('riga in conflitto');
+          if (r.incasso !== null) {
+            await registraPagamento(db, id, { importo: r.totale, data: r.incasso, metodo: 'altro', riferimento: `storico:${r.anno}|fattura|${r.numero}`, da: CHI_ALLINEAMENTO });
+          }
+          await scriviAudit(db, { chi: CHI_ALLINEAMENTO, azione: 'storico.importato', oggetto: ref, business: r.attivita, dettagli: { tipo: r.tipo, numero: r.numero, anno: r.anno } });
+          await db.query('RELEASE SAVEPOINT riga');
+          riuscite.push(k);
+        } catch (e) {
+          await db.query('ROLLBACK TO SAVEPOINT riga');
+          nonRiuscite.push(k);
+          log.warn({ evento: 'allineamento_riga_fallita', task: r.task_id, pg: (e as { code?: string }).code }, 'ClickUp: documento non inserito, si riprova alla prossima lettura');
         }
-        await scriviAudit(db, { chi: CHI_ALLINEAMENTO, azione: 'storico.importato', oggetto: ref, business: r.attivita, dettagli: { tipo: r.tipo, numero: r.numero, anno: r.anno } });
       }
     });
+    for (const k of riuscite) fallite.delete(k);
+    for (const k of nonRiuscite) fallite.add(k);
   }
 
   async function leggi(lettore: LettoreStorico, periodico: boolean): Promise<void> {
@@ -396,7 +484,9 @@ export function creaAllineamento(deps: Deps) {
     if (periodico) senzaData = visti;
     if (scrive && pronte.size) await inserisci(m, pronte, oggi);
 
-    sistemare = piano.da_sistemare.filter((e) => !inScrittura(e.task_id));
+    const nonEntrate = piano.da_importare.filter((r) => fallite.has(chiaveCandidato(r))).map((r) => esclusione(r, 'salvataggio non riuscito'));
+    sistemare = [...piano.da_sistemare, ...nonEntrate].filter((e) => !inScrittura(e.task_id));
+    senzaNumero = piano.senza_numero;
     scadenzaNomi = inizio + NOMI_MAX_MS;
     clearTimeout(timerNomi);
     timerNomi = setTimeout(scordaNomi, Math.max(0, scadenzaNomi - ora()));
@@ -410,10 +500,16 @@ export function creaAllineamento(deps: Deps) {
   function lancia(lettore: LettoreStorico, periodico: boolean): Promise<void> {
     ultimoTentativo = ora();
     inVolo = leggi(lettore, periodico)
+      .then(() => {
+        fallimenti = 0;
+        avvisati.delete('fallito');
+      })
       .catch((e: unknown) => {
         verificato = false;
         senzaData = new Map();
         log.warn({ evento: 'allineamento_fallito', errore: (e as Error).name, codice: (e as { codice?: unknown }).codice }, 'Aggiornamento da ClickUp non riuscito');
+        // Contano solo le letture periodiche: tre di fila coprono almeno dieci minuti.
+        if (periodico && ++fallimenti >= FALLIMENTI_PRIMA_DELL_AVVISO) unaVolta('fallito', 'allineamento_fallito', {});
       })
       .finally(() => {
         inVolo = null;
@@ -467,6 +563,7 @@ export function creaAllineamento(deps: Deps) {
         pagate: voci.filter(([, t]) => t.incassoSegnato).map(([id]) => id),
       };
     },
+    senzaNumero: (): number => senzaNumero,
     daSistemare(): EsclusoStorico[] {
       if (ora() >= scadenzaNomi) scordaNomi();
       return sistemare;

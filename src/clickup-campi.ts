@@ -287,6 +287,9 @@ export function trova(campi: CampoLista[], nomi: string[], tipi: Tipi, configura
   return tipi.includes(c.type) ? { id: c.id } : { problema: 'tipo' };
 }
 
+/** Un campo numero di documento (nr-proforma, nr-fattura, nr-nota): vuoto o 0 vogliono dire "nessun numero". */
+export const numeroScritto = (v: string): boolean => v.trim() !== '' && Number(v.trim().replace(',', '.')) !== 0;
+
 export const T_FLAG: Tipi = ['checkbox'];
 export const T_DATA: Tipi = ['date'];
 export const T_NUMERO: Tipi = ['number', 'currency', 'short_text', 'text'];

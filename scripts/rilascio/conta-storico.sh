@@ -13,7 +13,7 @@ metti_file job.yaml < k8s/migrazione-job.yaml
 cat >> "$CORPO" <<'EOF'
 N=$(conta_storico) || N=""
 if [ "$N" = 0 ]; then
-  echo "ESITO: OK nessuna riga importata: se il servizio è fermo, si può rimettere l'immagine precedente."
+  echo "ESITO: OK nessuna riga importata: se il servizio è fermo, si può rimettere anche un'immagine precedente alla 0.2.2."
 else
   avviso_storico "$N"
   exit 1

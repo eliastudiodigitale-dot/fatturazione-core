@@ -80,7 +80,7 @@ function fatture(){
     ]);
     if(!f.righe.length)pn.appendChild(vuoto('Nessun documento con questi filtri','I documenti compaiono quando Stripe, GoCardless, n8n o il portale li emettono.','fatture'));
     if(f.righe.length<d.totale)pn.appendChild(E('div',{class:'more'},btn('Carica altri ('+num(d.totale-f.righe.length)+')',function(){f.offset=f.righe.length;carica();},'sm')));
-    var sistemare=fat_daSistemare(d.da_sistemare);if(sistemare)pg.appendChild(sistemare);
+    var sistemare=fat_daSistemare(d.da_sistemare,d.senza_numero);if(sistemare)pg.appendChild(sistemare);
     pg.appendChild(E('div',{class:'col'},[pn,E('div',{class:'card'},[E('div',{class:'h',text:'Importi per mese'+(f.anno?', '+f.anno:'')}),E('div',{class:'b'},colonneMesi(mesi))])]));
     S.tasti=null;
     if(R.sub)dettaglioDocumento(R.sub);
@@ -106,20 +106,38 @@ function fat_stato(x,tono){
   if(c.verificato)return E('span',{class:'dot',text:c.stato});
   return E('span',{class:'mut',text:'Non verificato'+(c.letto_il?' · ultima lettura '+data(c.letto_il):'')});
 }
-function fat_link(url){return E('a',{href:url,target:'_blank',rel:'noopener noreferrer',text:'Apri in ClickUp'});}
+function fat_link(url,n){return E('a',{href:url,target:'_blank',rel:'noopener noreferrer',text:'Apri in ClickUp'+(n?' '+n:'')});}
 /** Un documento dello storico ancora aperto si gestisce in ClickUp: al posto dei pulsanti il collegamento. */
 function fat_apriStorico(d){
   if(d.fonte!=='storico'||!d.clickup||d.stato==='annullato')return null;
   var aperto=d.tipo==='proforma'?d.stato==='creato'&&!d.fattura_collegata&&!d.clickup.fatturata:d.tipo==='fattura'&&!d.data_pagamento;
   return aperto?E('div',null,fat_link(d.clickup.url)):null;
 }
-/** Documenti di ClickUp che non si possono prendere così come sono (solo owner). Nomi letti da ClickUp, non salvati. */
-function fat_daSistemare(voci){
-  if(!voci||!voci.length)return null;
-  return E('div',{class:'card'},[E('div',{class:'h',text:'Da sistemare in ClickUp ('+voci.length+')'}),E('div',{class:'b'},voci.map(function(v){
-    var nome=(v.tipo==='fattura'?'Fattura ':v.tipo==='proforma'?'Proforma ':'')+(v.numero!=null?v.numero+(v.anno?'/'+v.anno:'')+' · ':'');
-    return E('div',{class:'row w'},[E('span',{text:nome+[v.documento,v.cliente].filter(Boolean).join(' · ')}),E('span',{class:'mut',text:v.motivo}),fat_link(v.url)]);
-  }))]);
+/** Documenti di ClickUp da sistemare (solo owner): le task con lo stesso numero stanno in una voce sola. Nomi letti da ClickUp, non salvati. */
+function fat_daSistemare(voci,senzaNumero){
+  voci=voci||[];
+  if(!voci.length&&!senzaNumero)return null;
+  var gruppi=[],per={};
+  voci.forEach(function(v){
+    var k=v.numero!=null?[v.tipo,v.anno,v.numero].join('|'):null,g=k&&per[k];
+    if(!g){g={v:v,voci:[]};gruppi.push(g);if(k)per[k]=g;}
+    g.voci.push(v);
+  });
+  var uniche=function(x){return x.filter(function(t,i){return t&&x.indexOf(t)===i;});};
+  return E('div',{class:'card'},[E('div',{class:'h',text:'Da sistemare in ClickUp'+(gruppi.length?' ('+gruppi.length+')':'')}),gruppi.length?E('ul',{class:'b ds'},gruppi.map(function(g){
+    var v=g.v,nome=(v.tipo==='fattura'?'Fattura ':v.tipo==='proforma'?'Proforma ':v.tipo==='nota_credito'?'Nota di credito ':'')+(v.numero!=null?v.numero+(v.anno?'/'+v.anno:''):'');
+    var chi=uniche(g.voci.map(function(x){return [x.documento,x.cliente].filter(Boolean).join(' · ');}));
+    var motivi=uniche(g.voci.map(function(x){return x.motivo;})),azioni=uniche(g.voci.map(function(x){return x.cosa;}));
+    var link=uniche(g.voci.map(function(x){return x.url;}));
+    return E('li',null,[
+      E('div',null,[nome?E('b',{text:nome}):null].concat(chi.map(function(t){return E('div',{text:t});}))),
+      E('div',null,[E('div',{class:'mut',text:motivi.join(', ')}),E('div',{text:azioni.join(', ')})]),
+      E('div',{class:'ln'},link.map(function(u,i){
+        var a=fat_link(u,link.length>1?i+1:0);
+        return g.voci.some(function(x){return x.url===u&&x.archiviata;})?E('span',null,[a,E('span',{class:'mut',text:' archiviata'})]):a;
+      }))
+    ]);
+  })):null,senzaNumero?E('div',{class:'b mut',text:senzaNumero+' task senza numero'}):null]);
 }
 /** Cella "Cliente" dell'elenco: il nome letto da ClickUp, "non disponibile" se ClickUp non risponde, altrimenti un trattino (per il lettore di schermo: "Nessun cliente"). Mai dal DB. */
 function fat_cellaCliente(x,stato){

@@ -229,6 +229,7 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
   migrazione_012_mancante: { gravita: 'errore', titolo: 'Migrazione 012 mancante: l’attività dei documenti non si aggiorna nel database da ClickUp (a schermo si vede comunque); applicarla col Job (docs/migrazione-012.md)' },
   documento_diverso_in_clickup: { gravita: 'errore', titolo: 'ClickUp: numero, data o totale di un documento non coincidono con quelli registrati; nel database non è stato cambiato nulla' },
   allineamento_frenato: { gravita: 'errore', titolo: 'ClickUp: la lettura trova molte meno task del solito; documenti non aggiornati finché non tornano' },
+  allineamento_fallito: { gravita: 'errore', titolo: 'ClickUp: l’aggiornamento dei documenti non riesce da più tentativi; in Fatturazione lo stato risulta "Non verificato"' },
   clickup_documenti_da_sistemare: { gravita: 'normale', titolo: 'ClickUp: ci sono documenti da sistemare (elenco in Fatturazione)' },
   documento_business_sconosciuto: { gravita: 'errore', titolo: 'Documento rifiutato: l’attività inviata non è tra quelle registrate; nessun numero consumato' },
   clickup_task_doppie: { gravita: 'errore', titolo: 'ClickUp: più task con la stessa chiave documento' },

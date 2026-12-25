@@ -1,4 +1,4 @@
-// Rilascio 0.2.2: controlli su manifest, script di rilascio e guida. Nessuno script di rilascio viene lanciato e nulla esce dal computer:
+// Rilascio 0.2.3: controlli su manifest, script di rilascio e guida. Nessuno script di rilascio viene lanciato e nulla esce dal computer:
 // si controlla la sintassi (bash -n), si provano in locale i pezzi puri (awk, funzioni di verifica con un kubectl finto) e si carica la ConfigMap con caricaConfig.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -157,18 +157,20 @@ esac; }`;
     inUso?: string;
     rollout?: 'ok' | 'ko';
     servizio?: string;
+    tag?: string;
   };
   /** Corpo remoto vero di "applica" sopra le funzioni del preambolo: immagini, Secret, Job e servizio finti. */
   const applica = (stato: Stato = {}) => {
     const casa = mkdtempSync(join(DIR, 'applica-'));
     const d = mkdtempSync(join(DIR, 'applica-d-'));
     mkdirSync(join(casa, 'rilascio-fatturazione'));
-    writeFileSync(join(casa, 'rilascio-fatturazione/0.2.2.commit'), 'abc\n');
+    const tag = stato.tag ?? '0.2.2';
+    writeFileSync(join(casa, `rilascio-fatturazione/${tag}.commit`), 'abc\n');
     writeFileSync(join(d, 'job.yaml'), 'file: DA_IMPOSTARE.sql\n');
     const corpo = corpiRemoti(RILASCIA).find((c) => c.includes('APPLICATI=0'))!;
     const presenti = stato.presenti ?? ['0.2.2', '0.2.0'];
     return spawnSync('bash', ['-c', `set -euo pipefail
-HOME='${casa}'; D='${d}'; LOG=""; TAG=0.2.2; COMMIT=abc; FASE=applica
+HOME='${casa}'; D='${d}'; LOG=""; TAG=${tag}; COMMIT=abc; FASE=applica
 ${SUDO}
 finto() { case "$*" in
   *"get secret"*) printf '%s\\n' N8N_TOKEN DASHBOARD_TOKEN OWNER_TOKEN CLICKUP_TOKEN KEYCLOAK_CLIENT_SECRET DASHBOARD_SESSION_SECRET cifratura PG_DB PG_USER PG_PASS APP_PG_USER APP_PG_PASS;;
@@ -213,6 +215,13 @@ ${corpo}`, join(casa, 'finto-remoto')], {
     expect(r.stdout).toContain('scale deployment/fatturazione-core --replicas=0');
     expect(r.stdout).toContain('webhook di Stripe e GoCardless');
     expect(r.stdout).toContain('--replicas=1');
+  });
+
+  it('ritorno, se la versione di prima è la 0.2.2: solo l’immagine, anche con righe importate, senza fermare né contare', () => {
+    const r = applica({ rollout: 'ko', log: 'OK x\nstorico=3', servizio: '', inUso: 'fatturazione-core:0.2.2', presenti: ['0.2.3', '0.2.2'], tag: '0.2.3' });
+    expect(r.status, r.stdout + r.stderr).toBe(20);
+    expect(r.stdout).toContain('set image deployment/fatturazione-core app=fatturazione-core:0.2.2 && ');
+    expect(r.stdout).not.toMatch(/--replicas|conta-storico|righe importate|NON TORNARE/);
   });
 
   it('conta-storico.sh: sola lettura', () => {
@@ -297,6 +306,75 @@ ${corpo}`], { encoding: 'utf8', env: { ...process.env, PRESENTI: v, CRICTL: cric
     expect(existsSync(join(casa, `rilascio-fatturazione/${v}.commit`))).toBe(scritto);
   });
 
+  /** rilascia.sh intero, in una cartella di prova, con git, npm, docker, ssh e scp finti: nulla esce dal computer. */
+  const fasi = (fase: 'prepara' | 'invia', stato: { etichetta?: string; invioRotto?: boolean; senzaImmagine?: boolean } = {}) => {
+    const radice = mkdtempSync(join(DIR, 'fasi-'));
+    for (const d of ['scripts/rilascio', 'k8s', 'src', 'bin']) mkdirSync(join(radice, d), { recursive: true });
+    for (const f of ['scripts/rilascio/rilascia.sh', 'scripts/rilascio/lib-remoto.sh', 'k8s/app.yaml', 'k8s/networkpolicy.yaml', 'src/config-store.ts', 'package.json']) writeFileSync(join(radice, f), leggi(f));
+    const chiamate = join(radice, 'chiamate');
+    writeFileSync(chiamate, '');
+    const finto = (nome: string, corpo: string) => writeFileSync(join(radice, 'bin', nome), `#!/usr/bin/env bash\n${corpo}\n`, { mode: 0o755 });
+    finto('git', `case "$1 $2" in
+  "fetch -q" | "diff --quiet") exit 0;;
+  "rev-parse HEAD" | "rev-parse origin/main") echo abc123;;
+  "archive HEAD") tar -c -C '${radice}' k8s src package.json;;
+  *) exit 9;;
+esac`);
+    finto('npm', `echo "npm $*" >> '${chiamate}'`);
+    finto('docker', `case "$1" in
+  image) [ -z "$SENZA_IMMAGINE" ] || exit 1; printf '%s\\n' "$ETICHETTA";;
+  save) echo "docker save" >> '${chiamate}'; echo immagine;;
+  *) echo "docker $*" >> '${chiamate}';;
+esac`);
+    finto('ssh', `echo "ssh $*" >> '${chiamate}'
+case "$*" in
+  *mktemp*) echo /tmp/finto;;
+  *"cat >"*) cat >/dev/null; [ -z "$INVIO_ROTTO" ] || exit 1;;
+esac`);
+    finto('scp', 'exit 0');
+    const r = spawnSync('bash', [join(radice, 'scripts/rilascio/rilascia.sh'), '0.2.3', fase], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${join(radice, 'bin')}:${process.env.PATH}`, TMPDIR: radice, ETICHETTA: stato.etichetta ?? 'abc123 amd64', INVIO_ROTTO: stato.invioRotto ? '1' : '', SENZA_IMMAGINE: stato.senzaImmagine ? '1' : '' },
+    });
+    return { ...r, chiamate: readFileSync(chiamate, 'utf8') };
+  };
+  const RIPRENDI = 'cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/rilascia.sh 0.2.3 invia';
+
+  it('prepara: si collega prima dei test e mette il commit nell’etichetta dell’immagine', () => {
+    const r = fasi('prepara');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.chiamate.indexOf('AddKeysToAgent=1h')).toBeGreaterThanOrEqual(0);
+    expect(r.chiamate.indexOf('AddKeysToAgent=1h')).toBeLessThan(r.chiamate.indexOf('npm ci'));
+    expect(r.chiamate).toMatch(/docker build .*--label fatturazione\.commit=abc123/);
+    expect(r.stdout).not.toContain(RIPRENDI);
+  });
+
+  it('prepara con l’invio che cade: stampa il comando per riprendere', () => {
+    const r = fasi('prepara', { invioRotto: true });
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain(RIPRENDI);
+  });
+
+  it('invia: rimanda l’immagine di questo commit senza test né build', () => {
+    const r = fasi('invia');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.chiamate).toContain('docker save');
+    expect(r.chiamate).not.toMatch(/npm |docker build/);
+    expect(fasi('invia', { invioRotto: true }).stdout).toContain(RIPRENDI);
+  });
+
+  it.each([
+    ['di un altro commit', { etichetta: 'def456 amd64' }],
+    ['senza etichetta', { etichetta: ' amd64' }],
+    ['per un’altra architettura', { etichetta: 'abc123 arm64' }],
+    ['assente', { senzaImmagine: true }],
+  ])('invia, immagine %s: si ferma senza inviare', (_, stato) => {
+    const r = fasi('invia', stato);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toMatch(/^STOP:.*prepara/m);
+    expect(r.chiamate).not.toMatch(/docker save|ssh /);
+  });
+
   it('il controllo 7 di verifica-007 (attività accese o spente) non ferma il rilascio; gli altri restano', () => {
     const filtro = /sed '(\/UNION ALL SELECT 7,[^']*)'/.exec(RILASCIA)![1]!;
     const sql = spawnSync('sed', [filtro], { input: leggi('scripts/rilascio/verifica-007.sql'), encoding: 'utf8' }).stdout;
@@ -351,17 +429,17 @@ ${corpo}`], { encoding: 'utf8', env: { ...process.env, PRESENTI: v, CRICTL: cric
     expect(r.stdout).not.toMatch(/segreto|quattro|tre"/);
   });
 
-  it('rilascia.sh: tre fasi, solo il commit di origin/main, verifiche prima di applicare, nessun ritorno automatico', () => {
+  it('rilascia.sh: le fasi, solo il commit di origin/main, verifiche prima di applicare, nessun ritorno automatico', () => {
     const t = leggi('scripts/rilascio/rilascia.sh');
     const attivo = senzaCommenti(t);
-    expect(attivo).toContain('^(prepara|controlla|applica)$');
+    expect(attivo).toContain('^(prepara|invia|controlla|applica)$');
     expect(attivo).toContain('git rev-parse origin/main');
     expect(attivo).toContain('git archive HEAD');
     expect(attivo).toContain('[ "$R" = "SI" ]');
     for (const s of ['for n in 005 007 008 010', 'ingress-crm', 'rollout status', '/readyz']) expect(attivo).toContain(s);
     expect(attivo.indexOf('verifica_sql "verifica_$n.sql"')).toBeLessThan(attivo.indexOf('$K apply -f "$D/app.yaml"'));
     // il comando di ritorno è solo testo da stampare (heredoc RITORNO)
-    const fuori = attivo.replace(/cat <<RITORNO\n[\s\S]*?\nRITORNO\n/, '').replace(/^\s*echo .*$/gm, '');
+    const fuori = attivo.replace(/cat <<RITORNO\n[\s\S]*?\nRITORNO\n/g, '').replace(/^\s*echo .*$/gm, '');
     expect(fuori).not.toMatch(/set image|rollout undo/);
   });
 
@@ -369,7 +447,7 @@ ${corpo}`], { encoding: 'utf8', env: { ...process.env, PRESENTI: v, CRICTL: cric
     const t = leggi('scripts/rilascio/rilascia.sh');
     expect(t).not.toMatch(/rollback-0|rollback_0|delete ingress|rollout undo/);
     // le repliche si nominano solo nei passi stampati per Elia (heredoc RITORNO), mai nel codice che gira
-    expect(t.replace(/cat <<RITORNO\n[\s\S]*?\nRITORNO\n/, '')).not.toContain('--replicas');
+    expect(t.replace(/cat <<RITORNO\n[\s\S]*?\nRITORNO\n/g, '')).not.toContain('--replicas');
   });
 
   it('il salvataggio della versione precedente non viene mai sovrascritto dalla nuova', () => {
@@ -504,24 +582,36 @@ ${corpo}`], { encoding: 'utf8', env: { ...process.env, IMMAGINE: immagine, REPLI
     const comando = /ssh -t vps-se '(P=\$\(sed [^']*)'/.exec(leggi('docs/deploy.manifest.md'))![1]!;
     const casa = mkdtempSync(join(DIR, 'ritorno-'));
     mkdirSync(join(casa, 'rilascio-fatturazione'));
-    writeFileSync(join(casa, 'rilascio-fatturazione/0.2.2.backup'), `${casa}\n`);
-    writeFileSync(join(casa, 'deployment.yaml'), '    a: {"image":"fatturazione-core:9.9.9"}\n        image: docker.io/library/fatturazione-core:0.2.0\n');
+    writeFileSync(join(casa, 'rilascio-fatturazione/0.2.3.backup'), `${casa}\n`);
+    writeFileSync(join(casa, 'deployment.yaml'), '    a: {"image":"fatturazione-core:9.9.9"}\n        image: docker.io/library/fatturazione-core:0.2.2\n');
     const r = spawnSync('bash', ['-c', `sudo() { echo "$*"; }\n${comando}`], { encoding: 'utf8', env: { ...process.env, HOME: casa } });
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout.split('\n')[0]).toBe('k3s kubectl -n platform set image deployment/fatturazione-core app=fatturazione-core:0.2.0');
+    expect(r.stdout.split('\n')[0]).toBe('k3s kubectl -n platform set image deployment/fatturazione-core app=fatturazione-core:0.2.2');
   });
 
-  it('la guida torna indietro in quest’ordine: log, fermo, conteggio, immagine, riaccensione', () => {
+  it('la guida torna indietro in quest’ordine: log, immagine, attesa; mai sotto la 0.2.2', () => {
     const t = leggi('docs/deploy.manifest.md');
     const parte = t.slice(t.indexOf('## Ritorno alla versione di prima'), t.indexOf('## Lezioni'));
     const comandi = [...parte.matchAll(/```\n([\s\S]*?)```/g)].map((m) => m[1]!);
-    expect(comandi).toHaveLength(5);
-    ['logs deployment/', '--replicas=0', 'conta-storico.sh', 'set image', '--replicas=1'].forEach((x, i) => expect(comandi[i]).toContain(x));
-    expect(comandi[4]).toContain('rollout status');
+    expect(comandi).toHaveLength(3);
+    ['logs deployment/', 'set image', 'rollout status'].forEach((x, i) => expect(comandi[i]).toContain(x));
+    expect(parte).toContain('Mai la 0.2.1');
   });
 
   it.each(SCRIPT.filter((f) => f !== 'lib-remoto.sh'))('%s si lancia a mano: è eseguibile', (f) => {
     expect(statSync(new URL(`../scripts/rilascio/${f}`, import.meta.url)).mode & 0o111).toBe(0o111);
+  });
+
+  it('documenti.sh: righe prese da ClickUp per anno e tipo, anche con la versione che non le dà', () => {
+    const programma = /jq -r '\n([\s\S]*?)'\nEOF/.exec(leggi('scripts/rilascio/documenti.sh'))![1]!;
+    const righe = (storico?: { anno: number; tipo: string; n: number }[]) => {
+      const r = spawnSync('jq', ['-r', programma], { encoding: 'utf8', input: JSON.stringify({ servizio: { bloccato: false }, ultimi: [], conteggi: [], recenti: [], storico }) });
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout.split('== righe prese da ClickUp\n')[1]!.split('\n== ')[0];
+    };
+    expect(righe([{ anno: 2025, tipo: 'fattura', n: 7 }, { anno: 2025, tipo: 'proforma', n: 6 }])).toBe('  fattura 2025: 7\n  proforma 2025: 6');
+    expect(righe([])).toBe('  nessuna');
+    expect(righe()).toBe('  non disponibile con la versione in funzione');
   });
 
   it('verifica-011.sh pretende almeno un OK; gli script delle chiavi non scrivono il segreto su file', () => {
@@ -548,11 +638,11 @@ const DATI = Object.fromEntries(
   [...APP.slice(APP.indexOf('kind: ConfigMap')).matchAll(/^ {2}([A-Z][A-Z0-9_]*): "([^"]*)"/gm)].map((m) => [m[1]!, m[2]!]),
 );
 
-describe('controlli statici di rilascia.sh 0.2.2 sul repo (lo script non viene eseguito)', () => {
-  it('package.json e package-lock.json hanno la versione 0.2.2', () => {
-    expect(JSON.parse(leggi('package.json')).version).toBe('0.2.2');
+describe('controlli statici di rilascia.sh 0.2.3 sul repo (lo script non viene eseguito)', () => {
+  it('package.json e package-lock.json hanno la versione 0.2.3', () => {
+    expect(JSON.parse(leggi('package.json')).version).toBe('0.2.3');
     const lock = JSON.parse(leggi('package-lock.json'));
-    expect([lock.version, lock.packages[''].version]).toEqual(['0.2.2', '0.2.2']);
+    expect([lock.version, lock.packages[''].version]).toEqual(['0.2.3', '0.2.3']);
   });
 
   it('il catalogo delle Variabili non ha più BREVO_SMTP_* né BREVO_MITTENTE_* (#153); BREVO_API_KEY resta', () => {
@@ -570,7 +660,7 @@ describe('controlli statici di rilascia.sh 0.2.2 sul repo (lo script non viene e
   });
 });
 
-describe('k8s/app.yaml per la 0.2.2', () => {
+describe('k8s/app.yaml per la 0.2.3', () => {
   const finto = 'x'.repeat(40);
   const env = {
     ...DATI,
@@ -590,8 +680,8 @@ describe('k8s/app.yaml per la 0.2.2', () => {
     DASHBOARD_SESSION_SECRET: finto,
   };
 
-  it('immagine 0.2.2', () => {
-    expect(APP).toMatch(/^ +image: fatturazione-core:0\.2\.2( |$)/m);
+  it('immagine 0.2.3', () => {
+    expect(APP).toMatch(/^ +image: fatturazione-core:0\.2\.3( |$)/m);
   });
 
   it('ConfigMap più Secret danno una configurazione completa: portale, clienti, flussi automatici spenti', () => {
@@ -644,21 +734,18 @@ describe('docs/deploy.manifest.md', () => {
     for (const c of citati) expect(existsSync(new URL(`../${c}`, import.meta.url)), c).toBe(true);
   });
 
-  it('ordine: push, prepara, controlla, documenti, backup, migrazione 012, applica, verifica', () => {
+  it('ordine: push, prepara, invia, controlla, documenti, backup, applica, verifica', () => {
     const t = blocchi.join('\n');
-    const passi = ['push origin', 'rilascia.sh 0.2.2 prepara', 'rilascia.sh 0.2.2 controlla', 'documenti.sh', 'backup-fresco.sh', 'migra.sh 012_attivita_documenti.sql', 'rilascia.sh 0.2.2 applica', 'verifica.sh'];
+    const passi = ['push origin', 'rilascia.sh 0.2.3 prepara', 'rilascia.sh 0.2.3 invia', 'rilascia.sh 0.2.3 controlla', 'documenti.sh', 'backup-fresco.sh', 'rilascia.sh 0.2.3 applica', 'verifica.sh'];
     const posizioni = passi.map((p) => t.indexOf(p));
     expect(posizioni.every((p) => p >= 0)).toBe(true);
     expect(posizioni).toEqual([...posizioni].sort((a, b) => a - b));
   });
 
-  it('una sola migrazione (012), nessun rollback del database, backup obbligatorio; la guida 0.2.0 è segnata come storico', () => {
-    expect(blocchi.join('\n').match(/migra\.sh \S+/g)).toEqual(['migra.sh 012_attivita_documenti.sql']);
-    expect(blocchi.join('\n')).not.toMatch(/rollback-0|delete ingress/);
-    // il servizio si ferma solo nel caso "righe già importate"
-    expect(GUIDA.slice(0, GUIDA.indexOf('## Ritorno alla versione di prima'))).not.toContain('--replicas');
+  it('nessuna migrazione, nessun rollback del database, nessun fermo, backup obbligatorio; la guida 0.2.0 è segnata come storico', () => {
+    expect(blocchi.join('\n')).not.toMatch(/migra\.sh|rollback-0|delete ingress|--replicas/);
     expect(GUIDA).toContain('Backup fresco (obbligatorio)');
-    expect(GUIDA).toContain('Le righe inserite non si cancellano');
+    expect(GUIDA).toContain('le righe inserite non si cancellano');
     expect(leggi('docs/rilascio-0.2.0.md').split('\n')[0]).toMatch(/STORICO, NON ESEGUIRE/);
   });
 });

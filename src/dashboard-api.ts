@@ -33,6 +33,7 @@ import type { Riavvio } from './riavvio.js';
 import type { StatoVariabili } from './variabili-attive.js';
 import { urlTask, type Allineamento } from './allineamento-clickup.js';
 import { etichetteIgnote, senzaEtichette } from './sql.js';
+import { cosaFare } from './storico-clickup.js';
 import { dettaglioDocumento, elencoDocumenti, riepilogoMensile, type FiltroDocumenti } from './fatture.js';
 import { STATI_PAGAMENTO, giornoValido, type StatoPagamento } from './pagamenti.js';
 import { pianiAmmessi } from './ticket.js';
@@ -300,8 +301,8 @@ export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richie
     const r = await elencoDocumenti(pool, ambito, filtroDocumenti(req.query), false, clienti, al);
     if (!al || !p.impostazioniFatturazione) return { ...r, aggiornamento };
     // I nomi delle task sono testo libero: le attività che non sono in tabella non escono (#187).
-    const sistemare = al.daSistemare().map((e) => ({ tipo: e.tipo, numero: e.numero, anno: e.anno, motivo: e.motivo, documento: e.documento, cliente: e.cliente, url: urlTask(e.task_id) }));
-    return { ...r, aggiornamento, da_sistemare: senzaEtichette(sistemare, await etichetteIgnote(pool)) };
+    const sistemare = al.daSistemare().map((e) => ({ tipo: e.tipo, numero: e.numero, anno: e.anno, motivo: e.motivo, cosa: cosaFare(e.motivo, e.tipo), documento: e.documento, cliente: e.cliente, url: urlTask(e.task_id), ...(e.archiviata ? { archiviata: true } : {}) }));
+    return { ...r, aggiornamento, da_sistemare: senzaEtichette(sistemare, await etichetteIgnote(pool)), senza_numero: al.senzaNumero() };
   });
   app.get(`${P}/documenti-aggiornamento`, { preHandler: lettura }, async () => {
     await d.allineamento?.attendi();

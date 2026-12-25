@@ -4,7 +4,7 @@
 // "Da sistemare in ClickUp": resta in RAM, mai nel DB, nei log o nel registro (#59, #74).
 import { campoBusiness, norm, traduttoreVoci } from './business-clickup.js';
 import type { PortaleClickUp } from './clickup-cache.js';
-import { T_DATA, T_NUMERO, trova } from './clickup-campi.js';
+import { T_DATA, T_NUMERO, numeroScritto, trova } from './clickup-campi.js';
 import { chiaviIn, chiaveDocumento, type CampoLista, type TaskCrm } from './clickup.js';
 import type { Config } from './config.js';
 import { ErroreCrm } from './crm-ops.js';
@@ -36,23 +36,28 @@ export interface RigaStorico {
   /** Nome della task e del cliente: solo per l'elenco "Da sistemare", in RAM. */
   documento: string;
   cliente: string | null;
+  /** Task archiviata in ClickUp. */
+  archiviata?: boolean;
 }
 
 export interface EsclusoStorico {
   task_id: string;
-  tipo: TipoStorico | null;
+  tipo: TipoStorico | 'nota_credito';
   anno: number | null;
   numero: number | null;
   motivo: string;
   chiavi: string[];
   documento: string;
   cliente: string | null;
+  archiviata?: boolean;
 }
 
 export interface Mappatura {
   righe: RigaStorico[];
   esclusi: EsclusoStorico[];
   note_credito: EsclusoStorico[];
+  /** Task principali senza nr-proforma né nr-fattura (vuoti o 0) che non sono note di credito: non sono documenti, si contano soltanto. */
+  senza_numero: string[];
   conclusi_senza_fattura: number;
   /** Stato di ogni task della lista, per seguire i documenti già nel DB. Nessun nome. */
   stati: Map<string, StatoTask>;
@@ -131,7 +136,7 @@ export function mappaStorico(lettura: LetturaStorico, cu: ClickUpCfg, oggi: stri
   const idCliente = scopriRelazioni(campi, [], cu.campi).documento.clienteRif;
   const idChiave = trova(campi, ['Chiave documento', 'chiave'], ['short_text', 'text'], cu.campi.chiave).id;
 
-  const out: Mappatura = { righe: [], esclusi: [], note_credito: [], conclusi_senza_fattura: 0, stati: new Map() };
+  const out: Mappatura = { righe: [], esclusi: [], note_credito: [], senza_numero: [], conclusi_senza_fattura: 0, stati: new Map() };
   for (const t of task) {
     const testo = (id?: string): string => {
       const v = id ? t.campi[id] : null;
@@ -148,10 +153,10 @@ export function mappaStorico(lettura: LetturaStorico, cu: ClickUpCfg, oggi: stri
     };
     const cliente = (idCliente ? t.relazioni[idCliente]?.map((r) => r.nome).filter(Boolean).join(', ') : '') || null;
     const chiavi = chiaviIn(testo(idChiave)).map((k) => chiaveDocumento(k.tipo, k.anno, k.numero));
-    const voce = { task_id: t.id, documento: t.nome, cliente, chiavi };
+    const voce = { task_id: t.id, documento: t.nome, cliente, chiavi, ...(t.archiviata ? { archiviata: true } : {}) };
     const stato = significato(t.stato);
     const attivita = (idBusiness && testo(idBusiness) ? attivitaDiVoce(testo(idBusiness)) : undefined) ?? null;
-    const intero = (id?: string): number | undefined => (Number.isInteger(numerico(id)) ? numerico(id) : undefined);
+    const intero = (id?: string): number | undefined => (numeroScritto(testo(id)) && Number.isInteger(numerico(id)) ? numerico(id) : undefined);
     const incassoScritto = giorno(c.dataIncasso.id);
     out.stati.set(t.id, {
       stato: t.stato.nome,
@@ -166,17 +171,17 @@ export function mappaStorico(lettura: LetturaStorico, cu: ClickUpCfg, oggi: stri
       incasso: incassoScritto,
       incassoSegnato: testo(c.dataIncasso.id) !== '' || vero(t.campi[c.pagata.id ?? '']),
     });
-    const haPf = testo(idNumeroPf) !== '';
-    const haFt = testo(c.numero.id) !== '';
+    const haPf = numeroScritto(testo(idNumeroPf));
+    const haFt = numeroScritto(testo(c.numero.id));
 
-    if (norm(testo(idTipoDoc)) === 'notacredito' || testo(idNota) !== '') {
+    if (norm(testo(idTipoDoc)) === 'notacredito' || numeroScritto(testo(idNota))) {
       const n = numerico(idNota);
-      out.note_credito.push({ ...voce, tipo: null, anno: null, numero: Number.isInteger(n) ? n : null, motivo: 'nota di credito: non importata' });
+      out.note_credito.push({ ...voce, tipo: 'nota_credito', anno: null, numero: Number.isInteger(n) && n > 0 ? n : null, motivo: 'nota di credito: non importata' });
       continue;
     }
     if (!haPf && !haFt) {
-      // Le subtask senza numeri sono righe di un documento, non documenti.
-      if (!t.parent) out.esclusi.push({ ...voce, tipo: null, anno: null, numero: null, motivo: 'dati mancanti: numero' });
+      // Senza numeri non è né una proforma né una fattura. Le subtask sono righe di un documento e non si contano.
+      if (!t.parent) out.senza_numero.push(t.id);
       continue;
     }
     const annoScritto = testo(idAnno);
@@ -186,7 +191,7 @@ export function mappaStorico(lettura: LetturaStorico, cu: ClickUpCfg, oggi: stri
 
     const riga = (tipo: TipoStorico, numero: number, anno: number | undefined, data: string | undefined, totale: number | undefined) => {
       const escludi = (motivo: string) => void out.esclusi.push({ ...voce, tipo, anno: anno ?? null, numero: Number.isInteger(numero) ? numero : null, motivo });
-      if (stato === 'bozza') return escludi('bozza');
+      if (stato === 'bozza') return escludi('in bozza');
       if (stato === undefined) return escludi(`stato non riconosciuto: ${t.stato.nome}`);
       const assenti = [!(Number.isInteger(numero) && numero > 0 && numero < 1e9) && 'numero', anno === undefined && 'anno', !data && 'data', totale === undefined && 'totale'].filter(Boolean);
       if (assenti.length) return escludi(`dati mancanti: ${assenti.join(', ')}`);
@@ -215,4 +220,40 @@ export function mappaStorico(lettura: LetturaStorico, cu: ClickUpCfg, oggi: stri
     }
   }
   return out;
+}
+
+const CAMPO_DEL_DATO: Record<string, Record<TipoStorico, string>> = {
+  numero: { proforma: 'nr-proforma', fattura: 'nr-fattura' },
+  totale: { proforma: 't-proforma', fattura: 't-fattura' },
+  data: { proforma: 'd-documento', fattura: 'd-fattura' },
+  anno: { proforma: 'Anno', fattura: 'Anno' },
+};
+const AZIONI: Record<string, string> = {
+  'numero doppio in ClickUp': 'Lascia il numero su una sola task',
+  'nel portale questo numero è di un’altra task': 'Correggi il numero',
+  'numero già nel portale, senza task collegata': 'Controlla il numero',
+  'Chiave documento di un’altra task': 'Svuota Chiave documento',
+  'numero oltre il contatore': 'Controlla il numero',
+  'in bozza': 'Cambia stato o togli il numero',
+  'campo Anno non valido': 'Correggi Anno',
+  'fattura su una task annullata': 'Svuota nr-fattura o cambia stato',
+  'anno nel futuro': 'Correggi Anno e data',
+  'nota di credito: non importata': 'Resta solo in ClickUp',
+  'Business vuoto o non riconosciuto': 'Scegli Business',
+  'salvataggio non riuscito': 'Si riprova da solo: vedi il log',
+};
+
+/** Cosa fare in ClickUp per un motivo di "Da sistemare", in poche parole (#186). */
+export function cosaFare(motivo: string, tipo: EsclusoStorico['tipo']): string {
+  if (motivo.startsWith('dati mancanti: ')) {
+    const campi = motivo.slice('dati mancanti: '.length).split(', ').map((d) => {
+      const c = CAMPO_DEL_DATO[d];
+      if (!c) return d;
+      return tipo === 'fattura' ? c.fattura : c.proforma;
+    });
+    return `Compila ${campi.join(', ')}`;
+  }
+  if (motivo.startsWith('stato non riconosciuto')) return 'Usa uno stato previsto';
+  if (motivo.startsWith('la task ha già nel portale')) return 'Rimetti il numero di prima';
+  return AZIONI[motivo] ?? '';
 }
