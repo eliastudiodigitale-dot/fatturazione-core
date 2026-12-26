@@ -41,6 +41,7 @@ import {
 } from './proforma-approvazione.js';
 import type { Config } from './config.js';
 import { ATTIVITA_DOC } from './sql.js';
+import { ERRORE_EMAIL_NON_CONFIGURATA, ERRORE_MITTENTE_MANCANTE } from './variabili-guida.js';
 
 export type DepsInvio = Omit<DepsApprovazione, 'cfg'> & {
   cfg: DepsApprovazione['cfg'] & Pick<Config, 'email'>;
@@ -180,8 +181,8 @@ export async function inviaProforma(deps: DepsInvio, taskId: string, chi: Richie
   const cfgEmail = deps.cfg.email;
   const trasporto = deps.email;
   const mittente = cfgEmail?.mittente;
-  if (!trasporto || !cfgEmail) throw ko(409, 'email_non_configurata', 'Brevo non è configurato (BREVO_API_KEY in Impostazioni > Variabili): l’email non si può inviare.');
-  if (!mittente) throw ko(409, 'mittente_mancante', 'Manca il mittente delle email (EMAIL_MITTENTE in Impostazioni > Variabili): l’email non si può inviare.');
+  if (!trasporto || !cfgEmail) throw ko(409, 'email_non_configurata', ERRORE_EMAIL_NON_CONFIGURATA);
+  if (!mittente) throw ko(409, 'mittente_mancante', ERRORE_MITTENTE_MANCANTE);
   if (note !== undefined && !noteValide(note)) throw ko(400, 'note_non_valide', 'Le note sono troppo lunghe o contengono caratteri non ammessi.');
   const { ref } = await refCorrente(deps.pool, taskId);
 

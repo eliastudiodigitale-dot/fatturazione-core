@@ -59,14 +59,14 @@ function sdi_finestra(titolo,spiega,etichettaData,okTesto,url,d,fatto){
   ]),[]);
   dt.focus();
 }
-/** Segna pagata: la task passa da "pf inviata" a "pagata" con la data di incasso. Nel DB l'incasso entra quando nasce la fattura. */
+/** Pagata: la task passa da "pf inviata" a "pagata" con la data di incasso. Nel DB l'incasso entra quando nasce la fattura. */
 function sdi_pagata(d){
   sdi_finestra('Pagata: '+fat_nomeDoc(d),
-    'La task in "proforme e fatture" passa da "pf inviata" a "pagata" con la data di incasso. Non si assegna nessun numero: il numero di fattura arriva con "Inviata SDI".',
+    'Segna la proforma pagata in ClickUp. Il numero di fattura arriva con "Inviata SDI".',
     'Data di incasso','Pagata','/documenti/'+enc(d.ref)+'/segna-pagata',d,
     function(r){return r.gia_completa?'Era già segnata pagata.':'Proforma '+r.numero+' segnata pagata.';});
 }
-/** Segna inviata SDI: assegna il numero di fattura e porta la task a "completato". L'importo è quello della proforma. */
+/** Inviata SDI: assegna il numero di fattura e porta la task a "completato". L'importo è quello della proforma. */
 function sdi_inviata(d){
   sdi_finestra('Inviata SDI: '+fat_nomeDoc(d),
     'Assegna il prossimo numero alla fattura di '+euro2(Number(d.totale))+': il numero non si toglie più.',
@@ -97,7 +97,8 @@ function sdi_pulsanti(d){
     if(puo('fattureScrive'))az.push(E('button',{type:'button',class:'btn pri sm','aria-label':'Riprendi la fattura '+d.fattura_collegata.numero+'/'+d.fattura_collegata.anno+' della proforma '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_inviata(d);}},text:'Riprendi'}));
     return az;
   }
-  if(puo('fatturePagamenti')&&!(d.clickup&&d.clickup.pagata))az.push(E('button',{type:'button',class:'btn sm','aria-label':'Pagata: proforma '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_pagata(d);}},text:'Pagata'}));
+  // Su una bozza "Pagata" non si offre: il servizio la accetta solo da "pf inviata".
+  if(puo('fatturePagamenti')&&d.gruppo!=='bozza'&&!(d.clickup&&d.clickup.pagata))az.push(E('button',{type:'button',class:'btn sm','aria-label':'Pagata: proforma '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_pagata(d);}},text:'Pagata'}));
   if(puo('fattureScrive'))az.push(E('button',{type:'button',class:'btn pri sm','aria-label':'Inviata SDI: proforma '+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){sdi_inviata(d);}},text:'Inviata SDI'}));
   return az;
 }
@@ -165,18 +166,18 @@ function sdi_annulla(d,ripeti){
     });
   });
   var corpoDlg=ripeti
-    ?[E('p',{id:'ann-h',text:fat_nomeDoc(d)+' è già annullata: ripete solo l’aggiornamento di ClickUp.'})]
+    ?[E('p',{id:'ann-h',text:fat_nomeDoc(d)+' è già annullata: aggiorna solo ClickUp.'})]
     :[E('p',{id:'ann-h',text:fat_nomeDoc(d)+' viene annullata: il numero non torna libero e l’annullo non si disfa.'}),
       campo('Motivo',mt),
       campo('Nota (facoltativa, al massimo '+ANN_NOTA_MAX+' caratteri)',nota),
-      E('p',{class:'mut',id:'ann-nota-h',text:'Niente nomi né dati dei clienti: la nota resta solo nel dettaglio del documento.'})];
+      E('p',{class:'mut',id:'ann-nota-h',text:'Niente nomi né dati dei clienti.'})];
   modale((ripeti?'Riprova ClickUp: ':'Annulla ')+fat_nomeDoc(d),E('div',{class:'col'},corpoDlg.concat([st,er,E('div',{class:'row w'},[no,ok])])),[]);
   (ripeti?ok:mt).focus();
 }
 /** Blocco "Annulla proforma" del dettaglio (solo owner): proforma approvata e senza fattura; se è già annullata e ha la task, "Riprova ClickUp". */
 function sdi_annullo(d){
   if(!puo('proforme')||d.tipo!=='proforma')return null;
-  if(d.fonte==='storico'&&(d.stato==='annullato'?!d.note_annullo:d.gruppo!=='da_pagare'&&d.gruppo!=='pagato'))return null;
+  if(d.fonte==='storico'&&(d.stato==='annullato'?!d.note_annullo:d.gruppo!=='bozza'&&d.gruppo!=='da_pagare'&&d.gruppo!=='pagato'))return null;
   var c=d.clickup;
   if(d.stato==='creato'&&!d.fattura_collegata&&!(c&&(c.fatturata||c.pagata||c.annullata))){
     return E('div',{class:'col'},[
@@ -245,7 +246,7 @@ function sdi_copia(d){
     r.readAsDataURL(file);
   });
   modale('Copia di cortesia: '+fat_nomeDoc(d),E('div',{class:'col'},[
-    E('p',{id:'cop-h',text:'Il PDF della fattura '+num+' parte subito per email al cliente, copia all’amministrazione. Non viene salvato.'}),
+    E('p',{id:'cop-h',text:'Il PDF della fattura '+num+' va per email al cliente, con copia all’amministrazione. Non viene salvato.'}),
     campo('PDF della fattura (al massimo 5 MB)',f),
     st,er,
     E('div',{class:'row w'},[no,ok])

@@ -28,7 +28,7 @@ function imp_sic_disegna(C){
     ]);
   });
   var avvisi=[];
-  if(problema)avvisi.push(E('div',{class:'err',role:'alert'},[I('allarme'),E('span',null,[E('b',{text:'Chiave mancante. '}),'Nel database ci sono valori cifrati con la chiave '+s.kid_senza_chiave.join(', ')+' che non è nel file del servizio. Non vengono toccati. Ripristina la chiave dalla copia di riserva (guida docs/sicurezza/chiave-principale.md, sezione Ripristino).'])]));
+  if(problema)avvisi.push(E('div',{class:'err',role:'alert'},[I('allarme'),E('span',null,[E('b',{text:'Chiave mancante. '}),'La chiave '+s.kid_senza_chiave.join(', ')+' manca dal file: ripristinala dalla copia di riserva (docs/sicurezza/chiave-principale.md).'])]));
   if(r.stato==='errore')avvisi.push(E('div',{class:'err',role:'alert'},[I('allarme'),E('span',null,'La ri-cifratura non è finita: '+imp_sic_n(r.errori,'valore non decifrabile','valori non decifrabili')+', '+imp_sic_n(r.saltati,'saltato','saltati')+'. Controlla gli avvisi e riprova.')]));
   if(r.stato==='finita'&&s.kid_non_piu_usati.length>0)avvisi.push(E('div',{class:'row w',role:'status'},[tag('Completata','verde'),E('span',{text:'Ri-cifratura completata ('+imp_sic_n(r.fatti,'valore','valori')+'). Ora puoi togliere dal file la chiave '+s.kid_non_piu_usati.join(', ')+'.'})]));
   if(inCorso)avvisi.push(E('div',{class:'mut',role:'status',text:'Ri-cifrati '+r.fatti+' di '+r.da_fare+'. La pagina si aggiorna da sola.'}));
@@ -57,8 +57,8 @@ function imp_sic_disegna(C){
     ].concat(avvisi))
   ]));
   var tenute=(s.kid_trattenuti_export||[]).map(function(x){return 'chiave '+x.kid+' fino al '+data(x.fino_al);});
-  if(s.kid_export_incerto)C.corpo.appendChild(E('div',{class:'card'},E('div',{class:'b',role:'note',text:'Non togliere nessuna chiave dal file: l’archivio su B2 non ha copiato ancora nulla o non concorda con il database (per esempio dopo un ripristino), quindi non si sa quali chiavi servano. Guida docs/migrazione-011.md.'})));
-  if(tenute.length)C.corpo.appendChild(E('div',{class:'card'},E('div',{class:'b',role:'note',text:'Da tenere nel file: '+tenute.join(', ')+'. I file dell’archivio su B2 restano per 12 mesi e si aprono solo con la chiave con cui sono stati scritti.'})));
+  if(s.kid_export_incerto)C.corpo.appendChild(E('div',{class:'card'},E('div',{class:'b',role:'note',text:'Non togliere nessuna chiave dal file: l’archivio su B2 non è allineato (docs/migrazione-011.md).'})));
+  if(tenute.length)C.corpo.appendChild(E('div',{class:'card'},E('div',{class:'b',role:'note',text:'Da tenere nel file: '+tenute.join(', ')+': senza, l’archivio su B2 non si apre.'})));
   C.corpo.appendChild(E('section',{class:'card sp0','aria-labelledby':'imp-sic-v'},[
     E('div',{class:'h'},E('span',{id:'imp-sic-v',text:'Valori cifrati per chiave'})),
     righe.length?E('div',{class:'b'},righe):E('div',{class:'b'},vuoto('Nessun segreto salvato','Quando salvi un segreto da Impostazioni > Variabili compare qui.','lucchetto'))
@@ -67,9 +67,9 @@ function imp_sic_disegna(C){
     E('div',{class:'h'},E('span',{id:'imp-sic-r',text:'Ruotare la chiave'})),
     E('div',{class:'b col'},[
       E('ol',null,[
-        E('li',{text:'Sul server aggiungi una chiave nuova al file (comando nella guida docs/sicurezza/chiave-principale.md). Il servizio la rileva da solo entro un minuto circa.'}),
+        E('li',{text:'Sul server aggiungi una chiave nuova al file (docs/sicurezza/chiave-principale.md).'}),
         E('li',{text:'Scegli qui la chiave nuova e premi «Attiva e ri-cifra»: i valori vengono convertiti in background, anche dopo un riavvio.'}),
-        E('li',{text:'A conversione finita togli la vecchia chiave dal file e riavvia il servizio solo quando compare «puoi toglierla dal file»: se è servita per l’archivio su B2 va tenuta circa 12 mesi.'})
+        E('li',{text:'Togli la vecchia chiave e riavvia solo quando compare «puoi toglierla dal file»: se è servita per l’archivio su B2 va tenuta circa 12 mesi.'})
       ]),
       campo('Chiave da attivare',scelta),
       E('div',{class:'row'},vai)

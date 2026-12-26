@@ -26,7 +26,7 @@ function etichettaDate(da,a){
 var FAT_TONI={bozza:'',da_pagare:'ambra',pagato:'verde',completo:'blu',annullato:'rosso'};
 var FAT_TIPI=[['','Tutti'],['proforma','Proforme'],['fattura','Fatture'],['nota_credito','Note']];
 /* Gruppi che un valore del DB può avere: serve a nominare i filtri arrivati da un collegamento di Oggi o da una vista salvata. */
-var FAT_STATO_DB={riservato:['bozza'],creato:['da_pagare','pagato','completo'],inviato_sdi:['pagato','completo'],consegnato:['pagato','completo'],annullato:['annullato']};
+var FAT_STATO_DB={riservato:['bozza'],creato:['bozza','da_pagare','pagato','completo'],inviato_sdi:['pagato','completo'],consegnato:['pagato','completo'],annullato:['annullato']};
 function fat_etichettaStato(v){
   var gruppi=[],noti=String(v).split(',').every(function(s){
     if(!Object.prototype.hasOwnProperty.call(FAT_STATO_DB,s))return false;
@@ -137,7 +137,7 @@ function fatture(){
       corpo.textContent='';soloCu.forEach(function(r){corpo.appendChild(fat_rigaClickUp(r,x.clienti_stato));});
       f.righe.forEach(function(r){corpo.appendChild(fat_riga(r,x.clienti_stato));});
       vuotoBox.textContent='';
-      if(!f.righe.length&&!soloCu.length)vuotoBox.appendChild(vuoto('Nessun documento con questi filtri','I documenti compaiono quando Stripe, GoCardless, n8n o il portale li emettono.','fatture'));
+      if(!f.righe.length&&!soloCu.length)vuotoBox.appendChild(vuoto('Nessun documento con questi filtri','','fatture'));
       altriBox.textContent='';
       if(f.righe.length<x.totale)altriBox.appendChild(E('div',{class:'more'},btn('Carica altri ('+num(x.totale-f.righe.length)+')',function(){f.offset=f.righe.length;carica();},'sm')));
       var sistemare=fat_daSistemare(x.da_sistemare,x.senza_numero);

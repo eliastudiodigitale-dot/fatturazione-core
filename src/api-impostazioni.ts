@@ -10,7 +10,7 @@ import type { DepsOperativo } from './dashboard-api.js';
 import { consenti, ctx, obj, type Guardie } from './api-comune.js';
 import { ConfigStore, ErroreConfig, creaConfigStore, validaValore, type Attore, type MetaSegreto, type ValoreImpostazione, type VoceCatalogo } from './config-store.js';
 import { richiediAccessoRecente } from './dashboard-auth.js';
-import { erroreFormato, presentazione } from './variabili-guida.js';
+import { erroreFormato, nomeVoce, presentazione } from './variabili-guida.js';
 import { origineDi } from './variabili-attive.js';
 
 const MINUTI_ACCESSO_RECENTE = 15;
@@ -145,14 +145,14 @@ export function registraImpostazioni(app: FastifyInstance, deps: DepsOperativo, 
         const valido = validaValore(voce, req.body.valore);
         // Formato delle chiavi (#210): solo qui, al salvataggio; il messaggio non ripete mai il valore.
         const formato = voce.segreto ? erroreFormato(chiave, String(valido)) : undefined;
-        if (formato) throw new ErroreConfig(400, `${chiave}: ${formato}`);
+        if (formato) throw new ErroreConfig(400, `${nomeVoce(chiave)}: ${formato}`);
         serveCifratura(voce);
         const recente = richiediAccessoRecente(req.sessione!, MINUTI_ACCESSO_RECENTE);
         if (recente) return reply.code(recente.stato).send(recente.corpo);
         // La chiave di ClickUp sbagliata fermerebbe la numerazione al riavvio: si prova prima (#210). Il valore non va mai nei log.
         if (chiave === 'CLICKUP_TOKEN' && deps.provaChiaveClickUp) {
           const esito = await deps.provaChiaveClickUp(String(valido));
-          if (esito === 'rifiutata') throw new ErroreConfig(400, 'CLICKUP_TOKEN: ClickUp rifiuta questa chiave o non le mostra la lista delle fatture. Non è stata salvata.');
+          if (esito === 'rifiutata') throw new ErroreConfig(400, `${nomeVoce(chiave)}: ClickUp rifiuta questa chiave o non le mostra la lista delle fatture. Non è stata salvata.`);
           if (esito === 'irraggiungibile') throw new ErroreConfig(503, 'ClickUp non risponde: la chiave non è stata salvata, riprova tra poco.');
         }
         if (voce.segreto) await store.imposta(chiave, req.body.valore, attoreDi(req));
@@ -173,7 +173,7 @@ export function registraImpostazioni(app: FastifyInstance, deps: DepsOperativo, 
       if (recente) return reply.code(recente.stato).send(recente.corpo);
       // Senza la copia sul server la revoca lascerebbe il servizio senza chiave di ClickUp, con la numerazione ferma (#210).
       if (chiave === 'CLICKUP_TOKEN' && !deps.statoVariabili?.inEnv.has(chiave))
-        throw new ErroreConfig(409, 'CLICKUP_TOKEN: sul server non c’è una copia, revocandola la numerazione si fermerebbe. Per cambiarla usa «Sostituisci».');
+        throw new ErroreConfig(409, `${nomeVoce(chiave)}: sul server non c’è una copia, revocandola la numerazione si fermerebbe. Per cambiarla usa «Sostituisci».`);
       // Un segreto si revoca (valore sovrascritto); una impostazione non segreta torna "non impostata" (vale la variabile d'ambiente).
       if (voce.segreto) await store.revoca(chiave, attoreDi(req));
       else await store.rimuovi(chiave, attoreDi(req));

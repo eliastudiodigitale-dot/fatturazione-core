@@ -33,6 +33,7 @@ import { vero } from './proforme-da-approvare.js';
 import { leggiStudio } from './studio.js';
 import type { ArchivioTransito } from './transito.js';
 import type pg from 'pg';
+import { ERRORE_EMAIL_NON_CONFIGURATA, ERRORE_MITTENTE_MANCANTE } from './variabili-guida.js';
 
 /** Dimensione massima del PDF (decodificato): 5 MB. */
 export const COPIA_PDF_MAX_BYTE = 5 * 1024 * 1024;
@@ -113,8 +114,8 @@ export async function inviaCopiaCortesia(deps: DepsCopia, ref: string, chi: Rich
   const trasporto = deps.email;
   const mittente = cfgEmail?.mittente;
   if (!cu) throw ko(409, 'flusso_non_attivo', 'ClickUp non è configurato: la copia di cortesia non può funzionare.');
-  if (!trasporto || !cfgEmail) throw ko(409, 'email_non_configurata', 'Brevo non è configurato (BREVO_API_KEY in Impostazioni > Variabili): l’email non si può inviare.');
-  if (!mittente) throw ko(409, 'mittente_mancante', 'Manca il mittente delle email (EMAIL_MITTENTE in Impostazioni > Variabili): l’email non si può inviare.');
+  if (!trasporto || !cfgEmail) throw ko(409, 'email_non_configurata', ERRORE_EMAIL_NON_CONFIGURATA);
+  if (!mittente) throw ko(409, 'mittente_mancante', ERRORE_MITTENTE_MANCANTE);
   await caricaFattura(deps, chi, ref); // 404 / 400 / 409 prima di mettersi in fila
 
   return conLockDocumento(deps.pool, ref, async () => {

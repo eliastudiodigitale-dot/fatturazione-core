@@ -979,12 +979,12 @@ describe('a schermo', () => {
     await m.app.close();
   });
 
-  it('una task creata dal servizio senza stato vale bozza, anche prima della prima lettura: proforma "Da pagare"', async () => {
+  it('una task creata dal servizio senza stato vale bozza, anche prima della prima lettura: proforma "Bozza"', async () => {
     const m = await monta();
     const id = await m.clickup.creaTask(DOC, { nome: 'F-nuova', descrizione: '', campi: [] });
     expect(m.al.significato(id)).toBe('bozza');
     await admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, data_riserva, stato, fonte, business, payload, clickup_task_id, totale) VALUES ('dashboard|n1', $1, 'proforma', 1, now(), 'creato', 'dashboard', $2, '{}'::jsonb, $3, 100)`, [Y, VISUAL, id]);
-    expect((await elenco(m)).documenti.map((x: { gruppo: string | null }) => x.gruppo)).toEqual(['da_pagare']);
+    expect((await elenco(m)).documenti.map((x: { gruppo: string | null }) => x.gruppo)).toEqual(['bozza']);
     // Le creazioni fuori dalle liste dei documenti non riguardano questa vista.
     const altra = await m.clickup.creaTask('lista-ticket', { nome: 'ticket', descrizione: '', campi: [] });
     expect(m.al.significato(altra)).toBeNull();

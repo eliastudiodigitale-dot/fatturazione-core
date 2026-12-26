@@ -179,6 +179,15 @@ export const IN_VISTA: readonly VoceInVista[] = [
 
 const PER_CHIAVE = new Map(IN_VISTA.map((v, posizione) => [v.chiave, { ...v, posizione }]));
 
+/** Il nome con cui la voce si vede nel portale (#210); per le voci di «Avanzate» resta la chiave. */
+export const nomeVoce = (chiave: string): string => PER_CHIAVE.get(chiave)?.nome ?? chiave;
+
+/** Nel testo di una sezione della pagina mette al posto di ogni @CHIAVE@ il nome della voce. */
+export const conNomi = (js: string): string => js.replace(/@([A-Z][A-Z0-9_]*)@/g, (_, chiave: string) => nomeVoce(chiave));
+
+export const ERRORE_EMAIL_NON_CONFIGURATA = `Brevo non è configurato («${nomeVoce('BREVO_API_KEY')}» in Impostazioni > Variabili): l’email non si può inviare.`;
+export const ERRORE_MITTENTE_MANCANTE = `Manca «${nomeVoce('EMAIL_MITTENTE')}» in Impostazioni > Variabili: l’email non si può inviare.`;
+
 /** Ciò che la pagina riceve per una voce in vista; vuoto per le altre. */
 export function presentazione(chiave: string, urlPubblico: string | undefined): Record<string, unknown> {
   const v = PER_CHIAVE.get(chiave);

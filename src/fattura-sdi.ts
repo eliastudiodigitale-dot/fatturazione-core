@@ -1,11 +1,11 @@
-// Flusso fattura (#111.1, #111.2, #113, #117): "Segna pagata" e "Segna inviata SDI" su una proforma già approvata, dal portale e dallo scanner delle task con
+// Flusso fattura (#111.1, #111.2, #113, #117): "Pagata" e "Inviata SDI" su una proforma già approvata, dal portale e dallo scanner delle task con
 // la casella fattura vera (src/fatture-scanner.ts). Proforma e fattura sono la stessa task di "proforme e fatture" (#31, #83): il servizio non crea task, la trasforma.
 //
-// Segna pagata: la task passa da "pf inviata" a "pagata" con la data di incasso (e la casella "pagata", se la lista la ha). Nel DB la fattura non esiste ancora, quindi
-// lo stato pagata (A-F1, #54.6) si registra quando nasce la fattura (Segna inviata SDI), leggendo la data di incasso dalla task: la data di incasso in ClickUp è l'unica
+// Pagata: la task passa da "pf inviata" a "pagata" con la data di incasso (e la casella "pagata", se la lista la ha). Nel DB la fattura non esiste ancora, quindi
+// lo stato pagata (A-F1, #54.6) si registra quando nasce la fattura (Inviata SDI), leggendo la data di incasso dalla task: la data di incasso in ClickUp è l'unica
 // fonte, nessun dato nuovo nel DB. Solo il registro delle attività (senza dati personali) tiene traccia del clic.
 //
-// Segna inviata SDI, passi nell'ordine (ogni passo si può ripetere dopo un crash o con ClickUp giù, sempre con lo stesso numero):
+// Inviata SDI, passi nell'ordine (ogni passo si può ripetere dopo un crash o con ClickUp giù, sempre con lo stesso numero):
 //   1 controlli e letture (task riletta senza cache, campi trovati per nome, importo = quello della proforma, numero già scritto a mano, data in ordine,
 //     contatore contro i numeri di ClickUp #117): se qualcosa non va NON si consuma nessun numero (#4);
 //   2 DB in una transazione: lock sull'ordine delle date, riserva del numero (ref `dashboard|conv:<id proforma>|fattura`, la stessa della conversione del portale,
@@ -256,7 +256,7 @@ function controllaGiorno(giorno: string, oggi: string, anno?: number): void {
   if (Number(giorno.slice(0, 4)) !== atteso) throw ko(400, 'data_altro_anno', `La data deve essere dell’anno ${atteso}, lo stesso del numero della fattura.`);
 }
 
-// ---------------------------------------------------------------- Segna pagata
+// ---------------------------------------------------------------- Pagata
 
 export interface EsitoPagata {
   /** "NN/anno" della proforma. */
@@ -268,9 +268,9 @@ export interface EsitoPagata {
 }
 
 /**
- * Segna pagata una proforma inviata (#111.1): la task passa da "pf inviata" a "pagata", con la data di incasso (default oggi, mai futura). Si può ripetere:
+ * Pagata una proforma inviata (#111.1): la task passa da "pf inviata" a "pagata", con la data di incasso (default oggi, mai futura). Si può ripetere:
  * se la task è già pagata si aggiorna solo la data, se cambia. Una proforma già fatturata non si segna pagata da qui: la fattura ha il suo pagamento (A-F1).
- * Nessun numero e nessuna riga nel DB: l'incasso entra nel DB quando nasce la fattura (Segna inviata SDI).
+ * Nessun numero e nessuna riga nel DB: l'incasso entra nel DB quando nasce la fattura (Inviata SDI).
  */
 export async function segnaPagata(deps: DepsFattura, proformaRef: string, chi: ChiFattura, o: { data?: string } = {}): Promise<EsitoPagata> {
   const p0 = await caricaProforma(deps, chi, proformaRef);
@@ -316,7 +316,7 @@ export async function segnaPagata(deps: DepsFattura, proformaRef: string, chi: C
   });
 }
 
-/** Guasto di ClickUp prima di riservare un numero (Segna pagata): nessun numero in gioco. */
+/** Guasto di ClickUp prima di riservare un numero (Pagata): nessun numero in gioco. */
 function clickUpFallito(deps: DepsFattura, e: unknown, taskId: string): unknown {
   if (e instanceof ErroreCrm) return e;
   if (e instanceof ErroreClickUp && e.status === 400) {
@@ -330,7 +330,7 @@ function clickUpFallito(deps: DepsFattura, e: unknown, taskId: string): unknown 
   return e;
 }
 
-// ---------------------------------------------------------------- Segna inviata SDI
+// ---------------------------------------------------------------- Inviata SDI
 
 export interface EsitoSdi {
   /** "NN/anno" della fattura. */
@@ -452,7 +452,7 @@ async function dataSalvata(db: Interrogabile, documentoId: string | number): Pro
 }
 
 /**
- * Segna inviata allo SDI la fattura di una proforma già approvata (#111.1): assegna il numero (contatore del DB, #1, #117), scrive in ClickUp casella fattura,
+ * Inviata SDI, per la fattura di una proforma già approvata (#111.1): assegna il numero (contatore del DB, #1, #117), scrive in ClickUp casella fattura,
  * nr-fattura, t-fattura (= importo della proforma), d-fattura e stato "completato" sulla stessa task, e porta la fattura nel DB a 'inviato_sdi'.
  * `data` (AAAA-MM-GG, default: la data già nella task, altrimenti oggi) non può essere futura e deve stare in ordine con le fatture vicine (#113).
  * Si può ripetere: con lo stesso numero, senza scritture inutili.

@@ -20,6 +20,7 @@ import { escapeHtml } from './proforma-html.js';
 import { leggiStudio, type DatiStudio } from './studio.js';
 import { giornoRomaDi } from './ticket.js';
 import { normalizzaEmail, type Ambito } from './sql.js';
+import { ERRORE_EMAIL_NON_CONFIGURATA, ERRORE_MITTENTE_MANCANTE } from './variabili-guida.js';
 
 export const OGGETTO_EMAIL_MAX = 200;
 export const TESTO_EMAIL_MAX = 8000;
@@ -106,8 +107,8 @@ export function creaServizioEmailCrm(deps: DepsEmailCrm): ServizioEmailCrm {
     // Prima i controlli senza effetti: il testo, la configurazione di Brevo, poi il destinatario (404 fuori ambito).
     validaMessaggioLibero(m);
     const mittente = cfg.email?.mittente;
-    if (!trasporto || !cfg.email) throw new ErroreCrm(409, 'Brevo non è configurato (BREVO_API_KEY in Impostazioni > Variabili): l’email non si può inviare.', { codice: 'email_non_configurata' });
-    if (!mittente) throw new ErroreCrm(409, 'Manca il mittente delle email (EMAIL_MITTENTE in Impostazioni > Variabili): l’email non si può inviare.', { codice: 'mittente_mancante' });
+    if (!trasporto || !cfg.email) throw new ErroreCrm(409, ERRORE_EMAIL_NON_CONFIGURATA, { codice: 'email_non_configurata' });
+    if (!mittente) throw new ErroreCrm(409, ERRORE_MITTENTE_MANCANTE, { codice: 'mittente_mancante' });
     let dest: { email: string | null; business: string | null };
     try {
       dest = await leggi();

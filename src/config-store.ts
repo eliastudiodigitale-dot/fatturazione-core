@@ -7,6 +7,7 @@ import { RE_BUCKET_B2, controlloUrlInterno, type Config } from './config.js';
 import { scriviAudit } from './audit.js';
 import { creaCifraturaRotabile, type Cifratura } from './cifratura.js';
 import { inTransazione } from './db.js';
+import { nomeVoce } from './variabili-guida.js';
 
 export type CodiceErroreConfig = 400 | 404 | 409 | 503;
 export class ErroreConfig extends Error {
@@ -161,7 +162,7 @@ function controlloUrl(x: string): string | undefined {
  */
 export function validaValore(voce: VoceCatalogo, valore: unknown): string | number | boolean {
   const errore = (m: string): never => {
-    throw new ErroreConfig(400, `${voce.chiave}: ${m}`);
+    throw new ErroreConfig(400, `${nomeVoce(voce.chiave)}: ${m}`);
   };
   if (voce.segreto) {
     if (typeof valore !== 'string') return errore('il valore deve essere un testo');
@@ -287,7 +288,7 @@ export class ConfigStore {
   private ammessa(chiave: string, segreto?: boolean): VoceCatalogo {
     const v = this.voci.get(chiave);
     if (!v) throw new ErroreConfig(400, 'chiave non ammessa');
-    if (segreto !== undefined && v.segreto !== segreto) throw new ErroreConfig(400, `${chiave}: ${v.segreto ? 'è un segreto' : 'non è un segreto'}`);
+    if (segreto !== undefined && v.segreto !== segreto) throw new ErroreConfig(400, `${nomeVoce(chiave)}: ${v.segreto ? 'è un segreto' : 'non è un segreto'}`);
     return v;
   }
   private serve(): Cifratura {
@@ -363,7 +364,7 @@ export class ConfigStore {
     this.ammessa(chiave, false);
     await inTransazione(this.pool, async (c) => {
       const r = await c.query(`UPDATE impostazioni SET valore = 'null'::jsonb, aggiornato_il = now(), aggiornato_da = $2 WHERE chiave = $1 AND valore <> 'null'::jsonb`, [chiave, daSub(PREFISSO_SCRITTURA, attore.chi)]);
-      if (r.rowCount === 0) throw new ErroreConfig(404, `${chiave}: nessun valore da rimuovere`);
+      if (r.rowCount === 0) throw new ErroreConfig(404, `${nomeVoce(chiave)}: nessun valore da rimuovere`);
       await scriviAudit(c, { chi: attore.chi, ruolo: attore.ruolo, azione: 'impostazione.rimossa', oggetto: chiave, rete: attore.rete, dettagli: { tipo: 'impostazione' } });
     });
     this.invalida();
@@ -400,7 +401,7 @@ export class ConfigStore {
         `UPDATE segreti SET valore_cifrato = $2, kid = $3, impostata_il = now(), impostata_da = $4 WHERE chiave = $1 AND left(impostata_da, 2) <> $5`,
         [chiave, cifrato, kid, daSub(PREFISSO_REVOCA, attore.chi), PREFISSO_REVOCA],
       );
-      if (r.rowCount === 0) throw new ErroreConfig(404, `${chiave}: nessun segreto da revocare`);
+      if (r.rowCount === 0) throw new ErroreConfig(404, `${nomeVoce(chiave)}: nessun segreto da revocare`);
       await scriviAudit(c, { chi: attore.chi, ruolo: attore.ruolo, azione: 'segreto.revocato', oggetto: chiave, rete: attore.rete, dettagli: { tipo: 'segreto', kid } });
     });
     this.invalida();

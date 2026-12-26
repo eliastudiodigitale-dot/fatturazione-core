@@ -12,7 +12,7 @@ const STATI: Stato[] = ['riservato', 'creato', 'inviato_sdi', 'consegnato', 'ann
 /** Una colonna per significato, nell'ordine di SIGNIFICATI; prima senza data_pagamento, poi con. */
 const CON_TASK: Record<Stato, [string, string]> = {
   riservato: ['BBBBBAB', 'BBBBBAB'],
-  creato: ['-DPC-AD', 'PDPCPAP'],
+  creato: ['-DPC-AB', 'PDPCPAP'],
   inviato_sdi: ['-DPC-A-', 'PDPCPAP'],
   consegnato: ['-DPC-A-', 'PDPCPAP'],
   annullato: ['AAAAAAA', 'AAAAAAA'],

@@ -264,7 +264,7 @@ describe('Impostazioni > Proforme: caricamento e righe', () => {
     const t = monta(stato([attivita({ id: VISUAL, nome: 'visual' })], { clickup: false, flusso_attivo: false }));
     await pronta(t);
     expect(t.corpo.textContent).toContain('ClickUp non configurato');
-    expect(t.corpo.textContent).toContain('Flusso proforme spento');
+    expect(t.corpo.textContent).toContain('«Proforme dal portale» è spento');
   });
 });
 
@@ -407,7 +407,7 @@ describe('Impostazioni > Proforme: suggerimento dalla vecchia variabile', () => 
   it('la lista suggerita è già scelta, l’avviso lo dice e Salva è acceso: un clic per confermare; non è mai salvata da sola', async () => {
     const t = monta(stato([attivita({ id: VISUAL, nome: 'visual', suggerita: LISTA_V }), attivita({ id: HEYCIAR, nome: 'heyciar' })]));
     await pronta(t);
-    expect(t.corpo.textContent).toContain('PROFORME_LISTE non è più usata');
+    expect(t.corpo.textContent).toContain('Controlla le liste suggerite e premi Salva');
     expect(t.corpo.textContent).toContain('Suggerita dalla vecchia variabile: conferma con Salva');
     expect(t.richieste.some((x) => x.metodo === 'PUT')).toBe(false);
     expect(opzioni(ctrl(t.corpo, VISUAL)).length).toBe(3);

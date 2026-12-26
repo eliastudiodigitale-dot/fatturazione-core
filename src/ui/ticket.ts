@@ -150,7 +150,7 @@ function rigaTicketLista(x){
 function disegnaRighe(){
   var t=S.t,box=$('#t-righe');if(!box)return;
   box.textContent='';
-  if(!t.righe.length)box.appendChild(vuoto('Nessun ticket in questa vista',puo('ticketScrive')?'Prova un’altra vista o altri filtri. Per aprire un ticket usa il pulsante Nuovo in alto, oppure crealo direttamente in ClickUp, nella lista Ticket.':'Prova un’altra vista o altri filtri. I ticket si aprono dal portale da chi può farlo o direttamente in ClickUp, nella lista Ticket.','ticket'));
+  if(!t.righe.length)box.appendChild(vuoto('Nessun ticket in questa vista','Prova un’altra vista o altri filtri.','ticket'));
   t.righe.forEach(function(x){box.appendChild(rigaTicketLista(x));});
   $('#t-conta').textContent=num(t.totale||0)+' ticket';
   var altri=$('#t-altri');altri.textContent='';

@@ -3,7 +3,9 @@
 // poi il servizio si riavvia da solo (le liste si leggono all'avvio) e la pagina aspetta il processo nuovo.
 // Convenzioni: prefisso imp_prf_, nessun backtick né "${" (è String.raw), DOM solo con E/T, niente stili in linea (docs/portale-convenzioni.md).
 // Accessibilità: ogni controllo ha la sua etichetta, gli esiti stanno in regioni role=status/alert collegate con aria-describedby.
-export const IMP_PROFORME = String.raw`
+import { conNomi } from '../variabili-guida.js';
+
+export const IMP_PROFORME = conNomi(String.raw`
 // ---------------------------------------------------------------- Impostazioni > Proforme
 var IMP_PRF_RE_ID=/^[A-Za-z0-9_-]{1,64}$/;
 /** Tempi dell'attesa del riavvio (ms): prima prova, tra una prova e l'altra, e quante prove. */
@@ -213,8 +215,8 @@ function imp_prf_disegna(C){
   C.annulla=btn('Annulla modifiche',function(){imp_prf_disegna(C);},'ghost');
   var intro=[];
   if(!d.clickup)intro.push(E('p',{role:'alert',text:'ClickUp non configurato: scrivi gli id a mano.'}));
-  if(!d.flusso_attivo)intro.push(E('p',{class:'mut',text:'Flusso proforme spento (Variabili, PROFORME_FLUSSO_ATTIVO).'}));
-  if(d.attivita.some(function(a){return !a.salvata&&a.suggerita;}))intro.push(E('p',{role:'status',text:'PROFORME_LISTE non è più usata: controlla le liste suggerite e premi Salva.'}));
+  if(!d.flusso_attivo)intro.push(E('p',{class:'mut',text:'«@PROFORME_FLUSSO_ATTIVO@» è spento (Variabili).'}));
+  if(d.attivita.some(function(a){return !a.salvata&&a.suggerita;}))intro.push(E('p',{role:'status',text:'Controlla le liste suggerite e premi Salva.'}));
   if(d.scelte_non_valide>0)intro.push(E('p',{class:'mut',text:d.scelte_non_valide+(d.scelte_non_valide===1?' scelta salvata non è valida e viene ignorata.':' scelte salvate non sono valide e vengono ignorate.')}));
   C.corpo.appendChild(E('div',{class:'card'},[E('div',{class:'h',text:'Liste dei progetti per le proforme'}),E('div',{class:'b col'},intro.concat([C.riavvioBox]))]));
   if(!d.attivita.length)C.corpo.appendChild(E('div',{class:'card'},vuoto('Nessuna attività attiva','Le attività si gestiscono in Impostazioni > Business.','azienda')));
@@ -239,4 +241,4 @@ function imp_proforme(corpo){
   var C={corpo:corpo,stato:null,righe:[],occupata:false,attesa:null,avvio:null,salva:null,annulla:null,errore:null,riavvioBox:null};
   return imp_prf_carica(C);
 }
-`;
+`);

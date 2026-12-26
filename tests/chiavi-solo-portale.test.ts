@@ -6,7 +6,9 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { caricaConfig } from '../src/config.js';
 import { creaConfigStore, type Attore } from '../src/config-store.js';
 import { firma } from '../src/dashboard-auth.js';
-import { EVENTI_STRIPE, IN_VISTA, erroreFormato, presentazione } from '../src/variabili-guida.js';
+import { IMP_PROFORME } from '../src/ui/imp-proforme.js';
+import { PROFORME } from '../src/ui/proforme.js';
+import { EVENTI_STRIPE, IN_VISTA, conNomi, erroreFormato, nomeVoce, presentazione } from '../src/variabili-guida.js';
 import { caricaConfigAttiva, motivoSenzaChiaveClickUp, statoSoloEnv, variabiliTornateLeggibili } from '../src/variabili-attive.js';
 import { CHIAVI_SERVER, verificaChiavi } from '../src/verifica-chiavi.js';
 import { ClickUpFinto, admin, costruisci, notificheFinte, poolApp, svuota, cfgTest, logMuto } from './helpers.js';
@@ -51,6 +53,13 @@ describe('voci in vista e formato delle chiavi', () => {
     expect(new Set(IN_VISTA.map((v) => v.chiave)).size).toBe(IN_VISTA.length);
     expect(presentazione('CLICKUP_RPM', undefined)).toEqual({});
     expect(presentazione('CLICKUP_TOKEN', undefined)).toMatchObject({ nome: 'Chiave API ClickUp', sezione: 'ClickUp', posizione: 0 });
+  });
+
+  it('nei testi del portale le voci si chiamano col nome in vista; le altre restano con la chiave', () => {
+    expect(nomeVoce('BREVO_API_KEY')).toBe('Chiave API Brevo');
+    expect(nomeVoce('CLICKUP_RPM')).toBe('CLICKUP_RPM');
+    expect(conNomi('«@PROFORME_FLUSSO_ATTIVO@», @locale')).toBe('«Proforme dal portale», @locale');
+    for (const testo of [PROFORME, IMP_PROFORME]) expect(testo).not.toMatch(/@[A-Z][A-Z0-9_]*@|BREVO_API_KEY|EMAIL_MITTENTE|PROFORME_FLUSSO_ATTIVO|PROFORME_LISTE/);
   });
 
   it('gli indirizzi dei webhook vengono dalla configurazione e gli eventi sono quelli che il servizio gestisce', () => {

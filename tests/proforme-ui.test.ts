@@ -260,8 +260,7 @@ describe('pagina Proforme da approvare', () => {
       expect(b.ascolti.click).toHaveLength(1);
     }
     const nota = tutti(t.radice(), (n) => n.getAttribute('id') === 'pf-nota')[0]!;
-    expect(nota.textContent).toContain('Approva assegna il numero vero');
-    expect(nota.textContent).toContain('Rifiuta non consuma numeri');
+    expect(nota.textContent).toContain('Approva assegna il numero, che non si toglie');
     expect(t.richieste).toHaveLength(3); // elenco da approvare + bozze da creare + elenco da inviare
     expect(t.chiamate).toEqual([]);
   });
@@ -377,7 +376,7 @@ describe('Approva e Rifiuta (P3)', () => {
     const w = t.finestre[0]!;
     expect(w.titolo).toBe('Approva la proforma B1');
     expect(w.azioni).toEqual([]);
-    expect(w.corpo.textContent).toContain('assegna il numero vero');
+    expect(w.corpo.textContent).toContain('Assegna il numero, che poi non si toglie');
     expect(perTag(w.corpo, 'button').map((b) => b.textContent)).toEqual(['Annulla', 'Approva']);
     expect(tutti(w.corpo, (n) => n.getAttribute('role') === 'status')).toHaveLength(1);
     expect(tutti(w.corpo, (n) => n.getAttribute('role') === 'alert')).toHaveLength(1);
@@ -573,7 +572,7 @@ describe('Approvate da inviare e Invia email (P4)', () => {
     const w = t.finestre[0]!;
     const invia = pulsante(w.corpo, 'Invia email');
     expect(invia.disabled).toBe(true);
-    expect(tutti(w.corpo, (x) => x.getAttribute('id') === invia.getAttribute('aria-describedby'))[0]!.textContent).toContain('BREVO_API_KEY');
+    expect(tutti(w.corpo, (x) => x.getAttribute('id') === invia.getAttribute('aria-describedby'))[0]!.textContent).toContain('«Chiave API Brevo» e «Mittente email»');
   });
 
   it('dalla riga: finestra con le note facoltative; Invia email = un solo POST (anche con due clic) con le note, pulsanti spenti durante l’attesa, poi chiude, avvisa e aggiorna l’elenco', async () => {
@@ -718,7 +717,7 @@ describe('Bozze da creare (#123, #131)', () => {
     crea(t, 'b1').ascolti.click![0]!();
     const w = t.finestre[0]!;
     expect(w.titolo).toBe('Crea la proforma di Lavoro b1');
-    expect(w.corpo.textContent).toContain('Non si consuma nessun numero');
+    expect(w.corpo.textContent).toContain('Il numero si assegna solo con Approva');
     expect(perTag(w.corpo, 'button').map((b) => b.textContent)).toEqual(['Annulla', 'Crea proforma']);
     expect(t.chiamate).toEqual([]);
     t.stato.scrittura = { status: 200, corpo: { esito: 'richiesta', in_elenco: true } };
@@ -756,8 +755,8 @@ describe('Bozze da creare (#123, #131)', () => {
     expect(b.disabled).toBe(true);
     expect(b.getAttribute('aria-describedby')).toBe('pf-bozze-spento');
     const spiega = tutti(t.radice(), (n) => n.getAttribute('id') === 'pf-bozze-spento')[0]!;
-    expect(spiega.textContent).toContain('n8n è acceso');
-    expect(spiega.textContent).toContain('PROFORME_FLUSSO_ATTIVO');
+    expect(spiega.textContent).toContain('Spegni prima n8n');
+    expect(spiega.textContent).toContain('«Proforme dal portale»');
   });
 
   it('bozza già richiesta o con problemi bloccanti: pulsante disattivato con la spiegazione, problemi scritti a parole', async () => {

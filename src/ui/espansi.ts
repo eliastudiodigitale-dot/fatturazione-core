@@ -367,7 +367,7 @@ function costruisciTicketEsp(P){
       tb.textContent='';
       tb.appendChild(righe.length?E('div',{class:'scroll'},esTabella(col,righe,{cap:'Ticket per assegnatario'})):vuoto('Nessun ticket nel periodo','','ticket'));
       var parziale=!r[2].completo||!r[3].completo;
-      tb.appendChild(esNota((parziale?'Calcolato sui ticket più recenti (massimo 1.000 per elenco). ':'')+'Arrivati e risolti: ticket arrivati nel periodo; risolti sono quelli già chiusi tra questi. Prima risposta: mediana. Aperti ora: ticket non risolti oggi.'));
+      tb.appendChild(esNota((parziale?'Calcolato sui ticket più recenti (massimo 1.000 per elenco). ':'')+'Risolti: tra gli arrivati nel periodo. Prima risposta: mediana.'));
       P.impostaCsv(function(){
         scaricaCsv('ticket-per-assegnatario-'+g+'g.csv',['Assegnato a','Aperti ora','Arrivati','Risolti','Prima risposta (ore, mediana)','SLA risposta %'],righe.map(function(x){return [x.nome||'Non assegnato',x.aperti,x.arrivati,x.risolti,x.mediana==null?null:Math.round(x.mediana*10)/10,x.sla];}));
       });
@@ -523,7 +523,7 @@ function costruisciClienti(P){
     if(!righe.length){tb.appendChild(vuoto('Nessun dato','Compariranno quando i dati arrivano dalle integrazioni.','report'));return;}
     var col=colonne();
     tb.appendChild(E('div',{class:'scroll'},esTabella(col,ordinate(),{ord:ord,onOrd:function(k){ord=ord.k===k?{k:k,dir:-ord.dir}:{k:k,dir:k==='business'?1:-1};disegnaTabella();},cap:'Confronto tra attività'})));
-    tb.appendChild(esNota('Ticket aperti e SLA scaduti: situazione di adesso. Arrivati, risolti, prima risposta (media) e fatturato: nel periodo scelto. Clic su un titolo per ordinare, su un’attività per vedere solo quella.'));
+    tb.appendChild(esNota('Ticket aperti e SLA scaduti: adesso. Il resto: periodo scelto; la prima risposta è la media.'));
     if(rif){var b=$$('.es-ord',tb).filter(function(x){return x.textContent===rif;})[0];if(b)b.focus({preventScroll:true});}
     P.impostaCsv(function(){
       var c=colonne();

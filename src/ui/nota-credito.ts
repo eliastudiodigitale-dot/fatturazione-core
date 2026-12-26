@@ -76,10 +76,10 @@ function nc_emetti(d,ripresa){
     });
   });
   corpo.appendChild(E('p',{id:'nc-h',text:ripresa
-    ?'Per la fattura '+num+' il numero della nota è già riservato ma ClickUp non era stato completato. Riprendi: si continua con lo stesso numero, senza consumarne altri.'
-    :'La nota di credito storna TUTTA la fattura '+num+': l’importo è uguale al suo totale e non si cambia. Una fattura ha una sola nota di credito e il numero non torna più libero. Il servizio non genera nessun PDF: dopo la conferma ti dice il numero e la nota la emetti tu sulla piattaforma del commercialista con quello stesso numero. Non storna gli incassi di Stripe e GoCardless.'}));
+    ?'Il numero della nota per la fattura '+num+' è già riservato: Riprendi usa lo stesso.'
+    :'Storna tutta la fattura '+num+': il numero non torna libero e gli incassi di Stripe e GoCardless non vengono stornati. Poi la emetti tu sulla piattaforma del commercialista con lo stesso numero.'}));
   [campo('Importo (uguale al totale della fattura, prima del bollo)',importo),campo('Motivo',mt),campo('Nota (facoltativa, al massimo '+ANN_NOTA_MAX+' caratteri)',nota),
-    E('p',{class:'mut',id:'nc-nota-h',text:'Niente nomi né dati dei clienti: la nota resta solo nella task della nota di credito in ClickUp.'}),
+    E('p',{class:'mut',id:'nc-nota-h',text:'Niente nomi né dati dei clienti.'}),
     E('p',{text:'Controlla in ClickUp che non ci sia già una nota per questa fattura.'}),
     E('label',{class:'f'},[conf,' Ho capito: la nota storna tutta la fattura '+num]),st,er,E('div',{class:'row w'},[no,ok])].forEach(function(x){corpo.appendChild(x);});
   modale((ripresa?'Riprendi la nota di credito: ':'Emetti nota di credito: ')+fat_nomeDoc(d),corpo,[]);
@@ -94,7 +94,7 @@ function nc_blocco(d){
   if(d.tipo==='nota_credito'){
     var n=d.numero+'/'+d.anno;
     return E('div',{class:'col'},[E('div',{class:'cap',text:'Nota di credito'}),
-      E('p',{class:'mut',text:'Emettila sulla piattaforma del commercialista con il numero '+n+': il servizio non genera nessun PDF e la numerazione deve restare uguale.'})]);
+      E('p',{class:'mut',text:'Emettila sulla piattaforma del commercialista con il numero '+n+'.'})]);
   }
   if(!nc_possibile(d))return null;
   var nc=d.nota_credito_collegata;
@@ -104,7 +104,7 @@ function nc_blocco(d){
   }
   var ripresa=Boolean(nc);
   return E('div',{class:'col'},[E('div',{class:'cap',text:'Nota di credito'}),
-    E('p',{class:'mut',text:ripresa?'Il numero della nota è già riservato ma il passo non è finito (di solito ClickUp non rispondeva). Riprendi: si continua con lo stesso numero.':'Nota di credito totale, una per fattura: il numero non si toglie. La emetti tu sulla piattaforma del commercialista.'}),
+    ripresa?E('p',{class:'mut',text:'Il numero della nota è già riservato: Riprendi usa lo stesso.'}):null,
     E('div',{class:'row w'},E('button',{type:'button',class:'btn sm','aria-label':(ripresa?'Riprendi la nota di credito della fattura ':'Emetti nota di credito sulla fattura ')+d.numero+'/'+d.anno,'aria-haspopup':'dialog',on:{click:function(){nc_emetti(d,ripresa);}},text:ripresa?'Riprendi la nota di credito':'Emetti nota di credito'}))]);
 }
 `;

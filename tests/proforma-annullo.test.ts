@@ -548,7 +548,7 @@ describe('interfaccia', () => {
     expect(A).toContain("'/documenti/'+enc(d.ref)+'/annulla'");
     expect(A).toContain('Niente nomi né dati dei clienti'); // avviso accanto alla nota
     expect(A).toContain('maxlength:String(ANN_NOTA_MAX)');
-    expect(A).toContain('resta solo nel dettaglio del documento');
+    expect(A).toContain('Niente nomi né dati dei clienti');
     expect(FATTURA_SDI).toContain('var ANN_NOTA_MAX=200;');
     expect(A).toContain("role:'alert'"); // errori nella regione alert
     expect(A).toContain("role:'status'"); // avanzamento
@@ -579,6 +579,9 @@ describe('interfaccia', () => {
     expect(owner({ ...pf, stato: 'riservato' })).toBeNull(); // non ancora approvata: niente da annullare da qui
     expect(owner({ ...pf, stato: 'annullato' })).not.toBeNull(); // "Riprova ClickUp"
     expect(owner({ ...pf, stato: 'annullato', clickup_task_id: null })).toBeNull();
+    // presa da ClickUp e tornata in bozza: l'annullo resta disponibile
+    expect(owner({ ...pf, fonte: 'storico', gruppo: 'bozza' })).not.toBeNull();
+    expect(owner({ ...pf, fonte: 'storico', gruppo: null })).toBeNull();
   });
 
   it('il motivo salvato si legge come etichetta, con la nota; gli annulli vecchi (testo libero) restano com\'erano', () => {

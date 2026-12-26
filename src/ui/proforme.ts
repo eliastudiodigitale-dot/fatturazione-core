@@ -14,13 +14,15 @@
 // spiegano il perché con aria-describedby, la tabella scorre in orizzontale su schermi stretti in una regione raggiungibile da tastiera. La finestra
 // dell'anteprima è quella del portale (modale: titolo, fuoco sul pulsante Chiudi, Tab che non esce, Esc chiude, il fuoco torna al pulsante Anteprima); l'iframe ha
 // un titolo e tabindex 0 per scorrerlo con le frecce (Tab lo lascia).
-export const PROFORME = String.raw`
+import { conNomi } from '../variabili-guida.js';
+
+export const PROFORME = conNomi(String.raw`
 // ---------------------------------------------------------------- Proforme da approvare
 var PF_CAMPI={pubTrackId:'pubTrackId',proforma:'proforma',pfCreata:'pf-creata',cliente:'cliente',firmatoPer:'Firmato per'};
 var PF_PROBLEMI={email_mancante:'Email mancante',totale_zero:'valorepf mancante',business_non_riconosciuto:'Business non riconosciuto'};
 var PF_PROBLEMI_BOZZA={email_mancante:'Email mancante',totale_zero:'valorepf mancante',business_non_riconosciuto:'Business non riconosciuto',cliente_mancante:'Cliente non collegato',pubtrackid_mancante:'pubTrackId mancante'};
 var PF_STATO_BOZZA={gia_richiesta:'Già tra le proforme da approvare',gia_creata:'Proforma già creata'};
-var PF_NOTA='Approva assegna il numero vero, che non si toglie. Rifiuta non consuma numeri.';
+var PF_NOTA='Approva assegna il numero, che non si toglie.';
 var PF_NOTE_MAX=2000;
 function pf_campi(l){return (l||[]).map(function(k){return PF_CAMPI[k]||k;}).join(', ');}
 /** Testo accessibile del numero in attesa. */
@@ -158,17 +160,17 @@ function pf_invio(taskId,numero,intro,o){
     E('p',{class:'mut',id:'pf-note-h',text:'Le note vanno solo nell’email, non nel PDF.'+(o.noteSalvate?' Vuoto: restano quelle salvate.':'')+' Se chiudi senza salvare si perdono.'}),
     st,er,
     E('div',{class:'row w'},[salva,invia,E('span',{class:'sp'}),chiudi]),
-    E('p',{class:'mut',id:'pf-email-h',text:o.emailOk?'L’email parte al cliente con il PDF, copia all’amministrazione.':'Le email non sono configurate: servono BREVO_API_KEY ed EMAIL_MITTENTE in Impostazioni > Variabili.'})
+    E('p',{class:'mut',id:'pf-email-h',text:o.emailOk?'L’email parte al cliente con il PDF, copia all’amministrazione.':'Le email non sono configurate: servono «@BREVO_API_KEY@» e «@EMAIL_MITTENTE@» in Impostazioni > Variabili.'})
   ]);
   modale(o.titolo||'Invia la proforma '+numero,corpo,[]);
   area.focus();
 }
 /** Dopo Approva: il numero assegnato e subito le note e l'invio. */
 function pf_approvata(p,r){
-  pf_invio(p.task_id,r.numero,(r.gia_completa?'Questa proforma era già stata approvata. ':'Proforma approvata. ')+'Numero assegnato: '+r.numero+'. Il PDF è pronto e la task è nella lista "proforme e fatture". Puoi inviarla subito oppure farlo più tardi dalla sezione "Approvate da inviare".',{emailOk:S.pfEmailOk!==false,noteSalvate:false,titolo:'Proforma '+r.numero+' approvata'});
+  pf_invio(p.task_id,r.numero,(r.gia_completa?'Questa proforma era già stata approvata. ':'Proforma approvata. ')+'Numero assegnato: '+r.numero+'. Inviala ora o più tardi da "Approvate da inviare".',{emailOk:S.pfEmailOk!==false,noteSalvate:false,titolo:'Proforma '+r.numero+' approvata'});
 }
 function pf_approva(p){
-  pf_conferma('Approva la proforma '+p.numero,'Il servizio assegna il numero vero, genera il PDF e crea la task in "proforme e fatture". Dopo questo passo il numero non si può più togliere dal portale. Totale: '+euro2(p.totale)+'.','Approva',
+  pf_conferma('Approva la proforma '+p.numero,'Assegna il numero, che poi non si toglie. Totale: '+euro2(p.totale)+'.','Approva',
     function(){return chiama('POST','/proforme/'+enc(p.task_id)+'/approva',{});},
     function(r){pf_approvata(p,r);carica();});
 }
@@ -222,7 +224,7 @@ function pf_disegna_inviare(pg,d){
     E('thead',null,E('tr',null,['N.','Documento','Cliente'].map(function(h){return E('th',{scope:'col',text:h});}).concat([E('th',{scope:'col',class:'n',text:'Totale'})]).concat(['Attività','Data','Azioni'].map(function(h){return E('th',{scope:'col',text:h});})))),
     E('tbody',null,d.documenti.map(function(x){return pf_riga_inviare(x,d.email_configurata);}))
   ]);
-  var avv=d.email_configurata?[]:[E('div',{class:'err',role:'alert'},[I('allarme'),E('span',null,[E('b',{text:'Email non configurate. '}),'Servono BREVO_API_KEY ed EMAIL_MITTENTE in Impostazioni > Variabili: finché mancano, l’invio non è possibile.'])])];
+  var avv=d.email_configurata?[]:[E('div',{class:'err',role:'alert'},[I('allarme'),E('span',null,[E('b',{text:'Email non configurate. '}),'Servono «@BREVO_API_KEY@» e «@EMAIL_MITTENTE@» in Impostazioni > Variabili.'])])];
   pg.appendChild(E('div',{class:'card sp0'},[
     E('div',{class:'h'},[titolo,E('span',{class:'sp'}),E('span',{class:'mut',text:d.documenti.length===1?'1 da inviare':d.documenti.length+' da inviare'})])
   ].concat(avv).concat([
@@ -230,7 +232,7 @@ function pf_disegna_inviare(pg,d){
   ])));
 }
 function pf_disegna_approvare(pg,d){
-  if(!d.attivo){pg.appendChild(vuoto('Il flusso proforme è spento','Si accende da Impostazioni > Variabili (PROFORME_FLUSSO_ATTIVO).','fatture'));return;}
+  if(!d.attivo){pg.appendChild(vuoto('Il flusso proforme è spento','Si accende da Impostazioni > Variabili, «@PROFORME_FLUSSO_ATTIVO@».','fatture'));return;}
   if(!d.configurato){pg.appendChild(vuoto('Flusso proforme non configurato','Servono ClickUp e la lista dei progetti di almeno un’attività, da scegliere in Impostazioni > Proforme.','fatture'));return;}
   pf_avvisi_liste(d).forEach(function(n){pg.appendChild(n);});
   if(d.vecchio)pg.appendChild(E('p',{class:'mut',role:'status',text:'ClickUp non risponde: i dati vengono dalla memoria e potrebbero non essere aggiornati.'}));
@@ -257,7 +259,7 @@ function pf_crea_esito(r){
   return 'Casella proforma attivata in ClickUp. Se il progetto non compare tra le proforme da approvare, aggiorna l’elenco.';
 }
 function pf_crea(b){
-  pf_conferma('Crea la proforma di '+b.progetto,'Il progetto va subito tra le proforme da approvare, senza aspettare i 5 minuti: la casella proforma si attiva in ClickUp. Non si consuma nessun numero: il numero vero si assegna solo con Approva. Totale: '+euro2(b.totale)+'.','Crea proforma',
+  pf_conferma('Crea la proforma di '+b.progetto,'Il progetto va tra le proforme da approvare. Il numero si assegna solo con Approva. Totale: '+euro2(b.totale)+'.','Crea proforma',
     function(){return chiama('POST','/proforme/'+enc(b.task_id)+'/crea',{});},
     function(r){chiudiModale();avviso(pf_crea_esito(r));carica();});
 }
@@ -286,8 +288,8 @@ function pf_disegna_bozze(pg,b,avvisiListe){
   var spento=!b.attivo;
   var righe=b.bozze||[];
   var testa=E('div',{class:'h'},[titolo,E('span',{class:'sp'}),E('span',{class:'mut',text:righe.length===1?'1 bozza':righe.length+' bozze'})]);
-  var avv=spento?[E('p',{class:'err',id:'pf-bozze-spento',role:'status'},[I('allarme'),E('span',null,[E('b',{text:'Flusso proforme spento. '}),'"Crea proforma" è disattivato finché n8n è acceso: si accende da Impostazioni > Variabili (PROFORME_FLUSSO_ATTIVO) quando n8n è spento.'])])]:[];
-  var nota=E('p',{class:'mut pf-nota',id:'pf-bozze-nota',text:'Per creare servono cliente collegato e pubTrackId. Nessun numero assegnato.'});
+  var avv=spento?[E('p',{class:'err',id:'pf-bozze-spento',role:'status'},[I('allarme'),E('span',null,[E('b',{text:'Flusso proforme spento. '}),'Spegni prima n8n, poi accendi da Impostazioni > Variabili, «@PROFORME_FLUSSO_ATTIVO@».'])])]:[];
+  var nota=E('p',{class:'mut pf-nota',id:'pf-bozze-nota',text:'Servono cliente collegato e pubTrackId.'});
   if(!righe.length){pg.appendChild(E('div',{class:'card sp0'},[testa].concat(avv).concat([nota,E('p',{class:'mut pf-nota',text:'Nessun progetto è nello stato "da creare pf".'})])));return;}
   var tab=E('table',{class:'tbl pf-t'},[
     E('caption',{class:'sr',text:'Bozze di proforma da creare'}),
@@ -324,4 +326,4 @@ function proformePagina(){
     pf_errore(c,e,function(){carica();});
   });
 }
-`;
+`);

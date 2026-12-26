@@ -154,12 +154,12 @@ describe('pillole di Fatturazione', () => {
 
   it('un filtro sui valori del DB (Oggi, viste) è visibile con i nomi dei gruppi e una pillola Stato lo toglie', async () => {
     const t = await monta({ stato: 'creato,inviato_sdi,consegnato' });
-    expect(t.pg.textContent).toContain('Stato: Da pagare, Pagato, Completo');
+    expect(t.pg.textContent).toContain('Stato: Bozza, Da pagare, Pagato, Completo');
     expect(t.pillola('Stato:').attr['aria-pressed']).toBe('false');
     t.clic('Stato:');
     expect(t.S.f.stato).toBe('');
     expect(t.chiamate).toHaveLength(1);
-    expect(t.pg.textContent).not.toContain('Stato: Da pagare');
+    expect(t.pg.textContent).not.toContain('Stato: Bozza');
   });
 
   it('i filtri sui valori grezzi non mostrano il nome grezzo', async () => {

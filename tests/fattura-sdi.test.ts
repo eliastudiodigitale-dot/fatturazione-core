@@ -1032,6 +1032,16 @@ describe('interfaccia', () => {
     expect(FATTURA_SDI).toContain('/segna-pagata');
     expect(FATTURA_SDI).toContain('/segna-sdi');
   });
+
+  it('su una proforma in bozza non si offre "Pagata" (il servizio la rifiuta), "Inviata SDI" resta', async () => {
+    const { FATTURA_SDI } = await import('../src/ui/fattura-sdi.js');
+    const i = FATTURA_SDI.indexOf('function sdi_pulsanti(');
+    const codice = FATTURA_SDI.slice(i, FATTURA_SDI.indexOf('\n}\n', i) + 2);
+    const f = new Function('puo', 'E', 'sdi_inCorso', `${codice}\nreturn sdi_pulsanti;`)(() => true, (_t: string, a: { text: string }) => a.text, () => false) as (d: unknown) => string[];
+    expect(f({ numero: 1, anno: 2026, gruppo: 'bozza' })).toEqual(['Inviata SDI']);
+    expect(f({ numero: 1, anno: 2026, gruppo: 'da_pagare' })).toEqual(['Pagata', 'Inviata SDI']);
+    expect(f({ numero: 1, anno: 2026, gruppo: null })).toEqual(['Pagata', 'Inviata SDI']);
+  });
 });
 
 describe('ripresa dal portale dopo un guasto', () => {

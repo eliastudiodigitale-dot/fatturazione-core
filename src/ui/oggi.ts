@@ -142,8 +142,8 @@ function fineDomaniRoma(){
   var off=new Intl.DateTimeFormat('en',{timeZone:'Europe/Rome',timeZoneName:'longOffset'}).formatToParts(d).filter(function(x){return x.type==='timeZoneName';})[0].value.replace('GMT','')||'+00:00';
   return d.toISOString().slice(0,10)+'T23:59:59'+off;
 }
-var COME_BUCO='Nella sequenza del servizio manca un numero: nessun documento lo usa. Apri Fatturazione sull’anno e sul tipo indicati e controlla se il numero è stato usato fuori dal servizio. Un numero non si riassegna mai: annota il motivo del salto per il commercialista.';
-var COME_EVENTO='Il servizio ha ricevuto questo evento ma non l’ha ancora elaborato. Di solito si risolve da solo al giro successivo; se resta qui, controlla gli avvisi sulle anomalie e i log del servizio, poi chiedi al fornitore di inviare di nuovo l’evento.';
+var COME_BUCO='Manca un numero nella sequenza: controlla se è stato usato fuori dal portale e annota il motivo per il commercialista. Un numero non si riassegna mai.';
+var COME_EVENTO='Evento ricevuto e non ancora elaborato. Se resta qui, controlla gli Avvisi e fallo inviare di nuovo dal fornitore.';
 /** Riga della coda per un ticket (le stesse colonne arrivano da /oggi e da /ticket). grav: 0 scaduto, 1 a rischio, 2 da prendere. */
 function rigaTicket(t,grav){
   var s=statoSla(t),nx=presoInCarico(t)?t.scade_risoluzione:t.scade_prima_risposta;
