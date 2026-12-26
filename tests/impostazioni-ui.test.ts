@@ -24,7 +24,6 @@ interface Dati {
 interface Errore extends Error {
   status?: number;
   dati?: Dati;
-  gestita?: boolean;
 }
 const risposta = (status: number, corpo: unknown, nonJson = false) => ({
   ok: status >= 200 && status < 300,
@@ -41,17 +40,17 @@ describe('chiama: 401 e riautenticazione (#58 D11)', () => {
       fetch: () => Promise.resolve(r),
       location,
       window: {},
+      riautentica: () => Promise.resolve(false),
     });
     return { chiama, location };
   };
 
-  it('401 con rifai_login: nessun reindirizzamento, errore con status e dati', async () => {
+  it('401 con rifai_login: nessun reindirizzamento; rinunciando al riquadro l’errore non ha dati e l’azione non riparte', async () => {
     const { chiama, location } = crea(risposta(401, RIFAI));
     const e = (await chiama('PUT', '/impostazioni/variabili/X', { valore: 1 }).catch((x: Errore) => x)) as Errore;
     expect(e).toBeInstanceOf(Error);
-    expect(e.status).toBe(401);
-    expect(e.dati).toEqual(RIFAI);
-    expect(e.dati?.rifai_login).toBe(true);
+    expect([e.status, e.message]).toEqual([401, 'Serve il codice OTP: azione non eseguita.']);
+    expect(e.dati).toBeUndefined();
     expect(location.href).toBe('');
   });
 
@@ -78,14 +77,13 @@ describe('chiama: 401 e riautenticazione (#58 D11)', () => {
     expect(await crea(risposta(200, { ok: 1 })).chiama('GET', '/x')).toEqual({ ok: 1 });
   });
 
-  it('fallita apre riautentica per rifai_login, non mostra nulla se già gestita, altrimenti avvisa', () => {
+  it('fallita apre riautentica per rifai_login, altrimenti avvisa', () => {
     const chiamate: string[] = [];
     const fallita = compila<(e: unknown) => void>(['fallita'], 'fallita', {
       riautentica: (d: Dati) => chiamate.push(`riautentica:${d.url_login}`),
       avviso: (m: string, err: boolean) => chiamate.push(`avviso:${m}:${err}`),
     });
     fallita(Object.assign(new Error('x'), { dati: RIFAI }));
-    fallita(Object.assign(new Error('gia mostrata'), { gestita: true, dati: RIFAI }));
     fallita(new Error('boom'));
     fallita('testo');
     expect(chiamate).toEqual(['riautentica:/dashboard/login?riautentica=1', 'avviso:boom:true', 'avviso:testo:true']);
@@ -111,31 +109,11 @@ describe('riautentica e ritorno alla pagina', () => {
     return { mem, modali, amb, stato };
   };
 
-  it('riautentica: un modale con testo chiaro e un pulsante che porta a url_login; Annulla chiude', () => {
-    const { amb, modali, mem } = finti();
-    const riautentica = compila<(d: Dati) => void>(['salvaRitorno', 'riautentica'], 'riautentica', amb);
-    riautentica(RIFAI);
-    expect(modali).toHaveLength(1);
-    const m = modali[0]!;
-    expect(m.titolo).toMatch(/Conferma di nuovo l’accesso/);
-    expect(m.corpo.a?.text).toBe('Conferma l’accesso, poi ripeti l’azione.');
-    expect(m.azioni.map((a) => a.testo)).toEqual(['Annulla', 'Conferma l’accesso']);
-    expect(m.azioni[0]!.fn).toBeUndefined(); // modale() chiude da sé
-    expect(m.azioni[1]!.pri).toBe(true);
-    m.azioni[1]!.fn!();
-    expect(amb.location.href).toBe('/dashboard/login?riautentica=1');
-    // prima di partire ricorda la pagina (solo la parte dopo il #)
-    expect(JSON.parse(mem['portale.ritorno']!).h).toBe('#/impostazioni/variabili');
-  });
-
-  it('url_login esterno o mancante: si usa sempre quello del portale (nessun open redirect)', () => {
-    for (const d of [{ url_login: 'https://altro.example.net/login' }, { url_login: '//altro.example.net' }, { url_login: 'javascript:alert(1)' }, {}, undefined]) {
-      const { amb, modali } = finti();
-      const riautentica = compila<(d?: Dati) => void>(['salvaRitorno', 'riautentica'], 'riautentica', amb);
-      riautentica(d);
-      modali[0]!.azioni[1]!.fn!();
-      expect(amb.location.href).toBe('/dashboard/login?riautentica=1');
-    }
+  it('riautentica apre il riquadro sopra la pagina (#188), che non tocca né l’indirizzo né la finestra aperta', () => {
+    const aperti: unknown[] = [];
+    const riautentica = compila<(d: Dati) => unknown>(['riautentica'], 'riautentica', { otp_chiedi: (d: unknown) => (aperti.push(d), 'promessa') });
+    expect(riautentica(RIFAI)).toBe('promessa');
+    expect(aperti).toEqual([RIFAI]);
   });
 
   it('salvaRitorno accetta solo rotte del portale; ripristinaRitorno le rimette una volta, solo a pagina senza rotta e non scadute', () => {
@@ -198,7 +176,7 @@ describe('scaricaSicuro', () => {
       E: (_t: string, at: { href: string; download: string }) => Object.assign(a, at),
       document: { body: { appendChild: () => log.push('aggiunto'), removeChild: () => log.push('tolto') } },
       setTimeout: (f: () => void) => f(),
-      riautentica: (d: Dati) => log.push(`riautentica:${d.url_login}`),
+      riautentica: (d: Dati) => (log.push(`riautentica:${d.url_login}`), Promise.resolve(false)),
     };
     const scarica = compila<(p: string, q: unknown, n?: string) => Promise<void>>(['scaricaSicuro'], 'scaricaSicuro', amb);
     return { scarica, log, location, chiamate, a };
@@ -213,19 +191,18 @@ describe('scaricaSicuro', () => {
     expect(log).toEqual(['url', 'aggiunto', 'click', 'tolto', 'revoca']);
   });
 
-  it('401 rifai_login: apre riautentica, errore già gestito, nessun reindirizzamento', async () => {
+  it('401 rifai_login: apre il riquadro; rinunciando nessun file, errore senza dati e nessun reindirizzamento', async () => {
     const { scarica, log, location } = crea(risposta(401, RIFAI));
     const e = (await scarica('/audit/csv', {}).catch((x: Errore) => x)) as Errore;
     expect(log).toEqual(['riautentica:/dashboard/login?riautentica=1']);
-    expect(e.gestita).toBe(true);
-    expect(e.status).toBe(401);
+    expect([e.status, e.message, e.dati]).toEqual([401, 'Serve il codice OTP: azione non eseguita.', undefined]);
     expect(location.href).toBe('');
   });
 
   it('401 semplice porta al login; altri errori lanciano il messaggio del server', async () => {
     const r1 = crea(risposta(401, { errore: 'no' }));
     const e1 = (await r1.scarica('/x', {}).catch((x: Errore) => x)) as Errore;
-    expect([r1.location.href, e1.message, e1.gestita]).toEqual(['/dashboard/login', 'sessione scaduta', undefined]);
+    expect([r1.location.href, e1.message]).toEqual(['/dashboard/login', 'sessione scaduta']);
     const r2 = crea(risposta(403, { errore: 'vietato' }));
     const e2 = (await r2.scarica('/x', {}).catch((x: Errore) => x)) as Errore;
     expect([r2.location.href, e2.message, e2.status]).toEqual(['', 'vietato', 403]);

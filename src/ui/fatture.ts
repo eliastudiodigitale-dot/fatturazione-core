@@ -222,7 +222,7 @@ function fat_aggiorna(b){
  */
 function fat_attendiClickUp(){
   var giro=S.giroFatture=(S.giroFatture||0)+1;
-  api('/documenti-aggiornamento').then(function(){
+  api('/documenti-aggiornamento',undefined,{sfondo:true}).then(function(){
     var a=document.activeElement;
     if(giro!==S.giroFatture||rotta().sez!=='fatture'||rotta().sub||!$('#modale').hidden||!$('#dettaglio').hidden||S.f.offset||(a&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)))return;
     // Con il fuoco su una pillola si ridisegna solo l'elenco, così il fuoco non si perde.

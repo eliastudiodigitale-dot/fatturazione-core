@@ -107,7 +107,7 @@ function monta(o: { permessi?: Record<string, boolean>; risposta?: unknown; stat
   const dialogo = new Nodo('div');
   const modaleEl = new Nodo('div');
   const stato = { bozze: o.bozze ?? BOZZE_NON_CONFIGURATE, statoBozze: o.statoBozze ?? 200, risposta: o.risposta, conteggio: o.conteggio, inviare: o.inviare ?? INVIARE_VUOTO, statoInviare: o.statoInviare ?? 200, status: o.status ?? 200, menu: 0, carica: 0, scrittura: { status: 200, corpo: {} as unknown } };
-  const chiusure = { modale: 0, avvisi: [] as { msg: string; err: boolean }[], fallite: [] as unknown[] };
+  const chiusure = { modale: 0, avvisi: [] as { msg: string; err: boolean }[], fallite: [] as unknown[], otp: [] as unknown[] };
   const chiamate: { url: string; metodo: string; corpo?: unknown; intestazioni: Record<string, string> }[] = [];
   const fetch = (url: string, init: { method?: string; body?: string; headers?: Record<string, string> } = {}) => {
     richieste.push(url);
@@ -146,6 +146,8 @@ function monta(o: { permessi?: Record<string, boolean>; risposta?: unknown; stat
     chiudiModale: () => void chiusure.modale++,
     avviso: (msg: string, err?: boolean) => void chiusure.avvisi.push({ msg, err: Boolean(err) }),
     fallita: (e: unknown) => void chiusure.fallite.push(e),
+    // Riquadro dell'OTP (#188): qui si rinuncia.
+    riautentica: (d: unknown) => (chiusure.otp.push(d), Promise.resolve(false)),
     campo: (testo: string, ctrl: Nodo) => {
       const l = new Nodo('label');
       l.appendChild(new Testo(testo));
@@ -468,7 +470,7 @@ describe('Approva e Rifiuta (P3)', () => {
     expect(t.stato.carica).toBe(0);
   });
 
-  it('Approva: i codici dello strato ClickUp diventano frasi; 409 aggiorna l’elenco; 401 con rifai_login chiude e passa a fallita', async () => {
+  it('Approva: i codici dello strato ClickUp diventano frasi; 409 aggiorna l’elenco; 401 con rifai_login apre il riquadro, senza chiudere la finestra', async () => {
     const giu = await apri('Approva');
     giu.stato.scrittura = { status: 502, corpo: { errore: 'clickup_non_disponibile' } };
     pulsante(giu.finestre[0]!.corpo, 'Approva').ascolti.click![0]!();
@@ -495,8 +497,8 @@ describe('Approva e Rifiuta (P3)', () => {
     pulsante(login.finestre[0]!.corpo, 'Approva').ascolti.click![0]!();
     await flush();
     await flush();
-    expect(login.chiusure.modale).toBe(1);
-    expect(login.chiusure.fallite).toHaveLength(1);
+    expect(login.chiusure.otp).toHaveLength(1);
+    expect(login.chiusure.modale).toBe(0);
     expect(login.finestre).toHaveLength(1);
   });
 
@@ -647,15 +649,15 @@ describe('Approvate da inviare e Invia email (P4)', () => {
     expect(t.stato.carica).toBe(1);
   });
 
-  it('login troppo vecchio (rifai_login): chiude la finestra e passa a fallita', async () => {
+  it('login troppo vecchio (rifai_login): apre il riquadro e la finestra con le note resta', async () => {
     const t = await apri(DA_INVIARE([doc('16/2026')]));
     perTag(t.radice(), 'button').filter((b) => b.getAttribute('aria-label') === 'Invia email della proforma 16/2026')[0]!.ascolti.click![0]!();
     t.stato.scrittura = { status: 401, corpo: { errore: 'Conferma di nuovo l’accesso', rifai_login: true } };
     pulsante(t.finestre[0]!.corpo, 'Invia email').ascolti.click![0]!();
     await flush();
     await flush();
-    expect(t.chiusure.fallite).toHaveLength(1);
-    expect(t.chiusure.modale).toBe(1);
+    expect(t.chiusure.otp).toHaveLength(1);
+    expect(t.chiusure.modale).toBe(0);
   });
 
   it('dopo Approva il pulsante Invia email della finestra delle note funziona sullo stesso progetto', async () => {
@@ -769,15 +771,15 @@ describe('Bozze da creare (#123, #131)', () => {
     expect(testo).toContain('pubTrackId mancante');
   });
 
-  it('errori: OTP scaduto riapre la riautenticazione; ClickUp giù resta nella finestra e si può riprovare; 409 aggiorna l’elenco', async () => {
+  it('errori: OTP scaduto apre il riquadro; ClickUp giù resta nella finestra e si può riprovare; 409 aggiorna l’elenco', async () => {
     const otp = await apri();
     crea(otp, 'b1').ascolti.click![0]!();
     otp.stato.scrittura = { status: 401, corpo: { errore: 'otp_richiesto', codice: 'otp_richiesto', otp_richiesto: true, rifai_login: true, url_login: '/dashboard/login?riautentica=1' } };
     pulsante(otp.finestre[0]!.corpo, 'Crea proforma').ascolti.click![0]!();
     await flush();
     await flush();
-    expect(otp.chiusure.fallite).toHaveLength(1);
-    expect(otp.chiusure.modale).toBe(1);
+    expect(otp.chiusure.otp).toHaveLength(1);
+    expect(otp.chiusure.modale).toBe(0);
 
     const giu = await apri();
     crea(giu, 'b1').ascolti.click![0]!();

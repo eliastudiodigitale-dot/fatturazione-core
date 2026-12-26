@@ -709,6 +709,19 @@ describe('scanner delle fatture: proforme prese da ClickUp (#111.1, #205)', () =
       await m.app.close();
     });
 
+    it('anche una d-incasso futura trattiene le successive, come gli altri errori correggibili', async () => {
+      const m = await due(2, 0);
+      taskDi(m, 'a').campi['campo-incasso'] = String(mezzanotteRoma(giorni(-3)).getTime());
+      const primo = scanner(m);
+      expect(await primo.s.giro()).toMatchObject({ assegnate: 0, bloccate: 1, rimandate: 1 });
+      expect(primo.notif.lista.map((a) => (a.dettagli as { codice?: string } | undefined)?.codice)).toContain('data_incasso_non_valida');
+      expect(await numeri()).toEqual({});
+      delete taskDi(m, 'a').campi['campo-incasso'];
+      expect((await scanner(m, 6).s.giro()).assegnate).toBe(2);
+      expect(await numeri()).toEqual({ a: 9, b: 10 });
+      await m.app.close();
+    });
+
     it('la più vecchia bloccata trattiene le date successive per un giorno, poi non ferma più; a pari data si prosegue', async () => {
       const m = await due(2, 0);
       taskDi(m, 'a').campi['campo-tot-f'] = '90';

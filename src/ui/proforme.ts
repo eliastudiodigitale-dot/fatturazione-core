@@ -60,7 +60,7 @@ function pf_avvisi_liste(d){
 /** Anteprima: il documento è una pagina del servizio (GET, solo owner) mostrata in un iframe senza permessi: i dati del cliente restano nel documento, mai nella pagina del portale. */
 function pf_anteprima(p){
   // L'iframe non sa gestire un 401 (#112): se per l'orologio della pagina l'OTP e' scaduto (S.otpFino, calcolato da /me), prima si chiede di inserirlo. Nessuna richiesta in piu'.
-  if(typeof S.otpFino==='number'&&Date.now()>=S.otpFino){riautentica({otp_richiesto:true,rifai_login:true,url_login:'/dashboard/login?riautentica=1'});return;}
+  if(typeof S.otpFino==='number'&&Date.now()>=S.otpFino){riautentica({otp_richiesto:true,rifai_login:true,url_login:'/dashboard/login?riautentica=1'}).then(function(ok){if(ok)pf_anteprima_apri(p);});return;}
   pf_anteprima_apri(p);
 }
 function pf_anteprima_apri(p){
@@ -70,7 +70,7 @@ function pf_anteprima_apri(p){
   var avv=E('p',{class:'pf-er',role:'status'});
   fr.addEventListener('load',function(){
     stato.textContent='Caricamento terminato: nel riquadro c’è l’anteprima, oppure il motivo per cui non è disponibile.';
-    api('/proforme/'+enc(p.task_id)+'/anteprima/avviso').then(function(r){avv.textContent=r&&r.avviso?r.avviso:'';}).catch(function(){});
+    api('/proforme/'+enc(p.task_id)+'/anteprima/avviso',undefined,{sfondo:true}).then(function(r){avv.textContent=r&&r.avviso?r.avviso:'';}).catch(function(){});
   });
   modale('Anteprima proforma '+p.numero,E('div',{class:'col'},[E('p',{class:'mut',text:'Il numero è un segnaposto.'}),stato,avv,fr]),[{testo:'Chiudi'}]);
   var dlg=$('#modale .sc2');
@@ -96,7 +96,7 @@ function pf_conferma(titolo,testo,okTesto,vai,dopo){
     st.textContent='Operazione in corso… può richiedere qualche secondo.';st.focus();
     vai().then(function(r){corso=false;st.textContent='';dopo(r);},function(e){
       corso=false;ok.disabled=false;no.disabled=false;st.textContent='';
-      if(e&&e.dati&&e.dati.rifai_login){chiudiModale();fallita(e);return;}
+      if(e&&e.dati&&e.dati.rifai_login){fallita(e);return;}
       var chiusa=$('#modale');
       if(chiusa&&chiusa.hidden){avviso(pf_msg(e),true);if(e&&e.status===409)carica();return;} // finestra chiusa con Esc durante l'attesa: l'errore si dice con un avviso, mai in silenzio
       er.textContent=pf_msg(e);
@@ -143,7 +143,7 @@ function pf_invio(taskId,numero,intro,o){
       carica();
     },function(e){
       blocca(false);st.textContent='';
-      if(e&&e.dati&&e.dati.rifai_login){chiudiModale();fallita(e);return;}
+      if(e&&e.dati&&e.dati.rifai_login){fallita(e);return;}
       var chiusa=$('#modale');
       if(chiusa&&chiusa.hidden){avviso(pf_msg(e),true);carica();return;} // finestra chiusa con Esc durante l'invio: l'errore si dice con un avviso, mai in silenzio, e l'elenco si aggiorna
       er.textContent=pf_msg(e);

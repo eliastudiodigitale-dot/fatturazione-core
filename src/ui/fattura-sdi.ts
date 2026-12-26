@@ -22,7 +22,7 @@ function sdi_errore(e){
 }
 /**
  * Finestra di un passo del flusso fattura: campo data (oggi, mai futura), spiegazione, avanzamento e errori dentro la finestra (anche 422 e 502, che dicono se il numero è già
- * riservato). Il pulsante parte una volta sola; su 401 con rifai_login si chiude e si riautentica. Dopo il successo si ricarica la pagina (riapre il dettaglio se era aperto).
+ * riservato). Il pulsante parte una volta sola; se l'OTP è scaduto si apre il riquadro sopra la finestra e la richiesta riparte (chiama, #188). Dopo il successo si ricarica la pagina (riapre il dettaglio se era aperto).
  */
 function sdi_finestra(titolo,spiega,etichettaData,okTesto,url,d,fatto){
   var oggi=fat_oggi(),corso=false;
@@ -42,7 +42,7 @@ function sdi_finestra(titolo,spiega,etichettaData,okTesto,url,d,fatto){
       corso=false;chiudiModale();avviso(fatto(r));fat_ricarica(d.ref);
     },function(e){
       corso=false;ok.disabled=false;no.disabled=false;st.textContent='';
-      if(e&&e.dati&&e.dati.rifai_login){chiudiModale();fallita(e);return;}
+      if(e&&e.dati&&e.dati.rifai_login){fallita(e);return;}
       var viva=$('#modale');
       if(viva&&viva.hidden){avviso(sdi_errore(e),true);return;} // finestra chiusa con Esc durante l'attesa: l'errore non si perde
       er.textContent=sdi_errore(e);
@@ -157,7 +157,7 @@ function sdi_annulla(d,ripeti){
       avviso(r.gia_annullata?'ClickUp aggiornato per '+fat_nomeDoc(d)+'.':fat_nomeDoc(d)+' annullata.'+(d.fonte==='storico'?'':' Per rifarla rimetti Inviapf in ClickUp: prenderà un numero nuovo.'));
     },function(e){
       corso=false;ok.disabled=false;no.disabled=false;st.textContent='';
-      if(e&&e.dati&&e.dati.rifai_login){chiudiModale();fallita(e);return;} // OTP scaduto (#112)
+      if(e&&e.dati&&e.dati.rifai_login){fallita(e);return;} // OTP scaduto (#112)
       var viva=$('#modale');
       if(viva&&viva.hidden){avviso(sdi_errore(e),true);return;}
       er.textContent=sdi_errore(e);
@@ -198,8 +198,8 @@ function sdi_annullo(d){
 var COP_MAX=5*1024*1024;
 /**
  * Finestra "Invia copia di cortesia": scelta del PDF (accept application/pdf), invio una volta sola, errori in una regione alert, avanzamento in una regione status.
- * Se la copia risulta già inviata (409 copia_gia_inviata) il pulsante diventa "Invia di nuovo" e rimandarla richiede un secondo clic esplicito. Su 401 con rifai_login
- * si chiude e si riautentica (OTP, #112). Il nome del destinatario non compare: l'email va all'indirizzo della scheda cliente in ClickUp.
+ * Se la copia risulta già inviata (409 copia_gia_inviata) il pulsante diventa "Invia di nuovo" e rimandarla richiede un secondo clic esplicito. Se l'OTP è scaduto (#112) si apre il
+ * riquadro sopra la finestra e la richiesta riparte (chiama, #188). Il nome del destinatario non compare: l'email va all'indirizzo della scheda cliente in ClickUp.
  */
 function sdi_copia(d){
   var corso=false,forza=false;
@@ -228,7 +228,7 @@ function sdi_copia(d){
         avviso(x.solo_stato?'Copia della fattura '+x.numero+': invio-copia segnato in ClickUp (l’email era già partita).':x.forzata?'Copia di cortesia della fattura '+x.numero+' rimandata.':'Copia di cortesia della fattura '+x.numero+' inviata.');
       },function(e){
         b64='';libera();
-        if(e&&e.dati&&e.dati.rifai_login){chiudiModale();fallita(e);return;} // OTP scaduto (#112)
+        if(e&&e.dati&&e.dati.rifai_login){fallita(e);return;} // OTP scaduto (#112)
         var testo=e&&e.status===413?'Il PDF è troppo grande: al massimo 5 MB.':(e&&e.message?e.message:'Operazione non riuscita.');
         var viva=$('#modale');
         if(viva&&viva.hidden){avviso(testo,true);return;} // finestra chiusa con Esc durante l'attesa: l'errore non si perde

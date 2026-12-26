@@ -590,11 +590,11 @@ describe('portale (script): la UI gestisce l’OTP', () => {
   it('la finestra mostra il testo dell’OTP e porta alla riautenticazione, una sola volta anche con più richieste insieme', () => {
     expect(S).toContain('Inserisci di nuovo il codice OTP');
     expect(S).toContain('dati.otp_richiesto');
-    expect(S).toContain("$('#modale-t',aperta).textContent==='Inserisci di nuovo il codice OTP')return;");
-    expect(S).toContain('salvaRitorno();location.href=url;');
+    expect(S).toContain('if(OTP.att)return OTP.att.promessa;');
+    expect(S).toContain('function riautentica(dati){return otp_chiedi(dati);}');
   });
   it('la pagina che non carica per l’OTP lo chiede (errVista), il caricamento iniziale compreso', () => {
-    expect(S).toContain('function errVista(e){if(e&&e.dati&&e.dati.rifai_login)riautentica(e.dati);');
+    expect(S).toContain('function errVista(e){if(e&&e.dati&&e.dati.rifai_login)riautentica(e.dati).then(function(ok){if(ok)carica();});');
   });
   it('la pagina Proforme e la tabella delle approvate aprono la riautenticazione con l’OTP scaduto, non l’errore generico', () => {
     const gestione = 'if(e&&e.dati&&e.dati.rifai_login){riautentica(e.dati);return;}';
@@ -616,7 +616,7 @@ describe('portale (script): la UI gestisce l’OTP', () => {
   it('l’aggiornamento in silenzio di Oggi riceve il 401 con i dati e mostra l’invito all’OTP, non "Sessione scaduta"', () => {
     expect(S).toContain('e401.otp=Boolean(j.otp_richiesto)');
     expect(S).toContain('Serve di nuovo il codice OTP (vale 5 minuti). Inseriscilo per continuare.');
-    expect(S).toContain("location.href='/dashboard/login?riautentica=1';");
+    expect(S).toContain("on:{click:function(){riautentica({otp_richiesto:true,rifai_login:true,url_login:'/dashboard/login?riautentica=1'});}}");
   });
   it('l’anteprima in iframe controlla l’OTP prima di aprirsi, con l’orologio della pagina (nessuna richiesta in più)', () => {
     expect(S).toContain("if(typeof S.otpFino==='number'&&Date.now()>=S.otpFino){riautentica(");

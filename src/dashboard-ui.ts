@@ -3,6 +3,7 @@
 // entrano solo come nodi di testo (E, T); niente attributi style="" (la CSP li blocca); nessun dato di esempio: tutto arriva dall'API.
 import { CSS } from './ui/stile.js';
 import { NUCLEO } from './ui/nucleo.js';
+import { OTP } from './ui/otp.js';
 import { GRAFICI } from './ui/grafici.js';
 import { WIDGET } from './ui/widget.js';
 import { OGGI } from './ui/oggi.js';
@@ -74,7 +75,7 @@ function avvia(){
 avvia();
 `;
 
-const SCRIPT = ["'use strict';", NUCLEO, GRAFICI, WIDGET, OGGI, VISTE_ESPANSE, TICKET, CRM, FATTURE, FAT_PAGAMENTI, IMPOSTAZIONI, IMP_VARIABILI, IMP_SICUREZZA, IMP_BUSINESS, IMP_FATTURAZIONE, IMP_PROFORME, AVVISI, PROFORME, FATTURA_SDI, NOTA_CREDITO, AVVIO].join('\n');
+const SCRIPT = ["'use strict';", NUCLEO, OTP, GRAFICI, WIDGET, OGGI, VISTE_ESPANSE, TICKET, CRM, FATTURE, FAT_PAGAMENTI, IMPOSTAZIONI, IMP_VARIABILI, IMP_SICUREZZA, IMP_BUSINESS, IMP_FATTURAZIONE, IMP_PROFORME, AVVISI, PROFORME, FATTURA_SDI, NOTA_CREDITO, AVVIO].join('\n');
 
 /** Pagina completa; `nonce` è quello della Content-Security-Policy di questa risposta. */
 export function paginaDashboard(nonce: string): string {
@@ -83,7 +84,7 @@ export function paginaDashboard(nonce: string): string {
     `<meta name="color-scheme" content="light dark"><title>Gestione</title><style nonce="${nonce}">${CSS}</style></head><body>` +
     `<a class="salta" href="#vista">Vai al contenuto</a>` +
     `<div id="app"><nav id="lato" aria-label="Menu principale"></nav><div id="corpo"><header id="barra"></header><main id="vista" tabindex="-1"><div class="vuoto" role="status">Caricamento…</div></main></div></div>` +
-    `<aside id="dettaglio" hidden></aside><div id="modale" hidden></div><div id="palette" hidden></div><div id="espanso" hidden></div><div id="avviso" hidden></div>` +
+    `<aside id="dettaglio" hidden></aside><div id="modale" hidden></div><div id="otp" hidden></div><div id="palette" hidden></div><div id="espanso" hidden></div><div id="avviso" hidden></div>` +
     `<div id="annuncio" class="sr" role="status" aria-live="polite"></div><div id="allarme" class="sr" role="alert"></div>` +
     `<script nonce="${nonce}">(function(){${SCRIPT}})();</script></body></html>`
   );

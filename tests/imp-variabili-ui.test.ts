@@ -179,7 +179,7 @@ const monta = (voci: Voce[] = VOCI, cifratura = true, getFallisce = false, extra
   const toast: string[] = [];
   const conferme: { titolo: string; testo: string; ok: string; fn: () => void }[] = [];
   const riautenticazioni: unknown[] = [];
-  const stato = { rispondi: (_r: Richiesta): Risposta | undefined => undefined, getFallisce, rispondiGet: (_r: Richiesta): Risposta | undefined => undefined, extraLista };
+  const stato = { otp: false, rispondi: (_r: Richiesta): Risposta | undefined => undefined, getFallisce, rispondiGet: (_r: Richiesta): Risposta | undefined => undefined, extraLista };
   const fetch = (url: string, init: { method: string; body?: string }) => {
     const r: Richiesta = { metodo: init.method, url, corpo: init.body ? (JSON.parse(init.body) as Richiesta['corpo']) : undefined };
     richieste.push(r);
@@ -200,7 +200,8 @@ const monta = (voci: Voce[] = VOCI, cifratura = true, getFallisce = false, extra
     I: () => new Nodo('svg'),
     avviso: (m: string) => void toast.push(m),
     chiedi: (titolo: string, testo: string, ok: string, fn: () => void) => void conferme.push({ titolo, testo, ok, fn }),
-    riautentica: (d: unknown) => void riautenticazioni.push(d),
+    // il riquadro dell'OTP: `stato.otp` dice se il codice viene accettato (di norma si rinuncia)
+    riautentica: (d: unknown) => (riautenticazioni.push(d), Promise.resolve(stato.otp)),
   };
   const nomi = ['T', 'add', 'E', 'enc', 'qs', 'chiama', 'api', 'sel', 'inp', 'btn', 'tag', 'vuoto', 'data', 'fallita', ...NOMI_IMP];
   const f = new Function(...Object.keys(amb), `'use strict';${nomi.map(blocco).join('\n')}\nreturn {${NOMI_IMP.map((n) => `${n}:${n}`).join(',')}};`)(...Object.values(amb)) as Record<string, (...a: unknown[]) => unknown>;
@@ -476,6 +477,25 @@ describe('Impostazioni > Variabili: editor per tipo e voci non segrete', () => {
     expect(t.riautenticazioni).toHaveLength(1);
     expect(tutti(r, (n) => n.getAttribute('role') === 'alert')[0]!.textContent).toBe('');
     expect(bottone(r, 'Salva').disabled).toBe(false);
+  });
+
+  it('codice accettato nel riquadro: la stessa richiesta riparte una sola volta, segreto compreso, e il valore non finisce in nessuna memoria (#188)', async () => {
+    const t = monta();
+    await t.pronto;
+    t.stato.otp = true;
+    let rifiuti = 1;
+    t.stato.rispondi = () => (rifiuti-- > 0 ? { status: 401, corpo: { errore: 'x', rifai_login: true, otp_richiesto: true, url_login: '/dashboard/login?riautentica=1' } } : undefined);
+    scrivi(ctrlDi(t.corpo, 'STRIPE_API_KEY'), SEGRETO);
+    bottone(riga(t.corpo, 'STRIPE_API_KEY'), 'Sostituisci').dispatch('click');
+    t.conferme[0]!.fn();
+    await flush();
+    await flush();
+    const scritture = t.richieste.filter((r) => r.metodo === 'PUT');
+    expect(scritture).toHaveLength(2);
+    expect(scritture.map((r) => r.corpo)).toEqual([{ valore: SEGRETO }, { valore: SEGRETO }]);
+    expect(t.riautenticazioni).toHaveLength(1);
+    expect(t.toast).toContain('STRIPE_API_KEY sostituita');
+    expect([...t.memoria.values()].join('')).not.toContain(SEGRETO);
   });
 });
 

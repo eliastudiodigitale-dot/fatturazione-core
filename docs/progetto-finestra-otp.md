@@ -1,6 +1,15 @@
 # Progetto: finestra OTP sopra il portale (#188)
 
-Progetto, niente di costruito. Viene dalla ricognizione del 2026-12-25 sul codice 0.2.2: i numeri di riga sono da ricontrollare. Si fa in una nuova sessione.
+**Stato: realizzato il 2026-12-26, non provato dal vivo** (né browser né Keycloak vero; non rilasciato). Ciò che segue sotto «Scelta» è il progetto di partenza, dalla ricognizione del 2026-12-25: i numeri di riga sono quelli di allora.
+
+Differenze rispetto al progetto:
+- L'azione rifiutata per l'OTP (letture e scritture) riparte da sola **una volta** dopo il codice: il rifiuto avviene prima di qualunque elaborazione. Con «Annulla» non viene eseguita.
+- Sessione del portale scaduta: resta il login di sempre (con `Clear-Site-Data`), non il riquadro. La sessione di Keycloak scaduta si rinnova invece nel riquadro, con il login completo.
+- L'intestazione del realm (pezzo 3) non si imposta a mano dalla console: la imposta lo script insieme al tema (`scripts/vps/keycloak-tema/installa.sh`, guida in `docs/keycloak-mfa.md`, passo 15).
+- Indirizzo breve: `/` esatto nell'Ingress e rimando a `/dashboard` (la rotta `/` non esisteva); anche `/dashboard/` rimanda.
+- Due schede: il cookie di login è uno solo, quindi il secondo riquadro sostituisce il tentativo del primo, che risponde «Accesso non riuscito» con «Riprova»; tornando sulla scheda, con l'OTP già valido il riquadro si chiude da solo.
+- Ritorno nel riquadro con il cookie di login mancante (scaduto dopo 10 minuti) o di un altro tentativo (`state` diverso), senza `error` di Keycloak: il codice non si scambia, il cookie non si azzera e il ritorno non conta per il blocco dell'IP (il limite di 10 al minuto resta). Persona diversa ed errori di accesso contano come prima. «Nel riquadro» lo dice il cookie o, se manca, `Sec-Fetch-Dest: iframe`, che decide solo la presentazione e questa esenzione: chi lo falsifica non arriva comunque a Keycloak.
+- «Se il riquadro resta vuoto, apri nella pagina» è un testo fisso accanto al collegamento: il caricamento di un riquadro rifiutato spesso risulta riuscito.
 
 ## Scelta
 - iframe in un livello sopra la pagina (scelta dell'agente su delega di Elia). Il codice OTP lo raccoglie Keycloak, mai il portale.

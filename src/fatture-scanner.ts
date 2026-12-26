@@ -140,10 +140,12 @@ export function creaScannerFatture(deps: DepsScanner) {
     const ora = (deps.ora?.() ?? new Date()).getTime();
     const bloccata = (codice: string, extra: Record<string, string | number> = {}) => {
       notif.anomalia('fattura_scanner_bloccata', { codice, task: t.id, ...extra });
-      // Non trattengono: errori sulla data (quella task non si numera con quella data), task annullate o concluse in contanti (non si numerano).
+      // Non trattengono: errori sulla d-fattura (quella task non si numera con quella data), task annullate o concluse in contanti (non si numerano).
+      // La d-incasso futura invece si corregge e la data della fattura resta quella: trattiene come gli altri errori.
       const stato = significato(t.stato);
       const recente = t.modificata !== null && t.modificata !== undefined && ora - t.modificata.getTime() < TRATTIENE_MS;
-      return recente && !codice.startsWith('data_') && stato !== 'annullata' && stato !== 'conclusa_contanti' ? ('bloccata_trattiene' as const) : ('bloccata' as const);
+      const erroreSullaData = codice.startsWith('data_') && codice !== 'data_incasso_non_valida';
+      return recente && !erroreSullaData && stato !== 'annullata' && stato !== 'conclusa_contanti' ? ('bloccata_trattiene' as const) : ('bloccata' as const);
     };
     let proforma: Documento | undefined;
     const storiche = (await pool.query<Documento>(`SELECT * FROM documenti WHERE tipo = 'proforma' AND fonte = 'storico' AND clickup_task_id = $1`, [t.id])).rows;

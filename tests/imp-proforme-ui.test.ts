@@ -177,7 +177,8 @@ const monta = (iniziale: unknown = STATO_BASE(), getFallisce = false) => {
     I: () => new Nodo('svg'),
     avviso: (m: string) => void toast.push(m),
     annuncia: (m: string) => void toast.push(`annuncio: ${m}`),
-    riautentica: (d: unknown) => void riautenticazioni.push(d),
+    // Riquadro dell'OTP (#188): qui si rinuncia (false), salvo che il test dica altrimenti.
+    riautentica: (d: unknown) => (riautenticazioni.push(d), Promise.resolve(false)),
   };
   const nomi = ['T', 'add', 'E', 'enc', 'qs', 'chiama', 'api', 'inp', 'sel', 'btn', 'tag', 'vuoto', 'fallita', ...NOMI_IMP];
   const f = new Function(...Object.keys(amb), `'use strict';${VARIABILI_IMP}\n${nomi.map(blocco).join('\n')}\nreturn {${NOMI_IMP.map((n) => `${n}:${n}`).join(',')}};`)(...Object.values(amb)) as Record<string, (...a: unknown[]) => unknown>;
@@ -387,7 +388,7 @@ describe('Impostazioni > Proforme: scelta, esito dei campi e salvataggio', () =>
     expect(t.toast).toContain('annuncio: Salvataggio non riuscito');
   });
 
-  it('OTP non recente (401 con rifai_login): si apre la riautenticazione, nessun messaggio di errore e nessun riavvio atteso', async () => {
+  it('OTP non recente (401 con rifai_login): si apre il riquadro; rinunciando l’azione non è eseguita e non si attende nessun riavvio', async () => {
     const t = monta();
     await pronta(t);
     scegli(ctrl(t.corpo, VISUAL), LISTA_V);
@@ -396,7 +397,7 @@ describe('Impostazioni > Proforme: scelta, esito dei campi e salvataggio', () =>
     bottone(t.corpo, 'Salva e riavvia').dispatch('click');
     await flush();
     expect(t.riautenticazioni).toHaveLength(1);
-    expect(perId(t.corpo, 'imp-prf-errore').textContent).toBe('');
+    expect(perId(t.corpo, 'imp-prf-errore').textContent).toContain('Serve il codice OTP: azione non eseguita.');
     expect(perId(t.corpo, 'imp-prf-riavvio').textContent).toBe('');
     expect(bottone(t.corpo, 'Salva e riavvia').disabled).toBe(false);
   });

@@ -134,7 +134,7 @@ function tastiEspanso(ev){
 document.addEventListener('focusin',function(ev){
   if(!espansoAperto())return;
   var t=ev.target;
-  if(ESP.pan.contains(t)||(t.closest&&t.closest('.pop,#modale,#palette,#avviso,.tip')))return;
+  if(ESP.pan.contains(t)||(t.closest&&t.closest('.pop,#modale,#palette,#avviso,#otp,.tip')))return;
   ESP.h2.focus({preventScroll:true});
 });
 /**

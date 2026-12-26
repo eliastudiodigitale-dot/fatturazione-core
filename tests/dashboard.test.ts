@@ -195,7 +195,7 @@ describe('accesso', () => {
     const h = { cookie: a.sessione! };
     const me = (await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: h })).json();
     expect(me).toEqual({
-      nome: 'Elia Prova', email: 'elia@example.org', ruoli: ['owner'], business: null, soldi: true,
+      sub: 'utente-1', accesso_origine: new URL(ISSUER).origin, nome: 'Elia Prova', email: 'elia@example.org', ruoli: ['owner'], business: null, soldi: true,
       permessi: {
         ticketScrive: true, crmScrive: true, crmAnagrafica: true, fatture: true, impostazioni: true,
         impostazioniBusiness: true, impostazioniVariabili: true, impostazioniFatturazione: true, impostazioniCrm: true, utenti: true, audit: true, avvisi: true, proforme: true, fattureScrive: true, fatturePagamenti: true,
@@ -457,7 +457,11 @@ describe('browser: intestazioni, cookie e uscita (#158)', () => {
     for (const d of ["default-src 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'", "connect-src 'self'", 'img-src data:', 'font-src data:']) expect(csp, d).toContain(d);
     expect(csp).toMatch(/script-src 'nonce-[^']+';/);
     expect(csp).toMatch(/style-src 'nonce-[^']+';/);
-    for (const vietato of ['unsafe-inline', 'unsafe-eval', '*', 'http:', 'https:']) expect(csp, vietato).not.toContain(vietato);
+    // Un solo altro sito ammesso, e solo come contenuto del riquadro dell'OTP (#188): il servizio di accesso, dalla configurazione.
+    const origine = new URL(ISSUER).origin;
+    expect(csp.split('; ')).toContain(`frame-src 'self' ${origine}`);
+    const resto = csp.replace(`frame-src 'self' ${origine}`, '');
+    for (const vietato of ['unsafe-inline', 'unsafe-eval', '*', 'http:', 'https:']) expect(resto, vietato).not.toContain(vietato);
     expect(r.headers['x-frame-options']).toBe('DENY');
     expect(r.headers['referrer-policy']).toBe('no-referrer');
     expect(r.headers['x-content-type-options']).toBe('nosniff');

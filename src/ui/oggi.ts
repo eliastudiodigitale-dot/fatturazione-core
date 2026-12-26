@@ -688,7 +688,7 @@ function oggiIndicatore(){
   if(w.getAttribute('data-k')===chiave)return;
   w.setAttribute('data-k',chiave);w.textContent='';
   if(!tipo)return;
-  if(tipo==='scaduta'&&POLL.otp)w.appendChild(E('span',{class:'ag-ban rosso',role:'alert'},[I('allarme','s'),E('span',{class:'ag-bt',text:'Serve di nuovo il codice OTP (vale 5 minuti). Inseriscilo per continuare.'}),E('button',{type:'button',class:'ag-bb',text:'Inserisci il codice',on:{click:function(){salvaRitorno();location.href='/dashboard/login?riautentica=1';}}})]));
+  if(tipo==='scaduta'&&POLL.otp)w.appendChild(E('span',{class:'ag-ban rosso',role:'alert'},[I('allarme','s'),E('span',{class:'ag-bt',text:'Serve di nuovo il codice OTP (vale 5 minuti). Inseriscilo per continuare.'}),E('button',{type:'button',class:'ag-bb',text:'Inserisci il codice',on:{click:function(){riautentica({otp_richiesto:true,rifai_login:true,url_login:'/dashboard/login?riautentica=1'});}}})]));
   else if(tipo==='scaduta')w.appendChild(E('span',{class:'ag-ban rosso',role:'alert'},[I('allarme','s'),E('span',{class:'ag-bt',text:'Sessione scaduta. Accedi di nuovo per continuare.'}),E('button',{type:'button',class:'ag-bb',text:'Accedi',on:{click:function(){location.href='/dashboard/login';}}})]));
   else w.appendChild(E('span',{class:'ag-ban',role:'alert'},[I('allarme','s'),E('span',{class:'ag-bt',text:(tipo==='offline'?'Sei offline. ':'Aggiornamento non riuscito. ')+'Resto sugli ultimi dati.'}),E('button',{type:'button',class:'ag-bb',text:'Riprova',on:{click:function(){oggiAggiorna(true);}}})]));
 }

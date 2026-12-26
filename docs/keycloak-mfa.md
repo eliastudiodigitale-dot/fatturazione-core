@@ -349,7 +349,7 @@ Elimina il client `prova-acr`. **Disattiva** l'utente `prova-mfa` (**Users** > `
 Prima riattiva `prova-mfa`, spento al passo 12.2: entra nella console (passo 0), **Users** > `prova-mfa` > **Enabled** ON, poi togli di nuovo la riga dal file `hosts` (passo 14).
 
 1. Finestra privata, `https://gestione.gazzolaelia.it/dashboard`, entra come `prova-mfa` (password e OTP): il portale si apre. Con la password sbagliata o senza codice non si entra.
-2. Rinnovo dell'OTP: aspetta più di 5 minuti e apri una pagina. Il portale chiede di nuovo il codice (#112, #118); premi il pulsante. Atteso: Keycloak chiede **solo il codice**, senza password, e torni nel portale. È anche la prova della variante con `max_age=28800`, mai provata: se chiede anche la password, o compare un errore, annotalo e incollamelo. Il servizio accetta il rinnovo solo se avvenuto da meno di 120 secondi.
+2. Rinnovo dell'OTP: aspetta più di 5 minuti e apri una pagina. Il portale chiede di nuovo il codice (#112, #118) in un riquadro sopra la pagina (#188, passo 15). Atteso: Keycloak chiede **solo il codice**, senza password, il riquadro si chiude e l'azione riprende. È anche la prova della variante con `max_age=28800`, mai provata: se chiede anche la password, o compare un errore, annotalo e incollamelo. Il servizio accetta il rinnovo solo se avvenuto da meno di 120 secondi.
 3. Due schede: apri il portale in due schede, aspetta più di 5 minuti, ricarica entrambe. Inserisci il codice nella prima, poi premi il pulsante nella seconda. Atteso: la seconda torna nel portale senza chiedere nulla.
 4. Blocco delle password (mai provato): esci dal portale e, dalla pagina di accesso, scrivi `prova-mfa` con una password SBAGLIATA 5 volte, poi quella giusta. Atteso: rifiuta ancora (il messaggio può restare generico). Dopo qualche minuto si rientra.
 5. Poi entra con `c01` e controlla di vedere tutte le sezioni.
@@ -375,3 +375,35 @@ cd /Users/elia/offline/REPO-locali/fatturazione-core && sudo sed -i '' '/ auth\.
 ```
 
 Atteso: `0`.
+
+## 15. Finestra OTP sopra il portale (#188): tema e cornice
+
+Realizzato, **non provato dal vivo**. Riguarda solo il realm `p-gestione`: gli altri realm e programmi non cambiano (#179). Portale e Keycloak si possono rilasciare in qualunque ordine: finché Keycloak non è aggiornato il riquadro resta vuoto e si usa «Apri nella pagina» (il flusso di prima); un tema installato senza il portale nuovo cambia solo l'aspetto delle pagine di accesso.
+
+Lo script `scripts/vps/keycloak-tema/installa.sh` fa tutto: monta il tema (ConfigMap `keycloak-tema-portale` in `/opt/keycloak/themes/portale`, sola lettura), riavvia Keycloak (**tutti** i login fermi per qualche minuto) e nel realm imposta Login theme `portale`, lingua italiana, `Content-Security-Policy: frame-src 'self'; frame-ancestors 'self' <indirizzo del portale>; object-src 'none';` e `X-Frame-Options` vuoto. L'indirizzo del portale lo legge dai Valid redirect URIs del client `p-gestione`. Chiede le conferme `INSTALLA` e le credenziali dell'amministratore del realm `master` (utente, password, OTP), mai `sudo`.
+
+Dal Mac (copia i file):
+
+```bash
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scp -r scripts/vps/keycloak-tema vps-se:
+```
+
+Sul VPS, da una sessione aperta come root:
+
+```bash
+bash /home/elia/keycloak-tema/installa.sh
+```
+
+Se durante il riavvio Keycloak non riparte, o si preme Ctrl-C, lo script toglie da solo il volume del tema (patch inversa sul Deployment) e il realm non viene modificato.
+
+Ritorno indietro (rimette i valori di prima del realm, salvati in `/root/keycloak-tema-stato/realm-prima.json`, poi toglie il tema con un altro riavvio). Con Keycloak fermo toglie solo il volume, e solo se il realm non usa il tema. Se il realm usa il tema `portale` ma il file dei valori di prima manca, sia l'installazione sia il ritorno si fermano senza toccare nulla: si rimettono a mano dalla console Login theme e intestazioni.
+
+```bash
+bash /home/elia/keycloak-tema/installa.sh ritorna
+```
+
+Solo controllo: `bash /home/elia/keycloak-tema/installa.sh verifica`.
+
+Se Keycloak viene reinstallato o il suo manifest riapplicato, il volume del tema sparisce: rilancia lo stesso comando. Lo stesso dopo un aggiornamento di Keycloak, controllando l'aspetto delle pagine.
+
+Da provare dal vivo: riquadro in Chrome, Safari e telefono (cookie, fuoco sul campo del codice), aspetto chiaro e scuro, pagine di errore (codice sbagliato), Esc, «Apri nella pagina», intestazioni effettive (`X-Frame-Options` assente), azione che riprende da sola.

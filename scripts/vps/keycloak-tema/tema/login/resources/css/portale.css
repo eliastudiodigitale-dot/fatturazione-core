@@ -1,0 +1,24 @@
+/* Aspetto del portale sulle pagine di accesso di p-gestione (#188). Colori presi da src/ui/stile.ts; chiaro e scuro dalla preferenza del sistema.
+   Carattere PortaleSans: derivato da IBM Plex Sans, © 2019 IBM Corp., SIL Open Font License 1.1 (https://openfontlicense.org). */
+@font-face{font-family:'PortaleSans';font-style:normal;font-weight:400 600;font-display:swap;src:url(../fonts/portalesans.woff2) format('woff2')}
+:root{--pg-bg:#f5f6f8;--pg-sup:#fff;--pg-line:#e7e9ee;--pg-ctl:#7f8a9d;--pg-ink:#141a24;--pg-mut:#626d80;--pg-acc:#2f6fed;--pg-acc2:#2560d6;--pg-onacc:#fff;--pg-red:#b42318;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--pg-bg:#0b0e13;--pg-sup:#12161d;--pg-line:#212832;--pg-ctl:#6a7586;--pg-ink:#e9edf3;--pg-mut:#8792a3;--pg-acc:#5b8def;--pg-acc2:#7ba3f5;--pg-onacc:#07101f;--pg-red:#ff9b93}}
+html,body,.pf-v5-c-login,.login-pf body{background:var(--pg-bg) !important;background-image:none !important;color:var(--pg-ink)}
+body,input,button,select,textarea,.pf-v5-c-title,.pf-v5-c-button{font-family:'PortaleSans',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif !important}
+#kc-header-wrapper{color:var(--pg-ink) !important;font-size:18px;font-weight:600;letter-spacing:0;text-transform:none}
+.pf-v5-c-login__main{background:var(--pg-sup) !important;border:1px solid var(--pg-line);border-radius:12px;box-shadow:0 12px 32px rgba(16,24,40,.16)}
+.pf-v5-c-login__main-header{border-top:0}
+#kc-page-title,.pf-v5-c-title{color:var(--pg-ink) !important;font-size:20px;font-weight:600}
+.pf-v5-c-form__label-text,.pf-v5-c-login__main label,.pf-v5-c-login__main p,.pf-v5-c-login__main-body,.pf-v5-c-helper-text__item-text{color:var(--pg-ink)}
+.pf-v5-c-form-control{background:var(--pg-sup) !important;border:1px solid var(--pg-ctl) !important;border-radius:6px;color:var(--pg-ink) !important}
+.pf-v5-c-form-control::before,.pf-v5-c-form-control::after{border:0 !important}
+.pf-v5-c-form-control>input{background:transparent !important;color:var(--pg-ink) !important}
+.pf-v5-c-button.pf-m-primary{background:var(--pg-acc) !important;color:var(--pg-onacc) !important;border-radius:6px;font-weight:500}
+.pf-v5-c-button.pf-m-primary:hover{background:var(--pg-acc2) !important}
+.pf-v5-c-login__main a,.pf-v5-c-button.pf-m-link{color:var(--pg-acc) !important}
+.pf-v5-c-helper-text__item.pf-m-error .pf-v5-c-helper-text__item-text,#input-error,#input-error-otp-code{color:var(--pg-red) !important}
+:focus-visible{outline:2px solid var(--pg-acc) !important;outline-offset:1px}
+/* dentro il riquadro del portale: niente intestazione né margini attorno */
+html.in-riquadro #kc-header{display:none}
+html.in-riquadro .pf-v5-c-login,html.in-riquadro .pf-v5-c-login__container{min-height:0;padding:0;margin:0 auto}
+html.in-riquadro .pf-v5-c-login__main{border:0;box-shadow:none;margin:0}

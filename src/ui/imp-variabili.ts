@@ -248,8 +248,8 @@ function imp_var_esegui(C,R,fn,ok,segreto){
     if(nuova&&nuova.riavvio===true)imp_var_riavvio(C);
   },function(e){
     R.occupata=false;R.agg();
-    if(e&&e.dati&&e.dati.rifai_login){
-      // Il campo del segreto è già vuoto: si dice sulla riga, anche dopo la riautenticazione che ricarica la pagina.
+    if(e&&(e.annullataOtp||(e.dati&&e.dati.rifai_login))){
+      // Codice OTP non inserito: il campo del segreto è già vuoto, si dice sulla riga (e resta detto se si passa da «Apri nella pagina», che ricarica).
       if(segreto){imp_var_segna(C,R.voce.chiave,true);R.errore('Non salvata: riscrivi il valore');}
       fallita(e);return;
     }

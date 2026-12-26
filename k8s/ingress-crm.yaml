@@ -15,6 +15,13 @@ spec:
     - host: gestione.gazzolaelia.it
       http:
         paths:
+          # Indirizzo breve: solo il percorso esatto "/" (il servizio rimanda a /dashboard). Nessun altro percorso dell'host.
+          - path: /
+            pathType: Exact
+            backend:
+              service:
+                name: fatturazione-core
+                port: {name: http}
           - path: /dashboard
             pathType: Prefix
             backend:
