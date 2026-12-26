@@ -382,16 +382,10 @@ Realizzato, **non provato dal vivo**. Riguarda solo il realm `p-gestione`: gli a
 
 Lo script `scripts/vps/keycloak-tema/installa.sh` fa tutto: monta il tema (ConfigMap `keycloak-tema-portale` in `/opt/keycloak/themes/portale`, sola lettura), riavvia Keycloak (**tutti** i login fermi per qualche minuto) e nel realm imposta Login theme `portale`, lingua italiana, `Content-Security-Policy: frame-src 'self'; frame-ancestors 'self' <indirizzo del portale>; object-src 'none';` e `X-Frame-Options` vuoto. L'indirizzo del portale lo legge dai Valid redirect URIs del client `p-gestione`. Chiede le conferme `INSTALLA` e le credenziali dell'amministratore del realm `master` (utente, password, OTP), mai `sudo`.
 
-Dal Mac (copia i file):
+I file arrivano sul VPS dentro il pacchetto del rilascio (`docs/deploy.manifest.md`). Sul VPS, da una sessione aperta come root:
 
 ```bash
-cd /Users/elia/offline/REPO-locali/fatturazione-core && scp -r scripts/vps/keycloak-tema vps-se:
-```
-
-Sul VPS, da una sessione aperta come root:
-
-```bash
-bash /home/elia/keycloak-tema/installa.sh
+bash /root/fatturazione/0.2.5/keycloak-tema/installa.sh
 ```
 
 Se durante il riavvio Keycloak non riparte, o si preme Ctrl-C, lo script toglie da solo il volume del tema (patch inversa sul Deployment) e il realm non viene modificato.
@@ -399,10 +393,10 @@ Se durante il riavvio Keycloak non riparte, o si preme Ctrl-C, lo script toglie 
 Ritorno indietro (rimette i valori di prima del realm, salvati in `/root/keycloak-tema-stato/realm-prima.json`, poi toglie il tema con un altro riavvio). Con Keycloak fermo toglie solo il volume, e solo se il realm non usa il tema. Se il realm usa il tema `portale` ma il file dei valori di prima manca, sia l'installazione sia il ritorno si fermano senza toccare nulla: si rimettono a mano dalla console Login theme e intestazioni.
 
 ```bash
-bash /home/elia/keycloak-tema/installa.sh ritorna
+bash /root/fatturazione/0.2.5/keycloak-tema/installa.sh ritorna
 ```
 
-Solo controllo: `bash /home/elia/keycloak-tema/installa.sh verifica`.
+Solo controllo: `bash /root/fatturazione/0.2.5/keycloak-tema/installa.sh verifica`.
 
 Se Keycloak viene reinstallato o il suo manifest riapplicato, il volume del tema sparisce: rilancia lo stesso comando. Lo stesso dopo un aggiornamento di Keycloak, controllando l'aspetto delle pagine.
 

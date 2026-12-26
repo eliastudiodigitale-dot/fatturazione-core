@@ -1,4 +1,4 @@
-# Esposizione pubblica del portale /dashboard (decisione #45). La applica "scripts/rilascio/rilascia.sh <tag> applica" col rilascio 0.2.0 (docs/deploy.manifest.md).
+# Esposizione pubblica del portale /dashboard (decisione #45). La applica il rilascio (docs/deploy.manifest.md).
 # Stesso host e stesso certificato di ingress.yaml (decisione #19). Solo HTTPS. Protetta dal login Keycloak (cookie di sessione).
 apiVersion: networking.k8s.io/v1
 kind: Ingress

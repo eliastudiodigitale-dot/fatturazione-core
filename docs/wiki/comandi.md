@@ -13,7 +13,7 @@ Dal repo (Node 24, `engines` in package.json):
 
 Script operativi (lanciati dal Mac da Elia; la lista completa è nei file):
 
-- Rilascio: `scripts/rilascio/rilascia.sh <versione>`, `migra.sh`, `riallinea.sh`, `correggi-config.sh`
+- Rilascio: `scripts/rilascio/mac.sh <versione>` (poi un comando sul VPS, che stampa lui), `migra.sh`, `riallinea.sh`, `correggi-config.sh`
 - Verifica in sola lettura: `scripts/rilascio/verifica.sh` (pod, readiness, riepilogo, anomalie), `scripts/rilascio/documenti.sh` (numeri e stati, nessun dato cliente)
 - Annullo proforma di test: `scripts/rilascio/annulla.sh` (token owner, solo proforme)
 - VPS in sola lettura: `scripts/vps/ricognizione*.sh`; `scripts/vps/crea-secret.sh` crea/aggiorna i Secret, lanciato da Elia in modo interattivo (i valori non compaiono a schermo)

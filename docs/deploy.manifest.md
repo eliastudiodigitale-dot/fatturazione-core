@@ -1,158 +1,103 @@
-# Rilascio 0.2.4 di fatturazione-core
+# Rilascio 0.2.5 di fatturazione-core
 
-Lo esegue solo Elia, dal Mac. **Un passo alla volta**: lancia il comando, copia tutto l'output in chat, aspetta la risposta. Se l'esito non è quello atteso, fermati.
+Lo esegue solo Elia: **un comando sul Mac e uno sul VPS**, da una sessione già aperta come root (#208). Nessuna password di `sudo`.
+Si parte dalla 0.2.4 in produzione. Si applica la **migrazione 013** (solo un permesso: lanciando il rilascio la approvi e la applichi).
 
-Si parte dalla 0.2.3 in produzione. Cambia solo il programma: **nessuna migrazione**, nessuna modifica a configurazione o segreti. La guida del rilascio 0.2.0 è in `docs/rilascio-0.2.0.md` (storico, non eseguire).
+**Gli script nuovi non sono mai stati eseguiti sul VPS** [DA VERIFICARE]: leggi l'output; se l'esito non è `OK`, incollalo.
 
-**Questa guida e le modifiche agli script non sono mai state eseguite sul VPS** [DA VERIFICARE]: leggi ogni output.
+## Aprire la sessione root sul VPS (dal Mac)
+Con WireGuard acceso. Una sola password, all'apertura; i comandi "VPS, root" qui sotto si incollano in questa finestra.
 
-## Cosa aspettarsi dopo
-- In Fatturazione: stati raggruppati, filtri a pulsanti, pulsante "Aggiorna", e i numeri doppi di ClickUp in elenco con l'etichetta "Numero doppio".
-- Circa 5 minuti dopo l'avvio può arrivare **un messaggio Telegram** con i promemoria già dovuti (proforme da incassare, documenti da inviare allo SDI).
-- La 0.2.4 non cambia le sessioni, quindi non è previsto un nuovo accesso (resta l'OTP di sempre).
-- I valori salvati dal portale in Impostazioni > Variabili prevalgono su `k8s/app.yaml`.
-- Il servizio continua a inserire da ClickUp i documenti che mancano: **le righe inserite non si cancellano**, per questo il backup del passo 6 è obbligatorio.
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo -i'
+```
 
-## Regole
-- Terminale del Mac, **WireGuard acceso**, **Docker Desktop acceso** (per il passo 3). Il VPS chiede la password di `sudo`, anche più volte.
-- **Dal passo 3 al passo 7 niente commit, pull o modifiche nella cartella del progetto**: l'immagine preparata vale solo per quel commit.
-- Scegli un momento senza emissioni.
-- Non rilasciare a ridosso delle 6 di mattina (ora della riconciliazione giornaliera).
+## Prima di cominciare
+- **In ClickUp nessuna task deve avere la casella fattura spuntata e `nr-fattura` vuoto.**
+- WireGuard e Docker Desktop accesi. Un momento senza emissioni, non a ridosso delle 6 di mattina.
+- Al primo giro il servizio nuovo scrive nel database totale e data letti in ClickUp: le differenze che esistono già si applicano tutte insieme (il rilascio fa prima il backup).
 
-## 1. Push
+## 1. Push (Mac)
 Invia a GitHub i commit del rilascio (il rilascio parte solo da lì). Se trova file sensibili si ferma.
 
 ```
 cd /Users/elia/offline/REPO-locali/fatturazione-core && B=$(git branch --show-current); echo "commit da inviare:"; git log --oneline @{u}..HEAD; S=$(git diff --name-only @{u}..HEAD | grep -ciE '\.env|secret|\.key|\.pem|credential|token'); if [ "$S" = 0 ]; then git push origin "$B"; else echo "STOP: file sensibili, non pusho"; fi
 ```
 
-## 2. Confrontare la configurazione
-Sola lettura: la configurazione del cluster contro `k8s/app.yaml`. Stampa solo nomi, mai valori.
+## 2. Preparare e caricare (Mac)
+Controlli, test, build, immagine, caricamento sul VPS. Non cambia nulla di ciò che gira. Ci vogliono parecchi minuti; il Mac resta sveglio.
 
 ```
-cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/confronta-config.sh
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/mac.sh 0.2.5
 ```
 
-Atteso: `voci uguali: ...` e `ESITO: OK confronto (sola lettura)`. Se compare `solo nel cluster`, `solo nel repo` o `valore diverso`, incolla l'output e aspetta.
-
-## 3. Preparare l'immagine
-Collegamento al VPS (se la chiave ha una password la chiede subito), test, immagine, invio, protezione. Il servizio in funzione non cambia. Ci vogliono parecchi minuti.
+Atteso: `ESITO: OK pacchetto 0.2.5 ...` e, sotto, **il comando da lanciare sul VPS**.
+Se cade solo il caricamento (i test erano passati):
 
 ```
-cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/rilascia.sh 0.2.4 prepara
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/mac.sh 0.2.5 invia
 ```
 
-Atteso: `ESITO: OK prepara 0.2.4 (commit ...), immagine protetta`. Se si ferma nei test o nella build, incolla l'output.
+## 3. Rilasciare (VPS, root)
+Incolla il comando stampato dal Mac (contiene l'impronta del pacchetto: copia proprio quello).
+Fa i controlli, mostra un riepilogo e chiede **una sola volta** `SI`. Poi: backup verificato, migrazione 013 e verifiche, copia della configurazione attuale, applica, attesa di `/readyz`, verifica e fotografia dei documenti. Il servizio si ferma per circa un minuto.
 
-### Solo se è caduto l'invio
-Se test e build erano passati e si è fermato dopo (invio, import o protezione), lo script stampa questo comando. Rimanda l'immagine già costruita senza rifare i test; si ferma se l'immagine non porta il commit di oggi. Atteso: `ESITO: OK invia 0.2.4 (commit ...)`.
-
-```
-cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/rilascia.sh 0.2.4 invia
-```
-
-## 4. Controllare
-Sola lettura: stesso commit, immagine nuova e immagine in funzione presenti e protette, segreti presenti.
+Dopo `SI` il lavoro va avanti anche se cade il collegamento. **Ctrl-C non ferma il lavoro**: chiude solo quello che vedi. Per rileggere l'esito:
 
 ```
-cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/rilascia.sh 0.2.4 controlla
+bash /root/fatturazione/0.2.5/rilascio.sh esito
 ```
 
-Atteso: `ESITO: OK controlla 0.2.4`. Se un'immagine non è protetta, lo script stampa il comando per proteggerla.
+| Esito | Che cosa fare |
+|---|---|
+| `OK` | finito: entra in `https://gestione.gazzolaelia.it` |
+| `FERMO (prima di cambiare)` | il servizio non è cambiato: sistema il motivo scritto e rilancia `bash /root/fatturazione/0.2.5/rilascio.sh` |
+| `FERMO PER LA NUMERAZIONE` | **non** tornare indietro: segui i passi stampati |
+| `PARZIALE` | manifest applicati ma qualcosa non va: segui quello che dice, incolla l'output |
+| `SCONOSCIUTO` | non fare altro, incolla l'output |
 
-## 5. Annotare i documenti
-Sola lettura: ultimi numeri, conteggi per stato e righe prese da ClickUp, da confrontare dopo.
-
-```
-cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/documenti.sh
-```
-
-## 6. Backup fresco (obbligatorio)
-```
-cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/backup-fresco.sh
-```
-
-Atteso: `ESITO: OK backup ...`. Con `KO` non andare avanti.
-
-## 7. Applicare
-Il servizio si ferma per circa un minuto. Lo script chiede di scrivere `SI`.
+Se dice che la configurazione del cluster è diversa da quella del rilascio, mostra i nomi delle voci. Solo se le differenze sono volute:
 
 ```
-cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/rilascia.sh 0.2.4 applica
+bash /root/fatturazione/0.2.5/rilascio.sh --accetto-differenze
 ```
 
-Atteso: cinque verifiche `OK`, `salvata in ...`, `{"pronto":true}`, `HTTP 200` per Keycloak, `ESITO: OK applica 0.2.4`.
-
-- Si ferma **prima** di `== applico i manifest`: il servizio non è cambiato, non c'è nulla da annullare.
-- `ESITO: PARZIALE`: il servizio è attivo ma il login no. Non tornare indietro, incolla tutto.
-- `FERMO PER LA NUMERAZIONE`: vedi sotto. **Non** tornare indietro.
-- `ESITO: SCONOSCIUTO` o collegamento caduto: non fare altro, incolla tutto.
-
-## 8. Verificare
-```
-cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/verifica.sh
-```
-
-Atteso: pod `Running`, `{"pronto":true}`, `ESITO: OK verifica`. Poi entra in `https://gestione.gazzolaelia.it/dashboard`. Le righe nuove entrano circa 5 minuti dopo l'avvio: ricarica la pagina.
-
-## Se è fermo per la numerazione
-Il servizio è installato ma non è pronto (`/readyz` 503) e nel log c'è `modalità bloccata` con un motivo come `contatore 2026|fattura = 9 < massimo trovato 12`: esiste un numero 12 che il contatore non conosce.
-
-**Non tornare alla versione precedente**: quel numero potrebbe non vederlo ed emettere un doppione.
-
-1. Controlla in ClickUp e presso l'Agenzia delle Entrate che il 12 sia vero. Il contatore può solo salire: non si corregge all'indietro.
-2. Se è un errore di battitura, correggilo in ClickUp. Il servizio ricontrolla ogni minuto e riparte da solo.
-3. Se è vero, controlla prima in ClickUp i campi `d-fattura`, `Anno` e `d-documento` della task (se l'anno è sbagliato correggilo lì, perché il contatore non si può riabbassare), poi riallinea. Usa il comando che lo script ha stampato, uno per ogni coppia anno e tipo (questo è un esempio):
+## Ritorno alla 0.2.4 (VPS, root)
+Solo se la 0.2.5 non va. Rimette tutta la configurazione salvata (immagine e prontezza insieme) e, se `CLICKUP_TOKEN` è stato tolto dal Secret, la rimette prima. Si rifiuta se il servizio è fermo per la numerazione. Non va mai sotto la 0.2.4.
 
 ```
-cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/riallinea.sh 2026 fattura 12
+bash /root/fatturazione/0.2.5/ritorno.sh
 ```
 
-4. Dopo un minuto lancia la verifica:
+La migrazione 013 **resta applicata**: è solo il permesso di aggiornare totale e data, che la 0.2.4 non usa.
 
+## Dopo il rilascio
+1. Nel portale, Impostazioni > Variabili: inserisci le chiavi e controlla che risultino funzionanti.
+2. Tema della finestra dell'OTP (riavvia Keycloak: **tutti** i login fermi per qualche minuto):
 ```
-cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/verifica.sh
+bash /root/fatturazione/0.2.5/keycloak-tema/installa.sh
 ```
-
-Altri casi, senza riallineo e senza ritorno:
-- `controllo contatori fallito`: database o ClickUp non raggiungibili; il servizio ritenta da solo. Aspetta, poi `verifica.sh`.
-- `FORZA_BLOCCO`: il blocco è acceso a mano nella configurazione. Incolla l'output.
-
-## Ritorno alla versione di prima
-Solo se la 0.2.4 non va e **non** è ferma per la numerazione. La versione di prima è la **0.2.3**: usa lo stesso database, quindi si rimette solo l'immagine. **Mai la 0.2.1 o più vecchie**: non conoscono le righe prese da ClickUp e creerebbero task doppie.
-
-Con la 0.2.3 cambiano due cose:
-- un testo fiscale salvato con un a capo risulta **non compilato** (in Impostazioni > Fatturazione va riscritto su una riga);
-- lo stato di ClickUp "pagato" **non è riconosciuto** (riconosce solo "pagata").
-
-### a) Guardare il log
-Sola lettura. Se vedi `modalità bloccata` o `controllo contatori fallito`, fermati qui.
-
+3. Togliere dal server le chiavi già salvate nel portale:
 ```
-cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform logs deployment/fatturazione-core --tail=50'
+bash /root/fatturazione/0.2.5/togli-chiavi-server.sh
 ```
-
-### b) Rimettere l'immagine precedente
-La versione si legge dal salvataggio fatto da `applica`.
-
+4. Pulire i vecchi dati dei clienti dal database (conta, chiede `PULISCI`, fa il backup, cancella, controlla):
 ```
-cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'P=$(sed -n "s/^[ -]*image: *\([^ ]*fatturazione-core:[0-9][0-9.]*\) *$/\1/p" "$(cat ~/rilascio-fatturazione/0.2.4.backup)/deployment.yaml" | head -n 1) && [ -n "$P" ] && sudo k3s kubectl -n platform set image deployment/fatturazione-core app="${P##*/}"'
+bash /root/fatturazione/0.2.5/pulizia.sh
 ```
+I dati cancellati **restano nei backup**: nei dump sul VPS (30 giorni, tolti dal primo backup dopo la scadenza), compreso quello fatto prima di pulire, e nelle copie cifrate su B2. Su B2 il blocco dura 30 giorni ma la chiave non può cancellare: senza una regola di scadenza sul bucket le copie restano [DA VERIFICARE nella console Backblaze].
 
-### c) Attendere che riparta
-
+5. Togliere i documenti di prova (#211): prima **cancella la task in ClickUp** (cancellata, non archiviata), poi indica anno, numero della proforma e, se c'è, della fattura. I numeri qui sotto sono un esempio:
 ```
-cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform rollout status deployment/fatturazione-core --timeout=300s && sudo k3s kubectl -n platform get deployment fatturazione-core -o wide'
+bash /root/fatturazione/0.2.5/togli-prova.sh 2026 18 10
 ```
+Toglie solo documenti nati dal portale (mai quelli presi da ClickUp o arrivati da n8n), solo se sono ancora gli ultimi numeri assegnati e la task non esiste più; se nel frattempo è arrivato un documento vero si rifiuta. Chiede `TOGLI`.
 
-Atteso: `READY 1/1` con l'immagine 0.2.3.
-
-## Lezioni del 2026-12-24
-- **Immagini protette.** Sopra il 70% di disco il kubelet cancella le immagini non in uso: è successo a quella appena importata. `prepara` la protegge; `controlla` e `applica` controllano anche quella in funzione. Non togliere la protezione alla versione precedente finché serve per tornare indietro.
-- **Keycloak, ruoli.** Se il portale risponde `forbidden` (`ruolo_mancante` nel log): in Keycloak, realm `p-gestione` > Clients > `p-gestione` > Client scopes > `p-gestione-dedicated` > Scope, controlla **Full scope allowed** (oppure che ci sia un mapper dei ruoli del realm con **Add to ID token**). Poi in Client scopes > **Evaluate**, scegli l'utente e apri **Generated ID token**: deve contenere `realm_access.roles` con il ruolo.
-- **n8n.** Prima di spegnere un flusso, in **Executions** controlla che non ci siano esecuzioni in attesa (**Waiting**) di quel flusso: falle finire o annullale, poi spegni.
+Anche per questi l'ultimo esito si rilegge con `esito` (per esempio `bash /root/fatturazione/0.2.5/pulizia.sh esito`).
 
 ## Riferimenti
 - Immagine costruita sul Mac e importata in k3s, senza registry (#23). Deployment `Recreate` con una replica.
-- Salute: `/healthz` (vivo), `/readyz` (503 = database non raggiungibile o servizio bloccato).
-- `verifica-007.sh` lanciato a mano controlla anche lo stato delle attività: dà `KO` se heyciar è stato riacceso dal portale. `applica` non guarda quel punto.
+- Salute: `/healthz` (vivo; dalla 0.2.5 è anche la prontezza del pod), `/readyz` (503 = database non raggiungibile o numerazione ferma).
+- Il pacchetto sta in `/root/fatturazione/0.2.5`; configurazione salvata, registri ed esiti in `/root/fatturazione/stato/0.2.5`.
+- **Keycloak, ruoli.** Se il portale risponde `forbidden` (`ruolo_mancante` nel log): realm `p-gestione` > Clients > `p-gestione` > Client scopes > `p-gestione-dedicated` > Scope, controlla **Full scope allowed** (oppure un mapper dei ruoli del realm con **Add to ID token**).
+- La guida del rilascio 0.2.0 è in `docs/rilascio-0.2.0.md` (storico, non eseguire).

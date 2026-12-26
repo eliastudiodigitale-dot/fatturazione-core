@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Toglie dal server la copia delle chiavi che sono già salvate nel portale (#210). Si lancia sul VPS da una sessione root (#208), dopo il rilascio.
-# 1) Sul Mac, per portarlo:
-#      cd /Users/elia/offline/REPO-locali/fatturazione-core && scp scripts/vps/togli-chiavi-server.sh vps-se:/tmp/togli-chiavi-server.sh
-# 2) Sul VPS, nella sessione root (mostra l'elenco togliere / tenere e perché, chiede conferma, toglie, riavvia e riprova):
-#      cd /root && install -m 700 /tmp/togli-chiavi-server.sh /root/togli-chiavi-server.sh && rm -f /tmp/togli-chiavi-server.sh && bash /root/togli-chiavi-server.sh
-# 3) Per tornare indietro, sul VPS da root (il nome esatto del file di copia lo stampa il passo 2; lo script si copia da solo lì accanto):
-#      cd /root && bash /root/fatturazione-chiavi/togli-chiavi-server.sh ripristina /root/fatturazione-chiavi/<file di copia>
+# Arriva sul VPS dentro il pacchetto del rilascio (scripts/rilascio/mac.sh). Nella sessione root, UN comando
+# (mostra l'elenco togliere / tenere e perché, chiede conferma, toglie, riavvia e riprova):
+#      bash /root/fatturazione/0.2.5/togli-chiavi-server.sh
+# Per tornare indietro, sempre da root (il nome esatto del file di copia lo stampa il comando sopra; lo script si copia da solo lì accanto):
+#      bash /root/fatturazione-chiavi/togli-chiavi-server.sh ripristina /root/fatturazione-chiavi/<file di copia>
 # Tocca solo il Secret fatturazione-api-secrets e solo le chiavi dell'elenco CHIAVI. Mai la chiave di cifratura, il DB, Keycloak o i token di n8n.
 # Legge solo i NOMI delle chiavi: nessun valore passa dallo schermo o dagli argomenti dei comandi. La copia di prima contiene segreti (permessi 600).
 # Ripetibile: ciò che è già tolto non si tocca. Se dopo il riavvio il servizio non è pronto o una prova non riesce, rimette il Secret di prima da solo.
@@ -203,6 +202,6 @@ echo
 echo "ESITO: OK tolte dal server: ${TOGLIERE[*]}. Il servizio è pronto e usa i valori del portale."
 echo "Per tornare indietro:"
 echo "  cd /root && bash $FISSO ripristina $COPIA"
-echo "Le versioni fino alla 0.2.4 non partono senza CLICKUP_TOKEN sul server: prima di rimettere una di quelle, ripristina."
+echo "La 0.2.4 non parte senza CLICKUP_TOKEN sul server: il ritorno (ritorno.sh) la rimette da questa copia, quindi non cancellarla finché può servire."
 echo "Quando il portale funziona da qualche giorno cancella la copia (contiene segreti):"
 echo "  shred -u $COPIA"

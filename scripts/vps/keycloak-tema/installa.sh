@@ -2,12 +2,10 @@
 # Tema delle pagine di accesso del realm p-gestione e permesso di incorniciarle dal portale (finestra dell'OTP, #188). Lo lancia ELIA sul VPS,
 # da una sessione già aperta come root (#208): niente sudo.
 #
-# Dal Mac, una volta (copia la cartella con lo script e il tema):
-#   cd /Users/elia/offline/REPO-locali/fatturazione-core && scp -r scripts/vps/keycloak-tema vps-se:
-# Sul VPS, da root, UN comando:
-#   bash /home/elia/keycloak-tema/installa.sh
-# Per tornare indietro:  bash /home/elia/keycloak-tema/installa.sh ritorna
-# Solo controllo:        bash /home/elia/keycloak-tema/installa.sh verifica
+# Arriva sul VPS dentro il pacchetto del rilascio (scripts/rilascio/mac.sh). Nella sessione root, UN comando:
+#   bash /root/fatturazione/0.2.5/keycloak-tema/installa.sh
+# Per tornare indietro:  bash /root/fatturazione/0.2.5/keycloak-tema/installa.sh ritorna
+# Solo controllo:        bash /root/fatturazione/0.2.5/keycloak-tema/installa.sh verifica
 #
 # Cosa cambia: un ConfigMap col tema, un volume di sola lettura sul Deployment keycloak (riavvio: TUTTI i login fermi per qualche minuto) e, nel solo
 # realm p-gestione, tema di accesso, lingua italiana e intestazioni frame-ancestors / X-Frame-Options. Gli altri realm non si toccano (#179).

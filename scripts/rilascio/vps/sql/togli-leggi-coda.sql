@@ -1,0 +1,2 @@
+) m;
+SELECT 'FINE';

@@ -15,13 +15,8 @@ Numero, anno, tipo, ref e payload restano non modificabili dal servizio; nessun 
 - Le verifiche 007 e 012 accettano il permesso in più.
 
 ## Come applicarla
-Dal **Mac**, con un backup fresco (`scripts/rilascio/backup-fresco.sh`):
-
-```
-cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/migra.sh 013_totale_data_documenti.sql
-```
-
-Esito atteso: `ESITO: OK 013_totale_data_documenti.sql`.
+La applica il rilascio 0.2.5 (`docs/deploy.manifest.md`): il comando sul VPS fa il backup, lancia il Job della 013 e la verifica. Lanciarlo e confermare è l'approvazione (#54.7).
+Il ritorno alla 0.2.4 la lascia applicata.
 
 ## Verifica
 Dal **Mac**, in sola lettura:

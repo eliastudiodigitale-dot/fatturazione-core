@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Applica SOLO configurazione e ingress (stessa immagine già in esecuzione) e riavvia il servizio. Dal Mac, lo lancia Elia:
 #   scripts/rilascio/correggi-config.sh
-# SI RIFIUTA se l'immagine in esecuzione sul VPS è diversa da quella scritta in k8s/app.yaml: cambiare versione si fa solo con rilascia.sh
+# SI RIFIUTA se l'immagine in esecuzione sul VPS è diversa da quella scritta in k8s/app.yaml: cambiare versione si fa solo con il rilascio di
+# docs/deploy.manifest.md
 # (con un'immagine non importata e la strategia Recreate il servizio resterebbe giù).
 # Mostra prima l'errore attuale del pod, poi applica, aspetta il riavvio e controlla /readyz e il certificato HTTPS. Chiede la password di sudo del VPS (#172).
 set -euo pipefail
@@ -17,7 +18,7 @@ cat >> "$CORPO" <<'EOF'
 IN_USO=$($K -n platform get deployment fatturazione-core -o jsonpath='{.spec.template.spec.containers[0].image}')
 NEL_REPO=$(sed -n 's/^ *image: *\(fatturazione-core:[^ ]*\).*/\1/p' "$D/app.yaml")
 if [ -z "$IN_USO" ] || [ "$IN_USO" != "$NEL_REPO" ]; then
-  echo "STOP: sul VPS gira '$IN_USO', k8s/app.yaml dice '$NEL_REPO'. Non applico nulla: per cambiare versione usa scripts/rilascio/rilascia.sh."
+  echo "STOP: sul VPS gira '$IN_USO', k8s/app.yaml dice '$NEL_REPO'. Non applico nulla: per cambiare versione segui docs/deploy.manifest.md (scripts/rilascio/mac.sh)."
   exit 1
 fi
 echo "== errore attuale (ultime righe del log)"

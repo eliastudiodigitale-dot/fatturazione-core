@@ -1,4 +1,4 @@
-// Rilascio 0.2.4: controlli su manifest, script di rilascio e guida. Nessuno script di rilascio viene lanciato e nulla esce dal computer:
+// Rilascio 0.2.5: controlli su manifest, vecchi script di rilascio e guida (il pacchetto nuovo è in pacchetto-rilascio.test.ts). Nessuno script di rilascio viene lanciato e nulla esce dal computer:
 // si controlla la sintassi (bash -n), si provano in locale i pezzi puri (awk, funzioni di verifica con un kubectl finto) e si carica la ConfigMap con caricaConfig.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -376,13 +376,13 @@ esac`);
     const corpo = join(radice, 'corpo-remoto');
     writeFileSync(corpo, '');
     finto('scp', `cat "$2" >> '${corpo}'`);
-    const r = spawnSync('bash', [join(radice, 'scripts/rilascio/rilascia.sh'), '0.2.4', fase], {
+    const r = spawnSync('bash', [join(radice, 'scripts/rilascio/rilascia.sh'), '0.2.5', fase], {
       encoding: 'utf8',
       env: { ...process.env, PATH: `${join(radice, 'bin')}:${process.env.PATH}`, TMPDIR: radice, ETICHETTA: stato.etichetta ?? 'abc123 amd64', INVIO_ROTTO: stato.invioRotto ? '1' : '', SENZA_IMMAGINE: stato.senzaImmagine ? '1' : '' },
     });
     return { ...r, chiamate: readFileSync(chiamate, 'utf8'), corpo: readFileSync(corpo, 'utf8') };
   };
-  const RIPRENDI = 'cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/rilascia.sh 0.2.4 invia';
+  const RIPRENDI = 'cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/rilascia.sh 0.2.5 invia';
 
   it('prepara: si collega prima dei test e mette il commit nell’etichetta dell’immagine', () => {
     const r = fasi('prepara');
@@ -404,9 +404,9 @@ esac`);
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(r.chiamate).toContain('docker save');
     // La riga d'esito remota dice la fase davvero lanciata, che deve arrivare al corpo remoto (dove vale set -u).
-    expect(r.corpo).toContain('TAG=0.2.4 COMMIT=abc123 FASE=invia\n');
+    expect(r.corpo).toContain('TAG=0.2.5 COMMIT=abc123 FASE=invia\n');
     expect(r.corpo).toContain('echo "ESITO: OK $FASE $TAG (commit');
-    expect(fasi('prepara').corpo).toContain('TAG=0.2.4 COMMIT=abc123 FASE=prepara\n');
+    expect(fasi('prepara').corpo).toContain('TAG=0.2.5 COMMIT=abc123 FASE=prepara\n');
     expect(r.chiamate).not.toMatch(/npm |docker build/);
     expect(fasi('invia', { invioRotto: true }).stdout).toContain(RIPRENDI);
   });
@@ -626,29 +626,6 @@ ${corpo}`], { encoding: 'utf8', env: { ...process.env, IMMAGINE: immagine, REPLI
     }
   });
 
-  it('il comando di ritorno della guida legge la versione dal salvataggio e cambia solo l’immagine', () => {
-    const comando = /ssh -t vps-se '(P=\$\(sed [^']*)'/.exec(leggi('docs/deploy.manifest.md'))![1]!;
-    const casa = mkdtempSync(join(DIR, 'ritorno-'));
-    mkdirSync(join(casa, 'rilascio-fatturazione'));
-    writeFileSync(join(casa, 'rilascio-fatturazione/0.2.4.backup'), `${casa}\n`);
-    writeFileSync(join(casa, 'deployment.yaml'), '    a: {"image":"fatturazione-core:9.9.9"}\n        image: docker.io/library/fatturazione-core:0.2.3\n');
-    const r = spawnSync('bash', ['-c', `sudo() { echo "$*"; }\n${comando}`], { encoding: 'utf8', env: { ...process.env, HOME: casa } });
-    expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout.split('\n')[0]).toBe('k3s kubectl -n platform set image deployment/fatturazione-core app=fatturazione-core:0.2.3');
-  });
-
-  it('la guida torna indietro in quest’ordine: log, immagine, attesa; mai sotto la 0.2.2', () => {
-    const t = leggi('docs/deploy.manifest.md');
-    const parte = t.slice(t.indexOf('## Ritorno alla versione di prima'), t.indexOf('## Lezioni'));
-    const comandi = [...parte.matchAll(/```\n([\s\S]*?)```/g)].map((m) => m[1]!);
-    expect(comandi).toHaveLength(3);
-    ['logs deployment/', 'set image', 'rollout status'].forEach((x, i) => expect(comandi[i]).toContain(x));
-    expect(parte).toContain('Mai la 0.2.1');
-    expect(parte).toContain('La versione di prima è la **0.2.3**');
-    expect(parte).toContain('testo fiscale');
-    expect(parte).toContain('"pagato"');
-  });
-
   it.each(SCRIPT.filter((f) => f !== 'lib-remoto.sh'))('%s si lancia a mano: è eseguibile', (f) => {
     expect(statSync(new URL(`../scripts/rilascio/${f}`, import.meta.url)).mode & 0o111).toBe(0o111);
   });
@@ -689,11 +666,11 @@ const DATI = Object.fromEntries(
   [...APP.slice(APP.indexOf('kind: ConfigMap')).matchAll(/^ {2}([A-Z][A-Z0-9_]*): "([^"]*)"/gm)].map((m) => [m[1]!, m[2]!]),
 );
 
-describe('controlli statici di rilascia.sh 0.2.4 sul repo (lo script non viene eseguito)', () => {
-  it('package.json e package-lock.json hanno la versione 0.2.4', () => {
-    expect(JSON.parse(leggi('package.json')).version).toBe('0.2.4');
+describe('controlli statici sul repo per il rilascio', () => {
+  it('package.json e package-lock.json hanno la versione 0.2.5', () => {
+    expect(JSON.parse(leggi('package.json')).version).toBe('0.2.5');
     const lock = JSON.parse(leggi('package-lock.json'));
-    expect([lock.version, lock.packages[''].version]).toEqual(['0.2.4', '0.2.4']);
+    expect([lock.version, lock.packages[''].version]).toEqual(['0.2.5', '0.2.5']);
   });
 
   it('il catalogo delle Variabili non ha più BREVO_SMTP_* né BREVO_MITTENTE_* (#153); BREVO_API_KEY resta', () => {
@@ -711,7 +688,7 @@ describe('controlli statici di rilascia.sh 0.2.4 sul repo (lo script non viene e
   });
 });
 
-describe('k8s/app.yaml per la 0.2.4', () => {
+describe('k8s/app.yaml per la 0.2.5', () => {
   const finto = 'x'.repeat(40);
   const env = {
     ...DATI,
@@ -731,8 +708,8 @@ describe('k8s/app.yaml per la 0.2.4', () => {
     DASHBOARD_SESSION_SECRET: finto,
   };
 
-  it('immagine 0.2.4', () => {
-    expect(APP).toMatch(/^ +image: fatturazione-core:0\.2\.4( |$)/m);
+  it('immagine 0.2.5', () => {
+    expect(APP).toMatch(/^ +image: fatturazione-core:0\.2\.5( |$)/m);
   });
 
   it('ConfigMap più Secret danno una configurazione completa: portale, clienti, flussi automatici spenti', () => {
@@ -770,11 +747,14 @@ describe('docs/deploy.manifest.md', () => {
   const GUIDA = leggi('docs/deploy.manifest.md');
   const blocchi = [...GUIDA.matchAll(/^```[a-z]*\n([\s\S]*?)^```/gm)].map((m) => m[1]!);
 
-  it('ogni blocco di comandi ha sintassi valida e parte dalla cartella del progetto', () => {
+  it('ogni blocco ha sintassi valida: sul Mac parte dalla cartella del progetto, sul VPS dal pacchetto e senza sudo', () => {
     expect(blocchi.length).toBeGreaterThan(7);
     for (const b of blocchi) {
       expect(sintassi(b).stderr).toBe('');
-      expect(b).toMatch(/^cd \/Users\/elia\/offline\/REPO-locali\/fatturazione-core && /);
+      expect(b).toMatch(/^(cd \/Users\/elia\/offline\/REPO-locali\/fatturazione-core && |bash \/root\/fatturazione\/0\.2\.5\/)/);
+      // Unica eccezione: il comando che apre la sessione root dal Mac (una sola password, all'apertura).
+      if (b.includes('ssh -t')) expect(b.trim()).toBe("cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo -i'");
+      else expect(b).not.toContain('sudo');
     }
   });
 
@@ -784,22 +764,26 @@ describe('docs/deploy.manifest.md', () => {
 
   it('gli script citati nei comandi esistono', () => {
     const citati = [...blocchi.join('\n').matchAll(/scripts\/[a-z]+\/[A-Za-z0-9_-]+\.sh/g)].map((m) => m[0]);
-    expect(citati.length).toBeGreaterThan(5);
+    expect(citati).toContain('scripts/rilascio/mac.sh');
     for (const c of citati) expect(existsSync(new URL(`../${c}`, import.meta.url)), c).toBe(true);
+    // gli script del pacchetto lanciati sul VPS esistono nel repo, nel posto da cui mac.sh li prende
+    const pacchetto = [...blocchi.join('\n').matchAll(/bash \/root\/fatturazione\/0\.2\.5\/([A-Za-z/-]+\.sh)/g)].map((m) => m[1]!);
+    for (const c of pacchetto) expect(existsSync(new URL(`../scripts/rilascio/vps/${c}`, import.meta.url)) || existsSync(new URL(`../scripts/vps/${c}`, import.meta.url)), c).toBe(true);
+    for (const c of ['rilascio.sh', 'ritorno.sh', 'pulizia.sh', 'togli-prova.sh', 'togli-chiavi-server.sh', 'keycloak-tema/installa.sh']) expect(pacchetto).toContain(c);
   });
 
-  it('ordine: push, confronto della configurazione, prepara, invia, controlla, documenti, backup, applica, verifica', () => {
+  it('ordine: push, comando del Mac, rilascio sul VPS, ritorno, passi dopo', () => {
     const t = blocchi.join('\n');
-    const passi = ['push origin', 'confronta-config.sh', 'rilascia.sh 0.2.4 prepara', 'rilascia.sh 0.2.4 invia', 'rilascia.sh 0.2.4 controlla', 'documenti.sh', 'backup-fresco.sh', 'rilascia.sh 0.2.4 applica', 'verifica.sh'];
+    const passi = ['push origin', 'mac.sh 0.2.5', '0.2.5/rilascio.sh', '0.2.5/ritorno.sh', 'keycloak-tema/installa.sh', 'togli-chiavi-server.sh', 'pulizia.sh', 'togli-prova.sh'];
     const posizioni = passi.map((p) => t.indexOf(p));
     expect(posizioni.every((p) => p >= 0)).toBe(true);
     expect(posizioni).toEqual([...posizioni].sort((a, b) => a - b));
   });
 
-  it('nessuna migrazione, nessun rollback del database, nessun fermo, backup obbligatorio; la guida 0.2.0 è segnata come storico', () => {
-    expect(blocchi.join('\n')).not.toMatch(/migra\.sh|rollback-0|delete ingress|--replicas/);
-    expect(GUIDA).toContain('Backup fresco (obbligatorio)');
-    expect(GUIDA).toContain('le righe inserite non si cancellano');
+  it('niente rollback del database né passi a mano sul cluster; controllo in ClickUp prima; la guida 0.2.0 è segnata come storico', () => {
+    expect(blocchi.join('\n')).not.toMatch(/migra\.sh|rollback-0|delete ingress|--replicas|set image/);
+    expect(GUIDA).toContain('nessuna task deve avere la casella fattura spuntata e `nr-fattura` vuoto');
+    expect(GUIDA).toContain('migrazione 013');
     expect(leggi('docs/rilascio-0.2.0.md').split('\n')[0]).toMatch(/STORICO, NON ESEGUIRE/);
   });
 });
