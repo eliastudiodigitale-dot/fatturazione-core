@@ -35,6 +35,10 @@ export interface Config {
     cache: { ttlMs: number; maxVecchioMs: number; maxElementi: number; ricaricaCompletaMs: number };
   };
   worker: { interniSec: number; esterniSec: number; attesaClickupMin: number };
+  /** ClickUp configurato tranne il token (né sul server né, dopo il caricamento delle Variabili, nel portale): il servizio parte e resta bloccato (#4, #210). */
+  clickupSenzaToken?: boolean;
+  /** Dove provare una Chiave API ClickUp prima di salvarla (#210): la lista delle fatture. Presente con la lista, anche senza token. */
+  clickupProva?: { apiUrl: string; lista: string };
   /** Clienti su ClickUp (#42, #67): attivo solo con ClickUp configurato e la lista Clienti. */
   crm?: CrmConfig;
   /** Ticketing in ClickUp: presente solo con ClickUp configurato (default sulle liste reali, CLICKUP_LIST_ID_TICKET e CLICKUP_LIST_ID_PACCHETTI). */
@@ -358,7 +362,10 @@ export function caricaConfig(env: Env = process.env): Config {
   const cc = opt(env, 'CLICKUP_CAMPO_CHIAVE_ID');
   // Configurazione ClickUp a metà = errore di avvio, non "ClickUp spento" in silenzio.
   const parzialeCu = [ct, lf, lp, cc].filter(Boolean).length;
-  if (parzialeCu > 0 && parzialeCu < 4) throw new Error('ClickUp configurato a metà: servono CLICKUP_TOKEN, CLICKUP_LIST_ID_FATTURA, CLICKUP_LIST_ID_PROFORMA e CLICKUP_CAMPO_CHIAVE_ID');
+  if (lf) cfg.clickupProva = { apiUrl: opt(env, 'CLICKUP_API_URL') ?? 'https://api.clickup.com/api/v2', lista: lf };
+  // Unica eccezione (#210): manca solo il token, che può stare nel portale (DB). Senza, ClickUp è spento e la numerazione resta bloccata (#4).
+  if (!ct && lf && lp && cc) cfg.clickupSenzaToken = true;
+  else if (parzialeCu > 0 && parzialeCu < 4) throw new Error('ClickUp configurato a metà: servono CLICKUP_TOKEN, CLICKUP_LIST_ID_FATTURA, CLICKUP_LIST_ID_PROFORMA e CLICKUP_CAMPO_CHIAVE_ID');
   if (ct && lf && lp && cc) {
     cfg.clickup = {
       token: ct,

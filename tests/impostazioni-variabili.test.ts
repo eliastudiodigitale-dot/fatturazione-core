@@ -9,7 +9,7 @@ import { firma } from '../src/dashboard-auth.js';
 import { admin, cfgTest, costruisci, logCatturato, logMuto, notificheFinte, poolApp, svuota } from './helpers.js';
 import { ENV_TEST } from './setup/env.js';
 import { PREDEFINITI_INTERRUTTORI } from '../src/api-impostazioni.js';
-import { caricaConfigAttiva } from '../src/variabili-attive.js';
+import { caricaConfigAttiva, statoSoloEnv } from '../src/variabili-attive.js';
 
 const pool = poolApp();
 afterAll(async () => {
@@ -48,17 +48,20 @@ const OWNER = cookie(['owner']);
 const scrive = { 'x-richiesta': 'portale', origin: URL_BASE };
 const P = '/dashboard/api/impostazioni/variabili';
 
-async function portale(o: { extra?: Record<string, string>; logger?: unknown } = {}) {
+async function portale(o: { extra?: Record<string, string>; logger?: unknown; vari?: Parameters<typeof costruisci>[0]['variabili'] } = {}) {
   const cfg = cfgTest({ ...ENV_DASH, ...ENV_CIFRATURA, ...o.extra });
   // L'utente come lo registra il portale al login: solo sub e ruoli, nessun nome (#76); chi ha scritto si mostra col sub.
   await admin.query(`INSERT INTO utenti_dashboard (sub, ruoli) VALUES ('sub-owner-1', '{owner}') ON CONFLICT (sub) DO NOTHING`);
-  const t = await costruisci({ pool, cfg, logger: o.logger });
+  const t = await costruisci({ pool, cfg, logger: o.logger, variabili: o.vari });
   return { ...t, cfg };
 }
 
 // Valori di prova, riconoscibili nei log e nelle risposte.
 const SEG = 'sk_prova_VALORE-SEGRETO-DI-PROVA-1234567890';
 const SEG2 = 'whsec_prova_ALTRO-VALORE-SEGRETO-0987654321';
+// Valori di prova con il prefisso richiesto dal controllo del formato (#210), composti per non somigliare a chiavi vere.
+const SEG_STRIPE = ['sk', 'prova', 'SECONDO-VALORE-DI-PROVA'].join('_');
+const SEG_CLICKUP = ['pk', 'prova', 'VALORE-DI-PROVA'].join('_');
 
 describe('configurazione della chiave di cifratura', () => {
   const base = ENV_TEST;
@@ -278,8 +281,8 @@ describe('segreti: sola scrittura', () => {
     const store = creaConfigStore(pool, cfg);
     expect(await store.leggiPerUso('STRIPE_API_KEY')).toBe(SEG);
     expect(await store.leggiPerUso('GC_API_TOKEN')).toBeUndefined(); // mai impostato
-    await app.inject({ method: 'PUT', url: `${P}/STRIPE_API_KEY`, headers: h, payload: { valore: SEG2 } });
-    expect(await store.leggiPerUso('STRIPE_API_KEY')).toBe(SEG2);
+    await app.inject({ method: 'PUT', url: `${P}/STRIPE_API_KEY`, headers: h, payload: { valore: SEG_STRIPE } });
+    expect(await store.leggiPerUso('STRIPE_API_KEY')).toBe(SEG_STRIPE);
     expect((await admin.query(`SELECT count(*)::int AS n FROM segreti`)).rows[0]!.n).toBe(1);
     // leggiPerUso vale solo per i segreti del catalogo
     await expect(store.leggiPerUso('TELEGRAM_CHAT_ID')).rejects.toMatchObject({ codice: 400 });
@@ -382,7 +385,7 @@ describe('limiti di lunghezza esposti alla pagina', () => {
     const corto = await app.inject({ method: 'PUT', url: `${P}/STRIPE_API_KEY`, headers: h, payload: { valore: 'a'.repeat(15) } });
     expect(corto.statusCode).toBe(400);
     expect(corto.body).toContain('almeno 16');
-    const giusto = await app.inject({ method: 'PUT', url: `${P}/STRIPE_API_KEY`, headers: h, payload: { valore: 'a'.repeat(16) } });
+    const giusto = await app.inject({ method: 'PUT', url: `${P}/STRIPE_API_KEY`, headers: h, payload: { valore: `sk_${'a'.repeat(13)}` } });
     expect(giusto.statusCode).toBe(200);
     expect(giusto.json()).toMatchObject({ lunghezza_min: 16 });
     const lungo = await app.inject({ method: 'PUT', url: `${P}/TELEGRAM_CHAT_ID`, headers: h, payload: { valore: '1'.repeat(41) } });
@@ -433,9 +436,9 @@ describe('chi ha scritto: prefisso fisso e sub, mai il nome', () => {
   }
 
   it('un utente non registrato in utenti_dashboard: si mostra il sub; lo stato resta corretto', async () => {
-    const { app } = await portale();
+    const { app } = await portale({ vari: { statoVariabili: statoSoloEnv({ CLICKUP_TOKEN: 'x' }, ['CLICKUP_TOKEN']) } }); // copia sul server: si può revocare (#210)
     const h = { ...cookie(['owner'], { sub: 'sub-sconosciuto' }), ...scrive };
-    expect((await app.inject({ method: 'PUT', url: `${P}/CLICKUP_TOKEN`, headers: h, payload: { valore: SEG } })).json()).toMatchObject({ impostata: true, impostata_da: 'sub-sconosciuto' });
+    expect((await app.inject({ method: 'PUT', url: `${P}/CLICKUP_TOKEN`, headers: h, payload: { valore: SEG_CLICKUP } })).json()).toMatchObject({ impostata: true, impostata_da: 'sub-sconosciuto' });
     expect((await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_TOKEN`, headers: h })).json()).toMatchObject({ impostata: false, revocata_da: 'sub-sconosciuto' });
     await app.close();
   });

@@ -2,7 +2,7 @@
 # Rilascio manuale di fatturazione-core (lo lancia solo Elia, dal Mac). Senza registry (decisione #23). Guida: docs/deploy.manifest.md.
 #   scripts/rilascio/rilascia.sh 0.2.4 prepara     test e build dal contenuto di HEAD, immagine per il VPS, import in k3s e protezione. Non cambia il servizio in funzione.
 #   scripts/rilascio/rilascia.sh 0.2.4 invia       solo se l'invio di `prepara` è caduto: rimanda l'immagine già costruita, se porta il commit di HEAD (senza rifare i test).
-#   scripts/rilascio/rilascia.sh 0.2.4 controlla   stesso commit, immagini (nuova e in funzione) presenti e protette, Secret presenti. Sola lettura.
+#   scripts/rilascio/rilascia.sh 0.2.4 controlla   stesso commit, immagini (nuova e in funzione) presenti e protette, Secret presenti. Sola lettura (se CLICKUP_TOKEN non è nel Secret lancia un Job che legge il DB).
 #   scripts/rilascio/rilascia.sh 0.2.4 applica     verifica le migrazioni 005, 007, 008, 010, 012, salva la configurazione attuale, applica i manifest, attende /readyz.
 # Questo script non tocca il database (nessuna migrazione nuova: la 012 è già applicata) e il ritorno è solo l'immagine precedente.
 # Le immagini si proteggono (io.cri-containerd.pinned): sopra il 70% di disco il kubelet cancella quelle non in uso.
@@ -154,6 +154,14 @@ SET TRANSACTION READ ONLY;
 SELECT CASE WHEN count(*) = 4 THEN 'OK ' ELSE 'KO ' END || 'migrazione 005: tabelle utenti_dashboard, risposte_rapide, sla_business, sla_piani'
   FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('utenti_dashboard', 'risposte_rapide', 'sla_business', 'sla_piani');
 SQL
+# Usato solo se CLICKUP_TOKEN non è nel Secret (#210): deve essere salvata nel portale. Sola lettura, nessun valore.
+metti_file verifica_token.sql <<'SQL'
+SET TRANSACTION READ ONLY;
+\pset tuples_only on
+\pset format unaligned
+SELECT CASE WHEN count(*) = 1 THEN 'OK ' ELSE 'KO ' END || 'Chiave API ClickUp salvata nel portale'
+  FROM segreti WHERE chiave = 'CLICKUP_TOKEN' AND left(impostata_da, 2) <> 'r:';
+SQL
 corpo_protetta
 cat >> "$CORPO" <<'EOF'
 APPLICATI=0
@@ -197,12 +205,19 @@ richiedi() {
   chiavi "$s" || { echo "MANCA il Secret $s"; MANCA=1; return 0; }
   for k in "$@"; do grep -qx "$k" "$D/chiavi" || { echo "MANCA $k nel Secret $s"; MANCA=1; }; done
 }
-richiedi fatturazione-api-secrets N8N_TOKEN DASHBOARD_TOKEN OWNER_TOKEN CLICKUP_TOKEN KEYCLOAK_CLIENT_SECRET DASHBOARD_SESSION_SECRET
+richiedi fatturazione-api-secrets N8N_TOKEN DASHBOARD_TOKEN OWNER_TOKEN KEYCLOAK_CLIENT_SECRET DASHBOARD_SESSION_SECRET
+SENZA_TOKEN=0
+grep -qx CLICKUP_TOKEN "$D/chiavi" || SENZA_TOKEN=1
 for k in STRIPE_API_KEY STRIPE_WEBHOOK_SECRET GC_API_TOKEN GC_WEBHOOK_SECRET TELEGRAM_BOT_TOKEN; do
   grep -qx "$k" "$D/chiavi" || echo "ATTENZIONE: $k non è nel Secret (va bene solo se è già salvata dal portale)"
 done
 richiedi fatturazione-cifratura cifratura
 richiedi fatturazione-secrets PG_DB PG_USER PG_PASS APP_PG_USER APP_PG_PASS
+# La copia sul server si può togliere (scripts/vps/togli-chiavi-server.sh): allora la chiave deve essere nel portale.
+if [ "$SENZA_TOKEN" = 1 ]; then
+  echo "== CLICKUP_TOKEN non è nel Secret: controllo che sia salvata nel portale"
+  verifica_sql verifica_token.sql || { echo "MANCA CLICKUP_TOKEN: non è nel Secret fatturazione-api-secrets né salvata nel portale"; MANCA=1; }
+fi
 [ "$MANCA" = 0 ] || { echo "STOP: mancano dei Secret. Non ho cambiato nulla."; exit 1; }
 if [ "$FASE" = controlla ]; then echo "ESITO: OK controlla $TAG (commit, immagini protette e Secret)"; exit 0; fi
 
@@ -248,6 +263,14 @@ ritorno() {
   local n
   echo
   echo "== IL RILASCIO NON È RIUSCITO. Non ho annullato nulla. Manda questo output e NON andare avanti."
+  if [ "$SENZA_TOKEN" = 1 ]; then
+    case "${PREC##*:}" in
+      0.1.* | 0.2.[0-4])
+        echo "ATTENZIONE: la versione di prima ($PREC) non parte senza CLICKUP_TOKEN nel Secret. PRIMA di rimetterla, ripristina il Secret dalla copia"
+        echo "fatta da togli-chiavi-server.sh (sul VPS, da root: cd /root && bash /root/fatturazione-chiavi/togli-chiavi-server.sh ripristina <file>, file in /root/fatturazione-chiavi)."
+        ;;
+    esac
+  fi
   # Dalla 0.2.2 in poi la versione di prima conosce le righe prese da ClickUp e il database è lo stesso: si rimette l'immagine senza contare nulla.
   case "${PREC##*:}" in
     0.1.* | 0.2.0 | 0.2.1) ;;
@@ -351,7 +374,11 @@ non_pronto() {
 attendi_pronto() {
   local i
   for ((i = 0; i < 20; i++)); do
-    if $K -n platform rollout status deployment/fatturazione-core --timeout=15s > "$D/rollout" 2>&1; then cat "$D/rollout"; return 0; fi
+    # Il pod è pronto anche a numerazione ferma (#210): il rollout riuscito non basta, serve /readyz.
+    if $K -n platform rollout status deployment/fatturazione-core --timeout=15s > "$D/rollout" 2>&1; then
+      if $K -n platform get --raw "/api/v1/namespaces/platform/services/fatturazione-core:http/proxy/readyz" >/dev/null 2>&1; then cat "$D/rollout"; return 0; fi
+      sleep 15
+    fi
     leggi_blocco "$((SECONDS - INIZIO + 5))"
     case "$BLOCCO" in campi | numeri | forza | altro) break ;; esac
   done

@@ -47,7 +47,7 @@ export interface DepsApp {
   /** Aggiornamento automatico da ClickUp (#191): creato e pianificato da src/index.ts. */
   allineamento?: DepsDashboard['allineamento'];
   /** Variabili attive (#91, #100): store condiviso, stato delle variabili in uso, riavvio automatico e verifica delle integrazioni. Opzionali: senza, il portale funziona come prima. */
-  variabili?: Pick<DepsDashboard, 'configStore' | 'statoVariabili' | 'riavvio' | 'verificaIntegrazioni' | 'rotazioneChiave'>;
+  variabili?: Pick<DepsDashboard, 'configStore' | 'statoVariabili' | 'riavvio' | 'verificaIntegrazioni' | 'rotazioneChiave' | 'provaChiaveClickUp'>;
 }
 
 declare module 'fastify' {
@@ -175,6 +175,11 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
     req.chiamante = chi;
   };
   const tutti: Chiamante[] = ['n8n', 'dashboard', 'owner'];
+
+  // A servizio bloccato il pod riceve traffico (la prontezza k8s è /healthz, #210): le API dei documenti e i webhook restano chiusi come quando non lo riceveva.
+  app.addHook('onRequest', async (req, reply) => {
+    if (blocco.bloccato && req.routeOptions.url?.startsWith('/v1/')) return reply.code(503).send({ errore: 'servizio in modalità bloccata' });
+  });
 
   // --- salute
   app.get('/healthz', async () => ({ ok: true }));
@@ -384,6 +389,8 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
 
     wh.post('/webhooks/stripe', async (req, reply) => {
       if (!deps.stripe || !cfg.pagamentiTipo) return reply.code(404).send();
+      // Bloccato: 503 e nulla in coda, il fornitore ritenta.
+      if (blocco.bloccato) return reply.code(503).send();
       if (!limiteWebhook('stripe')) return reply.code(429).send();
       const firma = req.headers['stripe-signature'];
       let ev: Awaited<ReturnType<StripeApi['verifica']>>;
@@ -401,6 +408,7 @@ export async function creaApp(deps: DepsApp): Promise<FastifyInstance> {
 
     wh.post('/webhooks/gocardless', async (req, reply) => {
       if (!cfg.gocardless || !cfg.pagamentiTipo) return reply.code(404).send();
+      if (blocco.bloccato) return reply.code(503).send();
       if (!limiteWebhook('gocardless')) return reply.code(429).send();
       const body = req.body as Buffer;
       const firma = req.headers['webhook-signature'];

@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import type { Tipo, TipoLista } from './config.js';
-import { listeUniche, type ClickUpApi } from './clickup.js';
+import { ErroreClickUp, listeUniche, type ClickUpApi } from './clickup.js';
 import { campiNumerazioneAssenti } from './clickup-campi.js';
 import type { Notificatore } from './notifiche.js';
 
@@ -26,6 +26,34 @@ export class Blocco {
       this.motivo = '';
     }
   }
+}
+
+/** Perché ClickUp mancante blocca (#4, #210). AVVIO_SENZA_CLICKUP non vale quando manca solo la chiave: i numeri a mano esistono e non si possono confrontare. */
+export function problemaSenzaClickUp(cfg: { avvioSenzaClickup?: boolean; clickupSenzaToken?: boolean }, haClickUp: boolean, motivoChiave?: string): string | undefined {
+  if (haClickUp || (cfg.avvioSenzaClickup && !cfg.clickupSenzaToken)) return undefined;
+  return motivoChiave ?? 'ClickUp non configurato: impossibile confrontare i numeri già usati';
+}
+
+/** Il controllo dei contatori è andato in errore: il motivo del blocco e la causa dell'avviso. Mai il messaggio di ClickUp nella causa. */
+export function motivoControlloFallito(e: unknown): { problema: string; causa: string } {
+  if (e instanceof ErroreClickUp && [401, 403, 404].includes(e.status)) {
+    const t = `la Chiave API ClickUp è rifiutata o non vede le liste (HTTP ${e.status})`;
+    return { problema: t, causa: t };
+  }
+  return { problema: `controllo non eseguibile: ${(e as Error).message}`, causa: 'controllo contatori non eseguibile (DB o ClickUp non raggiungibili)' };
+}
+
+/** La riga in cima al portale a servizio bloccato, secondo la causa vera (#210). Nessun dettaglio tecnico. */
+export function messaggioBlocco(motivo: string): string {
+  const fermo = (t: string) => `Numerazione ferma: ${t}`;
+  if (motivo.includes('FORZA_BLOCCO')) return fermo('blocco acceso a mano nella configurazione');
+  if (motivo.includes('non si leggono (database)')) return fermo('le variabili del portale non si leggono (database), il servizio riprova da solo');
+  if (motivo.includes('Chiave API ClickUp')) return fermo('controlla la Chiave API ClickUp');
+  if (motivo.includes('campi della numerazione')) return fermo('in ClickUp mancano campi della numerazione (vedi Avvisi)');
+  if (motivo.includes('massimo trovato')) return fermo('il contatore è indietro rispetto a un numero già usato (vedi Avvisi)');
+  if (motivo.includes('ClickUp non configurato')) return fermo('ClickUp non è configurato');
+  if (motivo === 'avvio') return fermo('controllo all’avvio in corso');
+  return fermo('il controllo dei numeri non riesce (ClickUp o database), il servizio riprova ogni minuto');
 }
 
 /** Campi della numerazione che una lista non ha più: nome della lista letto da ClickUp (l'id se non si legge) e ruoli dei campi. */

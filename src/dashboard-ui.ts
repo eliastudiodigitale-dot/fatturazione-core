@@ -57,6 +57,13 @@ function carica(soloHash){
   Promise.resolve(p).then(function(){var v=$('#vista');v.removeAttribute('aria-busy');v.classList.remove('vista-in');void v.offsetWidth;v.classList.add('vista-in');}).catch(errVista);
   window.scrollTo(0,0);
 }
+/** La riga «Numerazione ferma» in cima a ogni pagina (#210); finché c'è si ricontrolla ogni 30 secondi. */
+function mostraFermo(m){
+  var b=$('#fermo'),t=m||'';
+  if(b.textContent!==t)b.textContent=t;
+  b.hidden=!t;
+  if(t)setTimeout(function(){api('/me').then(function(x){mostraFermo(x.numerazione_ferma);},function(){mostraFermo(t);});},30000);
+}
 function avvia(){
   Promise.all([api('/me'),api('/filtri'),api('/utenti').catch(function(){return {utenti:[]};}),api('/piani-sla')]).then(function(r){
     S.me=r[0];S.opz=r[1];S.utenti=r[2].utenti;S.piani=r[3];
@@ -65,6 +72,7 @@ function avvia(){
     S.otpFino=r[0].otp&&r[0].otp.attivo?(r[0].otp.valido?Date.now()+r[0].otp.residuo_s*1000:0):null;
     if(S.business&&S.opz.business.indexOf(S.business)<0)S.business='';
     disegnaBarra();
+    mostraFermo(S.me.numerazione_ferma);
     window.addEventListener('hashchange',function(){carica(true);});
     $('#modale').addEventListener('click',function(ev){if(ev.target===this)chiudiModale();});
     ripristinaRitorno();
@@ -83,7 +91,7 @@ export function paginaDashboard(nonce: string): string {
     `<!doctype html><html lang="it" data-tema="auto" data-densita="comoda"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
     `<meta name="color-scheme" content="light dark"><title>Gestione</title><style nonce="${nonce}">${CSS}</style></head><body>` +
     `<a class="salta" href="#vista">Vai al contenuto</a>` +
-    `<div id="app"><nav id="lato" aria-label="Menu principale"></nav><div id="corpo"><header id="barra"></header><main id="vista" tabindex="-1"><div class="vuoto" role="status">Caricamento…</div></main></div></div>` +
+    `<div id="app"><nav id="lato" aria-label="Menu principale"></nav><div id="corpo"><header id="barra"></header><div id="fermo" class="fermo" role="alert" hidden></div><main id="vista" tabindex="-1"><div class="vuoto" role="status">Caricamento…</div></main></div></div>` +
     `<aside id="dettaglio" hidden></aside><div id="modale" hidden></div><div id="otp" hidden></div><div id="palette" hidden></div><div id="espanso" hidden></div><div id="avviso" hidden></div>` +
     `<div id="annuncio" class="sr" role="status" aria-live="polite"></div><div id="allarme" class="sr" role="alert"></div>` +
     `<script nonce="${nonce}">(function(){${SCRIPT}})();</script></body></html>`

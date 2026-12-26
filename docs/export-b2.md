@@ -100,7 +100,7 @@ Solo **dopo il rilascio 0.2.0 con la 011**.
 
 **Prima di cominciare**, per gli accessi, deve essere fatto su Keycloak quanto scritto in `docs/keycloak-mfa.md`, passi 8 (eventi conservati 30 giorni) e 10 (client `gestione-lettura`).
 
-Portale > **Impostazioni** > **Variabili**, gruppo **Archivio su B2**.
+Portale > **Impostazioni** > **Variabili**, riquadro **Avanzate** in fondo, gruppo **Archivio su B2**.
 
 Prima i tre di Backblaze (con questi parte la copia del registro):
 

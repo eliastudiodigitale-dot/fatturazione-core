@@ -100,7 +100,7 @@ avviso_storico() {
   echo "Da fermo non funzionano: il portale; l'API dei documenti (n8n non riceve numeri); i webhook di Stripe e GoCardless (gli incassi non arrivano: i due fornitori"
   echo "ritentano solo per un tempo limitato, poi controlla nei loro pannelli); il flusso delle proforme, l'aggiornamento da ClickUp e gli avvisi."
   echo "Per riaccendere il servizio (serve anche subito prima di applicare la correzione), dal Mac:"
-  echo "  cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform scale deployment/fatturazione-core --replicas=1 && sudo k3s kubectl -n platform rollout status deployment/fatturazione-core --timeout=300s'"
+  echo "  cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo k3s kubectl -n platform scale deployment/fatturazione-core --replicas=1 && sudo k3s kubectl -n platform rollout status deployment/fatturazione-core --timeout=300s && if sudo timeout 300 sh -c \"until k3s kubectl -n platform get --raw /api/v1/namespaces/platform/services/fatturazione-core:http/proxy/readyz >/dev/null 2>&1; do sleep 5; done\"; then echo PRONTO; else echo NON PRONTO: la numerazione è ferma; false; fi'"
 }
 PREAMBOLO
 }

@@ -292,16 +292,21 @@ describe('GoCardless', () => {
 });
 
 describe('Guasti e modalità bloccata', () => {
-  it('servizio bloccato: il webhook viene accettato e messo in coda; allo sblocco il documento nasce', async () => {
+  it('servizio bloccato: il webhook risponde 503 e nulla va in coda; allo sblocco il rinvio del fornitore fa nascere il documento (#210)', async () => {
     const { app, blocco, eventi } = await sistema({ sbloccato: false });
     const b = batchGc([{ id: 'EVb1', pay: 'PMb1' }]);
-    const r = await app.inject({ method: 'POST', url: '/webhooks/gocardless', headers: { 'webhook-signature': firmaG(b) }, payload: b });
-    expect(r.statusCode).toBe(204);
-    await new Promise((x) => setTimeout(x, 200));
-    expect(await q('SELECT count(*)::int AS n FROM documenti')).toEqual([{ n: 0 }]);
+    const invia = () => app.inject({ method: 'POST', url: '/webhooks/gocardless', headers: { 'webhook-signature': firmaG(b) }, payload: b });
+    expect((await invia()).statusCode).toBe(503);
+    const s = JSON.stringify(invoice('inB1'));
+    const inviaS = () => app.inject({ method: 'POST', url: '/webhooks/stripe', headers: { 'stripe-signature': firmaS(s), 'content-type': 'application/json' }, payload: s });
+    expect((await inviaS()).statusCode).toBe(503);
+    expect(await q('SELECT count(*)::int AS n FROM eventi_ricevuti')).toEqual([{ n: 0 }]);
     blocco.esito([]);
-    expect(await eventi.riprendi()).toBe(1);
-    expect(await q('SELECT count(*)::int AS n FROM documenti')).toEqual([{ n: 1 }]);
+    expect(await eventi.riprendi()).toBe(0);
+    expect((await invia()).statusCode).toBe(204);
+    expect((await inviaS()).statusCode).toBe(200);
+    await new Promise((x) => setTimeout(x, 200));
+    expect(await q('SELECT count(*)::int AS n FROM documenti')).toEqual([{ n: 2 }]);
     await app.close();
   });
 

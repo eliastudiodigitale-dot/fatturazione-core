@@ -6,6 +6,7 @@ import type { Notificatore } from './notifiche.js';
 import type { SlaStore } from './sla.js';
 import { registraUtente } from './crm-ops.js';
 import { registraOperativo, type DepsOperativo } from './dashboard-api.js';
+import { messaggioBlocco } from './blocco.js';
 import { creaBloccoRifiuti, creaRateLimit } from './ratelimit.js';
 import { reteDi } from './notifiche.js';
 import { registraLetture } from './api-crm.js';
@@ -39,6 +40,7 @@ export interface DepsDashboard {
   riavvio?: DepsOperativo['riavvio'];
   verificaIntegrazioni?: DepsOperativo['verificaIntegrazioni'];
   rotazioneChiave?: DepsOperativo['rotazioneChiave'];
+  provaChiaveClickUp?: DepsOperativo['provaChiaveClickUp'];
   /** Prove: finto Keycloak e orologio. */
   fetchFn?: typeof fetch;
   /** Prove: finto Gotenberg (PDF delle proforme, #110). */
@@ -325,7 +327,8 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
     const s = req.sessione!;
     const a = ambitoDiSessione(s);
     // sub: la pagina controlla che dopo il codice OTP la persona sia la stessa; accesso_origine: l'unico altro sito da cui accetta messaggi (il riquadro).
-    return { sub: s.sub, accesso_origine: origineAccesso, nome: s.nome, email: s.email, ruoli: s.ruoli, business: a.business, soldi: a.soldi, permessi: permessiDiSessione(s), otp: { ...statoOtp(s, ora()), attivo: otpAttivo } };
+    return { sub: s.sub, accesso_origine: origineAccesso, nome: s.nome, email: s.email, ruoli: s.ruoli, business: a.business, soldi: a.soldi, permessi: permessiDiSessione(s), otp: { ...statoOtp(s, ora()), attivo: otpAttivo },
+      ...(d.blocco?.bloccato ? { numerazione_ferma: messaggioBlocco(d.blocco.motivo ?? '') } : {}) };
   });
 
   // Clienti dei documenti (S3-D) e clienti del CRM (S3-B): un'istanza sola, letta da ClickUp e mai salvata (#59, #74).
@@ -341,5 +344,5 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
   const emailCrm = creaServizioEmailCrm({ pool: d.pool, portale: d.clickup, cfg: d.appCfg, lead: pipeline, clienti: ambitoClienti, log: app.log });
   const duplicati = creaClientiDuplicati({ portale: d.clickup, ambito: ambitoClienti });
   registraLetture(app, { pool: d.pool, clienti: clientiCrm, ticket, clickup: d.clickup, identitaDi: (req) => req.sessione!.email ?? req.sessione!.nome }, '/dashboard/api', [richiediSessione], (req) => ambitoDiSessione(req.sessione!));
-  registraOperativo(app, { pool: d.pool, ticket, pipeline, emailCrm, duplicati, cfg: d.appCfg, notif: d.notif, sla: d.sla, blocco: d.blocco, allineamento: d.allineamento, transito: d.transito, clickup: d.clickup, clientiDocumenti, clientiCrm, clientiScrittura, configStore: d.configStore, statoVariabili: d.statoVariabili, riavvio: d.riavvio, verificaIntegrazioni: d.verificaIntegrazioni, rotazioneChiave: d.rotazioneChiave, gotenbergFetch: d.gotenbergFetch, email: d.email }, richiediSessione, cfg.urlBase);
+  registraOperativo(app, { pool: d.pool, ticket, pipeline, emailCrm, duplicati, cfg: d.appCfg, notif: d.notif, sla: d.sla, blocco: d.blocco, provaChiaveClickUp: d.provaChiaveClickUp, allineamento: d.allineamento, transito: d.transito, clickup: d.clickup, clientiDocumenti, clientiCrm, clientiScrittura, configStore: d.configStore, statoVariabili: d.statoVariabili, riavvio: d.riavvio, verificaIntegrazioni: d.verificaIntegrazioni, rotazioneChiave: d.rotazioneChiave, gotenbergFetch: d.gotenbergFetch, email: d.email }, richiediSessione, cfg.urlBase);
 }

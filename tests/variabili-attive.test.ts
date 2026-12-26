@@ -159,7 +159,7 @@ describe('variabili attive: overlay all’avvio', () => {
     expect(JSON.stringify(r.notif.lista)).not.toContain(NON_VALIDO);
   });
 
-  it('configurazione che non si carica: ripiego totale sull’ambiente, errore nel log e notifica, senza valori', async () => {
+  it('configurazione che non si carica: ripiego sull’ambiente più ciò che c’è solo nel portale e regge (#99, #210)', async () => {
     // ambiente senza ClickUp: un CLICKUP_TOKEN del portale da solo lascerebbe ClickUp "a metà" e caricaConfig lancia
     const senzaClickup = Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith('CLICKUP_')));
     const s = store();
@@ -167,12 +167,11 @@ describe('variabili attive: overlay all’avvio', () => {
     await s.set('CLICKUP_RPM', 61, ATTORE);
     await s.set('STRIPE_LIVEMODE', false, ATTORE);
     const r = await carica({ env: senzaClickup });
-    expect(r.cfg).toBe(r.cfgEnv); // tutto l'ambiente: nemmeno i valori buoni del portale restano in uso
-    expect(r.cfg.clickup).toBeUndefined();
-    expect(r.cfg.stripe?.livemode).toBe(true);
+    expect(r.cfg.clickup).toBeUndefined(); // il gruppo che non regge resta fuori
+    expect(r.cfg.stripe?.livemode).toBe(false); // le voci buone che sul server non ci sono non si perdono
     expect(r.stato.ripiego).toBe(true);
-    expect(r.stato.daDb.size).toBe(0);
-    expect(origineDi(r.stato, 'STRIPE_LIVEMODE')).toBe('nessuna');
+    expect(r.stato.daDb.has('CLICKUP_TOKEN')).toBe(false);
+    expect(origineDi(r.stato, 'STRIPE_LIVEMODE')).toBe('db');
     const err = r.l.voci.find((v) => (v.o as { evento?: string }).evento === 'variabili_ripiego');
     expect(err?.livello).toBe('error');
     expect(r.notif.lista.map((n) => n.codice)).toEqual(['variabili_ripiego']);

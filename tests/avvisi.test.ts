@@ -272,7 +272,7 @@ describe('Telegram: solo i critici, con la soluzione e il comando', () => {
     expect(m.indexOf('commit -m')).toBeLessThan(m.indexOf('commit da inviare'));
     expect(m).not.toContain('togli-campo');
     expect(m.length).toBeLessThanOrEqual(MAX_TELEGRAM);
-    expect(m).toContain('readyz 503');
+    expect(m).toContain('Numerazione ferma');
     expect(m).not.toContain('riallinea');
     expect(m).toContain('campi: Anno, nr-fattura');
     const [r, ...altre] = await righe();

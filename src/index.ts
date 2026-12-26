@@ -2,12 +2,13 @@ import { creaControlloFatture } from './fattura-controllo.js';
 import { opDaApi } from './fattura-sdi.js';
 import { caricaConfig, riassuntoConfig } from './config.js';
 import { creaPool } from './db.js';
-import { caricaConfigAttiva } from './variabili-attive.js';
+import { caricaConfigAttiva, motivoSenzaChiaveClickUp, riavviaSeTornateLeggibili } from './variabili-attive.js';
 import { LavoriInVolo, creaArresto, creaPianificatore } from './ciclo-vita.js';
 import { auditRiavvio, creaRiavvio } from './riavvio.js';
 import { creaVerificaIntegrazioni } from './integrazioni.js';
+import { creaProvaChiaveClickUp } from './prova-chiave-clickup.js';
 import { transitoProcesso } from './transito.js';
-import { Blocco, avvisaBlocco, controlloContatori, type CampiAssenti } from './blocco.js';
+import { Blocco, avvisaBlocco, controlloContatori, motivoControlloFallito, problemaSenzaClickUp, type CampiAssenti } from './blocco.js';
 import { creaApp } from './app.js';
 import { creaEventi, type Elaboratore } from './eventi.js';
 import { creaNotificatore } from './notifiche.js';
@@ -71,6 +72,8 @@ const riavvio = creaRiavvio({
   audit: auditRiavvio(pool),
 });
 const verificaIntegrazioni = creaVerificaIntegrazioni({ cfg, stato: statoVariabili, clickup });
+// La Chiave API ClickUp si prova sulla lista delle fatture prima di salvarla (#210).
+const provaChiaveClickUp = cfg.clickupProva ? creaProvaChiaveClickUp(cfg.clickupProva) : undefined;
 
 // Chiave principale (#157.4, #157.5, #161): in produzione si legge dal file montato di sola lettura; le variabili d'ambiente sono solo un ripiego per locale e prove.
 if (cfg.cifratura?.origine === 'env' && process.env['NODE_ENV'] === 'production') boot.warn({ evento: 'cifratura_da_ambiente' }, 'chiave principale letta da variabili d’ambiente: in produzione va nel file montato 0400 (docs/sicurezza/chiave-principale.md)');
@@ -89,7 +92,7 @@ const allineamento =
     ? creaAllineamento({ pool, cu: cfg.clickup, lettore: { campiLista: (l) => clickup.campiLista(l), nomeSpazio: (s) => clickup.nomeSpazio(s), taskDocumenti: (l) => clickup.elencaTaskCrm(l) }, lettorePagina: portaleClickUp, notif, log: boot, pronto: async () => !blocco.bloccato && (await pool.query('SELECT 1').then(() => true, () => false)) })
     : undefined;
 
-const app = await creaApp({ cfg, pool, blocco, eventi, stripe, notif, sla, clickup: portaleClickUp, allineamento, variabili: { configStore, statoVariabili, riavvio, verificaIntegrazioni, rotazioneChiave } });
+const app = await creaApp({ cfg, pool, blocco, eventi, stripe, notif, sla, clickup: portaleClickUp, allineamento, variabili: { configStore, statoVariabili, riavvio, verificaIntegrazioni, rotazioneChiave, provaChiaveClickUp } });
 app.log.info({ config: riassuntoConfig(cfg) }, 'avvio');
 if ((cfg.stripe || cfg.gocardless) && !cfg.pagamentiTipo) app.log.warn('PAGAMENTI_TIPO_DOCUMENTO non impostata: webhook di pagamento disattivati');
 if (!clickup) app.log.warn('ClickUp non configurato: worker e confronto ClickUp disattivati');
@@ -101,15 +104,20 @@ async function controllo() {
     const assenti: CampiAssenti[] = [];
     const problemi = await controlloContatori(pool, depsWorker ? { api: depsWorker.api, listId: depsWorker.cfg.listId } : undefined, assenti);
     // Senza ClickUp non si vedono i numeri già usati a mano: mai sbloccare alla cieca.
-    if (!depsWorker && !cfg.avvioSenzaClickup) problemi.push('ClickUp non configurato: impossibile confrontare i numeri già usati');
+    const senzaChiave = motivoSenzaChiaveClickUp(cfg, statoVariabili);
+    const senzaClickUp = problemaSenzaClickUp(cfg, Boolean(depsWorker), senzaChiave);
+    if (senzaClickUp) problemi.push(senzaClickUp);
     const prima = blocco.bloccato;
     blocco.esito(problemi);
     if (blocco.bloccato) app.log.warn({ motivo: blocco.motivo }, 'modalità bloccata');
     else if (prima) app.log.info('controllo contatori superato: servizio sbloccato');
-    avvisaBlocco(notif, problemi, assenti);
+    // Chiave ClickUp mancante (#210): un avviso che dice quello, non un problema dei contatori.
+    if (senzaChiave && problemi.includes(senzaChiave)) notif.anomalia('avvio_bloccato', { causa: senzaChiave });
+    avvisaBlocco(notif, problemi.filter((p) => p !== senzaChiave), assenti);
   } catch (e) {
-    blocco.esito([`controllo non eseguibile: ${(e as Error).message}`]);
-    notif.anomalia('avvio_bloccato', { causa: 'controllo contatori non eseguibile (DB o ClickUp non raggiungibili)' });
+    const m = motivoControlloFallito(e);
+    blocco.esito([m.problema]);
+    notif.anomalia('avvio_bloccato', { causa: m.causa });
     app.log.error({ err: (e as Error).message }, 'controllo contatori fallito: resto bloccato');
   }
 }
@@ -121,6 +129,10 @@ ogni(60, 'controllo', async () => {
   if (blocco.bloccato) await controllo(); // ritenta lo sblocco finché il controllo non passa
 });
 ogni(300, 'ripresa eventi', () => eventi.riprendi());
+// Database non leggibile all'avvio: le chiavi salvate nel portale non sono in uso. Appena si rilegge, un riavvio le prende (#210).
+if (!statoVariabili.letturaDb)
+  // Il riavvio va per la strada di sempre (src/riavvio.ts): non si attende qui, così il giro finisce e l'uscita aspetta i lavori e i dati in transito.
+  ogni(60, 'variabili non lette', () => riavviaSeTornateLeggibili(statoVariabili, configStore, riavvio));
 // Pulizia degli avvisi oltre 90 giorni, ogni ora (#101, #102); senza la 008 non fa nulla.
 pianificaPulizia(ogni, pool, app.log);
 if (depsWorker) {

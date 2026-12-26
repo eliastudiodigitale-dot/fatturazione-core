@@ -84,7 +84,7 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
     soluzione: {
       dove: 'Mac',
       passi: [
-        'Nessun numero viene emesso né consumato. Finché è fermo il portale non risponde (readyz 503): si risolve da ClickUp e, se serve, dal Mac.',
+        'Nessun numero viene emesso né consumato. Il portale resta raggiungibile, con la riga «Numerazione ferma» in cima: si risolve da ClickUp e, se serve, dal Mac.',
         'In ClickUp apri la lista indicata nel dettaglio. Se il campo esiste ancora ma è stato tolto dalla lista, rimetti quello stesso campo (non crearne uno nuovo): il servizio si sblocca da solo in pochi minuti e non serve altro.',
         'Se è stato cancellato, ripristinalo se ClickUp lo consente: l’id resta e il servizio si sblocca da solo. Se devi ricrearlo, l’id cambia: servono anche i passi seguenti.',
         `Leggi il nuovo id (sola lettura, chiede il token ClickUp nascosto): ${DA_REPO(ESPLORA)}`,
@@ -106,6 +106,7 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
         'Il servizio resta bloccato (nessun numero emesso) e ritenta il controllo ogni minuto.',
         'Guarda lo stato del pod, l’esito di readyz e gli ultimi errori con il comando qui sotto (sola lettura).',
         'Se l’errore riguarda il DB, controlla che services-postgres sia attivo; se riguarda ClickUp, controlla che ClickUp risponda e che il token sia valido.',
+        'Se manca o è sbagliata la Chiave API ClickUp: nel portale, Impostazioni > Variabili, «Chiave API ClickUp». Il portale resta raggiungibile anche a numerazione ferma; la chiave si prova prima di salvarla e il servizio si riavvia da solo.',
         `Se l’errore è di configurazione, riapplicala e riavvia il servizio: ${DA_REPO('scripts/rilascio/correggi-config.sh')}`,
         'Appena il controllo passa il servizio si sblocca da solo.',
       ],

@@ -1,6 +1,7 @@
 // API operative del portale (#46): impostazioni SLA, risposte rapide, home, ricerca, fatturazione. Sezioni CRM e ticket: src/api-crm-ops.ts, src/api-crm-pipeline.ts e
 // src/api-ticket-ops.ts (vuote o 501 `non_disponibile` finché non sono su ClickUp, S3, #72).
 // Stanno sotto /dashboard/api, dietro la sessione Keycloak. Ogni scrittura controlla permessi del ruolo, ambito delle attività e CSRF.
+import type { ProvaChiaveClickUp } from './prova-chiave-clickup.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
 import type pg from 'pg';
 import type { Config } from './config.js';
@@ -59,7 +60,7 @@ export interface DepsOperativo {
   notif: Notificatore;
   sla: SlaStore;
   /** Modalità bloccata del servizio (SPEC 7): finché è attiva il portale non emette documenti (#4). Se manca, si considera bloccato. */
-  blocco?: { readonly bloccato: boolean };
+  blocco?: { readonly bloccato: boolean; readonly motivo?: string };
   /** Archivio in RAM dei dati in transito (#75, #81); se manca si usa quello del processo. */
   transito?: ArchivioTransito;
   /** Strato ClickUp del portale (corsia interattiva + cache di 3 minuti, #59, #65). Senza ClickUp configurato manca: il portale funziona come prima. */
@@ -84,6 +85,8 @@ export interface DepsOperativo {
   verificaIntegrazioni?: VerificaIntegrazioni;
   /** Rotazione della chiave principale dal portale (#157.5, #161). Senza (cifratura non configurata o prove) le rotte rispondono 503. */
   rotazioneChiave?: RotazioneChiave;
+  /** Prova in sola lettura di una Chiave API ClickUp prima di salvarla (#210). */
+  provaChiaveClickUp?: ProvaChiaveClickUp;
   /** Prove: fetch del servizio Gotenberg (PDF delle proforme, #110). Senza, quello di Node. */
   gotenbergFetch?: typeof fetch;
   /** Prove: chi invia le email (P4). Senza, si usa Brevo con la chiave di `cfg.email`; senza chiave l'invio risponde 409. */

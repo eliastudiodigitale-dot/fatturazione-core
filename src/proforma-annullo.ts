@@ -58,7 +58,7 @@ const RE_REF_PF = /^dashboard\|pf-([A-Za-z0-9_-]{1,64})\|proforma(?:\|v(\d{1,2})
 
 export interface DepsAnnullo {
   pool: pg.Pool;
-  cfg: Pick<Config, 'clickup'>;
+  cfg: Pick<Config, 'clickup' | 'clickupSenzaToken'>;
   notif: Pick<Notificatore, 'anomalia'>;
   /** Strato ClickUp del portale; senza (ClickUp non configurato) si annulla solo nel DB. */
   portale?: PortaleClickUp;
@@ -262,6 +262,8 @@ export async function annullaProformaDalPortale(
   motivo: { codice: MotivoAnnullo; nota?: string },
   audit: (d: ReturnType<typeof vistaLeggera>, business: string | null) => VoceAudit,
 ): Promise<EsitoAnnullo> {
+  // Manca solo la Chiave API ClickUp (#210): annullare nel DB lascerebbe la task in ClickUp com'era, quindi non si tocca nulla.
+  if (deps.cfg.clickupSenzaToken) throw new ErroreCrm(503, 'Manca la Chiave API ClickUp: proforma non annullata.', { codice: 'clickup_non_disponibile' });
   // Stessi lock e stesso ordine di "Modifica" (ref, poi conversione): così non si incrocia con "Inviata SDI", che prende il secondo.
   const trovata = await perRef(deps.pool, ref);
   const conConversione = <T>(fn: () => Promise<T>): Promise<T> => (trovata?.tipo === 'proforma' ? conLockDocumento(deps.pool, refConversione(trovata.id), fn) : fn());

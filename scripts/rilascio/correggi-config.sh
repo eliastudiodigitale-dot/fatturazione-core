@@ -30,11 +30,18 @@ $K -n platform rollout restart deployment/fatturazione-core
 $K -n platform rollout status deployment/fatturazione-core --timeout=300s || true
 echo "== stato"
 $K -n platform get pods -l app=fatturazione-core
-echo "== readyz"
-$K -n platform get --raw /api/v1/namespaces/platform/services/fatturazione-core:http/proxy/readyz || true; echo
+# Il pod è pronto anche a numerazione ferma (#210): che non sia ferma lo dice solo /readyz, che si attende fino a 300 s.
+echo "== readyz (fino a 5 minuti)"
+PRONTO=0
+for ((i = 0; i < 60; i++)); do
+  if $K -n platform get --raw /api/v1/namespaces/platform/services/fatturazione-core:http/proxy/readyz; then PRONTO=1; echo; break; fi
+  sleep 5
+done
+[ "$PRONTO" = 1 ] || echo "NON PRONTO dopo 300 s: la numerazione è ferma. Vedi le righe del log qui sotto e l'avviso in cima al portale."
 echo "== prime righe del log"
 $K -n platform logs deploy/fatturazione-core --tail=15 2>&1 | grep -E "avvio|bloccat|sbloccato|ANOMALIA|errore|Error" | cut -c1-300 || true
 echo "== certificato HTTPS dei webhook (atteso: Let s Encrypt, poi HTTP 404 a una GET)"
 curl -sS -o /dev/null -w "HTTP %{http_code}\n" https://gestione.gazzolaelia.it/webhooks/stripe || echo "certificato non ancora pronto: riprova tra 2 minuti"
+[ "$PRONTO" = 1 ] || exit 1
 EOF
 lancia_remoto

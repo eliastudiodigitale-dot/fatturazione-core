@@ -234,6 +234,11 @@ html[data-tema="scuro"] .av.c0{background:#1a2c4f;color:#9dbcf8}
 [aria-invalid="true"]{border-color:var(--red)!important}
 .crm-ref .row{gap:2px;flex:none}
 .tag.imp-pill{font:var(--t-body-m)}.imp-nota{font:var(--t-body);color:var(--mut);overflow-wrap:anywhere}
+.fermo{margin:0;padding:10px 16px;font:var(--t-body-m);background:var(--redSoft);color:var(--redInk);border-bottom:1px solid var(--redInk)}
+.fermo[hidden]{display:none}
+.btn.imp-info{flex:none;width:28px;height:28px;padding:0;justify-content:center}.imp-i{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border:1.5px solid currentColor;border-radius:999px;font:600 12px/1 var(--ff)}
+.imp-av>summary{cursor:pointer;padding:12px 2px;font-weight:600}.imp-av>div{margin-top:4px}
+.imp-guida p,.imp-guida ul{margin:0}.imp-guida code{overflow-wrap:anywhere}
 .imp-err{display:flex;gap:8px;align-items:flex-start;font:var(--t-body);color:var(--redInk);overflow-wrap:anywhere}.imp-err .i{flex:none;margin-top:2px}
 .li{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--line);cursor:pointer;transition:background .1s}
 .li:last-child{border-bottom:0}.li:hover{background:var(--hov)}

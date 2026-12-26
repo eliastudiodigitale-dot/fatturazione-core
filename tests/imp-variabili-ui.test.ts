@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { _perTest } from '../src/dashboard-ui.js';
 import { IMP_VARIABILI } from '../src/ui/imp-variabili.js';
+import { presentazione } from '../src/variabili-guida.js';
 
 const S = _perTest.SCRIPT;
 const blocco = (nome: string): string => {
@@ -153,6 +154,11 @@ interface Voce {
   in_attesa?: boolean;
   valore_in_uso?: unknown;
   predefinita?: boolean;
+  nome?: string;
+  sezione?: string;
+  posizione?: number;
+  formato?: unknown;
+  guida?: unknown;
 }
 const base = { descrizione: 'x', segreta: false, tipo: 'testo' };
 const VOCI: Voce[] = [
@@ -179,6 +185,7 @@ const monta = (voci: Voce[] = VOCI, cifratura = true, getFallisce = false, extra
   const toast: string[] = [];
   const conferme: { titolo: string; testo: string; ok: string; fn: () => void }[] = [];
   const riautenticazioni: unknown[] = [];
+  const popup: { titolo: string; corpo: Nodo; azioni: { testo: string }[] }[] = [];
   const stato = { otp: false, rispondi: (_r: Richiesta): Risposta | undefined => undefined, getFallisce, rispondiGet: (_r: Richiesta): Risposta | undefined => undefined, extraLista };
   const fetch = (url: string, init: { method: string; body?: string }) => {
     const r: Richiesta = { metodo: init.method, url, corpo: init.body ? (JSON.parse(init.body) as Richiesta['corpo']) : undefined };
@@ -200,6 +207,7 @@ const monta = (voci: Voce[] = VOCI, cifratura = true, getFallisce = false, extra
     I: () => new Nodo('svg'),
     avviso: (m: string) => void toast.push(m),
     chiedi: (titolo: string, testo: string, ok: string, fn: () => void) => void conferme.push({ titolo, testo, ok, fn }),
+    modale: (titolo: string, corpo: Nodo, azioni: { testo: string }[]) => void popup.push({ titolo, corpo, azioni }),
     // il riquadro dell'OTP: `stato.otp` dice se il codice viene accettato (di norma si rinuncia)
     riautentica: (d: unknown) => (riautenticazioni.push(d), Promise.resolve(stato.otp)),
   };
@@ -207,7 +215,7 @@ const monta = (voci: Voce[] = VOCI, cifratura = true, getFallisce = false, extra
   const f = new Function(...Object.keys(amb), `'use strict';${nomi.map(blocco).join('\n')}\nreturn {${NOMI_IMP.map((n) => `${n}:${n}`).join(',')}};`)(...Object.values(amb)) as Record<string, (...a: unknown[]) => unknown>;
   const corpo = new Nodo('div');
   const pronto = f.imp_variabili!(corpo) as Promise<void>;
-  return { f, corpo, pronto, richieste, toast, conferme, riautenticazioni, stato, posizione: amb.location, memoria };
+  return { f, corpo, pronto, richieste, toast, conferme, popup, riautenticazioni, stato, posizione: amb.location, memoria };
 };
 const conId = (r: Nodo, id: string) => tutti(r, (n) => n.getAttribute('id') === id)[0]?.textContent ?? '';
 const scrivi = (n: Nodo, v: string) => {
@@ -462,7 +470,7 @@ describe('Impostazioni > Variabili: editor per tipo e voci non segrete', () => {
     await flush();
     expect(t.richieste.filter((x) => x.metodo === 'DELETE')).toEqual([{ metodo: 'DELETE', url: '/dashboard/api/impostazioni/variabili/CLICKUP_RPM', corpo: undefined }]);
     expect(t.toast).toEqual(['CLICKUP_RPM ripristinata']);
-    expect(conId(t.corpo, 'imp-o-CLICKUP_RPM')).toBe('Stato: Attiva');
+    expect(conId(t.corpo, 'imp-o-CLICKUP_RPM')).toBe('Stato: Attiva dal portale');
     expect(bottoni(riga(t.corpo, 'CLICKUP_RPM'), 'Ripristina')).toHaveLength(0);
   });
 
@@ -903,13 +911,19 @@ describe('Impostazioni > Variabili: variabili attive', () => {
       [{ ...salvata, origine: 'env', scartata: 'non_valido', in_attesa: true }, ok, 'In attesa del riavvio', 'ambra'],
       [{ ...salvata, origine: 'env', in_attesa: true }, { ripiego: true, letturaDb: true }, 'Non in uso', 'ambra'],
       [{ ...salvata, origine: 'env' }, { ripiego: false, letturaDb: false }, 'Non in uso', 'ambra'],
-      [{ impostata: false, origine: 'env' }, { ripiego: true, letturaDb: true }, 'Attiva', 'verde'],
+      [{ impostata: false, origine: 'env' }, { ripiego: true, letturaDb: true }, 'Attiva dal server', 'verde'],
       [{ ...salvata, in_attesa: true }, ok, 'In attesa del riavvio', 'ambra'], // sostituzione di un valore già dal portale
       [{ impostata: false, origine: 'db', in_attesa: true }, ok, 'In attesa del riavvio', 'ambra'], // tolta o revocata
-      [salvata, ok, 'Attiva', 'verde'],
-      [{ impostata: false, origine: 'env' }, ok, 'Attiva', 'verde'],
-      [{ impostata: false, origine: 'nessuna', predefinita: true }, ok, 'Predefinita', ''],
+      [salvata, ok, 'Attiva dal portale', 'verde'],
+      [salvata, { ripiego: true, letturaDb: true }, 'Attiva dal portale', 'verde'], // in ripiego resta in uso la chiave che c’è solo nel portale
+      [{ impostata: false, origine: 'env' }, ok, 'Attiva dal server', 'verde'],
+      [{ impostata: false, origine: 'nessuna', predefinita: true }, ok, 'Attiva (predefinita)', 'verde'],
       [{ impostata: false, origine: 'nessuna' }, ok, 'Non impostata', ''],
+      [{ tipo: 'booleano', ...salvata, valore_in_uso: true }, ok, 'Acceso (dal portale)', 'verde'],
+      [{ tipo: 'booleano', ...salvata, valore_in_uso: false }, ok, 'Spento (dal portale)', ''],
+      [{ tipo: 'booleano', impostata: false, origine: 'env', valore_in_uso: true }, ok, 'Acceso (dal server)', 'verde'],
+      [{ tipo: 'booleano', impostata: false, origine: 'env', valore_in_uso: false }, ok, 'Spento (dal server)', ''],
+      [{ tipo: 'booleano', impostata: false, origine: 'nessuna', valore_in_uso: false, predefinita: true }, ok, 'Spento (predefinito)', ''],
     ];
     for (const [v, C, testo, tono] of casi) expect(pillola(v, C), JSON.stringify([v, C])).toMatchObject({ testo, tono });
     expect(pillola({ scartata: 'non_decifrabile' }, ok).motivo).toBe('non si decifra');
@@ -1146,5 +1160,104 @@ describe('Impostazioni > Variabili: variabili attive', () => {
     for (const nome of ['imp_var_verifica', 'imp_var_giro']) expect(blocco(nome)).not.toMatch(/'(PUT|POST|DELETE)'/);
     expect(IMP_VARIABILI).not.toMatch(/sendMessage|getMe|api\.stripe|api\.telegram/);
     expect(blocco('imp_var_pillola')).not.toMatch(/\.valore/);
+  });
+});
+
+describe('Impostazioni > Variabili: voci in vista, «Avanzate» e istruzioni (#210)', () => {
+  const nominata = (v: Voce): Voce => ({ ...v, ...(presentazione(v.chiave, 'https://gestione.example.org') as Partial<Voce>) });
+  const conNomi = () => VOCI.map(nominata);
+  const dettagli = (r: Nodo) => tutti(r, (n) => n.tagName === 'details');
+  const info = (r: Nodo, k: string) => tutti(riga(r, k), (n) => n.tagName === 'button' && n.className.includes('imp-info'));
+  const coda = 'valore-di-prova-0123456789';
+
+  it('in vista i nomi semplici per servizio; il resto nel riquadro chiuso «Avanzate», dove resta il nome tecnico', async () => {
+    const t = monta(conNomi());
+    await t.pronto;
+    expect(gruppiVisibili(t.corpo).slice(0, 2)).toEqual(['Stripe', 'Telegram']);
+    expect(dettagli(t.corpo)).toHaveLength(1);
+    const av = dettagli(t.corpo)[0]!;
+    expect(av.getAttribute('open')).toBeNull();
+    expect(av.figli[0]!.textContent).toBe('Avanzate 4');
+    expect(righeVisibili(av)).toEqual(['STRIPE_LIVEMODE', 'GC_TRIGGER_ACTION', 'CLICKUP_RPM', 'CLICKUP_API_URL']);
+    expect(righeVisibili(t.corpo).slice(0, 3)).toEqual(['STRIPE_API_KEY', 'STRIPE_WEBHOOK_SECRET', 'TELEGRAM_BOT_TOKEN']);
+    for (const [k, nome] of [['STRIPE_API_KEY', 'Chiave API Stripe'], ['STRIPE_WEBHOOK_SECRET', 'Chiave webhook Stripe'], ['TELEGRAM_BOT_TOKEN', 'Token del bot Telegram']] as const) {
+      expect(conId(t.corpo, `imp-k-${k}`)).toBe(nome);
+      expect(riga(t.corpo, k).textContent).not.toContain(k);
+      expect(info(t.corpo, k)[0]!.getAttribute('aria-label')).toBe(`Istruzioni: ${nome}`);
+      expect(info(t.corpo, k)[0]!.getAttribute('type')).toBe('button');
+    }
+    expect(riga(t.corpo, 'CLICKUP_RPM').textContent).toContain('CLICKUP_RPM');
+    expect(info(t.corpo, 'CLICKUP_RPM')).toHaveLength(0);
+  });
+
+  it('anche i due interruttori hanno la (i), con un testo breve e senza collegamenti', async () => {
+    const voci = ['PROFORME_FLUSSO_ATTIVO', 'FATTURE_SCANNER_ATTIVO'].map((chiave) => nominata({ ...base, chiave, gruppo: 'Interruttori', tipo: 'booleano', impostata: false, origine: 'nessuna', valore_in_uso: false, predefinita: true }));
+    const t = monta(voci);
+    await t.pronto;
+    for (const v of voci) info(t.corpo, v.chiave)[0]!.dispatch('click');
+    expect(t.popup[0]!.corpo.textContent).toContain('Il flusso n8n deve essere spento.');
+    expect(t.popup[1]!.corpo.textContent).toContain('ft-inviata');
+    expect(t.popup[1]!.corpo.textContent).toContain('5-10 minuti');
+    for (const p of t.popup) expect(tutti(p.corpo, (n) => n.tagName === 'a')).toHaveLength(0);
+  });
+
+  it('cercando, «Avanzate» si apre', async () => {
+    const t = monta(conNomi());
+    await t.pronto;
+    scrivi(tutti(t.corpo, (n) => n.getAttribute('type') === 'search')[0]!, 'clickup');
+    expect(dettagli(t.corpo)[0]!.getAttribute('open')).toBe('');
+  });
+
+  it('l’icona (i) apre il popup con le istruzioni, l’indirizzo del webhook e il collegamento ufficiale in una nuova scheda', async () => {
+    const t = monta(conNomi());
+    await t.pronto;
+    info(t.corpo, 'STRIPE_WEBHOOK_SECRET')[0]!.dispatch('click');
+    expect(t.popup).toHaveLength(1);
+    const p = t.popup[0]!;
+    expect(p.titolo).toBe('Chiave webhook Stripe');
+    expect(p.azioni.map((a) => a.testo)).toEqual(['Chiudi']);
+    expect(p.corpo.textContent).toContain('https://gestione.example.org/webhooks/stripe');
+    expect(p.corpo.textContent).toContain('charge.dispute.created');
+    expect(p.corpo.textContent).toContain('Nome tecnico: STRIPE_WEBHOOK_SECRET');
+    const a = tutti(p.corpo, (n) => n.tagName === 'a');
+    expect(a).toHaveLength(1);
+    expect([a[0]!.getAttribute('href'), a[0]!.getAttribute('target'), a[0]!.getAttribute('rel')]).toEqual(['https://docs.stripe.com/webhooks', '_blank', 'noopener noreferrer']);
+    expect(t.richieste).toHaveLength(1); // solo il caricamento
+  });
+
+  it('una chiave incollata al posto sbagliato si ferma nella pagina: messaggio senza il valore, nessuna richiesta', async () => {
+    const t = monta(conNomi());
+    await t.pronto;
+    const errore = t.f.imp_var_errore as (v: Voce, raw: string) => string;
+    const stripe = conNomi()[0]!;
+    const webhook = `${'whsec'}_${coda}`;
+    expect(errore(stripe, webhook)).toContain('Chiave webhook Stripe');
+    expect(errore(stripe, webhook)).not.toContain(coda);
+    expect(errore(stripe, `${['sk', 'org'].join('_')}_${coda}`)).toBe('');
+    const r = riga(t.corpo, 'STRIPE_API_KEY');
+    scrivi(ctrlDi(r, 'STRIPE_API_KEY'), webhook);
+    bottone(r, 'Sostituisci').dispatch('click');
+    await flush();
+    expect(t.richieste.filter((x) => x.metodo !== 'GET')).toEqual([]);
+    expect(t.conferme).toEqual([]);
+    expect(r.textContent).toContain('Chiave webhook Stripe');
+    expect(r.textContent).not.toContain(coda);
+  });
+
+  it('chiave Stripe non di organizzazione: si può salvare, con l’avviso nella conferma e il nome nel messaggio', async () => {
+    const t = monta(conNomi());
+    await t.pronto;
+    const r = riga(t.corpo, 'STRIPE_API_KEY');
+    scrivi(ctrlDi(r, 'STRIPE_API_KEY'), `${'rk'}_${coda}`);
+    bottone(r, 'Sostituisci').dispatch('click');
+    expect(t.conferme).toHaveLength(1);
+    expect(t.conferme[0]!.titolo).toContain('Chiave API Stripe');
+    expect(t.conferme[0]!.testo).toContain('sk_org_');
+    expect(t.conferme[0]!.testo).not.toContain(coda);
+    t.conferme[0]!.fn();
+    await flush();
+    expect(t.richieste.filter((x) => x.metodo === 'PUT')).toHaveLength(1);
+    expect(t.toast.join(' ')).toContain('Chiave API Stripe: ');
+    expect(t.toast.join(' ')).not.toContain(coda);
   });
 });

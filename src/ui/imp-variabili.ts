@@ -1,5 +1,6 @@
 // Impostazioni > Variabili (#54.1, #58 D7 D9 D11 D15, solo owner): voci raggruppate, ricerca e filtri, editor per tipo, segreti di sola scrittura.
 // Convenzioni: prefisso imp_, nessun backtick né "${" (è String.raw), DOM solo con E/T, niente stili in linea (docs/portale-convenzioni.md).
+// In vista solo le voci con un nome (#210, src/variabili-guida.ts), per servizio, con l'icona (i) delle istruzioni; le altre nel riquadro chiuso «Avanzate».
 // I segreti non si leggono mai: il campo password è solo di scrittura, si svuota appena parte la richiesta e il valore non finisce in nessuno stato.
 // Variabili attive (#91, #100): dopo un salvataggio il servizio si riavvia da solo; la pagina lo dice, aspetta il processo nuovo (rotta /servizio, che cambia
 // avvio_id a ogni avvio: /healthz risponderebbe anche dal processo vecchio che sta per chiudersi), ricarica e mostra l'esito delle integrazioni (verde/rosso,
@@ -19,11 +20,25 @@ function imp_var_filtra(voci,q,f){
   var t=imp_var_norm(q).split(/\s+/).filter(Boolean);
   return voci.filter(function(v){
     if(!imp_var_in_filtro(v,f))return false;
-    var h=imp_var_norm(v.chiave+' '+String(v.chiave).replace(/_/g,' ')+' '+v.descrizione);
+    var h=imp_var_norm((v.nome||'')+' '+v.chiave+' '+String(v.chiave).replace(/_/g,' ')+' '+v.descrizione);
     return t.every(function(x){return h.indexOf(x)>=0;});
   });
 }
 function imp_var_conta(voci,f){return voci.filter(function(v){return imp_var_in_filtro(v,f);}).length;}
+/** Come si chiama la voce a parole: il nome semplice se c'è, altrimenti quello tecnico. */
+function imp_var_nome(v){return v.nome||v.chiave;}
+function imp_var_detto(v,cosa){return v.nome?v.nome+': '+cosa:v.chiave+' '+cosa;}
+/** Formato della chiave, con le regole mandate dal servizio. Il messaggio non contiene mai il valore. */
+function imp_var_formato(v,raw){
+  var f=v.formato,s=String(raw).trim(),x={errore:'',avviso:''};
+  if(!f)return x;
+  function ha(r){return new RegExp(r[0]).test(s);}
+  var altra=f.rifiuta.filter(ha)[0];
+  if(altra)x.errore=altra[1];
+  else if(!ha(f.richiede))x.errore=f.richiede[1];
+  else if(f.consiglia&&!ha(f.consiglia))x.avviso=f.consiglia[1];
+  return x;
+}
 /** Stesse regole del servizio (config-store): https, http solo in cluster o su localhost, niente credenziali. */
 function imp_var_errore_url(s){
   var u;
@@ -41,7 +56,7 @@ function imp_var_errore(v,raw){
     if(n<mn)return 'Valore troppo corto (almeno '+mn+' caratteri)';
     if(n>4096)return 'Valore troppo lungo (al massimo 4096 caratteri)';
     if(CTL.test(raw.trim()))return 'Il valore contiene caratteri non ammessi';
-    return '';
+    return imp_var_formato(v,raw).errore;
   }
   if(v.tipo==='booleano')return typeof raw==='boolean'?'':'Il valore deve essere sì o no';
   var s=typeof raw==='string'?raw.trim():'';
@@ -67,6 +82,12 @@ function imp_var_valore(v,raw){
   var s=String(raw).trim();
   return v.tipo==='intero'?Number(s):s;
 }
+/** Solo per gli interruttori: true o false come valgono adesso nel servizio, undefined se non si sa o non è un interruttore. */
+function imp_var_acceso(v){
+  if(v.tipo!=='booleano')return undefined;
+  var x=v.valore_in_uso!==undefined?v.valore_in_uso:imp_var_da(v)==='db'?v.valore:undefined;
+  return x===true||x===false?x:undefined;
+}
 /** La pillola della voce (#206), in ordine di precedenza. "In attesa" lo dice il servizio (in_attesa): qui non si confrontano date. */
 function imp_var_pillola(v,C){
   if(v.stato)return {testo:'Non disponibile',tono:'ambra'};
@@ -75,11 +96,16 @@ function imp_var_pillola(v,C){
     var perche=v.scartata==='non_valido'?'valore non accettato':v.scartata==='non_decifrabile'?'non si decifra':'cifratura non configurata';
     return {testo:'Non valida',tono:'rosso',motivo:perche};
   }
-  if(v.impostata===true&&(C.ripiego||C.letturaDb===false))return {testo:'Non in uso',tono:'ambra'};
+  if(v.impostata===true&&(C.letturaDb===false||(C.ripiego&&v.origine!=='db')))return {testo:'Non in uso',tono:'ambra'};
   if(attesa)return {testo:'In attesa del riavvio',tono:'ambra'};
   var o=imp_var_da(v);
-  if(o==='db'||o==='env')return {testo:'Attiva',tono:'verde'};
-  return {testo:v.predefinita===true?'Predefinita':'Non impostata',tono:''};
+  // Interruttori: si dice se è acceso, e da dove; verde solo se acceso.
+  var x=imp_var_acceso(v);
+  if(x!==undefined)return {testo:(x?'Acceso':'Spento')+(o==='db'?' (dal portale)':o==='env'?' (dal server)':' (predefinito)'),tono:x?'verde':''};
+  if(o==='db')return {testo:'Attiva dal portale',tono:'verde'};
+  if(o==='env')return {testo:'Attiva dal server',tono:'verde'};
+  if(v.predefinita===true)return {testo:'Attiva (predefinita)',tono:'verde'};
+  return {testo:'Non impostata',tono:''};
 }
 /** Riga grigia: origine (e data, se salvata nel portale). Mai chi ha scritto, mai valori. */
 function imp_var_stato(v){
@@ -114,6 +140,19 @@ function imp_var_chiave(k,id){
   var c=E('code',{id:id});
   String(k).split('_').forEach(function(p,i){if(i){c.appendChild(T('_'));c.appendChild(E('wbr'));}c.appendChild(T(p));});
   return c;
+}
+/** Popup dell'icona (i): dove si crea la chiave, di che tipo, con quali permessi. I contenuti arrivano dal servizio. */
+function imp_var_guida(v){
+  var g=v.guida,c=[E('p',{text:g.dove})];
+  if(g.tipo)c.push(E('p',{text:g.tipo}));
+  if(g.indirizzo)c.push(E('p',null,['Indirizzo (URL): ',E('code',{text:g.indirizzo})]));
+  if(g.eventi)c.push(E('div',null,[E('div',{text:'Eventi:'}),E('ul',null,g.eventi.map(function(x){return E('li',null,E('code',{text:x}));}))]));
+  if(g.permessi)c.push(E('p',{text:'Permessi: '+g.permessi}));
+  if(g.inizia)c.push(E('p',null,['Inizia con: ',E('code',{text:g.inizia})]));
+  (g.note||[]).forEach(function(x){c.push(E('p',{text:x}));});
+  if(g.pagina&&g.pagina.indexOf('https:')===0)c.push(E('a',{href:g.pagina,target:'_blank',rel:'noopener noreferrer',text:'Pagina ufficiale (si apre in una nuova scheda)'}));
+  c.push(E('p',{class:'imp-nota'},['Nome tecnico: ',E('code',{text:v.chiave})]));
+  modale(imp_var_nome(v),E('div',{class:'col imp-guida'},c),[{testo:'Chiudi',pri:true}]);
 }
 /**
  * Editor adatto al tipo. Ritorna {nodo, ctrl, leggi(), iniz}. cambio: richiamata a ogni modifica. Senza un valore salvato nel portale si mostra quello in uso
@@ -190,11 +229,11 @@ function imp_var_riga(C,v){
     if(R.occupata||!sporca())return;
     var raw=c.leggi(),e=imp_var_errore(v,raw);
     if(e){errore(e);c.ctrl.focus();return;}
-    imp_var_esegui(C,R,function(){return chiama('PUT',url,{valore:imp_var_valore(v,raw)});},k+' salvata');
+    imp_var_esegui(C,R,function(){return chiama('PUT',url,{valore:imp_var_valore(v,raw)});},imp_var_detto(v,'salvata'));
   }
   function ripristina(){
-    chiedi('Ripristinare «'+k+'»?','Il valore del portale viene tolto: vale quello del server.'+(sporca()?' Le modifiche non salvate andranno perse.':''),'Ripristina',function(){
-      imp_var_esegui(C,R,function(){return chiama('DELETE',url);},k+' ripristinata');
+    chiedi('Ripristinare «'+imp_var_nome(v)+'»?','Il valore del portale viene tolto: vale quello del server.'+(sporca()?' Le modifiche non salvate andranno perse.':''),'Ripristina',function(){
+      imp_var_esegui(C,R,function(){return chiama('DELETE',url);},imp_var_detto(v,'ripristinata'));
     });
   }
   // Segreti: il campo si svuota appena la richiesta è costruita (chiama serializza il corpo subito), anche se poi fallisce; il valore non passa da nessuna variabile.
@@ -202,18 +241,19 @@ function imp_var_riga(C,v){
     if(R.occupata||spento)return;
     var e=imp_var_errore(v,c.ctrl.value);
     if(e){c.ctrl.value='';errore(e);c.ctrl.focus();return;}
-    chiedi((v.impostata?'Sostituire':'Impostare')+' «'+k+'»?',(v.impostata?'Il valore attuale non si può recuperare. ':'')+'Il nuovo valore non si potrà più leggere.',v.impostata?'Sostituisci':'Imposta',function(){
+    var nota=imp_var_formato(v,c.ctrl.value).avviso;
+    chiedi((v.impostata?'Sostituire':'Impostare')+' «'+imp_var_nome(v)+'»?',(nota?nota+' ':'')+(v.impostata?'Il valore attuale non si può recuperare. ':'')+'Il nuovo valore non si potrà più leggere.',v.impostata?'Sostituisci':'Imposta',function(){
       imp_var_esegui(C,R,function(){
         var e2=imp_var_errore(v,c.ctrl.value),p=e2?Promise.reject(new Error(e2)):chiama('PUT',url,{valore:c.ctrl.value});
         c.ctrl.value='';
         return p;
-      },k+(v.impostata?' sostituita':' impostata'),true);
+      },imp_var_detto(v,v.impostata?'sostituita':'impostata'),true);
     });
   }
   function revoca(){
     if(R.occupata||spento)return;
-    chiedi('Revocare «'+k+'»?','Il valore salvato nel portale non si può recuperare.','Revoca',function(){
-      imp_var_esegui(C,R,function(){c.ctrl.value='';return chiama('DELETE',url);},k+' revocata');
+    chiedi('Revocare «'+imp_var_nome(v)+'»?','Il valore salvato nel portale non si può recuperare.','Revoca',function(){
+      imp_var_esegui(C,R,function(){c.ctrl.value='';return chiama('DELETE',url);},imp_var_detto(v,'revocata'));
     });
   }
   c.ctrl.addEventListener('keydown',function(ev){
@@ -222,14 +262,18 @@ function imp_var_riga(C,v){
   R.ctrl=c.ctrl;R.agg=aggiorna;R.errore=errore;
   aggiorna();
   if(segreta&&C.nonSalvate[k])errore('Non salvata: riscrivi il valore');
-  var testo=imp_var_stato(v);
+  var testo=imp_var_stato(v),nome=v.nome;
   var info=E('div',{class:'col'},[
-    E('div',{class:'row w'},[imp_var_chiave(k,'imp-k-'+k),segreta?tag('Segreto'):null]),
+    E('div',{class:'row w'},[
+      nome?E('b',{id:'imp-k-'+k,text:nome}):imp_var_chiave(k,'imp-k-'+k),
+      v.guida?E('button',{type:'button',class:'btn sm ghost imp-info','aria-label':'Istruzioni: '+nome,title:'Istruzioni','aria-haspopup':'dialog',on:{click:function(){imp_var_guida(v);}}},E('span',{class:'imp-i','aria-hidden':'true',text:'i'})):null,
+      segreta&&!nome?tag('Segreto'):null
+    ]),
     E('div',{class:'row w'},[
       E('span',{id:'imp-o-'+k},[E('span',{class:'sr',text:'Stato: '}),E('span',{class:'tag dot imp-pill'+(p.tono?' '+p.tono:''),text:p.testo})]),
       p.motivo?E('span',{class:'imp-nota',id:'imp-u-'+k,text:p.motivo}):null
     ]),
-    E('div',{id:'imp-d-'+k,text:v.descrizione}),
+    nome?null:E('div',{id:'imp-d-'+k,text:v.descrizione}),
     E('div',{class:'imp-nota',id:'imp-s-'+k,text:testo})
   ]);
   R.nodo=E('div',{class:'li',role:'group','aria-labelledby':'imp-k-'+k},E('div',{class:'sp'},E('div',{class:'campi'},[info,E('div',{class:'col'},[c.nodo,acts,errBox])])));
@@ -268,17 +312,33 @@ function imp_var_sostituisci(C,R,nuova){
   imp_var_chip_aggiorna(C);
   n.ctrl.focus();
 }
-/** Disegna le schede dei gruppi secondo ricerca e filtro; le righe sono quelle già costruite (le modifiche non salvate restano). */
+/**
+ * Disegna secondo ricerca e filtro: prima le voci con un nome, per servizio; poi il riquadro «Avanzate», chiuso (si apre da solo se si sta cercando o filtrando).
+ * Le righe sono quelle già costruite (le modifiche non salvate restano).
+ */
 function imp_var_lista(C,annuncio){
-  var vis=imp_var_filtra(C.voci,C.q,C.filtro),box=C.lista,gruppi=[],mappa=Object.create(null);
+  var vis=imp_var_filtra(C.voci,C.q,C.filtro),box=C.lista,n=0;
   box.textContent='';
-  vis.forEach(function(v){if(!mappa[v.gruppo]){mappa[v.gruppo]=[];gruppi.push(v.gruppo);}mappa[v.gruppo].push(v);});
-  gruppi.forEach(function(g,i){
-    box.appendChild(E('section',{class:'card sp0','aria-labelledby':'imp-g-'+i},[
-      E('div',{class:'h'},[E('span',{id:'imp-g-'+i,text:g}),E('span',{class:'sp'}),tag(String(mappa[g].length))]),
-      E('div',{class:'b'},mappa[g].map(function(v){return C.righe[v.chiave];}))
-    ]));
-  });
+  function schede(voci,campo){
+    var gruppi=[],mappa=Object.create(null);
+    voci.forEach(function(v){var g=v[campo];if(!mappa[g]){mappa[g]=[];gruppi.push(g);}mappa[g].push(v);});
+    return gruppi.map(function(g){
+      var id='imp-g-'+(n++);
+      return E('section',{class:'card sp0','aria-labelledby':id},[
+        E('div',{class:'h'},[E('span',{id:id,text:g}),E('span',{class:'sp'}),tag(String(mappa[g].length))]),
+        E('div',{class:'b'},mappa[g].map(function(v){return C.righe[v.chiave];}))
+      ]);
+    });
+  }
+  var inVista=vis.filter(function(v){return v.nome;}).sort(function(a,b){return a.posizione-b.posizione;}),altre=vis.filter(function(v){return !v.nome;});
+  schede(inVista,'sezione').forEach(function(x){box.appendChild(x);});
+  if(altre.length){
+    var tutto=C.q===''&&C.filtro==='tutte';
+    var d=E('details',{class:'imp-av'},[E('summary',null,['Avanzate ',tag(String(altre.length))]),E('div',{class:'col'},schede(altre,'gruppo'))]);
+    if(C.avanzate||!tutto)d.setAttribute('open','');
+    d.addEventListener('toggle',function(){if(C.q===''&&C.filtro==='tutte')C.avanzate=d.open===true;});
+    box.appendChild(d);
+  }
   if(!vis.length){
     box.appendChild(E('div',{class:'card'},E('div',{class:'b col'},[
       C.voci.length?vuoto('Nessuna variabile trovata','Cambia la ricerca o il filtro.','cerca'):vuoto('Nessuna variabile','Il servizio non ha ancora voci configurabili da qui.','lucchetto'),
@@ -350,7 +410,7 @@ function imp_var_pannello(C){
   var p=C.pannello;
   if(!p)return;
   p.textContent='';
-  if(C.ripiego)p.appendChild(E('div',{class:'card'},E('div',{class:'b row w'},[I('allarme','s'),tag('Valori del portale non in uso','rosso'),E('div',{text:'All’avvio non si sono caricati: si usano quelli del server. Controllali.'})])));
+  if(C.ripiego)p.appendChild(E('div',{class:'card'},E('div',{class:'b row w'},[I('allarme','s'),tag('Valori del portale non in uso','rosso'),E('div',{text:'All’avvio non si sono caricati tutti: si usano quelli del server, più quelli che ci sono solo nel portale. Controllali.'})])));
   var r=C.riavvio;
   if(r)p.appendChild(E('div',{class:'card'},E('div',{class:'b row w'},[I(r.tono==='rosso'?'allarme':r.tono==='verde'?'ok':'nota','s'),tag(r.titolo,r.tono),E('div',{text:r.testo}),r.azione?btn(r.azione.testo,r.azione.fn,'sm'):null])));
   var bv=btn(C.verificaInCorso?'Verifica in corso…':'Verifica',function(){imp_var_verifica(C);},'sm');
@@ -444,7 +504,7 @@ function imp_var_carica(C){
 }
 /** corpo: contenitore a destra del menu di Impostazioni, già creato da impostazioni(). Ritorna una promessa che non fallisce mai (gli errori sono nella pagina). */
 function imp_variabili(corpo){
-  var C={corpo:corpo,voci:[],righe:{},cifratura:true,q:'',filtro:'tutte',chips:{},lista:null,live:null,cerca:null,rifocalizza:false,avvio:null,ripiego:false,letturaDb:true,nonSalvate:imp_var_non_salvate(),pannello:null,annuncio:null,riavvio:null,attesa:null,esiti:null,controllatoIl:'',verificaInCorso:false,verificaErrore:''};
+  var C={corpo:corpo,avanzate:false,voci:[],righe:{},cifratura:true,q:'',filtro:'tutte',chips:{},lista:null,live:null,cerca:null,rifocalizza:false,avvio:null,ripiego:false,letturaDb:true,nonSalvate:imp_var_non_salvate(),pannello:null,annuncio:null,riavvio:null,attesa:null,esiti:null,controllatoIl:'',verificaInCorso:false,verificaErrore:''};
   return imp_var_carica(C);
 }
 `;

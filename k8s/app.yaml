@@ -62,8 +62,10 @@ spec:
           livenessProbe:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 20
+          # La prontezza è /healthz (#210): a numerazione ferma il portale deve restare raggiungibile per correggere le chiavi. /readyz dice ancora se è
+          # ferma (503) e la leggono gli script di rilascio; emissione, /v1 e webhook li chiude il servizio stesso.
           readinessProbe:
-            httpGet: {path: /readyz, port: http}
+            httpGet: {path: /healthz, port: http}
             periodSeconds: 10
             failureThreshold: 3
           volumeMounts:

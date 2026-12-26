@@ -10,12 +10,21 @@ import type { DepsOperativo } from './dashboard-api.js';
 import { consenti, ctx, obj, type Guardie } from './api-comune.js';
 import { ConfigStore, ErroreConfig, creaConfigStore, validaValore, type Attore, type MetaSegreto, type ValoreImpostazione, type VoceCatalogo } from './config-store.js';
 import { richiediAccessoRecente } from './dashboard-auth.js';
+import { erroreFormato, presentazione } from './variabili-guida.js';
 import { origineDi } from './variabili-attive.js';
 
 const MINUTI_ACCESSO_RECENTE = 15;
 const P = '/dashboard/api/impostazioni/variabili';
 /** Interruttori: ciò che il codice fa quando la variabile non c'è (src/config.ts; le prove controllano che coincidano). */
 export const PREDEFINITI_INTERRUTTORI: Readonly<Record<string, boolean>> = { STRIPE_LIVEMODE: true, PROFORME_FLUSSO_ATTIVO: false, FATTURE_SCANNER_ATTIVO: false };
+
+/** Le altre voci con un valore di partenza nel codice (src/config.ts) o trovate da sole (campi dei clienti, per nome): senza valore impostato valgono lo stesso (#206). */
+export const CON_PREDEFINITO: ReadonlySet<string> = new Set([
+  'CLICKUP_API_URL', 'CLICKUP_RPM', 'CLICKUP_RAFFICA', 'CLICKUP_CACHE_TTL_SEC', 'CLICKUP_CACHE_MAX_VECCHIO_SEC', 'CLICKUP_CACHE_MAX_ELEMENTI', 'CLICKUP_CACHE_RICARICA_COMPLETA_SEC',
+  'CLICKUP_LIST_ID_TICKET', 'CLICKUP_LIST_ID_PACCHETTI', 'CLICKUP_LIST_ID_LEAD_OUTREACH', 'CLICKUP_LIST_ID_PRECLIENTI_B2B',
+  'CLICKUP_CLIENTI_CAMPO_EMAIL_ID', 'CLICKUP_CLIENTI_CAMPO_PIVA_ID', 'CLICKUP_CLIENTI_CAMPO_CF_ID', 'CLICKUP_CLIENTI_CAMPO_TELEFONO_ID', 'CLICKUP_CLIENTI_CAMPO_BUSINESS_ID',
+  'WORKER_INTERNI_SEC', 'WORKER_ESTERNI_SEC', 'WORKER_ATTESA_CLICKUP_MIN', 'RICONCILIAZIONE_ORA', 'RISERVATO_MAX_ORE', 'GC_API_URL', 'GOTENBERG_URL',
+]);
 
 const schemaChiave = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' };
 
@@ -28,9 +37,10 @@ function attoreDi(req: FastifyRequest): Attore {
 type Meta = MetaSegreto & { revocata: boolean };
 
 /** Una voce del catalogo con il suo stato. Per i segreti mai il valore: solo chi/quando. */
-function vista(v: VoceCatalogo, valore: ValoreImpostazione | undefined, meta: Meta | undefined, cifraturaPronta = true, uso: Record<string, unknown> = {}) {
+function vista(v: VoceCatalogo, valore: ValoreImpostazione | undefined, meta: Meta | undefined, cifraturaPronta = true, uso: Record<string, unknown> = {}, urlPubblico?: string) {
   const base = {
     ...uso,
+    ...presentazione(v.chiave, urlPubblico),
     chiave: v.chiave,
     descrizione: v.descrizione,
     gruppo: v.gruppo,
@@ -87,11 +97,13 @@ export function registraImpostazioni(app: FastifyInstance, deps: DepsOperativo, 
     const x = inUso.get(v.chiave);
     if (x !== undefined) return { valore_in_uso: v.tipo === 'booleano' ? x === 'true' : v.tipo === 'intero' ? Number(x) : x };
     const def = PREDEFINITI_INTERRUTTORI[v.chiave];
-    return origine === 'nessuna' && def !== undefined ? { valore_in_uso: def, predefinita: true } : {};
+    if (origine !== 'nessuna') return {};
+    if (def !== undefined) return { valore_in_uso: def, predefinita: true };
+    return CON_PREDEFINITO.has(v.chiave) ? { predefinita: true } : {};
   };
   const una = async (chiave: string) => {
     const v = store.voce(chiave)!;
-    return vista(v, v.segreto ? undefined : await store.dettaglio(chiave), v.segreto && store.pronta ? await store.metaDi(chiave) : undefined, store.pronta, uso(v, await store.versioni()));
+    return vista(v, v.segreto ? undefined : await store.dettaglio(chiave), v.segreto && store.pronta ? await store.metaDi(chiave) : undefined, store.pronta, uso(v, await store.versioni()), deps.cfg.dashboard?.urlBase);
   };
   /** Dopo una scrittura riuscita: pianifica il riavvio (i valori nuovi si leggono all'avvio, #91). Senza riavvio cablato (prove) non fa nulla. */
   const dopoScrittura = async (chiave: string) => {
@@ -106,7 +118,7 @@ export function registraImpostazioni(app: FastifyInstance, deps: DepsOperativo, 
       const meta = new Map((store.pronta ? await store.elenco() : []).map((m) => [m.chiave, m]));
       const versioni = await store.versioni();
       const voci = [];
-      for (const v of store.catalogo) voci.push(vista(v, v.segreto ? undefined : await store.dettaglio(v.chiave), meta.get(v.chiave), store.pronta, uso(v, versioni)));
+      for (const v of store.catalogo) voci.push(vista(v, v.segreto ? undefined : await store.dettaglio(v.chiave), meta.get(v.chiave), store.pronta, uso(v, versioni), deps.cfg.dashboard?.urlBase));
       const st = deps.statoVariabili;
       return {
         cifratura: store.pronta,
@@ -130,10 +142,19 @@ export function registraImpostazioni(app: FastifyInstance, deps: DepsOperativo, 
         const voce = store.voce(chiave);
         if (!voce) throw new ErroreConfig(400, 'chiave non ammessa');
         // Prima la validazione (l'errore non richiede di rifare il login), poi la cifratura (segreti), poi l'accesso recente, poi la scrittura.
-        validaValore(voce, req.body.valore);
+        const valido = validaValore(voce, req.body.valore);
+        // Formato delle chiavi (#210): solo qui, al salvataggio; il messaggio non ripete mai il valore.
+        const formato = voce.segreto ? erroreFormato(chiave, String(valido)) : undefined;
+        if (formato) throw new ErroreConfig(400, `${chiave}: ${formato}`);
         serveCifratura(voce);
         const recente = richiediAccessoRecente(req.sessione!, MINUTI_ACCESSO_RECENTE);
         if (recente) return reply.code(recente.stato).send(recente.corpo);
+        // La chiave di ClickUp sbagliata fermerebbe la numerazione al riavvio: si prova prima (#210). Il valore non va mai nei log.
+        if (chiave === 'CLICKUP_TOKEN' && deps.provaChiaveClickUp) {
+          const esito = await deps.provaChiaveClickUp(String(valido));
+          if (esito === 'rifiutata') throw new ErroreConfig(400, 'CLICKUP_TOKEN: ClickUp rifiuta questa chiave o non le mostra la lista delle fatture. Non è stata salvata.');
+          if (esito === 'irraggiungibile') throw new ErroreConfig(503, 'ClickUp non risponde: la chiave non è stata salvata, riprova tra poco.');
+        }
         if (voce.segreto) await store.imposta(chiave, req.body.valore, attoreDi(req));
         else await store.set(chiave, req.body.valore, attoreDi(req));
         req.log.info({ evento: 'variabile', azione: voce.segreto ? 'segreto.impostato' : 'impostazione.modificata', chiave }, 'impostazioni');
@@ -150,6 +171,9 @@ export function registraImpostazioni(app: FastifyInstance, deps: DepsOperativo, 
       serveCifratura(voce);
       const recente = richiediAccessoRecente(req.sessione!, MINUTI_ACCESSO_RECENTE);
       if (recente) return reply.code(recente.stato).send(recente.corpo);
+      // Senza la copia sul server la revoca lascerebbe il servizio senza chiave di ClickUp, con la numerazione ferma (#210).
+      if (chiave === 'CLICKUP_TOKEN' && !deps.statoVariabili?.inEnv.has(chiave))
+        throw new ErroreConfig(409, 'CLICKUP_TOKEN: sul server non c’è una copia, revocandola la numerazione si fermerebbe. Per cambiarla usa «Sostituisci».');
       // Un segreto si revoca (valore sovrascritto); una impostazione non segreta torna "non impostata" (vale la variabile d'ambiente).
       if (voce.segreto) await store.revoca(chiave, attoreDi(req));
       else await store.rimuovi(chiave, attoreDi(req));

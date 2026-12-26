@@ -158,6 +158,8 @@ esac; }`;
     rollout?: 'ok' | 'ko';
     servizio?: string;
     tag?: string;
+    senzaToken?: boolean;
+    pronto?: 'ko';
   };
   /** Corpo remoto vero di "applica" sopra le funzioni del preambolo: immagini, Secret, Job e servizio finti. */
   const applica = (stato: Stato = {}) => {
@@ -173,7 +175,7 @@ esac; }`;
 HOME='${casa}'; D='${d}'; LOG=""; TAG=${tag}; COMMIT=abc; FASE=applica
 ${SUDO}
 finto() { case "$*" in
-  *"get secret"*) printf '%s\\n' N8N_TOKEN DASHBOARD_TOKEN OWNER_TOKEN CLICKUP_TOKEN KEYCLOAK_CLIENT_SECRET DASHBOARD_SESSION_SECRET cifratura PG_DB PG_USER PG_PASS APP_PG_USER APP_PG_PASS;;
+  *"get secret"*) [ "$SENZA_CLICKUP" = 1 ] || echo CLICKUP_TOKEN; printf '%s\\n' N8N_TOKEN DASHBOARD_TOKEN OWNER_TOKEN KEYCLOAK_CLIENT_SECRET DASHBOARD_SESSION_SECRET cifratura PG_DB PG_USER PG_PASS APP_PG_USER APP_PG_PASS;;
   *"{.status.active}"*) printf '%s' "$ATTIVI";;
   *"{.status.succeeded}"*) printf 1;;
   *"logs job/"*) [ "$LOG_ROTTO" != 1 ] || return 1; printf '%s\\n' "$LOG_FINTO";;
@@ -183,6 +185,7 @@ finto() { case "$*" in
   *"get deployment"*) printf '%s' "$IN_USO_FINTA";;
   *"apply -f $D/app.yaml"*) echo MANIFEST-APPLICATI;;
   *"rollout status"*) [ "$ROLLOUT" = ok ];;
+  *"get --raw"*readyz*) [ "$PRONTO" != ko ];;
 esac; }
 K=finto
 ${PREAMBOLO.slice(PREAMBOLO.indexOf('ignoto()'))}
@@ -200,6 +203,8 @@ ${corpo}`, join(casa, 'finto-remoto')], {
         IN_USO_FINTA: stato.inUso ?? 'fatturazione-core:0.2.0',
         ROLLOUT: stato.rollout ?? 'ok',
         SERVIZIO: stato.servizio ?? '',
+        SENZA_CLICKUP: stato.senzaToken ? '1' : '',
+        PRONTO: stato.pronto ?? '',
       },
     });
   };
@@ -215,6 +220,9 @@ ${corpo}`, join(casa, 'finto-remoto')], {
     expect(r.stdout).toContain('scale deployment/fatturazione-core --replicas=0');
     expect(r.stdout).toContain('webhook di Stripe e GoCardless');
     expect(r.stdout).toContain('--replicas=1');
+    // il comando di riaccensione controlla anche /readyz: il rollout riesce anche a numerazione ferma (#210)
+    const riaccendi = r.stdout.split('\n').find((l) => l.includes('--replicas=1'))!;
+    expect(riaccendi).toMatch(/rollout status [^']*until k3s kubectl [^']*\/proxy\/readyz [^']*NON PRONTO/);
   });
 
   it('ritorno, se la versione di prima è la 0.2.3: solo l’immagine, anche con righe importate, senza fermare né contare', () => {
@@ -235,6 +243,39 @@ ${corpo}`, join(casa, 'finto-remoto')], {
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(r.stdout).toContain('MANIFEST-APPLICATI');
     expect(r.stdout).toContain('ESITO: OK applica 0.2.2');
+  });
+
+  it('CLICKUP_TOKEN tolto dal Secret (#210): si prosegue solo se è salvato nel portale', () => {
+    const si = applica({ senzaToken: true });
+    expect(si.status, si.stdout + si.stderr).toBe(0);
+    expect(si.stdout).toContain('controllo che sia salvata nel portale');
+    expect(si.stdout).toContain('ESITO: OK applica 0.2.2');
+    const no = applica({ senzaToken: true, log: 'KO Chiave API ClickUp salvata nel portale' });
+    expect(no.status, no.stdout + no.stderr).not.toBe(0);
+    expect(no.stdout).toContain('MANCA CLICKUP_TOKEN');
+    expect(no.stdout).not.toContain('MANIFEST-APPLICATI');
+    expect(applica().stdout).not.toContain('salvata nel portale');
+  });
+
+  it('se la versione di prima non parte senza CLICKUP_TOKEN e sul server non c’è, il ritorno avvisa di ripristinare prima il Secret', () => {
+    const r = applica({ rollout: 'ko', servizio: '', senzaToken: true, inUso: 'fatturazione-core:0.2.4', presenti: ['0.2.5', '0.2.4'], tag: '0.2.5' });
+    expect(r.stdout).toContain('non parte senza CLICKUP_TOKEN nel Secret');
+    expect(r.stdout).toContain('togli-chiavi-server.sh ripristina');
+  });
+
+  it('rollout riuscito ma numerazione ferma (#210): si attende /readyz e il rilascio non risulta riuscito', () => {
+    const r = applica({ pronto: 'ko', servizio: BLOCCATA('FORZA_BLOCCO') });
+    expect(r.status, r.stderr).toBe(20);
+    expect(r.stdout).toContain('FERMO PER FORZA_BLOCCO');
+    expect(r.stdout).not.toContain('ESITO: OK applica');
+  });
+
+  it('correggi-config.sh e aggiorna-chiave.sh attendono /readyz fino a 300 s prima di dare un esito', () => {
+    for (const f of ['scripts/rilascio/correggi-config.sh', 'scripts/vps/aggiorna-chiave.sh']) {
+      const t = leggi(f);
+      expect(t, f).toMatch(/for \(\(i = 0; i < 60; i\+\+\)\); do[\s\S]*?readyz[\s\S]*?sleep 5\n\s*done/);
+    }
+    expect(leggi('scripts/rilascio/correggi-config.sh')).toContain('[ "$PRONTO" = 1 ] || exit 1\nEOF');
   });
 
   it.each([
@@ -706,8 +747,11 @@ describe('k8s/app.yaml per la 0.2.4', () => {
     expect(cfg.telegram).toBeDefined();
   });
 
-  it('senza CLICKUP_TOKEN il servizio non parte: per questo la guida vieta di toglierlo dal Secret', () => {
-    expect(() => caricaConfig({ ...env, CLICKUP_TOKEN: '' })).toThrow(/ClickUp configurato a metà/);
+  it('senza CLICKUP_TOKEN il servizio parte senza ClickUp e lo dice (#210); con ClickUp configurato a metà no', () => {
+    const senza = caricaConfig({ ...env, CLICKUP_TOKEN: '' });
+    expect(senza.clickup).toBeUndefined();
+    expect(senza.clickupSenzaToken).toBe(true);
+    expect(() => caricaConfig({ ...env, CLICKUP_TOKEN: '', CLICKUP_CAMPO_CHIAVE_ID: '' })).toThrow(/ClickUp configurato a metà/);
   });
 
   it('ogni voce della ConfigMap è letta dal servizio', () => {

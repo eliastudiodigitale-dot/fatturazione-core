@@ -8,7 +8,7 @@ import { scriviAudit } from './audit.js';
 import { creaCifraturaRotabile, type Cifratura } from './cifratura.js';
 import { inTransazione } from './db.js';
 
-export type CodiceErroreConfig = 400 | 404 | 503;
+export type CodiceErroreConfig = 400 | 404 | 409 | 503;
 export class ErroreConfig extends Error {
   constructor(
     readonly codice: CodiceErroreConfig,
