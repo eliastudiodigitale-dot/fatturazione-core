@@ -4,6 +4,7 @@
 // Fanno eccezione le proforme da approvare (#103) e i promemoria di incasso e SDI (#203, messaggio unico di src/promemoria-fatturazione.ts).
 // Nessun valore né dato personale qui dentro: i comandi contengono solo percorsi del repo e nomi di script (scripts/rilascio/). I valori dei segreti non compaiono mai.
 import { dettagliAnonimi } from './anonimizza.js';
+import { nomeVoce } from './variabili-guida.js';
 
 export type Gravita = 'critico' | 'errore' | 'normale';
 export const GRAVITA: readonly Gravita[] = ['critico', 'errore', 'normale'];
@@ -190,7 +191,7 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
   stripe_business_non_attivo: { gravita: 'errore', titolo: 'Stripe: attività sconosciuta o archiviata, l’evento resta in coda' },
   stripe_totale_non_calcolabile: { gravita: 'errore', titolo: 'Stripe: importi non validi, nessun documento emesso' },
   stripe_evento_senza_account: { gravita: 'errore', titolo: 'Stripe: evento senza account, la destinazione va creata a livello di organizzazione' },
-  stripe_account_sconosciuto: { gravita: 'errore', titolo: 'Stripe: account non presente in STRIPE_BUSINESS_PER_ACCOUNT' },
+  stripe_account_sconosciuto: { gravita: 'errore', titolo: `Stripe: account non presente nella voce «${nomeVoce('STRIPE_BUSINESS_PER_ACCOUNT')}» (Impostazioni > Variabili)` },
   stripe_valuta_non_eur: { gravita: 'errore', titolo: 'Stripe: valuta diversa dall’euro, nessun documento emesso' },
   stripe_iva_presente: { gravita: 'errore', titolo: 'Stripe: IVA presente, ma il regime è forfettario' },
   stripe_pagato_diverso_dal_totale: { gravita: 'errore', titolo: 'Stripe: importo pagato diverso dal totale della fattura' },
@@ -251,7 +252,7 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
   // ---------------------------------------------------------------- normali (solo nel portale)
   export_non_configurato: { gravita: 'normale', titolo: 'Archivio su B2 spento: le variabili del gruppo "Archivio su B2" non sono impostate' },
   export_senza_011: { gravita: 'normale', titolo: 'Archivio su B2 spento: la migrazione 011 non è applicata (docs/migrazione-011.md)' },
-  export_accessi_non_configurati: { gravita: 'normale', titolo: 'Archivio su B2: si copia solo il registro; gli accessi non si esportano finché non sono impostate le variabili KEYCLOAK_EVENTI_* (e KEYCLOAK_ISSUER)' },
+  export_accessi_non_configurati: { gravita: 'normale', titolo: `Archivio su B2: si copia solo il registro; gli accessi non si esportano finché non sono impostate le voci «${nomeVoce('KEYCLOAK_EVENTI_URL')}» e «${nomeVoce('KEYCLOAK_EVENTI_SECRET')}» (e KEYCLOAK_ISSUER sul server)` },
   export_eventi_in_ritardo: { gravita: 'normale', titolo: 'Archivio su B2: copiati eventi di accesso arrivati in Keycloak oltre il margine di un’ora (nei file sono possibili doppioni)' },
   stripe_incasso_su_fattura_gia_pagata: { gravita: 'normale', titolo: 'Incasso Stripe su una fattura già pagata: registrato, stato invariato' },
   gc_incasso_su_fattura_gia_pagata: { gravita: 'normale', titolo: 'Incasso GoCardless su una fattura già pagata: registrato, stato invariato' },

@@ -51,11 +51,14 @@ describe('voci in vista e formato delle chiavi', () => {
       'Copia all’amministrazione', 'Token del bot Telegram', 'Chat Telegram', 'Proforme dal portale', 'Numero alle fatture da ClickUp',
     ]);
     expect(new Set(IN_VISTA.map((v) => v.chiave)).size).toBe(IN_VISTA.length);
+    // una voce di «Avanzate» ha nome e istruzioni ma non sezione né posizione; una chiave fuori dal catalogo niente
     expect(presentazione('CLICKUP_RPM', undefined)).toEqual({});
-    expect(presentazione('CLICKUP_TOKEN', undefined)).toMatchObject({ nome: 'Chiave API ClickUp', sezione: 'ClickUp', posizione: 0 });
+    expect(presentazione('STRIPE_LIVEMODE', undefined)).toMatchObject({ nome: 'Pagamenti Stripe veri' });
+    for (const k of ['in_vista', 'sezione', 'posizione']) expect(presentazione('STRIPE_LIVEMODE', undefined)).not.toHaveProperty(k);
+    expect(presentazione('CLICKUP_TOKEN', undefined)).toMatchObject({ nome: 'Chiave API ClickUp', in_vista: true, sezione: 'ClickUp', posizione: 0 });
   });
 
-  it('nei testi del portale le voci si chiamano col nome in vista; le altre restano con la chiave', () => {
+  it('nei testi del portale le voci si chiamano col nome; una chiave fuori dal catalogo resta com’è', () => {
     expect(nomeVoce('BREVO_API_KEY')).toBe('Chiave API Brevo');
     expect(nomeVoce('CLICKUP_RPM')).toBe('CLICKUP_RPM');
     expect(conNomi('«@PROFORME_FLUSSO_ATTIVO@», @locale')).toBe('«Proforme dal portale», @locale');
@@ -68,7 +71,8 @@ describe('voci in vista e formato delle chiavi', () => {
     expect(guida('GC_WEBHOOK_SECRET', 'https://gestione.example.org').indirizzo).toBe('https://gestione.example.org/webhooks/gocardless');
     expect(guida('STRIPE_WEBHOOK_SECRET').indirizzo).toBe('indirizzo pubblico del servizio + /webhooks/stripe');
     expect(guida('STRIPE_WEBHOOK_SECRET').eventi).toEqual(EVENTI_STRIPE);
-    for (const v of IN_VISTA.filter((x) => x.guida && x.sezione !== 'Interruttori')) expect(guida(v.chiave).pagina, v.chiave).toMatch(/^https:\/\//);
+    // senza pagina ufficiale: gli interruttori e i due indirizzi email
+    for (const v of IN_VISTA.filter((x) => x.sezione !== 'Interruttori' && !x.chiave.startsWith('EMAIL_'))) expect(guida(v.chiave).pagina, v.chiave).toMatch(/^https:\/\//);
   });
 
   it('riconosce la chiave incollata al posto sbagliato e non ripete mai il valore', () => {
@@ -132,8 +136,8 @@ describe('PUT dal portale: il formato si controlla solo al salvataggio', () => {
     const voci = r.json().voci as Record<string, unknown>[];
     const v = (k: string) => voci.find((x) => x.chiave === k)!;
     expect((v('STRIPE_WEBHOOK_SECRET').guida as { indirizzo: string }).indirizzo).toBe(`${URL_BASE}/webhooks/stripe`);
-    expect(v('CLICKUP_RPM')).not.toHaveProperty('nome');
-    expect(v('GC_API_URL')).toMatchObject({ predefinita: true });
+    expect(v('STRIPE_LIVEMODE')).not.toHaveProperty('in_vista');
+    expect(v('CLICKUP_LIST_ID_TICKET')).toMatchObject({ predefinita: true });
     expect(v('EMAIL_MITTENTE')).not.toHaveProperty('predefinita');
     expect((await s.valoriAttivi()).valori.STRIPE_API_KEY).toBe('chiave-salvata-prima-del-controllo');
     expect(r.body).not.toContain('chiave-salvata-prima-del-controllo');

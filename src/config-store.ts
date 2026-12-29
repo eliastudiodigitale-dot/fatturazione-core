@@ -57,19 +57,18 @@ const coppie = (re: RegExp, formato: string) => (v: string) => {
 const controlloEmail = (x: string) => (/^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/.test(x) ? undefined : 'indirizzo email non valido');
 
 const testo = (chiave: string, gruppo: string, descrizione: string, extra: Partial<VoceCatalogo> = {}): VoceCatalogo => ({ chiave, gruppo, descrizione, segreto: false, tipo: 'testo', ...extra });
-const intero = (chiave: string, gruppo: string, descrizione: string, min: number, max: number): VoceCatalogo => ({ chiave, gruppo, descrizione, segreto: false, tipo: 'intero', min, max });
 const segreto = (chiave: string, gruppo: string, descrizione: string, extra: Partial<VoceCatalogo> = {}): VoceCatalogo => ({ chiave, gruppo, descrizione, segreto: true, tipo: 'testo', ...extra });
 
-// I campi della numerazione (Chiave documento, Anno, numero e casella di fattura e proforma) non sono nel catalogo: valgono solo da k8s/app.yaml, così
-// si correggono anche a servizio bloccato. Un valore salvato in passato per quei nomi resta nel DB e non si legge.
+// Fuori dal catalogo, quindi fuori da pagina, GET, PUT e DELETE (src/config.ts continua a leggerle dall'ambiente, con i suoi predefiniti):
+// i campi della numerazione (Chiave documento, Anno, numero e casella di fattura e proforma), che valgono solo da k8s/app.yaml e si correggono anche a
+// servizio bloccato; e le voci tecniche che non vanno toccate dal portale (#215: campi Area, Rata e dei clienti, limiti e cache di ClickUp, indirizzi
+// delle API e di Gotenberg, tempi di worker e riconciliazione). Un valore salvato in passato per quei nomi resta nel DB e non si legge.
 const CAMPI_CLICKUP: [string, string][] = [
   ['CLICKUP_CAMPO_TOTALE_FATTURA_ID', 'Totale fattura'], ['CLICKUP_CAMPO_TOTALE_PROFORMA_ID', 'Totale proforma'],
   ['CLICKUP_CAMPO_DATA_DOCUMENTO_ID', 'Data documento'], ['CLICKUP_CAMPO_DATA_FATTURA_ID', 'Data fattura'],
   ['CLICKUP_CAMPO_EMAIL_ID', 'Email'], ['CLICKUP_CAMPO_RAGIONE_ID', 'Ragione sociale'], ['CLICKUP_CAMPO_PROGETTO_ID', 'Progetto'],
   ['CLICKUP_CAMPO_CLIENTE_ID', 'Cliente'], ['CLICKUP_CAMPO_PAGATA_ID', 'Pagata'], ['CLICKUP_CAMPO_DATA_INCASSO_ID', 'Data incasso'],
-  ['CLICKUP_CAMPO_AREA_ID', 'Area'], ['CLICKUP_CAMPO_METODO_ID', 'Metodo'], ['CLICKUP_CAMPO_RATA_ID', 'Rata'],
-  ['CLICKUP_CLIENTI_CAMPO_EMAIL_ID', 'Clienti: email'], ['CLICKUP_CLIENTI_CAMPO_PIVA_ID', 'Clienti: partita IVA'], ['CLICKUP_CLIENTI_CAMPO_CF_ID', 'Clienti: codice fiscale'],
-  ['CLICKUP_CLIENTI_CAMPO_TELEFONO_ID', 'Clienti: telefono'], ['CLICKUP_CLIENTI_CAMPO_BUSINESS_ID', 'Clienti: attività'],
+  ['CLICKUP_CAMPO_METODO_ID', 'Metodo'],
 ];
 
 /**
@@ -92,20 +91,12 @@ export function catalogoVariabili(): VoceCatalogo[] {
     segreto('GC_API_TOKEN', 'GoCardless', 'Token API di GoCardless'),
     segreto('GC_WEBHOOK_SECRET', 'GoCardless', 'Segreto di firma del webhook GoCardless'),
     { chiave: 'GC_TRIGGER_ACTION', gruppo: 'GoCardless', descrizione: 'Quando nasce la fattura (confirmed o paid_out)', segreto: false, tipo: 'enum', valori: ['confirmed', 'paid_out'] },
-    { chiave: 'GC_API_URL', gruppo: 'GoCardless', descrizione: 'Indirizzo dell’API di GoCardless', segreto: false, tipo: 'url' },
     testo('GC_BUSINESS_PREDEFINITO', 'GoCardless', 'Attività servita da GoCardless', { controllo: businessCtl, maxLen: 64 }),
     // Telegram
     segreto('TELEGRAM_BOT_TOKEN', 'Telegram', 'Token del bot degli avvisi'),
     testo('TELEGRAM_CHAT_ID', 'Telegram', 'Chat degli avvisi', { maxLen: 40, controllo: (x) => (/^(-?\d{1,20}|@[A-Za-z0-9_]{5,32})$/.test(x) ? undefined : 'identificativo di chat non valido') }),
     // ClickUp
     segreto('CLICKUP_TOKEN', 'ClickUp', 'Token API di ClickUp (limite 100 richieste al minuto condiviso)'),
-    { chiave: 'CLICKUP_API_URL', gruppo: 'ClickUp', descrizione: 'Indirizzo dell’API di ClickUp', segreto: false, tipo: 'url' },
-    intero('CLICKUP_RPM', 'ClickUp', 'Richieste al minuto usate dal servizio (mai oltre questo numero in qualunque 60 secondi)', 1, 10000),
-    intero('CLICKUP_RAFFICA', 'ClickUp', 'Richieste ammesse in raffica, entro il limite al minuto', 1, 100),
-    intero('CLICKUP_CACHE_TTL_SEC', 'ClickUp', 'Secondi di validità dei dati ClickUp tenuti in memoria (mai su disco)', 1, 3600),
-    intero('CLICKUP_CACHE_MAX_VECCHIO_SEC', 'ClickUp', 'Secondi oltre i quali un dato in memoria non si usa più nemmeno se ClickUp non risponde', 1, 86400),
-    intero('CLICKUP_CACHE_MAX_ELEMENTI', 'ClickUp', 'Numero massimo di elementi tenuti in memoria', 10, 1000000),
-    intero('CLICKUP_CACHE_RICARICA_COMPLETA_SEC', 'ClickUp', 'Secondi tra una ricarica completa e l’altra dei dati in memoria', 10, 86400),
     testo('CLICKUP_LIST_ID_FATTURA', 'ClickUp', 'Lista delle fatture', { controllo: idClickUp, maxLen: 64 }),
     testo('CLICKUP_LIST_ID_PROFORMA', 'ClickUp', 'Lista delle proforme', { controllo: idClickUp, maxLen: 64 }),
     testo('CLICKUP_LIST_ID_CLIENTI', 'ClickUp', 'Lista dei clienti', { controllo: idClickUp, maxLen: 64 }),
@@ -114,17 +105,10 @@ export function catalogoVariabili(): VoceCatalogo[] {
     testo('CLICKUP_LIST_ID_LEAD_OUTREACH', 'ClickUp', 'Lista Lead-Outreach del CRM (cartella CRM); senza valore si usa quella del workspace reale', { controllo: idClickUp, maxLen: 64 }),
     testo('CLICKUP_LIST_ID_PRECLIENTI_B2B', 'ClickUp', 'Lista pre-CLIENTI-B2B del CRM (cartella CRM); senza valore si usa quella del workspace reale', { controllo: idClickUp, maxLen: 64 }),
     ...CAMPI_CLICKUP.map(([k, nome]) => testo(k, 'ClickUp: campi', `Identificativo del campo «${nome}»`, { controllo: idClickUp, maxLen: 64 })),
-    // Worker, riconciliazione
-    intero('WORKER_INTERNI_SEC', 'Worker', 'Intervallo del worker sui documenti interni (secondi)', 30, 3600),
-    intero('WORKER_ESTERNI_SEC', 'Worker', 'Intervallo del worker sui documenti esterni (secondi)', 60, 86400),
-    intero('WORKER_ATTESA_CLICKUP_MIN', 'Worker', 'Minuti di attesa della task creata da n8n prima di crearla', 0, 1440),
-    intero('RICONCILIAZIONE_ORA', 'Riconciliazione', 'Ora (Europe/Rome) della riconciliazione giornaliera', 0, 23),
-    intero('RISERVATO_MAX_ORE', 'Riconciliazione', 'Ore massime di un numero riservato senza documento', 1, 720),
     // Flusso proforme (#103): interruttore; le liste dei progetti per attività si scelgono in Impostazioni > Proforme (#149, src/proforme-liste.ts); i campi si trovano per nome (#86)
     { chiave: 'PROFORME_FLUSSO_ATTIVO', gruppo: 'Proforme', descrizione: 'Acceso: ogni 5 minuti si cercano i progetti con la casella proforma e si avvisa su Telegram (spento di default)', segreto: false, tipo: 'booleano' },
     // Flusso fattura (#111.1): scanner delle task con la casella fattura vera (spento di default, come PROFORME_FLUSSO_ATTIVO)
     { chiave: 'FATTURE_SCANNER_ATTIVO', gruppo: 'Fatture', descrizione: 'Acceso: ogni 5 minuti si cercano in "proforme e fatture" le task con la casella fattura vera e senza numero di fattura, e il servizio assegna il numero (spento di default)', segreto: false, tipo: 'booleano' },
-    testo('GOTENBERG_URL', 'Proforme', 'Indirizzo interno di Gotenberg, il servizio che crea il PDF delle proforme (solo indirizzi interni del cluster; default http://gotenberg:3000)', { controllo: controlloUrlInterno, maxLen: 200 }),
     // Email dei documenti via API HTTP di Brevo (#106, piano gratuito): chiave API (segreto, mai rileggibile), mittente e copia nascosta all'amministrazione
     segreto('BREVO_API_KEY', 'Email (Brevo)', 'Chiave API di Brevo per le email dei documenti', { minLen: 16 }),
     testo('EMAIL_MITTENTE', 'Email (Brevo)', 'Indirizzo da cui partono le email dei documenti (mittente verificato in Brevo)', { maxLen: 254, controllo: controlloEmail }),

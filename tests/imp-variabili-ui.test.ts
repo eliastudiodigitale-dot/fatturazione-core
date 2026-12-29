@@ -154,6 +154,8 @@ interface Voce {
   in_attesa?: boolean;
   valore_in_uso?: unknown;
   predefinita?: boolean;
+  per_nome?: boolean;
+  in_vista?: boolean;
   nome?: string;
   sezione?: string;
   posizione?: number;
@@ -162,13 +164,13 @@ interface Voce {
 }
 const base = { descrizione: 'x', segreta: false, tipo: 'testo' };
 const VOCI: Voce[] = [
-  { ...base, origine: 'db', chiave: 'STRIPE_API_KEY', descrizione: 'Chiave API di Stripe', gruppo: 'Stripe', segreta: true, lunghezza_min: 16, impostata: true, impostata_il: '2026-12-01T10:00:00Z', impostata_da: 'utente-uno' },
-  { ...base, origine: 'env', chiave: 'STRIPE_WEBHOOK_SECRET', descrizione: 'Segreto di firma del webhook', gruppo: 'Stripe', segreta: true, lunghezza_min: 8, impostata: false },
-  { ...base, origine: 'nessuna', chiave: 'STRIPE_LIVEMODE', descrizione: 'Eventi di produzione o di prova', gruppo: 'Stripe', tipo: 'booleano', impostata: false },
-  { ...base, origine: 'db', chiave: 'GC_TRIGGER_ACTION', descrizione: 'Quando nasce la fattura', gruppo: 'Pagamenti', tipo: 'enum', valori: ['confirmed', 'paid_out'], impostata: true, valore: 'paid_out', impostata_il: '2026-12-02T09:00:00Z', impostata_da: 'utente-due' },
-  { ...base, origine: 'db', chiave: 'CLICKUP_RPM', descrizione: 'Richieste al minuto usate dal servizio', gruppo: 'Code', tipo: 'intero', min: 1, max: 10000, impostata: true, valore: 40, impostata_il: '2026-12-02T09:00:00Z', impostata_da: 'utente-due' },
-  { ...base, origine: 'env', chiave: 'CLICKUP_API_URL', descrizione: 'Indirizzo dell’API', gruppo: 'Code', tipo: 'url', lunghezza_max: 500, impostata: false },
-  { ...base, origine: 'env', chiave: 'TELEGRAM_BOT_TOKEN', descrizione: 'Token del bot degli avvisi', gruppo: 'Avvisi', segreta: true, impostata: false, revocata_il: '2026-12-03T08:00:00Z', revocata_da: 'utente-tre' },
+  { ...base, origine: 'db', chiave: 'STRIPE_API_KEY', nome: 'Chiave API Stripe', descrizione: 'Chiave API di Stripe', gruppo: 'Stripe', segreta: true, lunghezza_min: 16, impostata: true, impostata_il: '2026-12-01T10:00:00Z', impostata_da: 'utente-uno' },
+  { ...base, origine: 'env', chiave: 'STRIPE_WEBHOOK_SECRET', nome: 'Chiave webhook Stripe', descrizione: 'Segreto di firma del webhook', gruppo: 'Stripe', segreta: true, lunghezza_min: 8, impostata: false },
+  { ...base, origine: 'nessuna', chiave: 'STRIPE_LIVEMODE', nome: 'Pagamenti Stripe veri', descrizione: 'Eventi di produzione o di prova', gruppo: 'Stripe', tipo: 'booleano', impostata: false },
+  { ...base, origine: 'db', chiave: 'GC_TRIGGER_ACTION', nome: 'Quando nasce la fattura GoCardless', descrizione: 'Quando nasce la fattura', gruppo: 'Pagamenti', tipo: 'enum', valori: ['confirmed', 'paid_out'], impostata: true, valore: 'paid_out', impostata_il: '2026-12-02T09:00:00Z', impostata_da: 'utente-due' },
+  { ...base, origine: 'db', chiave: 'PROVA_INTERO', nome: 'Numero di prova', descrizione: 'Richieste al minuto usate dal servizio', gruppo: 'Code', tipo: 'intero', min: 1, max: 10000, impostata: true, valore: 40, impostata_il: '2026-12-02T09:00:00Z', impostata_da: 'utente-due' },
+  { ...base, origine: 'env', chiave: 'PROVA_URL', nome: 'Indirizzo di prova', descrizione: 'Indirizzo dell’API', gruppo: 'Code', tipo: 'url', lunghezza_max: 500, impostata: false },
+  { ...base, origine: 'env', chiave: 'TELEGRAM_BOT_TOKEN', nome: 'Token del bot Telegram', descrizione: 'Token del bot degli avvisi', gruppo: 'Avvisi', segreta: true, impostata: false, revocata_il: '2026-12-03T08:00:00Z', revocata_da: 'utente-tre' },
 ];
 const SEGRETO = 'segreto-di-prova-1234567890';
 
@@ -235,20 +237,24 @@ describe('Impostazioni > Variabili: caricamento', () => {
     expect(tutti(t.corpo, (n) => n.className.startsWith('skel'))).toHaveLength(0);
   });
 
-  it('nessun blocco di spiegazioni in cima; voci raggruppate nell’ordine del servizio, con la chiave e lo stato di ognuna', async () => {
+  it('nessun blocco di spiegazioni in cima; voci raggruppate nell’ordine del servizio, con il nome e lo stato di ognuna', async () => {
     const t = monta();
     await t.pronto;
     expect(t.corpo.textContent).not.toMatch(/prevalgono|I segreti si scrivono soltanto/);
     expect(gruppiVisibili(t.corpo)).toEqual(['Stripe', 'Pagamenti', 'Code', 'Avvisi']);
-    expect(righeVisibili(t.corpo)).toEqual(['STRIPE_API_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_LIVEMODE', 'GC_TRIGGER_ACTION', 'CLICKUP_RPM', 'CLICKUP_API_URL', 'TELEGRAM_BOT_TOKEN']);
+    expect(righeVisibili(t.corpo)).toEqual(['STRIPE_API_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_LIVEMODE', 'GC_TRIGGER_ACTION', 'PROVA_INTERO', 'PROVA_URL', 'TELEGRAM_BOT_TOKEN']);
     const testo = (k: string) => riga(t.corpo, k).textContent;
     expect(conId(t.corpo, 'imp-s-STRIPE_API_KEY')).toMatch(/^Portale, \d{2}\/\d{2}\/26, \d{2}:\d{2}$/);
     expect(conId(t.corpo, 'imp-s-STRIPE_WEBHOOK_SECRET')).toBe('Server');
     expect(conId(t.corpo, 'imp-s-STRIPE_LIVEMODE')).toBe('');
     expect(testo('STRIPE_LIVEMODE')).toContain('Non impostata');
     expect(t.corpo.textContent).not.toMatch(/utente-(uno|due|tre)/);
-    // la chiave resta un solo testo continuo (i punti di a capo sono elementi, non caratteri)
-    expect(tutti(riga(t.corpo, 'CLICKUP_RPM'), (n) => n.tagName === 'code')[0]!.textContent).toBe('CLICKUP_RPM');
+    // nella riga il nome semplice, mai quello tecnico né la descrizione (#186, #210)
+    for (const v of VOCI) {
+      expect(conId(t.corpo, `imp-k-${v.chiave}`)).toBe(v.nome);
+      expect(testo(v.chiave)).not.toContain(v.chiave);
+      expect(conId(t.corpo, `imp-d-${v.chiave}`)).toBe('');
+    }
     // senza avviso di cifratura quando la chiave c’è
     expect(t.corpo.textContent).not.toContain('manca la chiave di cifratura');
   });
@@ -275,14 +281,14 @@ describe('Impostazioni > Variabili: ricerca e filtri', () => {
     const filtra = f.imp_var_filtra as (v: Voce[], q: string, fl: string) => Voce[];
     const k = (x: Voce[]) => x.map((v) => v.chiave);
     expect(k(filtra(VOCI, '', 'tutte'))).toHaveLength(7);
-    expect(k(filtra(VOCI, 'clickup', 'tutte'))).toEqual(['CLICKUP_RPM', 'CLICKUP_API_URL']);
-    expect(k(filtra(VOCI, 'clickup rpm', 'tutte'))).toEqual(['CLICKUP_RPM']);
-    expect(k(filtra(VOCI, 'AL MINUTO', 'tutte'))).toEqual(['CLICKUP_RPM']);
-    expect(k(filtra(VOCI, 'indirizzo dell’api', 'tutte'))).toEqual(['CLICKUP_API_URL']);
-    expect(k(filtra(VOCI, 'API', 'tutte'))).toEqual(['STRIPE_API_KEY', 'CLICKUP_API_URL']);
+    expect(k(filtra(VOCI, 'prova_', 'tutte'))).toEqual(['PROVA_INTERO', 'PROVA_URL']);
+    expect(k(filtra(VOCI, 'prova intero', 'tutte'))).toEqual(['PROVA_INTERO']);
+    expect(k(filtra(VOCI, 'AL MINUTO', 'tutte'))).toEqual(['PROVA_INTERO']);
+    expect(k(filtra(VOCI, 'indirizzo dell’api', 'tutte'))).toEqual(['PROVA_URL']);
+    expect(k(filtra(VOCI, 'API', 'tutte'))).toEqual(['STRIPE_API_KEY', 'PROVA_URL']);
     expect(k(filtra(VOCI, 'stripe', 'segreti'))).toEqual(['STRIPE_API_KEY', 'STRIPE_WEBHOOK_SECRET']);
-    expect(k(filtra(VOCI, '', 'db'))).toEqual(['STRIPE_API_KEY', 'GC_TRIGGER_ACTION', 'CLICKUP_RPM']);
-    expect(k(filtra(VOCI, '', 'env'))).toEqual(['STRIPE_WEBHOOK_SECRET', 'CLICKUP_API_URL', 'TELEGRAM_BOT_TOKEN']);
+    expect(k(filtra(VOCI, '', 'db'))).toEqual(['STRIPE_API_KEY', 'GC_TRIGGER_ACTION', 'PROVA_INTERO']);
+    expect(k(filtra(VOCI, '', 'env'))).toEqual(['STRIPE_WEBHOOK_SECRET', 'PROVA_URL', 'TELEGRAM_BOT_TOKEN']);
     expect(k(filtra(VOCI, '', 'nessuna'))).toEqual(['STRIPE_LIVEMODE']);
     expect(k(filtra(VOCI, 'zzz', 'tutte'))).toEqual([]);
   });
@@ -296,15 +302,32 @@ describe('Impostazioni > Variabili: ricerca e filtri', () => {
     expect(filtra(spento, '', 'segreti')).toHaveLength(1);
   });
 
+  it('«Senza valore»: fuori le predefinite e quella trovata per nome, conteggio compreso; la pillola lo dice (#206, #210)', async () => {
+    const vuota = (chiave: string, extra: Partial<Voce> = {}): Voce => ({ ...base, chiave, nome: `Voce ${chiave.length}`, gruppo: 'G', origine: 'nessuna', impostata: false, ...extra });
+    const voci = [vuota('MANCA'), vuota('PREDEFINITA', { predefinita: true, valore_in_uso: 'x1' }), vuota('PER_NOME_XX', { per_nome: true })];
+    const t = monta(voci);
+    await t.pronto;
+    const filtra = t.f.imp_var_filtra as (v: Voce[], q: string, f: string) => Voce[];
+    expect(filtra(voci, '', 'nessuna').map((v) => v.chiave)).toEqual(['MANCA']);
+    expect(filtra(voci, '', 'tutte')).toHaveLength(3);
+    const chip = tutti(t.corpo, (n) => n.className.startsWith('fchip') && n.textContent.startsWith('Senza valore'))[0]!;
+    expect(chip.textContent).toBe('Senza valore 1');
+    expect(conId(t.corpo, 'imp-o-PER_NOME_XX')).toBe('Stato: Attiva (trovata per nome)');
+    expect(conId(t.corpo, 'imp-o-PREDEFINITA')).toBe('Stato: Attiva (predefinita)');
+    expect(conId(t.corpo, 'imp-o-MANCA')).toBe('Stato: Non impostata');
+    expect(ctrlDi(t.corpo, 'PER_NOME_XX').value).toBe('');
+    expect(ctrlDi(t.corpo, 'PREDEFINITA').value).toBe('x1');
+  });
+
   it('digitando nella ricerca restano solo le righe e i gruppi che corrispondono, con l’esito nella regione live', async () => {
     const t = monta();
     await t.pronto;
     const q = tutti(t.corpo, (n) => n.getAttribute('type') === 'search')[0]!;
-    scrivi(q, 'clickup');
-    expect(righeVisibili(t.corpo)).toEqual(['CLICKUP_RPM', 'CLICKUP_API_URL']);
+    scrivi(q, 'prova_');
+    expect(righeVisibili(t.corpo)).toEqual(['PROVA_INTERO', 'PROVA_URL']);
     expect(gruppiVisibili(t.corpo)).toEqual(['Code']);
     expect(tutti(t.corpo, (n) => n.getAttribute('role') === 'status' && n.className === 'sr' && n.getAttribute('aria-live') === 'polite')[0]!.textContent).toBe('2 variabili mostrate');
-    scrivi(q, 'clickup rpm');
+    scrivi(q, 'prova intero');
     expect(tutti(t.corpo, (n) => n.getAttribute('aria-live') === 'polite')[0]!.textContent).toBe('1 variabile mostrata');
     scrivi(q, 'nessunacorrispondenza');
     expect(righeVisibili(t.corpo)).toEqual([]);
@@ -341,16 +364,16 @@ describe('Impostazioni > Variabili: ricerca e filtri', () => {
   it('filtrare non butta via una modifica non salvata', async () => {
     const t = monta();
     await t.pronto;
-    scrivi(ctrlDi(t.corpo, 'CLICKUP_RPM'), '90');
+    scrivi(ctrlDi(t.corpo, 'PROVA_INTERO'), '90');
     const q = tutti(t.corpo, (n) => n.getAttribute('type') === 'search')[0]!;
     scrivi(q, 'stripe');
     scrivi(q, '');
-    expect(ctrlDi(t.corpo, 'CLICKUP_RPM').value).toBe('90');
+    expect(ctrlDi(t.corpo, 'PROVA_INTERO').value).toBe('90');
   });
 });
 
 describe('Impostazioni > Variabili: editor per tipo e voci non segrete', () => {
-  it('un editor adatto a ogni tipo, con nome accessibile che include la chiave', async () => {
+  it('un editor adatto a ogni tipo, con nome accessibile dal nome della voce', async () => {
     const t = monta();
     await t.pronto;
     const sw = ctrlDi(t.corpo, 'STRIPE_LIVEMODE');
@@ -359,9 +382,9 @@ describe('Impostazioni > Variabili: editor per tipo e voci non segrete', () => {
     expect(en.tagName).toBe('select');
     expect(en.value).toBe('paid_out');
     expect(en.opzioni().map((o) => o.value)).toEqual(['', 'confirmed', 'paid_out']);
-    const n = ctrlDi(t.corpo, 'CLICKUP_RPM');
+    const n = ctrlDi(t.corpo, 'PROVA_INTERO');
     expect([n.getAttribute('type'), n.getAttribute('min'), n.getAttribute('max'), n.value]).toEqual(['number', '1', '10000', '40']);
-    expect(ctrlDi(t.corpo, 'CLICKUP_API_URL').getAttribute('type')).toBe('url');
+    expect(ctrlDi(t.corpo, 'PROVA_URL').getAttribute('type')).toBe('url');
     for (const v of VOCI) {
       const c = ctrlDi(t.corpo, v.chiave);
       expect(c.getAttribute('aria-labelledby'), v.chiave).toContain(`imp-k-${v.chiave}`);
@@ -372,13 +395,13 @@ describe('Impostazioni > Variabili: editor per tipo e voci non segrete', () => {
   it('Salva resta spento finché non c’è una modifica; Annulla compare solo con una modifica e la toglie', async () => {
     const t = monta();
     await t.pronto;
-    const r = riga(t.corpo, 'CLICKUP_RPM');
+    const r = riga(t.corpo, 'PROVA_INTERO');
     expect(bottone(r, 'Salva').disabled).toBe(true);
     expect(bottoni(r, 'Annulla')).toHaveLength(0);
-    scrivi(ctrlDi(r, 'CLICKUP_RPM'), '60');
+    scrivi(ctrlDi(r, 'PROVA_INTERO'), '60');
     expect(bottone(r, 'Salva').disabled).toBe(false);
     bottone(r, 'Annulla').dispatch('click');
-    expect(ctrlDi(r, 'CLICKUP_RPM').value).toBe('40');
+    expect(ctrlDi(r, 'PROVA_INTERO').value).toBe('40');
     expect(bottone(r, 'Salva').disabled).toBe(true);
     expect(bottoni(r, 'Annulla')).toHaveLength(0);
   });
@@ -387,8 +410,8 @@ describe('Impostazioni > Variabili: editor per tipo e voci non segrete', () => {
     const t = monta();
     await t.pronto;
     t.stato.rispondi = (r) => ({ status: 200, corpo: { ...VOCI.find((v) => r.url.endsWith(`/${v.chiave}`))!, impostata: true, valore: r.corpo!.valore, impostata_il: '2026-12-05T10:00:00Z', impostata_da: 'utente-uno' } });
-    const r = riga(t.corpo, 'CLICKUP_RPM');
-    scrivi(ctrlDi(r, 'CLICKUP_RPM'), ' 60 ');
+    const r = riga(t.corpo, 'PROVA_INTERO');
+    scrivi(ctrlDi(r, 'PROVA_INTERO'), ' 60 ');
     bottone(r, 'Salva').dispatch('click');
     const sw = ctrlDi(t.corpo, 'STRIPE_LIVEMODE');
     sw.checked = true;
@@ -396,12 +419,12 @@ describe('Impostazioni > Variabili: editor per tipo e voci non segrete', () => {
     bottone(riga(t.corpo, 'STRIPE_LIVEMODE'), 'Salva').dispatch('click');
     await flush();
     expect(t.richieste.filter((x) => x.metodo === 'PUT')).toEqual([
-      { metodo: 'PUT', url: '/dashboard/api/impostazioni/variabili/CLICKUP_RPM', corpo: { valore: 60 } },
+      { metodo: 'PUT', url: '/dashboard/api/impostazioni/variabili/PROVA_INTERO', corpo: { valore: 60 } },
       { metodo: 'PUT', url: '/dashboard/api/impostazioni/variabili/STRIPE_LIVEMODE', corpo: { valore: true } },
     ]);
-    expect(t.toast).toEqual(['CLICKUP_RPM salvata', 'STRIPE_LIVEMODE salvata']);
-    expect(riga(t.corpo, 'CLICKUP_RPM').textContent).toContain('Portale, ');
-    expect(bottone(riga(t.corpo, 'CLICKUP_RPM'), 'Salva').disabled).toBe(true);
+    expect(t.toast).toEqual(['Numero di prova: salvata', 'Pagamenti Stripe veri: salvata']);
+    expect(riga(t.corpo, 'PROVA_INTERO').textContent).toContain('Portale, ');
+    expect(bottone(riga(t.corpo, 'PROVA_INTERO'), 'Salva').disabled).toBe(true);
     expect(attivo).toBe(ctrlDi(t.corpo, 'STRIPE_LIVEMODE'));
     // il conteggio dei chip segue
     expect(tutti(t.corpo, (n) => n.className.startsWith('fchip') && n.textContent.startsWith('Dal portale'))[0]!.textContent).toBe('Dal portale 3'); // il valore salvato si usa dal riavvio;
@@ -416,19 +439,19 @@ describe('Impostazioni > Variabili: editor per tipo e voci non segrete', () => {
       bottone(riga(t.corpo, k), 'Salva').dispatch('click');
       return err(k);
     };
-    expect(prova('CLICKUP_RPM', '0')).toBe('Il valore deve essere tra 1 e 10000');
-    expect(prova('CLICKUP_RPM', '10001')).toBe('Il valore deve essere tra 1 e 10000');
-    expect(prova('CLICKUP_RPM', '1.5')).toBe('Il valore deve essere un numero intero');
-    expect(ctrlDi(t.corpo, 'CLICKUP_RPM').getAttribute('aria-invalid')).toBe('true');
-    expect(prova('CLICKUP_API_URL', 'http://esempio.invalid')).toBe('Serve un indirizzo https (http solo dentro il cluster)');
-    expect(prova('CLICKUP_API_URL', 'https://utente:pw@esempio.invalid')).toBe('Niente credenziali nell’indirizzo');
-    expect(prova('CLICKUP_API_URL', 'non un indirizzo')).toBe('Indirizzo non valido');
+    expect(prova('PROVA_INTERO', '0')).toBe('Il valore deve essere tra 1 e 10000');
+    expect(prova('PROVA_INTERO', '10001')).toBe('Il valore deve essere tra 1 e 10000');
+    expect(prova('PROVA_INTERO', '1.5')).toBe('Il valore deve essere un numero intero');
+    expect(ctrlDi(t.corpo, 'PROVA_INTERO').getAttribute('aria-invalid')).toBe('true');
+    expect(prova('PROVA_URL', 'http://esempio.invalid')).toBe('Serve un indirizzo https (http solo dentro il cluster)');
+    expect(prova('PROVA_URL', 'https://utente:pw@esempio.invalid')).toBe('Niente credenziali nell’indirizzo');
+    expect(prova('PROVA_URL', 'non un indirizzo')).toBe('Indirizzo non valido');
     expect(t.richieste.filter((x) => x.metodo !== 'GET')).toEqual([]);
     // un valore corretto toglie l'errore e invia
-    scrivi(ctrlDi(t.corpo, 'CLICKUP_RPM'), '45');
-    bottone(riga(t.corpo, 'CLICKUP_RPM'), 'Salva').dispatch('click');
-    expect(err('CLICKUP_RPM')).toBe('');
-    expect(ctrlDi(t.corpo, 'CLICKUP_RPM').getAttribute('aria-invalid')).toBeNull();
+    scrivi(ctrlDi(t.corpo, 'PROVA_INTERO'), '45');
+    bottone(riga(t.corpo, 'PROVA_INTERO'), 'Salva').dispatch('click');
+    expect(err('PROVA_INTERO')).toBe('');
+    expect(ctrlDi(t.corpo, 'PROVA_INTERO').getAttribute('aria-invalid')).toBeNull();
     const { f } = t;
     const errore = f.imp_var_errore as (v: Voce, raw: unknown) => string;
     expect(errore(VOCI[3]!, 'altro')).toBe('Valori ammessi: confirmed, paid_out');
@@ -442,15 +465,15 @@ describe('Impostazioni > Variabili: editor per tipo e voci non segrete', () => {
   it('un errore del servizio compare vicino al campo senza il prefisso della chiave, con aria-invalid, e il campo non perde il valore', async () => {
     const t = monta();
     await t.pronto;
-    t.stato.rispondi = () => ({ status: 400, corpo: { errore: 'CLICKUP_RPM: il valore deve essere tra 1 e 10000' } });
-    const r = riga(t.corpo, 'CLICKUP_RPM');
-    scrivi(ctrlDi(r, 'CLICKUP_RPM'), '60');
+    t.stato.rispondi = () => ({ status: 400, corpo: { errore: 'PROVA_INTERO: il valore deve essere tra 1 e 10000' } });
+    const r = riga(t.corpo, 'PROVA_INTERO');
+    scrivi(ctrlDi(r, 'PROVA_INTERO'), '60');
     bottone(r, 'Salva').dispatch('click');
     await flush();
     expect(tutti(r, (n) => n.getAttribute('role') === 'alert')[0]!.textContent).toBe('Il valore deve essere tra 1 e 10000');
-    expect(ctrlDi(r, 'CLICKUP_RPM').getAttribute('aria-invalid')).toBe('true');
-    expect(ctrlDi(r, 'CLICKUP_RPM').value).toBe('60');
-    expect(ctrlDi(r, 'CLICKUP_RPM').disabled).toBe(false);
+    expect(ctrlDi(r, 'PROVA_INTERO').getAttribute('aria-invalid')).toBe('true');
+    expect(ctrlDi(r, 'PROVA_INTERO').value).toBe('60');
+    expect(ctrlDi(r, 'PROVA_INTERO').disabled).toBe(false);
     expect(bottone(r, 'Salva').disabled).toBe(false);
   });
 
@@ -458,28 +481,28 @@ describe('Impostazioni > Variabili: editor per tipo e voci non segrete', () => {
     const t = monta();
     await t.pronto;
     t.stato.rispondi = () => ({ status: 200, corpo: { ...VOCI[4]!, impostata: false, valore: undefined } });
-    const r = riga(t.corpo, 'CLICKUP_RPM');
+    const r = riga(t.corpo, 'PROVA_INTERO');
     bottone(r, 'Ripristina').dispatch('click');
     expect(t.richieste.filter((x) => x.metodo === 'DELETE')).toEqual([]);
     expect(t.conferme).toHaveLength(1);
-    expect(t.conferme[0]!.titolo).toContain('CLICKUP_RPM');
+    expect(t.conferme[0]!.titolo).toContain('Numero di prova');
     expect(t.conferme[0]!.testo).toContain('quello del server');
     await flush();
     expect(t.richieste.filter((x) => x.metodo === 'DELETE')).toEqual([]); // annullata: nessuna richiesta
     t.conferme[0]!.fn();
     await flush();
-    expect(t.richieste.filter((x) => x.metodo === 'DELETE')).toEqual([{ metodo: 'DELETE', url: '/dashboard/api/impostazioni/variabili/CLICKUP_RPM', corpo: undefined }]);
-    expect(t.toast).toEqual(['CLICKUP_RPM ripristinata']);
-    expect(conId(t.corpo, 'imp-o-CLICKUP_RPM')).toBe('Stato: Attiva dal portale');
-    expect(bottoni(riga(t.corpo, 'CLICKUP_RPM'), 'Ripristina')).toHaveLength(0);
+    expect(t.richieste.filter((x) => x.metodo === 'DELETE')).toEqual([{ metodo: 'DELETE', url: '/dashboard/api/impostazioni/variabili/PROVA_INTERO', corpo: undefined }]);
+    expect(t.toast).toEqual(['Numero di prova: ripristinata']);
+    expect(conId(t.corpo, 'imp-o-PROVA_INTERO')).toBe('Stato: Attiva dal portale');
+    expect(bottoni(riga(t.corpo, 'PROVA_INTERO'), 'Ripristina')).toHaveLength(0);
   });
 
   it('401 con rifai_login: si apre la riautenticazione, nessun errore nel campo, i pulsanti tornano attivi', async () => {
     const t = monta();
     await t.pronto;
     t.stato.rispondi = () => ({ status: 401, corpo: { errore: 'conferma di nuovo l’accesso', rifai_login: true, url_login: '/dashboard/login?riautentica=1' } });
-    const r = riga(t.corpo, 'CLICKUP_RPM');
-    scrivi(ctrlDi(r, 'CLICKUP_RPM'), '60');
+    const r = riga(t.corpo, 'PROVA_INTERO');
+    scrivi(ctrlDi(r, 'PROVA_INTERO'), '60');
     bottone(r, 'Salva').dispatch('click');
     await flush();
     expect(t.riautenticazioni).toHaveLength(1);
@@ -502,7 +525,7 @@ describe('Impostazioni > Variabili: editor per tipo e voci non segrete', () => {
     expect(scritture).toHaveLength(2);
     expect(scritture.map((r) => r.corpo)).toEqual([{ valore: SEGRETO }, { valore: SEGRETO }]);
     expect(t.riautenticazioni).toHaveLength(1);
-    expect(t.toast).toContain('STRIPE_API_KEY sostituita');
+    expect(t.toast).toContain('Chiave API Stripe: sostituita');
     expect([...t.memoria.values()].join('')).not.toContain(SEGRETO);
   });
 });
@@ -519,9 +542,9 @@ describe('Impostazioni > Variabili: segreti di sola scrittura', () => {
     }
     expect(bottone(riga(t.corpo, 'STRIPE_API_KEY'), 'Sostituisci')).toBeDefined();
     expect(bottone(riga(t.corpo, 'STRIPE_API_KEY'), 'Revoca')).toBeDefined();
-    expect(bottone(riga(t.corpo, 'STRIPE_WEBHOOK_SECRET'), 'Imposta')).toBeDefined();
+    expect(bottone(riga(t.corpo, 'STRIPE_WEBHOOK_SECRET'), 'Salva nel portale')).toBeDefined();
     expect(bottoni(riga(t.corpo, 'STRIPE_WEBHOOK_SECRET'), 'Revoca')).toHaveLength(0); // niente da revocare
-    expect(bottone(riga(t.corpo, 'TELEGRAM_BOT_TOKEN'), 'Imposta')).toBeDefined(); // revocata: si reimposta
+    expect(bottone(riga(t.corpo, 'TELEGRAM_BOT_TOKEN'), 'Salva nel portale')).toBeDefined(); // revocata: si reimposta
   });
 
   it('non si legge mai «valore» di un segreto: una risposta con un valore di troppo non arriva né al testo né agli attributi né ai campi', async () => {
@@ -533,7 +556,7 @@ describe('Impostazioni > Variabili: segreti di sola scrittura', () => {
     // nemmeno dopo una scrittura: la risposta del PUT porta il valore di troppo e la riga rifatta non lo mostra
     t.stato.rispondi = () => ({ status: 200, corpo: { ...voci[1]!, impostata: true, impostata_il: '2026-12-05T10:00:00Z', impostata_da: 'utente-uno', valore: trappola } });
     scrivi(campoSegreto(t, 'STRIPE_WEBHOOK_SECRET'), SEGRETO);
-    bottone(riga(t.corpo, 'STRIPE_WEBHOOK_SECRET'), 'Imposta').dispatch('click');
+    bottone(riga(t.corpo, 'STRIPE_WEBHOOK_SECRET'), 'Salva nel portale').dispatch('click');
     t.conferme[0]!.fn();
     await flush();
     expect(tuttiITesti(t.corpo)).not.toContain(trappola);
@@ -551,7 +574,7 @@ describe('Impostazioni > Variabili: segreti di sola scrittura', () => {
     t.stato.rispondi = () => ({ status: 200, corpo: { ...VOCI[1]!, impostata: true, impostata_il: '2026-12-05T10:00:00Z', impostata_da: 'utente-uno' } });
     const k = 'STRIPE_WEBHOOK_SECRET';
     scrivi(campoSegreto(t, k), SEGRETO);
-    bottone(riga(t.corpo, k), 'Imposta').dispatch('click');
+    bottone(riga(t.corpo, k), 'Salva nel portale').dispatch('click');
     expect(t.conferme).toHaveLength(1);
     expect(t.conferme[0]!.testo).toContain('non si potrà più leggere');
     expect(t.richieste.filter((x) => x.metodo === 'PUT')).toEqual([]); // niente prima della conferma
@@ -564,9 +587,29 @@ describe('Impostazioni > Variabili: segreti di sola scrittura', () => {
     expect(campoSegreto(t, k).value).toBe('');
     expect(conId(t.corpo, `imp-s-${k}`)).toMatch(/^Portale, /);
     expect(bottone(riga(t.corpo, k), 'Sostituisci')).toBeDefined();
-    expect(t.toast).toEqual([`${k} impostata`]);
+    expect(t.toast).toEqual(['Chiave webhook Stripe: salvata nel portale']);
     expect(tuttiITesti(t.corpo)).not.toContain(SEGRETO);
     expect(t.toast.join(' ')).not.toContain(SEGRETO);
+  });
+
+  it('«Imposta» se il segreto manca ovunque, «Salva nel portale» se vale solo dal server: conferma e messaggio coerenti (#210)', async () => {
+    const casi = [
+      { origine: 'nessuna', pulsante: 'Imposta', titolo: 'Impostare «Chiave webhook Stripe»?', fatto: 'Chiave webhook Stripe: impostata' },
+      { origine: 'env', pulsante: 'Salva nel portale', titolo: 'Salvare «Chiave webhook Stripe» nel portale?', fatto: 'Chiave webhook Stripe: salvata nel portale' },
+    ];
+    for (const c of casi) {
+      const v = { ...VOCI[1]!, origine: c.origine };
+      const t = monta([v]);
+      await t.pronto;
+      t.stato.rispondi = () => ({ status: 200, corpo: { ...v, impostata: true } });
+      const r = riga(t.corpo, v.chiave);
+      scrivi(campoSegreto(t, v.chiave), SEGRETO);
+      bottone(r, c.pulsante).dispatch('click');
+      expect([t.conferme[0]!.titolo, t.conferme[0]!.ok]).toEqual([c.titolo, c.pulsante]);
+      t.conferme[0]!.fn();
+      await flush();
+      expect(t.toast).toEqual([c.fatto]);
+    }
   });
 
   it('il campo si svuota subito anche se il servizio risponde con un errore (400, 503, rete) e il valore non compare mai nella pagina', async () => {
@@ -605,14 +648,14 @@ describe('Impostazioni > Variabili: segreti di sola scrittura', () => {
     await t.pronto;
     const k = 'STRIPE_WEBHOOK_SECRET';
     scrivi(campoSegreto(t, k), 'corto');
-    bottone(riga(t.corpo, k), 'Imposta').dispatch('click');
+    bottone(riga(t.corpo, k), 'Salva nel portale').dispatch('click');
     expect(t.conferme).toHaveLength(0);
     expect(campoSegreto(t, k).value).toBe('');
     expect(tutti(riga(t.corpo, k), (n) => n.getAttribute('role') === 'alert')[0]!.textContent).toBe('Valore troppo corto (almeno 8 caratteri)');
     expect(t.richieste.filter((x) => x.metodo !== 'GET')).toEqual([]);
   });
 
-  it('Invio nel campo equivale a Imposta (apre la conferma, non invia)', async () => {
+  it('Invio nel campo equivale al pulsante (apre la conferma, non invia)', async () => {
     const t = monta();
     await t.pronto;
     scrivi(campoSegreto(t, 'STRIPE_WEBHOOK_SECRET'), SEGRETO);
@@ -628,14 +671,14 @@ describe('Impostazioni > Variabili: segreti di sola scrittura', () => {
     const k = 'STRIPE_API_KEY';
     bottone(riga(t.corpo, k), 'Revoca').dispatch('click');
     expect(t.conferme).toHaveLength(1);
-    expect(t.conferme[0]!.titolo).toContain(k);
+    expect(t.conferme[0]!.titolo).toContain('Chiave API Stripe');
     expect(t.conferme[0]!.testo).toContain('non si può recuperare');
     await flush();
     expect(t.richieste.filter((x) => x.metodo === 'DELETE')).toEqual([]);
     t.conferme[0]!.fn();
     await flush();
     expect(t.richieste.filter((x) => x.metodo === 'DELETE')).toEqual([{ metodo: 'DELETE', url: `/dashboard/api/impostazioni/variabili/${k}`, corpo: undefined }]);
-    expect(t.toast).toEqual([`${k} revocata`]);
+    expect(t.toast).toEqual(['Chiave API Stripe: revocata']);
     expect(conId(t.corpo, `imp-s-${k}`)).toBe('Portale'); // il valore del portale resta in uso in questo processo
     expect(bottoni(riga(t.corpo, k), 'Revoca')).toHaveLength(0);
     expect(campoSegreto(t, k).value).toBe('');
@@ -646,7 +689,7 @@ describe('Impostazioni > Variabili: segreti di sola scrittura', () => {
     await t.pronto;
     t.stato.rispondi = () => ({ status: 401, corpo: { errore: 'conferma di nuovo l’accesso', rifai_login: true, url_login: '/dashboard/login?riautentica=1' } });
     scrivi(campoSegreto(t, 'STRIPE_WEBHOOK_SECRET'), SEGRETO);
-    bottone(riga(t.corpo, 'STRIPE_WEBHOOK_SECRET'), 'Imposta').dispatch('click');
+    bottone(riga(t.corpo, 'STRIPE_WEBHOOK_SECRET'), 'Salva nel portale').dispatch('click');
     t.conferme[0]!.fn();
     await flush();
     expect(t.riautenticazioni).toHaveLength(1);
@@ -670,9 +713,9 @@ describe('Impostazioni > Variabili: cifratura non configurata', () => {
       for (const x of b) expect(x.disabled, `${k} ${x.textContent}`).toBe(true);
       expect(r.textContent).toContain('Manca la chiave di cifratura');
     }
-    for (const k of ['STRIPE_LIVEMODE', 'GC_TRIGGER_ACTION', 'CLICKUP_RPM', 'CLICKUP_API_URL']) expect(ctrlDi(t.corpo, k).disabled, k).toBe(false);
-    scrivi(ctrlDi(t.corpo, 'CLICKUP_RPM'), '50');
-    expect(bottone(riga(t.corpo, 'CLICKUP_RPM'), 'Salva').disabled).toBe(false);
+    for (const k of ['STRIPE_LIVEMODE', 'GC_TRIGGER_ACTION', 'PROVA_INTERO', 'PROVA_URL']) expect(ctrlDi(t.corpo, k).disabled, k).toBe(false);
+    scrivi(ctrlDi(t.corpo, 'PROVA_INTERO'), '50');
+    expect(bottone(riga(t.corpo, 'PROVA_INTERO'), 'Salva').disabled).toBe(false);
   });
 
   it('con i segreti spenti nemmeno un clic (o Invio) manda richieste', async () => {
@@ -753,24 +796,24 @@ describe('Impostazioni > Variabili: casi limite delle azioni', () => {
     const t = monta();
     await t.pronto;
     t.stato.rispondi = () => ({ status: 200, corpo: { ...VOCI[4]!, impostata: false, valore: undefined } });
-    const r = riga(t.corpo, 'CLICKUP_RPM');
-    scrivi(ctrlDi(r, 'CLICKUP_RPM'), '90');
+    const r = riga(t.corpo, 'PROVA_INTERO');
+    scrivi(ctrlDi(r, 'PROVA_INTERO'), '90');
     bottone(r, 'Ripristina').dispatch('click');
     expect(t.conferme).toHaveLength(1);
     expect(t.conferme[0]!.testo).toContain('Le modifiche non salvate andranno perse.');
     t.conferme[0]!.fn();
     await flush();
-    expect(t.richieste.filter((x) => x.metodo !== 'GET')).toEqual([{ metodo: 'DELETE', url: '/dashboard/api/impostazioni/variabili/CLICKUP_RPM', corpo: undefined }]);
-    const nuova = riga(t.corpo, 'CLICKUP_RPM');
-    expect(ctrlDi(nuova, 'CLICKUP_RPM').value).toBe('');
+    expect(t.richieste.filter((x) => x.metodo !== 'GET')).toEqual([{ metodo: 'DELETE', url: '/dashboard/api/impostazioni/variabili/PROVA_INTERO', corpo: undefined }]);
+    const nuova = riga(t.corpo, 'PROVA_INTERO');
+    expect(ctrlDi(nuova, 'PROVA_INTERO').value).toBe('');
     expect(bottone(nuova, 'Salva').disabled).toBe(true);
-    expect(conId(nuova, 'imp-s-CLICKUP_RPM')).toBe('Portale');
+    expect(conId(nuova, 'imp-s-PROVA_INTERO')).toBe('Portale');
   });
 
   it('Ripristina senza modifiche non parla di modifiche perse', async () => {
     const t = monta();
     await t.pronto;
-    bottone(riga(t.corpo, 'CLICKUP_RPM'), 'Ripristina').dispatch('click');
+    bottone(riga(t.corpo, 'PROVA_INTERO'), 'Ripristina').dispatch('click');
     expect(t.conferme[0]!.testo).not.toContain('non salvate');
   });
 });
@@ -818,9 +861,9 @@ describe('Impostazioni > Variabili: errore di campo (.imp-err)', () => {
     const t = monta();
     await t.pronto;
     const lungo = 'il valore deve essere tra 1 e 10000, controlla anche che il numero sia intero e senza spazi';
-    t.stato.rispondi = () => ({ status: 400, corpo: { errore: `CLICKUP_RPM: ${lungo}` } });
-    const r = riga(t.corpo, 'CLICKUP_RPM');
-    scrivi(ctrlDi(r, 'CLICKUP_RPM'), '60');
+    t.stato.rispondi = () => ({ status: 400, corpo: { errore: `PROVA_INTERO: ${lungo}` } });
+    const r = riga(t.corpo, 'PROVA_INTERO');
+    scrivi(ctrlDi(r, 'PROVA_INTERO'), '60');
     bottone(r, 'Salva').dispatch('click');
     await flush();
     const e = tutti(r, (n) => n.className === 'imp-err');
@@ -880,8 +923,8 @@ describe('Impostazioni > Variabili: variabili attive', () => {
   };
   const salvaRpm = (t: ReturnType<typeof monta>) => {
     t.stato.rispondi = (r) => ({ status: 200, corpo: { ...VOCI.find((v) => r.url.endsWith(`/${v.chiave}`))!, impostata: true, valore: r.corpo!.valore, riavvio: true } });
-    const r = riga(t.corpo, 'CLICKUP_RPM');
-    scrivi(ctrlDi(r, 'CLICKUP_RPM'), '60');
+    const r = riga(t.corpo, 'PROVA_INTERO');
+    scrivi(ctrlDi(r, 'PROVA_INTERO'), '60');
     bottone(r, 'Salva').dispatch('click');
   };
   /** Risposte di /servizio in sequenza (ultima ripetuta); `null` = servizio spento (errore 502). */
@@ -931,7 +974,9 @@ describe('Impostazioni > Variabili: variabili attive', () => {
       const p = tutti(riga(t.corpo, v.chiave), (n) => n.className.startsWith('tag dot imp-pill'));
       expect(p, v.chiave).toHaveLength(1);
       expect(conId(t.corpo, `imp-o-${v.chiave}`)).toBe(`Stato: ${p[0]!.textContent}`);
-      expect(ctrlDi(t.corpo, v.chiave).getAttribute('aria-describedby')).toContain(`imp-o-${v.chiave}`);
+      const descritto = ctrlDi(t.corpo, v.chiave).getAttribute('aria-describedby')!.split(' ');
+      expect(descritto).toContain(`imp-o-${v.chiave}`);
+      for (const id of descritto) expect(tutti(t.corpo, (n) => n.getAttribute('id') === id), id).toHaveLength(1);
     }
     expect(riga(t.corpo, 'STRIPE_API_KEY').textContent).not.toMatch(/Dal portale|Dal server|Senza valore|In attesa|Scartata/);
     expect(_perTest.CSS).toContain('.tag.imp-pill{font:var(--t-body-m)}');
@@ -970,8 +1015,8 @@ describe('Impostazioni > Variabili: variabili attive', () => {
     ]);
     await t.pronto;
     expect(ctrlDi(t.corpo, 'STRIPE_LIVEMODE').checked).toBe(true);
-    expect([ctrlDi(t.corpo, 'GC_TRIGGER_ACTION').value, ctrlDi(t.corpo, 'CLICKUP_API_URL').value, ctrlDi(t.corpo, 'CLICKUP_RPM').value]).toEqual(['confirmed', 'http://localhost:9999', '55']);
-    for (const k of ['STRIPE_LIVEMODE', 'GC_TRIGGER_ACTION', 'CLICKUP_API_URL', 'CLICKUP_RPM']) {
+    expect([ctrlDi(t.corpo, 'GC_TRIGGER_ACTION').value, ctrlDi(t.corpo, 'PROVA_URL').value, ctrlDi(t.corpo, 'PROVA_INTERO').value]).toEqual(['confirmed', 'http://localhost:9999', '55']);
+    for (const k of ['STRIPE_LIVEMODE', 'GC_TRIGGER_ACTION', 'PROVA_URL', 'PROVA_INTERO']) {
       expect(bottone(riga(t.corpo, k), 'Salva').disabled, k).toBe(true);
       expect(bottoni(riga(t.corpo, k), 'Ripristina'), k).toHaveLength(0);
       ctrlDi(t.corpo, k).dispatch('keydown', { key: 'Enter' });
@@ -1045,7 +1090,7 @@ describe('Impostazioni > Variabili: variabili attive', () => {
     await t.pronto;
     salvaRpm(t);
     await vi.advanceTimersByTimeAsync(0);
-    expect(t.toast).toEqual(['CLICKUP_RPM salvata']);
+    expect(t.toast).toEqual(['Numero di prova: salvata']);
     expect(t.corpo.textContent).toContain('Riavvio in corso');
     expect(t.corpo.textContent).toContain('la pagina si aggiorna da sola');
     const annuncio = tutti(t.corpo, (n) => n.getAttribute('role') === 'status' && n.getAttribute('aria-live') === 'polite' && n.textContent === 'Riavvio del servizio in corso');
@@ -1170,7 +1215,7 @@ describe('Impostazioni > Variabili: voci in vista, «Avanzate» e istruzioni (#2
   const info = (r: Nodo, k: string) => tutti(riga(r, k), (n) => n.tagName === 'button' && n.className.includes('imp-info'));
   const coda = 'valore-di-prova-0123456789';
 
-  it('in vista i nomi semplici per servizio; il resto nel riquadro chiuso «Avanzate», dove resta il nome tecnico', async () => {
+  it('in vista i nomi semplici per servizio; il resto nel riquadro chiuso «Avanzate», anche lì col nome e la (i)', async () => {
     const t = monta(conNomi());
     await t.pronto;
     expect(gruppiVisibili(t.corpo).slice(0, 2)).toEqual(['Stripe', 'Telegram']);
@@ -1178,7 +1223,7 @@ describe('Impostazioni > Variabili: voci in vista, «Avanzate» e istruzioni (#2
     const av = dettagli(t.corpo)[0]!;
     expect(av.getAttribute('open')).toBeNull();
     expect(av.figli[0]!.textContent).toBe('Avanzate 4');
-    expect(righeVisibili(av)).toEqual(['STRIPE_LIVEMODE', 'GC_TRIGGER_ACTION', 'CLICKUP_RPM', 'CLICKUP_API_URL']);
+    expect(righeVisibili(av)).toEqual(['STRIPE_LIVEMODE', 'GC_TRIGGER_ACTION', 'PROVA_INTERO', 'PROVA_URL']);
     expect(righeVisibili(t.corpo).slice(0, 3)).toEqual(['STRIPE_API_KEY', 'STRIPE_WEBHOOK_SECRET', 'TELEGRAM_BOT_TOKEN']);
     for (const [k, nome] of [['STRIPE_API_KEY', 'Chiave API Stripe'], ['STRIPE_WEBHOOK_SECRET', 'Chiave webhook Stripe'], ['TELEGRAM_BOT_TOKEN', 'Token del bot Telegram']] as const) {
       expect(conId(t.corpo, `imp-k-${k}`)).toBe(nome);
@@ -1186,8 +1231,19 @@ describe('Impostazioni > Variabili: voci in vista, «Avanzate» e istruzioni (#2
       expect(info(t.corpo, k)[0]!.getAttribute('aria-label')).toBe(`Istruzioni: ${nome}`);
       expect(info(t.corpo, k)[0]!.getAttribute('type')).toBe('button');
     }
-    expect(riga(t.corpo, 'CLICKUP_RPM').textContent).toContain('CLICKUP_RPM');
-    expect(info(t.corpo, 'CLICKUP_RPM')).toHaveLength(0);
+    for (const [k, nome] of [['STRIPE_LIVEMODE', 'Pagamenti Stripe veri'], ['GC_TRIGGER_ACTION', 'Quando nasce la fattura GoCardless']] as const) {
+      expect(conId(t.corpo, `imp-k-${k}`)).toBe(nome);
+      expect(riga(t.corpo, k).textContent).not.toContain(k);
+      expect(info(t.corpo, k)[0]!.getAttribute('aria-label')).toBe(`Istruzioni: ${nome}`);
+    }
+  });
+
+  it('il tag «Segreto» resta sui segreti di «Avanzate», non su quelli in vista', async () => {
+    const t = monta(['B2_EXPORT_APP_KEY', 'STRIPE_API_KEY'].map((chiave) => nominata({ ...base, chiave, gruppo: 'G', segreta: true, impostata: false, origine: 'nessuna' })));
+    await t.pronto;
+    expect(riga(t.corpo, 'B2_EXPORT_APP_KEY').textContent).toContain('Segreto');
+    expect(riga(t.corpo, 'STRIPE_API_KEY').textContent).not.toContain('Segreto');
+    expect(conId(t.corpo, 'imp-k-B2_EXPORT_APP_KEY')).toBe('Chiave segreta Backblaze');
   });
 
   it('anche i due interruttori hanno la (i), con un testo breve e senza collegamenti', async () => {
@@ -1204,7 +1260,7 @@ describe('Impostazioni > Variabili: voci in vista, «Avanzate» e istruzioni (#2
   it('cercando, «Avanzate» si apre', async () => {
     const t = monta(conNomi());
     await t.pronto;
-    scrivi(tutti(t.corpo, (n) => n.getAttribute('type') === 'search')[0]!, 'clickup');
+    scrivi(tutti(t.corpo, (n) => n.getAttribute('type') === 'search')[0]!, 'prova_');
     expect(dettagli(t.corpo)[0]!.getAttribute('open')).toBe('');
   });
 
@@ -1219,6 +1275,7 @@ describe('Impostazioni > Variabili: voci in vista, «Avanzate» e istruzioni (#2
     expect(p.corpo.textContent).toContain('https://gestione.example.org/webhooks/stripe');
     expect(p.corpo.textContent).toContain('charge.dispute.created');
     expect(p.corpo.textContent).toContain('Nome tecnico: STRIPE_WEBHOOK_SECRET');
+    for (const etichetta of ['A cosa serve: ', 'Dove si trova: ', 'Esempio: ', 'Se resta vuota: ']) expect(p.corpo.textContent).toContain(etichetta);
     const a = tutti(p.corpo, (n) => n.tagName === 'a');
     expect(a).toHaveLength(1);
     expect([a[0]!.getAttribute('href'), a[0]!.getAttribute('target'), a[0]!.getAttribute('rel')]).toEqual(['https://docs.stripe.com/webhooks', '_blank', 'noopener noreferrer']);

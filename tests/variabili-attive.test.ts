@@ -4,7 +4,7 @@
 import Stripe from 'stripe';
 import { randomBytes } from 'node:crypto';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { caricaConfig } from '../src/config.js';
+import { caricaConfig, LISTA_TICKET_DEFAULT } from '../src/config.js';
 import { ConfigStore, catalogoVariabili, creaConfigStore, type Attore, type VoceCatalogo } from '../src/config-store.js';
 import { creaCifraturaRotabile } from '../src/cifratura.js';
 import { firma } from '../src/dashboard-auth.js';
@@ -31,7 +31,7 @@ const ENV_CIFRATURA = { CIFRATURA_CHIAVI: `1:${K1}`, CIFRATURA_KID_ATTIVO: '1' }
 const ATTORE: Attore = { chi: 'sub-owner-1', ruolo: 'owner', rete: '203.0.113.5' };
 const SEG = 'sk_prova_VALORE-SEGRETO-DI-PROVA-1234567890';
 const SEG_TG = '123456789:TOKEN-TELEGRAM-DI-PROVA-abcdefghijklmnop';
-const NON_VALIDO = 'VALORE-NON-VALIDO-XYZ-777';
+const NON_VALIDO = 'VALORE NON VALIDO XYZ 777';
 const CHIAVE_BREVO = 'xkeysib-CHIAVE-DI-PROVA-brevo-0123456789';
 
 /** Logger che registra tutto ciò che riceve (oggetto e messaggio), per controllare che non ci siano valori. */
@@ -53,26 +53,26 @@ describe('variabili attive: overlay all’avvio', () => {
 
   it('il valore del portale prevale sull’ambiente, per le voci non segrete e per i segreti; l’ambiente resta intatto', async () => {
     const s = store();
-    await s.set('CLICKUP_RPM', 77, ATTORE);
+    await s.set('CLICKUP_LIST_ID_TICKET', '77', ATTORE);
     await s.imposta('STRIPE_API_KEY', SEG, ATTORE);
     const prima = JSON.stringify(process.env);
     const r = await carica();
-    expect(r.cfg.clickup?.rpm).toBe(77);
+    expect(r.cfg.ticketing?.listaTicket).toBe('77');
     expect(r.cfg.stripe?.apiKey).toBe(SEG);
     // l'ambiente da solo vale ancora: il ripiego e il pool usano quello
-    expect(r.cfgEnv.clickup?.rpm).toBe(40);
+    expect(r.cfgEnv.ticketing?.listaTicket).toBe(LISTA_TICKET_DEFAULT);
     expect(r.cfgEnv.stripe?.apiKey).toBe('rk_test_prova');
-    expect([...r.stato.daDb].sort()).toEqual(['CLICKUP_RPM', 'STRIPE_API_KEY']);
-    expect(origineDi(r.stato, 'CLICKUP_RPM')).toBe('db');
+    expect([...r.stato.daDb].sort()).toEqual(['CLICKUP_LIST_ID_TICKET', 'STRIPE_API_KEY']);
+    expect(origineDi(r.stato, 'CLICKUP_LIST_ID_TICKET')).toBe('db');
     expect(origineDi(r.stato, 'STRIPE_WEBHOOK_SECRET')).toBe('env');
     expect(origineDi(r.stato, 'EMAIL_MITTENTE')).toBe('nessuna');
     expect(r.stato.ripiego).toBe(false);
     expect(r.stato.letturaDb).toBe(true);
     expect(JSON.stringify(process.env)).toBe(prima); // mai scrivere su process.env
-    expect(process.env.CLICKUP_RPM).toBeUndefined();
+    expect(process.env.CLICKUP_LIST_ID_TICKET).toBeUndefined();
     // log all'avvio: solo i nomi delle chiavi in uso dal DB
     const riga = r.l.voci.find((v) => (v.o as { evento?: string }).evento === 'variabili_da_db');
-    expect(riga?.o).toEqual({ evento: 'variabili_da_db', chiavi: ['CLICKUP_RPM', 'STRIPE_API_KEY'] });
+    expect(riga?.o).toEqual({ evento: 'variabili_da_db', chiavi: ['CLICKUP_LIST_ID_TICKET', 'STRIPE_API_KEY'] });
     expect(r.l.testo()).not.toContain(SEG);
     expect(r.l.testo()).not.toContain('77');
     expect(r.notif.lista).toEqual([]);
@@ -88,12 +88,12 @@ describe('variabili attive: overlay all’avvio', () => {
       if (v.segreto) await vecchio.imposta(v.chiave, 'valore-vecchio-di-prova', ATTORE);
       else await vecchio.set(v.chiave, 'valore-vecchio-di-prova', ATTORE);
     }
-    await store().set('CLICKUP_RPM', 77, ATTORE);
+    await store().set('CLICKUP_LIST_ID_TICKET', '77', ATTORE);
     const r = await carica();
     expect([r.stato.ripiego, r.stato.letturaDb]).toEqual([false, true]);
-    expect([...r.stato.daDb]).toEqual(['CLICKUP_RPM']);
+    expect([...r.stato.daDb]).toEqual(['CLICKUP_LIST_ID_TICKET']);
     expect([...r.stato.scartate]).toEqual([]);
-    expect(r.cfg.clickup?.rpm).toBe(77);
+    expect(r.cfg.ticketing?.listaTicket).toBe('77');
     expect(r.notif.lista).toEqual([]);
     expect(await store().elenco()).toEqual([]);
     const righe = await admin.query(
@@ -106,10 +106,10 @@ describe('variabili attive: overlay all’avvio', () => {
     const nomi = ['CHIAVE', 'ANNO', 'NUMERO_FATTURA', 'NUMERO_PROFORMA', 'FLAG_FATTURA', 'FLAG_PROFORMA'].map((x) => `CLICKUP_CAMPO_${x}_ID`);
     for (const n of nomi) expect(catalogoVariabili().map((v) => v.chiave)).not.toContain(n);
     for (const n of nomi) await admin.query(`INSERT INTO impostazioni (chiave, valore, aggiornato_da) VALUES ($1, '"id-salvato-dal-portale"', 'u:a')`, [n]);
-    await store().set('CLICKUP_RPM', 77, ATTORE);
+    await store().set('CLICKUP_LIST_ID_TICKET', '77', ATTORE);
     const r = await carica();
     expect([r.stato.ripiego, r.stato.letturaDb]).toEqual([false, true]);
-    expect([...r.stato.daDb]).toEqual(['CLICKUP_RPM']);
+    expect([...r.stato.daDb]).toEqual(['CLICKUP_LIST_ID_TICKET']);
     expect([...r.stato.scartate]).toEqual([]);
     expect(r.notif.lista).toEqual([]);
     expect(r.cfg.clickup!.campi).toEqual(r.cfgEnv.clickup!.campi);
@@ -130,12 +130,12 @@ describe('variabili attive: overlay all’avvio', () => {
 
   it('valore null (rimossa) e segreto revocato valgono "non impostata": vale l’ambiente', async () => {
     const s = store();
-    await s.set('CLICKUP_RPM', 77, ATTORE);
-    await s.rimuovi('CLICKUP_RPM', ATTORE);
+    await s.set('CLICKUP_LIST_ID_TICKET', '77', ATTORE);
+    await s.rimuovi('CLICKUP_LIST_ID_TICKET', ATTORE);
     await s.imposta('STRIPE_API_KEY', SEG, ATTORE);
     await s.revoca('STRIPE_API_KEY', ATTORE);
     const r = await carica();
-    expect(r.cfg.clickup?.rpm).toBe(40);
+    expect(r.cfg.ticketing?.listaTicket).toBe(LISTA_TICKET_DEFAULT);
     expect(r.cfg.stripe?.apiKey).toBe('rk_test_prova');
     expect(r.stato.daDb.size).toBe(0);
     expect(r.stato.scartate.size).toBe(0);
@@ -143,17 +143,17 @@ describe('variabili attive: overlay all’avvio', () => {
   });
 
   it('una chiave non valida si scarta con un avviso (solo il nome) e vale l’ambiente; le altre restano in uso', async () => {
-    await admin.query(`INSERT INTO impostazioni (chiave, valore, aggiornato_da) VALUES ('CLICKUP_RPM', to_jsonb($1::text), 'u:x'), ('GC_TRIGGER_ACTION', to_jsonb($1::text), 'u:x'), ('CLICKUP_RAFFICA', '5'::jsonb, 'u:x')`, [NON_VALIDO]);
+    await admin.query(`INSERT INTO impostazioni (chiave, valore, aggiornato_da) VALUES ('CLICKUP_LIST_ID_TICKET', to_jsonb($1::text), 'u:x'), ('GC_TRIGGER_ACTION', to_jsonb($1::text), 'u:x'), ('CLICKUP_LIST_ID_PACCHETTI', '"5"'::jsonb, 'u:x')`, [NON_VALIDO]);
     const r = await carica();
-    expect(r.cfg.clickup?.rpm).toBe(40);
-    expect(r.cfg.clickup?.raffica).toBe(5);
+    expect(r.cfg.ticketing?.listaTicket).toBe(LISTA_TICKET_DEFAULT);
+    expect(r.cfg.ticketing?.listaPacchetti).toBe('5');
     expect(r.cfg.gocardless?.trigger).toBe('confirmed');
-    expect([...r.stato.daDb]).toEqual(['CLICKUP_RAFFICA']);
-    expect([...r.stato.scartate]).toEqual([['CLICKUP_RPM', 'non_valido'], ['GC_TRIGGER_ACTION', 'non_valido']].sort());
-    expect(r.l.voci.filter((v) => (v.o as { evento?: string }).evento === 'variabile_scartata').map((v) => (v.o as { chiave: string }).chiave).sort()).toEqual(['CLICKUP_RPM', 'GC_TRIGGER_ACTION']);
+    expect([...r.stato.daDb]).toEqual(['CLICKUP_LIST_ID_PACCHETTI']);
+    expect([...r.stato.scartate]).toEqual([['CLICKUP_LIST_ID_TICKET', 'non_valido'], ['GC_TRIGGER_ACTION', 'non_valido']].sort());
+    expect(r.l.voci.filter((v) => (v.o as { evento?: string }).evento === 'variabile_scartata').map((v) => (v.o as { chiave: string }).chiave).sort()).toEqual(['CLICKUP_LIST_ID_TICKET', 'GC_TRIGGER_ACTION']);
     expect(r.notif.lista).toHaveLength(1);
     expect(r.notif.lista[0]!.codice).toBe('variabili_scartate');
-    expect(JSON.stringify(r.notif.lista)).toContain('CLICKUP_RPM');
+    expect(JSON.stringify(r.notif.lista)).toContain('CLICKUP_LIST_ID_TICKET');
     // nessun valore, nei log né nelle notifiche
     expect(r.l.testo()).not.toContain(NON_VALIDO);
     expect(JSON.stringify(r.notif.lista)).not.toContain(NON_VALIDO);
@@ -164,7 +164,7 @@ describe('variabili attive: overlay all’avvio', () => {
     const senzaClickup = Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith('CLICKUP_')));
     const s = store();
     await s.imposta('CLICKUP_TOKEN', SEG, ATTORE);
-    await s.set('CLICKUP_RPM', 61, ATTORE);
+    await s.set('CLICKUP_LIST_ID_TICKET', '61', ATTORE);
     await s.set('STRIPE_LIVEMODE', false, ATTORE);
     const r = await carica({ env: senzaClickup });
     expect(r.cfg.clickup).toBeUndefined(); // il gruppo che non regge resta fuori
@@ -210,11 +210,11 @@ describe('variabili attive: overlay all’avvio', () => {
   it('cifratura assente: i segreti del portale si scartano con avviso, le impostazioni non segrete restano in uso', async () => {
     const s = store();
     await s.imposta('STRIPE_API_KEY', SEG, ATTORE);
-    await s.set('CLICKUP_RPM', 55, ATTORE);
+    await s.set('CLICKUP_LIST_ID_TICKET', '55', ATTORE);
     const { CIFRATURA_CHIAVI: _a, CIFRATURA_KID_ATTIVO: _b, ...senza } = env;
     const r = await carica({ env: senza });
     expect(r.cfg.stripe?.apiKey).toBe('rk_test_prova');
-    expect(r.cfg.clickup?.rpm).toBe(55);
+    expect(r.cfg.ticketing?.listaTicket).toBe('55');
     expect(r.stato.scartate.get('STRIPE_API_KEY')).toBe('cifratura_assente');
     expect(r.l.testo()).not.toContain(SEG);
     expect(r.notif.lista).toHaveLength(1);
@@ -259,11 +259,11 @@ describe('riavvio automatico', () => {
     const { l, esci, avviatoIl } = base();
     const r = creaRiavvio({ log: l.log, esci, inVolo: () => 0, avviatoIl });
     expect(r.stato().riavvio_in_attesa).toBe(false);
-    await r.richiedi('CLICKUP_RPM');
+    await r.richiedi('CLICKUP_LIST_ID_TICKET');
     await vi.advanceTimersByTimeAsync(2000);
     await r.richiedi('STRIPE_API_KEY');
     await vi.advanceTimersByTimeAsync(2000);
-    await r.richiedi('CLICKUP_RPM'); // di nuovo la stessa chiave
+    await r.richiedi('CLICKUP_LIST_ID_TICKET'); // di nuovo la stessa chiave
     await vi.advanceTimersByTimeAsync(2999);
     expect(esci).not.toHaveBeenCalled();
     expect(r.stato().riavvio_in_attesa).toBe(true);
@@ -275,7 +275,7 @@ describe('riavvio automatico', () => {
     await vi.advanceTimersByTimeAsync(120_000);
     expect(esci).toHaveBeenCalledTimes(1);
     const riga = l.voci.find((v) => (v.o as { evento?: string }).evento === 'riavvio_per_variabili');
-    expect(riga?.o).toEqual({ evento: 'riavvio_per_variabili', chiavi: ['CLICKUP_RPM', 'STRIPE_API_KEY'] });
+    expect(riga?.o).toEqual({ evento: 'riavvio_per_variabili', chiavi: ['CLICKUP_LIST_ID_TICKET', 'STRIPE_API_KEY'] });
     expect(l.voci.filter((v) => (v.o as { evento?: string }).evento === 'riavvio_per_variabili')).toHaveLength(1);
   });
 
@@ -283,7 +283,7 @@ describe('riavvio automatico', () => {
     const { l, esci } = base();
     const r = creaRiavvio({ log: l.log, esci, inVolo: () => 0, avviatoIl: Date.now() });
     await vi.advanceTimersByTimeAsync(10_000);
-    await r.richiedi('CLICKUP_RPM'); // a 10 s dall'avvio
+    await r.richiedi('CLICKUP_LIST_ID_TICKET'); // a 10 s dall'avvio
     await vi.advanceTimersByTimeAsync(3000); // sono passati i 3 secondi, ma ne mancano ancora 47 ai 60
     expect(esci).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(46_999);
@@ -296,7 +296,7 @@ describe('riavvio automatico', () => {
     const { l, esci, avviatoIl } = base();
     let n = 2;
     const r = creaRiavvio({ log: l.log, esci, inVolo: () => n, avviatoIl });
-    await r.richiedi('CLICKUP_RPM');
+    await r.richiedi('CLICKUP_LIST_ID_TICKET');
     await vi.advanceTimersByTimeAsync(3000 + 20_000);
     expect(esci).not.toHaveBeenCalled();
     n = 0;
@@ -308,7 +308,7 @@ describe('riavvio automatico', () => {
   it('tetto di 60 secondi: con i lavori ancora in corso esce lo stesso, con un avviso nel log', async () => {
     const { l, esci, avviatoIl } = base();
     const r = creaRiavvio({ log: l.log, esci, inVolo: () => 3, avviatoIl });
-    await r.richiedi('CLICKUP_RPM');
+    await r.richiedi('CLICKUP_LIST_ID_TICKET');
     await vi.advanceTimersByTimeAsync(3000 + 59_000);
     expect(esci).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1500);
@@ -321,7 +321,7 @@ describe('riavvio automatico', () => {
   it('un errore dell’audit non blocca il riavvio e finisce nel log senza valori', async () => {
     const { l, esci, avviatoIl } = base();
     const r = creaRiavvio({ log: l.log, esci, inVolo: () => 0, avviatoIl, audit: () => Promise.reject(new Error('audit rotto')) });
-    await r.richiedi('CLICKUP_RPM');
+    await r.richiedi('CLICKUP_LIST_ID_TICKET');
     await vi.advanceTimersByTimeAsync(3000);
     expect(esci).toHaveBeenCalledTimes(1);
     expect(l.voci.some((v) => v.livello === 'error')).toBe(true);
@@ -470,17 +470,17 @@ describe('rotte: riavvio dopo il salvataggio', () => {
     const { richiedi, riavvio } = finto();
     const { app } = await portale({ vari: { riavvio } });
     const h = { ...OWNER, ...scrive };
-    const a = await app.inject({ method: 'PUT', url: `${P}/CLICKUP_RPM`, headers: h, payload: { valore: 60 } });
+    const a = await app.inject({ method: 'PUT', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: h, payload: { valore: '60' } });
     expect(a.statusCode).toBe(200);
-    expect(a.json()).toMatchObject({ chiave: 'CLICKUP_RPM', valore: 60, riavvio: true });
+    expect(a.json()).toMatchObject({ chiave: 'CLICKUP_LIST_ID_TICKET', valore: '60', riavvio: true });
     const b = await app.inject({ method: 'PUT', url: `${P}/STRIPE_API_KEY`, headers: h, payload: { valore: SEG } });
     expect(b.json()).toMatchObject({ impostata: true, riavvio: true });
     expect(JSON.stringify(b.json())).not.toContain(SEG);
     const c = await app.inject({ method: 'DELETE', url: `${P}/STRIPE_API_KEY`, headers: h });
     expect(c.json()).toMatchObject({ impostata: false, riavvio: true });
-    const d = await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_RPM`, headers: h });
+    const d = await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: h });
     expect(d.json()).toMatchObject({ impostata: false, riavvio: true });
-    expect(richiedi.mock.calls.map((x) => x[0])).toEqual(['CLICKUP_RPM', 'STRIPE_API_KEY', 'STRIPE_API_KEY', 'CLICKUP_RPM']);
+    expect(richiedi.mock.calls.map((x) => x[0])).toEqual(['CLICKUP_LIST_ID_TICKET', 'STRIPE_API_KEY', 'STRIPE_API_KEY', 'CLICKUP_LIST_ID_TICKET']);
     await app.close();
   });
 
@@ -488,17 +488,17 @@ describe('rotte: riavvio dopo il salvataggio', () => {
     const { richiedi, riavvio } = finto();
     const { app } = await portale({ vari: { riavvio } });
     const h = { ...OWNER, ...scrive };
-    expect((await app.inject({ method: 'PUT', url: `${P}/CLICKUP_RPM`, headers: h, payload: { valore: 'abc' } })).statusCode).toBe(400);
-    expect((await app.inject({ method: 'PUT', url: `${P}/NON_ESISTE`, headers: h, payload: { valore: 'abc' } })).statusCode).toBe(400);
-    expect((await app.inject({ method: 'PUT', url: `${P}/CLICKUP_RPM`, headers: { ...cookie(['owner'], 3600), ...scrive }, payload: { valore: 60 } })).statusCode).toBe(401);
-    expect((await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_RPM`, headers: { ...cookie(['owner'], 3600), ...scrive } })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'PUT', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: h, payload: { valore: 'con spazi' } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'PUT', url: `${P}/NON_ESISTE`, headers: h, payload: { valore: 'con spazi' } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'PUT', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: { ...cookie(['owner'], 3600), ...scrive }, payload: { valore: '60' } })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: { ...cookie(['owner'], 3600), ...scrive } })).statusCode).toBe(401);
     for (const ruolo of ['amministrazione', 'assistenza'] as const) {
       const x = { ...cookie([ruolo]), ...scrive };
-      expect((await app.inject({ method: 'PUT', url: `${P}/CLICKUP_RPM`, headers: x, payload: { valore: 60 } })).statusCode).toBe(403);
-      expect((await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_RPM`, headers: x })).statusCode).toBe(403);
+      expect((await app.inject({ method: 'PUT', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: x, payload: { valore: '60' } })).statusCode).toBe(403);
+      expect((await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: x })).statusCode).toBe(403);
     }
-    expect((await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_RPM`, headers: h })).statusCode).toBe(404);
-    expect((await app.inject({ method: 'PUT', url: `${P}/CLICKUP_RPM`, headers: { ...scrive }, payload: { valore: 60 } })).statusCode).toBe(401); // senza sessione
+    expect((await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: h })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'PUT', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: { ...scrive }, payload: { valore: '60' } })).statusCode).toBe(401); // senza sessione
     await app.close();
     const senzaCifratura = await portale({ vari: { riavvio } , extra: { CIFRATURA_CHIAVI: '', CIFRATURA_KID_ATTIVO: '' } });
     expect((await senzaCifratura.app.inject({ method: 'PUT', url: `${P}/STRIPE_API_KEY`, headers: h, payload: { valore: SEG } })).statusCode).toBe(503);
@@ -509,7 +509,7 @@ describe('rotte: riavvio dopo il salvataggio', () => {
 
   it('senza riavvio cablato (prove, strumenti) la risposta è quella di sempre, senza il campo riavvio', async () => {
     const { app } = await portale();
-    const r = await app.inject({ method: 'PUT', url: `${P}/CLICKUP_RPM`, headers: { ...OWNER, ...scrive }, payload: { valore: 60 } });
+    const r = await app.inject({ method: 'PUT', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: { ...OWNER, ...scrive }, payload: { valore: '60' } });
     expect(r.statusCode).toBe(200);
     expect(r.json()).not.toHaveProperty('riavvio');
     await app.close();
@@ -522,13 +522,13 @@ describe('rotte: riavvio dopo il salvataggio', () => {
     const { app } = await portale({ vari: { riavvio }, logger: lc.logger });
     const h = { ...OWNER, ...scrive };
     await app.inject({ method: 'PUT', url: `${P}/TELEGRAM_BOT_TOKEN`, headers: h, payload: { valore: SEG_TG } });
-    await app.inject({ method: 'PUT', url: `${P}/CLICKUP_RPM`, headers: h, payload: { valore: 60 } });
+    await app.inject({ method: 'PUT', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: h, payload: { valore: '60' } });
     const righe = (await admin.query('SELECT chi, azione, oggetto, dettagli, ruolo FROM audit_log ORDER BY id')).rows;
     expect(righe.map((r) => [r.azione, r.oggetto])).toEqual([
       ['segreto.impostato', 'TELEGRAM_BOT_TOKEN'],
       ['servizio.riavvio_richiesto', 'TELEGRAM_BOT_TOKEN'],
-      ['impostazione.modificata', 'CLICKUP_RPM'],
-      ['servizio.riavvio_richiesto', 'CLICKUP_RPM'],
+      ['impostazione.modificata', 'CLICKUP_LIST_ID_TICKET'],
+      ['servizio.riavvio_richiesto', 'CLICKUP_LIST_ID_TICKET'],
     ]);
     const riavv = righe.filter((r) => r.azione === 'servizio.riavvio_richiesto');
     expect(riavv.every((r) => r.chi === 'servizio:variabili')).toBe(true);
@@ -542,8 +542,8 @@ describe('rotte: riavvio dopo il salvataggio', () => {
 
   it('GET: origine per variabile (portale, ambiente, nessuna), voci scartate, servizio e ripiego; mai valori dei segreti', async () => {
     const stato: StatoVariabili = {
-      daDb: new Set(['CLICKUP_RPM']),
-      inEnv: new Set(['STRIPE_API_KEY', 'CLICKUP_RPM', 'GC_TRIGGER_ACTION']),
+      daDb: new Set(['CLICKUP_LIST_ID_TICKET']),
+      inEnv: new Set(['STRIPE_API_KEY', 'CLICKUP_LIST_ID_TICKET', 'GC_TRIGGER_ACTION']),
       scartate: new Map([['GC_TRIGGER_ACTION', 'non_valido' as const]]),
       ripiego: false,
       letturaDb: true,
@@ -557,7 +557,7 @@ describe('rotte: riavvio dopo il salvataggio', () => {
     expect(corpo.servizio).toEqual({ avvio_id: 'processo-1', avviato_il: '2026-12-12T08:00:00.000Z', riavvio_in_attesa: false });
     expect([corpo.ripiego, corpo.lettura_db]).toEqual([false, true]);
     const v = (k: string) => corpo.voci.find((x) => x.chiave === k)!;
-    expect(v('CLICKUP_RPM').origine).toBe('db');
+    expect(v('CLICKUP_LIST_ID_TICKET').origine).toBe('db');
     expect(v('STRIPE_API_KEY').origine).toBe('env');
     expect(v('GC_TRIGGER_ACTION')).toMatchObject({ origine: 'env', scartata: 'non_valido' });
     expect(v('EMAIL_MITTENTE').origine).toBe('nessuna');

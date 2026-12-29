@@ -9,6 +9,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { DepsOperativo } from './dashboard-api.js';
 import { consenti, ctx, obj, type Guardie } from './api-comune.js';
 import { ConfigStore, ErroreConfig, creaConfigStore, validaValore, type Attore, type MetaSegreto, type ValoreImpostazione, type VoceCatalogo } from './config-store.js';
+import { KEYCLOAK_EVENTI_CLIENT_ID_DEFAULT, LISTA_LEAD_OUTREACH_DEFAULT, LISTA_PACCHETTI_DEFAULT, LISTA_PRECLIENTI_B2B_DEFAULT, LISTA_TICKET_DEFAULT } from './config.js';
 import { richiediAccessoRecente } from './dashboard-auth.js';
 import { erroreFormato, nomeVoce, presentazione } from './variabili-guida.js';
 import { origineDi } from './variabili-attive.js';
@@ -18,13 +19,16 @@ const P = '/dashboard/api/impostazioni/variabili';
 /** Interruttori: ciò che il codice fa quando la variabile non c'è (src/config.ts; le prove controllano che coincidano). */
 export const PREDEFINITI_INTERRUTTORI: Readonly<Record<string, boolean>> = { STRIPE_LIVEMODE: true, PROFORME_FLUSSO_ATTIVO: false, FATTURE_SCANNER_ATTIVO: false };
 
-/** Le altre voci con un valore di partenza nel codice (src/config.ts) o trovate da sole (campi dei clienti, per nome): senza valore impostato valgono lo stesso (#206). */
-export const CON_PREDEFINITO: ReadonlySet<string> = new Set([
-  'CLICKUP_API_URL', 'CLICKUP_RPM', 'CLICKUP_RAFFICA', 'CLICKUP_CACHE_TTL_SEC', 'CLICKUP_CACHE_MAX_VECCHIO_SEC', 'CLICKUP_CACHE_MAX_ELEMENTI', 'CLICKUP_CACHE_RICARICA_COMPLETA_SEC',
-  'CLICKUP_LIST_ID_TICKET', 'CLICKUP_LIST_ID_PACCHETTI', 'CLICKUP_LIST_ID_LEAD_OUTREACH', 'CLICKUP_LIST_ID_PRECLIENTI_B2B',
-  'CLICKUP_CLIENTI_CAMPO_EMAIL_ID', 'CLICKUP_CLIENTI_CAMPO_PIVA_ID', 'CLICKUP_CLIENTI_CAMPO_CF_ID', 'CLICKUP_CLIENTI_CAMPO_TELEFONO_ID', 'CLICKUP_CLIENTI_CAMPO_BUSINESS_ID',
-  'WORKER_INTERNI_SEC', 'WORKER_ESTERNI_SEC', 'WORKER_ATTESA_CLICKUP_MIN', 'RICONCILIAZIONE_ORA', 'RISERVATO_MAX_ORE', 'GC_API_URL', 'GOTENBERG_URL',
-]);
+/** Le altre voci con un valore di partenza nel codice: senza valore impostato valgono quello (#206). Sono le costanti di src/config.ts, mai riscritte. */
+export const PREDEFINITI_TESTI: Readonly<Record<string, string>> = {
+  CLICKUP_LIST_ID_TICKET: LISTA_TICKET_DEFAULT,
+  CLICKUP_LIST_ID_PACCHETTI: LISTA_PACCHETTI_DEFAULT,
+  CLICKUP_LIST_ID_LEAD_OUTREACH: LISTA_LEAD_OUTREACH_DEFAULT,
+  CLICKUP_LIST_ID_PRECLIENTI_B2B: LISTA_PRECLIENTI_B2B_DEFAULT,
+  KEYCLOAK_EVENTI_CLIENT_ID: KEYCLOAK_EVENTI_CLIENT_ID_DEFAULT,
+};
+/** Campi ClickUp che senza identificativo il servizio trova da sé per nome (src/clickup-campi.ts): la voce vuota non manca (#210). */
+const TROVATE_PER_NOME: ReadonlySet<string> = new Set(['CLICKUP_CAMPO_CLIENTE_ID']);
 
 const schemaChiave = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' };
 
@@ -96,10 +100,10 @@ export function registraImpostazioni(app: FastifyInstance, deps: DepsOperativo, 
     if (v.segreto || !inUso) return {};
     const x = inUso.get(v.chiave);
     if (x !== undefined) return { valore_in_uso: v.tipo === 'booleano' ? x === 'true' : v.tipo === 'intero' ? Number(x) : x };
-    const def = PREDEFINITI_INTERRUTTORI[v.chiave];
     if (origine !== 'nessuna') return {};
-    if (def !== undefined) return { valore_in_uso: def, predefinita: true };
-    return CON_PREDEFINITO.has(v.chiave) ? { predefinita: true } : {};
+    if (TROVATE_PER_NOME.has(v.chiave)) return { per_nome: true };
+    const def = PREDEFINITI_INTERRUTTORI[v.chiave] ?? PREDEFINITI_TESTI[v.chiave];
+    return def !== undefined ? { valore_in_uso: def, predefinita: true } : {};
   };
   const una = async (chiave: string) => {
     const v = store.voce(chiave)!;

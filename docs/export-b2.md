@@ -106,17 +106,17 @@ Prima i tre di Backblaze (con questi parte la copia del registro):
 
 | Nome | Cosa metterci |
 | --- | --- |
-| `B2_EXPORT_KEY_ID` | il keyID mostrato al passo 2 |
-| `B2_EXPORT_APP_KEY` | la applicationKey mostrata al passo 2 |
-| `B2_EXPORT_BUCKET` | il nome del bucket |
+| ID chiave Backblaze (`B2_EXPORT_KEY_ID`) | il keyID mostrato al passo 2 |
+| Chiave segreta Backblaze (`B2_EXPORT_APP_KEY`) | la applicationKey mostrata al passo 2 |
+| Bucket Backblaze dell’archivio (`B2_EXPORT_BUCKET`) | il nome del bucket |
 
 Poi quelli di Keycloak (con questi partono anche gli accessi):
 
 | Nome | Cosa metterci |
 | --- | --- |
-| `KEYCLOAK_EVENTI_URL` | `http://keycloak:8080` (indirizzo interno del cluster, non quello pubblico) [DA VERIFICARE al primo controllo] |
-| `KEYCLOAK_EVENTI_CLIENT_ID` | `gestione-lettura` (se lo lasci vuoto vale già questo) |
-| `KEYCLOAK_EVENTI_SECRET` | in Keycloak: realm `p-gestione` > **Clients** > `gestione-lettura` > **Credentials** > **Client secret** |
+| Indirizzo interno di Keycloak (`KEYCLOAK_EVENTI_URL`) | `http://keycloak:8080` (indirizzo interno del cluster, non quello pubblico) [DA VERIFICARE al primo controllo] |
+| Client Keycloak per gli accessi (`KEYCLOAK_EVENTI_CLIENT_ID`) | `gestione-lettura` (se lo lasci vuoto vale già questo) |
+| Segreto del client Keycloak (`KEYCLOAK_EVENTI_SECRET`) | in Keycloak: realm `p-gestione` > **Clients** > `gestione-lettura` > **Credentials** > **Client secret** |
 
 Tra un salvataggio e l'altro può comparire un avviso "variabili impostate solo in parte": è normale finché non li hai messi tutti. Il segreto di Keycloak si copia da una finestra all'altra, mai in chat.
 

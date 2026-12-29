@@ -1,4 +1,4 @@
-// Flusso proforme P3 (#110): pezzi piccoli: client Gotenberg, GOTENBERG_URL (config e catalogo delle Variabili), lock per documento, archivio in RAM con voci di forma libera.
+// Flusso proforme P3 (#110): pezzi piccoli: client Gotenberg, GOTENBERG_URL (config), controllo degli indirizzi interni nel catalogo delle Variabili, lock per documento, archivio in RAM con voci di forma libera.
 import { afterAll, describe, expect, it } from 'vitest';
 import { caricaConfig, controlloUrlInterno, GOTENBERG_URL_DEFAULT } from '../src/config.js';
 import { catalogoVariabili, validaValore } from '../src/config-store.js';
@@ -105,9 +105,10 @@ describe('GOTENBERG_URL', () => {
       expect((e as Error).message).not.toContain('esterno.example.org');
     }
   });
-  it('è nel catalogo delle Variabili (gruppo Proforme, non segreta) con lo stesso controllo', () => {
-    const v = catalogoVariabili().find((x) => x.chiave === 'GOTENBERG_URL')!;
-    expect(v).toMatchObject({ gruppo: 'Proforme', segreto: false });
+  it('non è più nel catalogo delle Variabili (#215); lo stesso controllo resta sull’altro indirizzo interno', () => {
+    expect(catalogoVariabili().some((x) => x.chiave === 'GOTENBERG_URL')).toBe(false);
+    const v = catalogoVariabili().find((x) => x.chiave === 'KEYCLOAK_EVENTI_URL')!;
+    expect(v).toMatchObject({ segreto: false });
     expect(validaValore(v, 'http://gotenberg:3000')).toBe('http://gotenberg:3000');
     expect(() => validaValore(v, 'http://esterno.example.org')).toThrow();
   });

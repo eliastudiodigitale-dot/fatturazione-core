@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { caricaConfig } from '../src/config.js';
 import { ErroreCifratura, creaCifratura } from '../src/cifratura.js';
-import { ConfigStore, ErroreConfig, MARCATORE_REVOCA, catalogoVariabili, creaConfigStore, type Attore } from '../src/config-store.js';
+import { ConfigStore, ErroreConfig, MARCATORE_REVOCA, catalogoVariabili, creaConfigStore, validaValore, type Attore, type VoceCatalogo } from '../src/config-store.js';
 import { firma } from '../src/dashboard-auth.js';
 import { admin, cfgTest, costruisci, logCatturato, logMuto, notificheFinte, poolApp, svuota } from './helpers.js';
 import { ENV_TEST } from './setup/env.js';
@@ -129,7 +129,7 @@ describe('catalogo', () => {
     const cat = catalogoVariabili();
     const nomi = new Set(cat.map((v) => v.chiave));
     expect(nomi.size).toBe(cat.length); // niente doppioni
-    for (const k of ['STRIPE_API_KEY', 'STRIPE_WEBHOOK_SECRET', 'GC_API_TOKEN', 'CLICKUP_TOKEN', 'TELEGRAM_BOT_TOKEN', 'CLICKUP_RPM', 'CLICKUP_RAFFICA', 'CLICKUP_CACHE_TTL_SEC', 'CLICKUP_CACHE_MAX_VECCHIO_SEC', 'CLICKUP_CACHE_MAX_ELEMENTI', 'CLICKUP_CACHE_RICARICA_COMPLETA_SEC']) expect(nomi.has(k), k).toBe(true);
+    for (const k of ['STRIPE_API_KEY', 'STRIPE_WEBHOOK_SECRET', 'GC_API_TOKEN', 'CLICKUP_TOKEN', 'TELEGRAM_BOT_TOKEN', 'CLICKUP_LIST_ID_FATTURA', 'CLICKUP_LIST_ID_TICKET', 'CLICKUP_CAMPO_CLIENTE_ID', 'B2_EXPORT_BUCKET', 'KEYCLOAK_EVENTI_URL']) expect(nomi.has(k), k).toBe(true);
     // variabili di avvio e di protezione del portale: fuori dal catalogo
     // tolte con i backend ticket e la sincronizzazione CRM (S3-A)
     for (const k of ['APP_PG_PASS', 'KEYCLOAK_CLIENT_SECRET', 'DASHBOARD_SESSION_SECRET', 'N8N_TOKEN', 'OWNER_TOKEN', 'CIFRATURA_CHIAVI', 'TICKET_BACKEND_URL_HEYCIAR', 'TICKET_BACKEND_URL_RETI', 'TICKET_BACKEND_TOKEN_HEYCIAR', 'TICKET_TOKEN_HEYCIAR', 'TICKET_SYNC_MIN', 'TICKET_FONTI', 'CRM_SYNC_CLIENTI_MIN', 'CRM_CREA_CLIENTI', 'CRM_BUSINESS_PREDEFINITO', 'CRM_BUSINESS_ALIAS', 'BREVO_SMTP_HOST', 'BREVO_SMTP_PORT', 'BREVO_SMTP_UTENTE', 'BREVO_SMTP_PASSWORD', 'BREVO_MITTENTE_EMAIL', 'BREVO_MITTENTE_NOME']) expect(nomi.has(k), k).toBe(false);
@@ -374,7 +374,8 @@ describe('limiti di lunghezza esposti alla pagina', () => {
     expect(v('GC_API_TOKEN')).toMatchObject({ lunghezza_min: 8 });
     expect(v('TELEGRAM_CHAT_ID')).toMatchObject({ lunghezza_max: 40 });
     expect(v('STRIPE_BUSINESS_PER_ACCOUNT')).toMatchObject({ lunghezza_max: 2000 });
-    expect(v('CLICKUP_API_URL')).toMatchObject({ lunghezza_max: 500 });
+    expect(v('CLICKUP_LIST_ID_TICKET')).toMatchObject({ lunghezza_max: 64 });
+    expect(v('KEYCLOAK_EVENTI_URL')).toMatchObject({ lunghezza_max: 200 });
     expect(v('EMAIL_MITTENTE')).toMatchObject({ lunghezza_max: 254 });
     for (const x of voci) {
       expect('lunghezza_min' in x, x.chiave as string).toBe(x.segreta === true);
@@ -445,9 +446,9 @@ describe('chi ha scritto: prefisso fisso e sub, mai il nome', () => {
 
   it('anche le voci non segrete salvano il sub con prefisso e mostrano il sub', async () => {
     const { app } = await portale();
-    const r = await app.inject({ method: 'PUT', url: `${P}/CLICKUP_RPM`, headers: { ...OWNER, ...scrive }, payload: { valore: 60 } });
+    const r = await app.inject({ method: 'PUT', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: { ...OWNER, ...scrive }, payload: { valore: '60' } });
     expect(r.json()).toMatchObject({ impostata_da: 'sub-owner-1' });
-    expect((await admin.query(`SELECT aggiornato_da FROM impostazioni WHERE chiave = 'CLICKUP_RPM'`)).rows[0]!.aggiornato_da).toBe('u:sub-owner-1');
+    expect((await admin.query(`SELECT aggiornato_da FROM impostazioni WHERE chiave = 'CLICKUP_LIST_ID_TICKET'`)).rows[0]!.aggiornato_da).toBe('u:sub-owner-1');
     await app.close();
   });
 });
@@ -458,8 +459,8 @@ describe('ordine dei controlli e rollback', () => {
     const h = { ...cookie(['owner'], { accesso: null }), ...scrive };
     expect((await app.inject({ method: 'PUT', url: `${P}/STRIPE_API_KEY`, headers: h, payload: { valore: SEG } })).statusCode).toBe(503);
     expect((await app.inject({ method: 'DELETE', url: `${P}/STRIPE_API_KEY`, headers: h })).statusCode).toBe(503);
-    expect((await app.inject({ method: 'PUT', url: `${P}/CLICKUP_RPM`, headers: h, payload: { valore: 60 } })).statusCode).toBe(401);
-    expect((await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_RPM`, headers: h })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'PUT', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: h, payload: { valore: '60' } })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: h })).statusCode).toBe(401);
     await app.close();
   });
 
@@ -483,16 +484,16 @@ describe('audit', () => {
     const { app } = await portale();
     const h = { ...OWNER, ...scrive };
     await app.inject({ method: 'PUT', url: `${P}/STRIPE_API_KEY`, headers: h, payload: { valore: SEG } });
-    await app.inject({ method: 'PUT', url: `${P}/CLICKUP_RPM`, headers: h, payload: { valore: 60 } });
-    await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_RPM`, headers: h });
+    await app.inject({ method: 'PUT', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: h, payload: { valore: '60' } });
+    await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: h });
     await app.inject({ method: 'DELETE', url: `${P}/STRIPE_API_KEY`, headers: h });
     const righe = (await admin.query<{ chi: string; ruolo: string; azione: string; oggetto: string; business: string | null; dettagli: Record<string, unknown>; rete: string }>(
       'SELECT chi, ruolo, azione, oggetto, business, dettagli, rete::text AS rete FROM audit_log ORDER BY id',
     )).rows;
     expect(righe.map((r) => [r.azione, r.oggetto])).toEqual([
       ['segreto.impostato', 'STRIPE_API_KEY'],
-      ['impostazione.modificata', 'CLICKUP_RPM'],
-      ['impostazione.rimossa', 'CLICKUP_RPM'],
+      ['impostazione.modificata', 'CLICKUP_LIST_ID_TICKET'],
+      ['impostazione.rimossa', 'CLICKUP_LIST_ID_TICKET'],
       ['segreto.revocato', 'STRIPE_API_KEY'],
     ]);
     for (const r of righe) {
@@ -512,7 +513,7 @@ describe('audit', () => {
     const store = creaConfigStore(pool, cfgTest({ ...ENV_DASH, ...ENV_CIFRATURA }));
     const attore: Attore = { chi: ' ', ruolo: 'owner', rete: null }; // audit senza "chi": scriviAudit lo rifiuta
     await expect(store.imposta('STRIPE_API_KEY', SEG, attore)).rejects.toThrow();
-    await expect(store.set('CLICKUP_RPM', 50, attore)).rejects.toThrow();
+    await expect(store.set('CLICKUP_LIST_ID_TICKET', '50', attore)).rejects.toThrow();
     expect((await admin.query('SELECT 1 FROM segreti')).rowCount).toBe(0);
     expect((await admin.query('SELECT 1 FROM impostazioni')).rowCount).toBe(0);
   });
@@ -523,42 +524,50 @@ describe('impostazioni non segrete', () => {
     const { app } = await portale();
     const h = { ...OWNER, ...scrive };
     const put = (k: string, valore: unknown) => app.inject({ method: 'PUT', url: `${P}/${k}`, headers: h, payload: { valore } });
-    expect((await put('CLICKUP_RPM', 60)).json()).toMatchObject({ chiave: 'CLICKUP_RPM', segreta: false, impostata: true, valore: 60, impostata_da: 'sub-owner-1' });
+    expect((await put('CLICKUP_LIST_ID_TICKET', '60')).json()).toMatchObject({ chiave: 'CLICKUP_LIST_ID_TICKET', segreta: false, impostata: true, valore: '60', impostata_da: 'sub-owner-1' });
     expect((await put('STRIPE_LIVEMODE', false)).json().valore).toBe(false);
     expect((await put('GC_TRIGGER_ACTION', 'paid_out')).json().valore).toBe('paid_out');
-    expect((await put('CLICKUP_API_URL', 'https://api.clickup.com/api/v2/')).json().valore).toBe('https://api.clickup.com/api/v2');
+    expect((await put('KEYCLOAK_EVENTI_URL', 'http://keycloak:8080')).json().valore).toBe('http://keycloak:8080');
     expect((await put('STRIPE_BUSINESS_PER_ACCOUNT', 'acct_1ABC=1201170000006998, acct_2DEF=900000000001')).json().valore).toContain('acct_2DEF');
-    expect((await put('CLICKUP_RAFFICA', 8)).json()).toMatchObject({ chiave: 'CLICKUP_RAFFICA', valore: 8, tipo: 'intero', min: 1, max: 100 });
-    expect((await put('CLICKUP_CACHE_TTL_SEC', 180)).statusCode).toBe(200);
 
     const rifiutati: [string, unknown][] = [
-      ['CLICKUP_RPM', 0], ['CLICKUP_RPM', 10001], ['CLICKUP_RPM', 1.5], ['CLICKUP_RPM', '60'], ['STRIPE_LIVEMODE', 'true'], ['GC_TRIGGER_ACTION', 'altro'],
-      ['CLICKUP_API_URL', 'http://example.com'], ['CLICKUP_API_URL', 'https://u:p@example.com'], ['CLICKUP_API_URL', 'non un url'], ['STRIPE_BUSINESS_PER_ACCOUNT', 'acct_1ABC'],
+      ['CLICKUP_LIST_ID_TICKET', 60], ['STRIPE_LIVEMODE', 'true'], ['GC_TRIGGER_ACTION', 'altro'],
+      ['KEYCLOAK_EVENTI_URL', 'http://example.com'], ['KEYCLOAK_EVENTI_URL', 'http://u:p@keycloak:8080'], ['KEYCLOAK_EVENTI_URL', 'non un url'], ['STRIPE_BUSINESS_PER_ACCOUNT', 'acct_1ABC'],
       ['TELEGRAM_CHAT_ID', 'non-valido!'], ['CLICKUP_LIST_ID_FATTURA', ''], ['CLICKUP_LIST_ID_FATTURA', 'con spazi'], ['STRIPE_BUSINESS_PREDEFINITO', 'Maiuscole'],
-      ['CLICKUP_RAFFICA', 0], ['CLICKUP_RAFFICA', 101], ['CLICKUP_CACHE_TTL_SEC', 3601], ['CLICKUP_CACHE_MAX_ELEMENTI', 9], ['TICKET_BACKEND_URL_HEYCIAR', 'https://b.example.org/api'], ['CRM_CREA_CLIENTI', true],
+      ['TICKET_BACKEND_URL_HEYCIAR', 'https://b.example.org/api'], ['CRM_CREA_CLIENTI', true],
     ];
     for (const [k, v] of rifiutati) expect((await put(k, v)).statusCode, `${k}=${JSON.stringify(v)}`).toBe(400);
 
     const voci = (await app.inject({ method: 'GET', url: P, headers: OWNER })).json().voci as Record<string, unknown>[];
-    expect(voci.find((v) => v.chiave === 'CLICKUP_RPM')).toMatchObject({ valore: 60, min: 1, max: 10000, tipo: 'intero' });
+    expect(voci.find((v) => v.chiave === 'CLICKUP_LIST_ID_TICKET')).toMatchObject({ valore: '60', tipo: 'testo' });
     expect(voci.find((v) => v.chiave === 'GC_TRIGGER_ACTION')).toMatchObject({ tipo: 'enum', valori: ['confirmed', 'paid_out'] });
-    expect(voci.find((v) => v.chiave === 'CLICKUP_CACHE_RICARICA_COMPLETA_SEC')).toMatchObject({ impostata: false });
+    expect(voci.find((v) => v.chiave === 'CLICKUP_LIST_ID_PACCHETTI')).toMatchObject({ impostata: false });
     await app.close();
+  });
+
+  // Nel catalogo di oggi non ci sono più voci intere o url (#215): i due tipi restano validi e si provano su voci costruite qui.
+  it('validaValore: tipi intero e url', () => {
+    const intera: VoceCatalogo = { chiave: 'PROVA_INTERO', gruppo: 'x', descrizione: 'x', segreto: false, tipo: 'intero', min: 1, max: 100 };
+    const url: VoceCatalogo = { chiave: 'PROVA_URL', gruppo: 'x', descrizione: 'x', segreto: false, tipo: 'url' };
+    expect(validaValore(intera, 8)).toBe(8);
+    for (const no of [0, 101, 1.5, '60']) expect(() => validaValore(intera, no), String(no)).toThrow(ErroreConfig);
+    expect(validaValore(url, 'https://api.example.org/api/v2/')).toBe('https://api.example.org/api/v2');
+    for (const no of ['http://example.com', 'https://u:p@example.com', 'non un url']) expect(() => validaValore(url, no), no).toThrow(ErroreConfig);
   });
 
   it('DELETE rimuove (JSON null: impostazioni non ha DELETE) e torna "non impostata"; senza valore 404', async () => {
     const { app, cfg } = await portale();
     const h = { ...OWNER, ...scrive };
-    expect((await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_RPM`, headers: h })).statusCode).toBe(404);
-    await app.inject({ method: 'PUT', url: `${P}/CLICKUP_RPM`, headers: h, payload: { valore: 60 } });
+    expect((await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: h })).statusCode).toBe(404);
+    await app.inject({ method: 'PUT', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: h, payload: { valore: '60' } });
     const store = creaConfigStore(pool, cfg);
-    expect(await store.get('CLICKUP_RPM')).toBe(60);
-    const del = await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_RPM`, headers: h });
+    expect(await store.get('CLICKUP_LIST_ID_TICKET')).toBe('60');
+    const del = await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: h });
     expect(del.statusCode).toBe(200);
     expect(del.json()).toMatchObject({ impostata: false });
-    expect((await admin.query(`SELECT valore FROM impostazioni WHERE chiave = 'CLICKUP_RPM'`)).rows[0]!.valore).toBeNull();
-    expect(await creaConfigStore(pool, cfg).get('CLICKUP_RPM')).toBeUndefined();
-    expect((await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_RPM`, headers: h })).statusCode).toBe(404);
+    expect((await admin.query(`SELECT valore FROM impostazioni WHERE chiave = 'CLICKUP_LIST_ID_TICKET'`)).rows[0]!.valore).toBeNull();
+    expect(await creaConfigStore(pool, cfg).get('CLICKUP_LIST_ID_TICKET')).toBeUndefined();
+    expect((await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: h })).statusCode).toBe(404);
     await app.close();
   });
 
@@ -566,16 +575,16 @@ describe('impostazioni non segrete', () => {
     const cfg = cfgTest({ ...ENV_DASH, ...ENV_CIFRATURA });
     const store = new ConfigStore({ pool, catalogo: catalogoVariabili(), cifratura: creaCifratura(cfg.cifratura!), ttlMs: 60_000 });
     const attore: Attore = { chi: 'u', ruolo: 'owner', rete: null };
-    expect(await store.get('CLICKUP_RPM')).toBeUndefined();
-    await admin.query(`INSERT INTO impostazioni (chiave, valore) VALUES ('CLICKUP_RPM', '10')`);
-    expect(await store.get('CLICKUP_RPM')).toBeUndefined(); // ancora in cache
+    expect(await store.get('CLICKUP_LIST_ID_TICKET')).toBeUndefined();
+    await admin.query(`INSERT INTO impostazioni (chiave, valore) VALUES ('CLICKUP_LIST_ID_TICKET', '"10"')`);
+    expect(await store.get('CLICKUP_LIST_ID_TICKET')).toBeUndefined(); // ancora in cache
     store.invalida();
-    expect(await store.get('CLICKUP_RPM')).toBe(10);
-    await store.set('CLICKUP_RPM', 20, attore);
-    expect(await store.get('CLICKUP_RPM')).toBe(20); // la scrittura ha svuotato la cache
+    expect(await store.get('CLICKUP_LIST_ID_TICKET')).toBe('10');
+    await store.set('CLICKUP_LIST_ID_TICKET', '20', attore);
+    expect(await store.get('CLICKUP_LIST_ID_TICKET')).toBe('20'); // la scrittura ha svuotato la cache
     // un segreto non è leggibile con get() e una non-segreta non si imposta come segreto
     await expect(store.get('STRIPE_API_KEY')).rejects.toBeInstanceOf(ErroreConfig);
-    await expect(store.imposta('CLICKUP_RPM', 'xxxxxxxxxxxx', attore)).rejects.toMatchObject({ codice: 400 });
+    await expect(store.imposta('CLICKUP_LIST_ID_TICKET', 'xxxxxxxxxxxx', attore)).rejects.toMatchObject({ codice: 400 });
   });
 });
 
@@ -603,9 +612,9 @@ describe('cifratura non configurata (fail closed solo sui segreti)', () => {
       expect(v.stato).toBe('cifratura non configurata');
       expect(v).not.toHaveProperty('impostata');
     }
-    expect(corpo.voci.find((v) => v.chiave === 'CLICKUP_RPM')).toMatchObject({ impostata: false });
+    expect(corpo.voci.find((v) => v.chiave === 'CLICKUP_LIST_ID_TICKET')).toMatchObject({ impostata: false });
     expect((await app.inject({ method: 'GET', url: P, headers: cookie(['assistenza']) })).statusCode).toBe(403);
-    expect((await app.inject({ method: 'PUT', url: `${P}/CLICKUP_RPM`, headers: { ...cookie(['amministrazione']), ...scrive }, payload: { valore: 60 } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'PUT', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: { ...cookie(['amministrazione']), ...scrive }, payload: { valore: '60' } })).statusCode).toBe(403);
     expect((await admin.query('SELECT 1 FROM segreti')).rowCount).toBe(0);
     expect((await admin.query('SELECT 1 FROM audit_log')).rowCount).toBe(0);
     await app.close();
@@ -614,14 +623,14 @@ describe('cifratura non configurata (fail closed solo sui segreti)', () => {
   it('le voci non segrete funzionano senza chiave: scrittura, lettura, rimozione, audit, accesso recente', async () => {
     const { app } = await costruisci({ pool, cfg: cfgTest(ENV_DASH) });
     const h = { ...OWNER, ...scrive };
-    const put = await app.inject({ method: 'PUT', url: `${P}/CLICKUP_RPM`, headers: h, payload: { valore: 60 } });
+    const put = await app.inject({ method: 'PUT', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: h, payload: { valore: '60' } });
     expect(put.statusCode).toBe(200);
-    expect(put.json()).toMatchObject({ valore: 60, impostata: true });
-    const voce = ((await app.inject({ method: 'GET', url: P, headers: OWNER })).json().voci as Record<string, unknown>[]).find((v) => v.chiave === 'CLICKUP_RPM');
-    expect(voce).toMatchObject({ valore: 60, impostata: true });
+    expect(put.json()).toMatchObject({ valore: '60', impostata: true });
+    const voce = ((await app.inject({ method: 'GET', url: P, headers: OWNER })).json().voci as Record<string, unknown>[]).find((v) => v.chiave === 'CLICKUP_LIST_ID_TICKET');
+    expect(voce).toMatchObject({ valore: '60', impostata: true });
     // anche qui serve l'accesso recente
-    expect((await app.inject({ method: 'PUT', url: `${P}/CLICKUP_RPM`, headers: { ...cookie(['owner'], { accesso: null }), ...scrive }, payload: { valore: 70 } })).statusCode).toBe(401);
-    expect((await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_RPM`, headers: h })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'PUT', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: { ...cookie(['owner'], { accesso: null }), ...scrive }, payload: { valore: '70' } })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'DELETE', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: h })).statusCode).toBe(200);
     expect((await admin.query('SELECT azione FROM audit_log ORDER BY id')).rows.map((r) => r.azione)).toEqual(['impostazione.modificata', 'impostazione.rimossa']);
     await app.close();
   });
@@ -646,50 +655,50 @@ describe('stato di ogni variabile (#206): in attesa e valore in uso', () => {
 
   it('salvata, sostituita, rimossa o revocata dopo l’avvio: in_attesa; dopo il riavvio non più', async () => {
     const primo = await avvio();
-    expect((await metti(primo.app, 'CLICKUP_RPM', 50)).json()).toMatchObject({ in_attesa: true, origine: 'nessuna' });
+    expect((await metti(primo.app, 'CLICKUP_LIST_ID_TICKET', '50')).json()).toMatchObject({ in_attesa: true, origine: 'nessuna' });
     expect((await metti(primo.app, 'GC_API_TOKEN', SEG)).json()).toMatchObject({ in_attesa: true });
     await primo.app.close();
 
     const secondo = await avvio();
     let g = await secondo.leggi();
-    for (const k of ['CLICKUP_RPM', 'GC_API_TOKEN']) {
+    for (const k of ['CLICKUP_LIST_ID_TICKET', 'GC_API_TOKEN']) {
       expect(g.v(k)).toMatchObject({ origine: 'db', impostata: true });
       expect(g.v(k)).not.toHaveProperty('in_attesa');
     }
-    expect(g.v('CLICKUP_RPM')).toMatchObject({ valore_in_uso: 50 });
+    expect(g.v('CLICKUP_LIST_ID_TICKET')).toMatchObject({ valore_in_uso: '50' });
     // sostituzione di un valore già dal portale
     await new Promise((ok) => setTimeout(ok, 5));
-    expect((await metti(secondo.app, 'CLICKUP_RPM', 60)).json()).toMatchObject({ in_attesa: true, valore: 60, valore_in_uso: 50 });
+    expect((await metti(secondo.app, 'CLICKUP_LIST_ID_TICKET', '60')).json()).toMatchObject({ in_attesa: true, valore: '60', valore_in_uso: '50' });
     expect((await metti(secondo.app, 'GC_API_TOKEN', SEG2)).json()).toMatchObject({ in_attesa: true });
     await secondo.app.close();
 
     const terzo = await avvio();
-    const rim = await terzo.app.inject({ method: 'DELETE', url: `${P}/CLICKUP_RPM`, headers: h });
+    const rim = await terzo.app.inject({ method: 'DELETE', url: `${P}/CLICKUP_LIST_ID_TICKET`, headers: h });
     const rev = await terzo.app.inject({ method: 'DELETE', url: `${P}/GC_API_TOKEN`, headers: h });
-    expect(rim.json()).toMatchObject({ in_attesa: true, impostata: false, valore_in_uso: 60 });
+    expect(rim.json()).toMatchObject({ in_attesa: true, impostata: false, valore_in_uso: '60' });
     expect(rev.json()).toMatchObject({ in_attesa: true, impostata: false });
     await terzo.app.close();
 
     const quarto = await avvio();
     g = await quarto.leggi();
-    expect(g.v('CLICKUP_RPM')).not.toHaveProperty('in_attesa');
+    expect(g.v('CLICKUP_LIST_ID_TICKET')).not.toHaveProperty('in_attesa');
     expect(g.v('GC_API_TOKEN')).not.toHaveProperty('in_attesa');
     await quarto.app.close();
   });
 
   it('valore in uso: solo voci non segrete, dal server o predefinito degli interruttori; nessuna risposta contiene un segreto, neppure in parte', async () => {
     const segreti = { STRIPE_API_KEY: 'sk_prova_Qz7Wq9Xk2Lm4Np6Rt8Vb1', GC_API_TOKEN: 'gc_prova_Jh5Gf3Ds1Aq9Zx7Cv5Bn3' };
-    const t = await avvio({ ...segreti, CLICKUP_RPM: '33', STRIPE_LIVEMODE: 'false', B2_EXPORT_KEY_ID: 'idChiaveDiProva123', CLICKUP_API_URL: 'https://utente:parola@example.org/api' });
+    const t = await avvio({ ...segreti, CLICKUP_LIST_ID_TICKET: '33', STRIPE_LIVEMODE: 'false', B2_EXPORT_KEY_ID: 'idChiaveDiProva123', KEYCLOAK_EVENTI_URL: 'http://utente:parola@keycloak:8080' });
     const put = await metti(t.app, 'TELEGRAM_BOT_TOKEN', SEG);
     const sost = await metti(t.app, 'STRIPE_API_KEY', SEG2);
     const del = await t.app.inject({ method: 'DELETE', url: `${P}/TELEGRAM_BOT_TOKEN`, headers: h });
     const g = await t.leggi();
-    expect(g.v('CLICKUP_RPM')).toMatchObject({ valore_in_uso: 33, impostata: false });
+    expect(g.v('CLICKUP_LIST_ID_TICKET')).toMatchObject({ valore_in_uso: '33', impostata: false });
     expect(g.v('STRIPE_LIVEMODE')).toMatchObject({ valore_in_uso: false });
     expect(g.v('STRIPE_LIVEMODE')).not.toHaveProperty('predefinita');
     expect(g.v('PROFORME_FLUSSO_ATTIVO')).toMatchObject({ valore_in_uso: false, predefinita: true });
     expect(g.v('B2_EXPORT_KEY_ID')).not.toHaveProperty('valore_in_uso');
-    expect(g.v('CLICKUP_API_URL')).not.toHaveProperty('valore_in_uso');
+    expect(g.v('KEYCLOAK_EVENTI_URL')).not.toHaveProperty('valore_in_uso');
     for (const testo of [g.corpo, put.body, sost.body, del.body]) {
       for (const s of [...Object.values(segreti), SEG, SEG2]) for (let i = 0; i + 8 <= s.length; i += 4) expect(testo).not.toContain(s.slice(i, i + 8));
       expect(testo).not.toContain('parola@');
