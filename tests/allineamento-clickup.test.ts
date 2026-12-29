@@ -866,6 +866,18 @@ describe('a schermo', () => {
       expect(pagine.sort((a, b) => Number(a[0]) - Number(b[0])), gruppo).toEqual(attesi);
     }
     expect((await elenco(m, '?gruppo=pagato,completo&tipo=proforma')).totale).toBe(3);
+    // "Tutto tranne le annullate": con `non_verificato` restano anche le righe senza gruppo; totale, somma, pagine e CSV coerenti.
+    const senzaAnnullate = '?gruppo=bozza,da_pagare,pagato,completo,non_verificato';
+    const attese = casi.flatMap(([, , g], i) => (g === 'annullato' ? [] : [[i + 1, g]]));
+    const r = await elenco(m, senzaAnnullate);
+    expect(coppie(r)).toEqual(attese);
+    expect([r.totale, r.somma]).toEqual([attese.length, tutti.somma]);
+    expect((await elenco(m, `${senzaAnnullate}&limite=1&offset=${attese.length - 1}`)).totale).toBe(attese.length);
+    expect((await elenco(m, '?gruppo=non_verificato')).documenti.map((x: { gruppo: unknown }) => x.gruppo)).toEqual([null]);
+    const csvSenza = (await get(m, `/dashboard/api/export/documenti${senzaAnnullate}`)).body;
+    expect(csvSenza).toContain('Non verificato');
+    expect(csvSenza).not.toContain('Annullato');
+    expect(csvSenza.trim().split('\n')).toHaveLength(attese.length + 1);
     expect((await elenco(m, '?gruppo=pagato&tipo=fattura')).totale).toBe(0);
     expect((await get(m, '/dashboard/api/documenti?gruppo=creato')).statusCode).toBe(400);
     const csv = (await get(m, '/dashboard/api/export/documenti')).body;
@@ -1640,7 +1652,10 @@ describe('numeri doppi in elenco (#194)', () => {
       ['stato=cu:completato', ['due']],
       ['stato=creato', []],
       ['cliente=rossi', ['una']],
-      ['fonte=storico', []],
+      ['fonte=stripe', []],
+      ['fonte=gocardless', []],
+      ['fonte=clickup', ['due', 'tre', 'una']],
+      ['tipo=proforma,fattura', ['due', 'tre', 'una']],
       ['pagamento=da_pagare', []],
       [`scadenza_da=${P}-01-01`, []],
       ['da_fatturare=1', []],

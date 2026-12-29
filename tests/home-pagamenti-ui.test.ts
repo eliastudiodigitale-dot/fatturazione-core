@@ -35,9 +35,10 @@ function funzioni() {
   const env = {
     S: st, vai: (r: string) => void rotte.push(r), giorniFa: (n: number) => `g-${n}`, enc: encodeURIComponent, giorno: (x: string) => `G(${x})`, fa: () => 'poco fa',
     num: (n: number) => String(n), statoSla: () => null, rigaTicket: () => ({}), vociTicket: () => [],
-    ordinaRighe: (r: unknown[]) => r, impostaBusiness: () => {}, S2: () => ({}),
+    ordinaRighe: (r: unknown[]) => r, impostaBusiness: () => {}, S2: () => ({}), COME_EVENTO: '',
   };
-  const f = compila<{ vociOggi: (D: Dati) => Voce[]; codaOggi: (D: Dati) => Riga[] }>(['vaiFatture', 'vociOggi', 'codaOggi'], '{vociOggi:vociOggi,codaOggi:codaOggi}', env);
+  const origini = S.split('\n').find((r) => r.startsWith('var FAT_ORIGINI='))!;
+  const f = compila<{ vociOggi: (D: Dati) => Voce[]; codaOggi: (D: Dati) => Riga[] }>(['fat_origine', 'fat_nomeOrigine', 'vaiFatture', 'vociOggi', 'codaOggi'], '{vociOggi:vociOggi,codaOggi:codaOggi}', env, origini);
   return { ...f, S: st, rotte };
 }
 
@@ -65,6 +66,18 @@ describe('Oggi: voci dei pagamenti', () => {
     const righe = codaOggi(dati(F));
     expect(righe.map((r) => [r.k, r.grav, r.voci])).toEqual([['Da', 1, ['pag:incassare']], ['Db', 1, ['pag:incassare']]]);
     expect(righe.map((r) => r.scad).join()).not.toContain('scaduta');
+  });
+
+  it('l’origine mostrata è solo Stripe, GoCardless o ClickUp, mai la fonte del DB (#212)', () => {
+    const { codaOggi } = funzioni();
+    const fonti = ['stripe', 'gocardless', 'clickup', 'dashboard', 'n8n', 'storico'];
+    const F = fatBase({
+      pagamento_non_tracciato: { n: fonti.length, righe: fonti.map((fonte, i) => doc(fonte, i + 1, { fonte })), giorni: 90, fonti },
+      eventi_non_elaborati: { n: 2, ore: 1, righe: ['stripe', 'gocardless'].map((fonte) => ({ fonte, evento_id: `e-${fonte}`, ricevuto_il: '2026-11-01T10:00:00Z' })) },
+    });
+    const righe = codaOggi(dati(F));
+    expect(righe.filter((r) => r.k.startsWith('D')).map((r) => r.scad.split(' · ')[0])).toEqual(['Stripe', 'GoCardless', 'ClickUp', 'ClickUp', 'ClickUp', 'ClickUp']);
+    expect(righe.filter((r) => r.k.startsWith('E')).map((r) => r.titolo)).toEqual(['Evento Stripe non elaborato', 'Evento GoCardless non elaborato']);
   });
 });
 

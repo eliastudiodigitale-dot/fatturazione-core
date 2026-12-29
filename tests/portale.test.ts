@@ -317,6 +317,40 @@ describe('fatturazione in lettura', () => {
     await doc('d4', 2025, 'fattura', 1, '1201170000006998', 'inviato_sdi', 50);
   }
 
+  it('più tipi insieme, Origine (ClickUp = tutto tranne Stripe e GoCardless) e attività: elenco, riepilogo e CSV', async () => {
+    const { app } = await portale();
+    await documenti();
+    const doc = (ref: string, numero: number, tipo: string, fonte: string) =>
+      admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, fonte, business, stato, payload, data_riserva, totale) VALUES ($1,2026,$2,$3,$4,'901510121735','creato','{}', now(), 10)`, [ref, tipo, numero, fonte]);
+    await doc('e-portale', 11, 'proforma', 'dashboard');
+    await doc('e-n8n', 12, 'proforma', 'n8n');
+    await doc('e-storico', 13, 'nota_credito', 'storico');
+    await doc('e-gc', 14, 'fattura', 'gocardless');
+    const get = async (url: string) => (await app.inject({ method: 'GET', url: `/dashboard/api/${url}`, headers: OWNER })).json();
+    const csv = async (q: string) => (await app.inject({ method: 'GET', url: `/dashboard/api/export/documenti${q}`, headers: OWNER })).body;
+    const refs = async (q: string) => (await get(`documenti${q}`)).documenti.map((x: { ref: string }) => x.ref).sort();
+    const righeCsv = async (q: string) => (await csv(q)).trim().split('\n').slice(1).map((r) => r.split(/[;,]/)[0]!.replace(/"/g, '')).sort();
+    for (const [q, attese] of [
+      ['?fonte=clickup', ['d2', 'd3', 'd4', 'e-n8n', 'e-portale', 'e-storico']],
+      ['?fonte=stripe', ['d1']],
+      ['?fonte=gocardless', ['e-gc']],
+      ['?tipo=proforma,fattura', ['d1', 'd2', 'd3', 'd4', 'e-gc', 'e-n8n', 'e-portale']],
+      ['?tipo=proforma,nota_credito&fonte=clickup', ['d3', 'e-n8n', 'e-portale', 'e-storico']],
+      ['?business=901510121735', ['d2', 'e-gc', 'e-n8n', 'e-portale', 'e-storico']],
+    ] as const) {
+      expect([q, await refs(q)]).toEqual([q, attese]);
+      expect([q, await righeCsv(q)]).toEqual([q, attese]);
+    }
+    // Il selettore dell'attività vale anche per conteggio, somma e riepilogo per mese (fatturato e grafico).
+    const scelta = await get('documenti?business=1201170000006998');
+    expect([scelta.totale, scelta.somma]).toEqual([3, 170]);
+    const riepilogo = async (b: string) => (await get(`documenti-riepilogo?anno=2026${b}`)).mesi.reduce((s: number, m: { n: number }) => s + m.n, 0);
+    expect([await riepilogo(''), await riepilogo('&business=1201170000006998'), await riepilogo('&business=901510121735')]).toEqual([6, 1, 5]);
+    // I valori nel DB restano quelli di prima.
+    expect((await admin.query(`SELECT fonte FROM documenti WHERE ref LIKE 'e-%' ORDER BY ref`)).rows.map((x) => x.fonte)).toEqual(['gocardless', 'n8n', 'dashboard', 'storico']);
+    await app.close();
+  });
+
   it('elenco con filtri e somma sulla selezione (annullati esclusi dalla somma)', async () => {
     const { app } = await portale();
     await documenti();

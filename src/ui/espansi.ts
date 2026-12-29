@@ -110,7 +110,7 @@ function costruisciFatturato(P){
       var col=[
         {t:'Fattura',f:function(x){return E('a',{href:'#/fatture/'+enc(x.ref),text:'Fattura '+x.numero+'/'+x.anno,title:'Apri il documento'});}},
         {t:'Data',f:function(x){return giorno(x.data_riserva);}},
-        {t:'Origine',f:function(x){return tag(x.fonte);}},
+        {t:'Origine',f:function(x){return tag(fat_nomeOrigine(x.fonte));}},
         {t:'Stato',f:function(x){return fat_stato(x);}},
         {t:'Importo',n:1,f:function(x){return euro2(Number(x.totale));}}
       ];

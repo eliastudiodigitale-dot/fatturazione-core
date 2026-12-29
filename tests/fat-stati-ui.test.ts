@@ -1,6 +1,7 @@
 // Fatturazione, pillole Tipo e Stato (#196, #197): la pagina gira su un DOM finto, senza browser.
 import { describe, expect, it } from 'vitest';
 import { FAT_PAGAMENTI } from '../src/ui/fat-pagamenti.js';
+import { VISTE_ESPANSE } from '../src/ui/espansi.js';
 import { FATTURE } from '../src/ui/fatture.js';
 
 class Nodo {
@@ -70,6 +71,8 @@ async function monta(filtro: Record<string, unknown> = {}, esito = 'aggiornato')
   const S = { f: { anno: '', ...filtro } as Record<string, unknown>, viste: [], tasti: null };
   const avvisi: [string, boolean | undefined][] = [];
   const punti: string[] = [];
+  // L'attività scelta in alto a sinistra e il ricaricamento della pagina, come fa carica() nel portale.
+  const scelta: { business?: string; pagina?: () => Promise<void> } = {};
   const amb = {
     S, E,
     S2: (tag: string, a: Attr, k?: unknown) => E(tag, a, k), tipSu: (_n: Nodo, mese: string, nome: string, v: string) => punti.push(`${mese} ${nome} ${v}`),
@@ -78,14 +81,15 @@ async function monta(filtro: Record<string, unknown> = {}, esito = 'aggiornato')
     api: (path: string, p: Record<string, unknown>) =>
       new Promise((ok, no) => chiamate.push({ path, p, ok, no })),
     PAG: 40, MESI_L: [], DOCST: { bozza: 'Bozza', da_pagare: 'Da pagare', pagato: 'Pagato', completo: 'Completo', annullato: 'Annullato' }, FAT_PAGAMENTO_OPZ: [],
-    bz: () => undefined, rotta: () => ({ sez: 'fatture', sub: '' }), pagina: (_t: string, a: Nodo[]) => (azioni.push(...a), pg), btn: (t: string, fn: () => void) => E('button', { text: t, on: { click: fn } }),
+    bz: () => scelta.business, rotta: () => ({ sez: 'fatture', sub: '' }), pagina: (_t: string, a: Nodo[]) => ((pg.figli = []), (azioni.length = 0), azioni.push(...a), pg), btn: (t: string, fn: () => void) => E('button', { text: t, on: { click: fn } }),
     kpiCard: (o: Record<string, unknown>) => E('div', { text: `${String(o.titolo)}: ${String(o.valore ?? o.valoreNum)}` }),
     fchip: (t: string) => E('button', { text: t }), chipRimovibile: (e: string, v: string) => E('button', { text: `${e}: ${v}` }),
     barraViste: () => E('span'), chiama: () => new Promise((ok) => ok({ esito })), vuoto: (t: string) => E('div', { text: t }), avviso: (t: string, e?: boolean) => avvisi.push([t, e]), annuncia: (t: string) => annunci.push(t), fallita: (e: unknown) => errori.push(e),
     euro: String, euro2: String, num: String, giorno: String, bizDoc: String, tag: (t: string) => E('span', { text: t }), adatta: (n: Nodo) => n,
-    fat_tagPagamento: () => null, dettaglioDocumento: () => {}, $: () => ({ hidden: true }), document: { activeElement: null }, carica: () => {},
+    fat_tagPagamento: () => null, dettaglioDocumento: () => {}, $: () => ({ hidden: true }), document: { activeElement: null }, carica: () => void scelta.pagina!(),
   };
   const [fatture, disegnaColonne] = new Function(...Object.keys(amb), `${FAT_PAGAMENTI.slice(FAT_PAGAMENTI.indexOf('function fat_pagamento('), FAT_PAGAMENTI.indexOf('var FAT_METODO_TESTO='))}\n${FATTURE}\nreturn [fatture,disegnaColonne];`)(...Object.values(amb)) as [() => Promise<void>, (w: number, mesi: unknown[]) => Nodo];
+  scelta.pagina = fatture;
   const pronta = fatture();
   const risposta = (righe: unknown[], totale = righe.length) => ({ documenti: righe, totale, somma: totale * 10, clienti_stato: 'ok' });
   chiamate[0]!.ok(risposta([riga(1, 'da_pagare'), riga(2, null)]));
@@ -98,7 +102,7 @@ async function monta(filtro: Record<string, unknown> = {}, esito = 'aggiornato')
   const clic = (chiave: string) => pillola(chiave).ascolti.click!();
   const attesa = () => new Promise((r) => setTimeout(r, 0));
   const bottone = (testo: string) => azioni.find((b) => b.textContent === testo)!;
-  return { S, pg, punti, disegnaColonne, avvisi, bottone, chiamate, annunci, errori, pillola, righe, clic, risposta, attesa };
+  return { scelta, S, pg, punti, disegnaColonne, avvisi, bottone, chiamate, annunci, errori, pillola, righe, clic, risposta, attesa };
 }
 
 describe('pillole di Fatturazione', () => {
@@ -230,6 +234,72 @@ describe('pillole di Fatturazione', () => {
   });
 });
 
+describe('pillole a scelta multipla e Origine (#212)', () => {
+  const premute = (t: Awaited<ReturnType<typeof monta>>, legenda: string) =>
+    t.pg.tutti().filter((n) => String(n.attr['data-p']).startsWith(`${legenda}:`) && n.attr['aria-pressed'] === 'true').map((n) => String(n.attr['data-p']).split(':')[1]);
+  const ultima = (t: Awaited<ReturnType<typeof monta>>) => t.chiamate.at(-1)!.p;
+
+  it('ogni pillola si accende e si spegne da sola; nessuna o tutte = "Tutti", senza parametro', async () => {
+    const t = await monta();
+    t.clic('Tipo:fattura');
+    t.clic('Tipo:proforma');
+    expect([ultima(t).tipo, premute(t, 'Tipo')]).toEqual(['proforma,fattura', ['proforma', 'fattura']]);
+    t.clic('Tipo:fattura');
+    expect([ultima(t).tipo, premute(t, 'Tipo')]).toEqual(['proforma', ['proforma']]);
+    t.clic('Tipo:proforma');
+    expect([ultima(t).tipo, premute(t, 'Tipo')]).toEqual(['', ['']]);
+    t.clic('Tipo:fattura');
+    t.clic('Tipo:');
+    expect([ultima(t).tipo, premute(t, 'Tipo')]).toEqual(['', ['']]);
+    for (const k of ['proforma', 'fattura', 'nota_credito']) t.clic(`Tipo:${k}`);
+    expect([ultima(t).tipo, t.S.f.tipo, premute(t, 'Tipo')]).toEqual(['', '', ['']]);
+    for (const k of ['bozza', 'da_pagare', 'pagato', 'completo', 'annullato']) t.clic(`Stato:${k}`);
+    expect([ultima(t).gruppo, t.S.f.gruppo, premute(t, 'Stato')]).toEqual(['', '', ['']]);
+    const prima = t.chiamate.length;
+    t.clic('Stato:');
+    expect(t.chiamate).toHaveLength(prima);
+  });
+
+  it('tutto tranne le annullate: chiede anche le righe "Non verificato", senza una pillola in più', async () => {
+    const t = await monta();
+    for (const k of ['completo', 'bozza', 'pagato']) t.clic(`Stato:${k}`);
+    expect(ultima(t).gruppo).toBe('bozza,pagato,completo');
+    t.clic('Stato:da_pagare');
+    expect(ultima(t).gruppo).toBe('bozza,da_pagare,pagato,completo,non_verificato');
+    expect(t.S.f.gruppo).toBe('bozza,da_pagare,pagato,completo');
+    expect(premute(t, 'Stato')).toEqual(['bozza', 'da_pagare', 'pagato', 'completo']);
+    expect(t.pg.tutti().filter((n) => String(n.attr['data-p']).startsWith('Stato:'))).toHaveLength(6);
+    // Quattro accese con "Annullato" tra loro: solo i gruppi scelti.
+    t.clic('Stato:annullato');
+    expect(ultima(t).gruppo).toBe('');
+    for (const k of ['bozza', 'da_pagare', 'pagato', 'annullato']) t.clic(`Stato:${k}`);
+    expect(ultima(t).gruppo).toBe('bozza,da_pagare,pagato,annullato');
+  });
+
+  it('un filtro arrivato da un collegamento (tipo singolo, stato grezzo) accende la pillola giusta', async () => {
+    const t = await monta({ tipo: 'fattura' });
+    expect(premute(t, 'Tipo')).toEqual(['fattura']);
+    t.clic('Tipo:proforma');
+    expect(ultima(t).tipo).toBe('proforma,fattura');
+    const oggi = await monta({ tipo: 'proforma', stato: 'creato,inviato_sdi,consegnato' });
+    expect([premute(oggi, 'Tipo'), premute(oggi, 'Stato')]).toEqual([['proforma'], []]);
+    oggi.clic('Stato:pagato');
+    expect([ultima(oggi).gruppo, ultima(oggi).stato, ultima(oggi).tipo]).toEqual(['pagato', '', 'proforma']);
+  });
+
+  it('Origine: tre voci, le viste vecchie diventano ClickUp e una sola funzione dà l’etichetta', async () => {
+    for (const v of ['dashboard', 'n8n', 'storico', 'clickup']) expect((await monta({ fonte: v })).S.f.fonte).toBe('clickup');
+    for (const v of ['stripe', 'gocardless']) expect((await monta({ fonte: v })).S.f.fonte).toBe(v);
+    expect(FATTURE).toContain("var FAT_ORIGINI=[['stripe','Stripe'],['gocardless','GoCardless'],['clickup','ClickUp']];");
+    expect(FATTURE).toContain("fchip('Origine',FAT_ORIGINI,f.fonte,");
+    const t = await monta();
+    expect(t.righe()[0]).toContain('ClickUp');
+    expect(t.righe()[0]).not.toContain('dashboard');
+    expect(FATTURE).toContain('tag(fat_nomeOrigine(d.fonte))');
+    expect(VISTE_ESPANSE).toContain('tag(fat_nomeOrigine(x.fonte))');
+  });
+});
+
 describe('numeri doppi in elenco (#194)', () => {
   const soloCu = { tipo: 'proforma', numero: 2, anno: 2000, gruppo: 'bozza', totale: null, data_riserva: null, business: null, numero_doppio: true, url: 'https://app.clickup.com/t/b', cliente: 'Cliente Finto' };
   const conClickUp = async (righe: unknown[], extra: Record<string, unknown>) => {
@@ -248,5 +318,46 @@ describe('numeri doppi in elenco (#194)', () => {
     const solo = await conClickUp([], { solo_clickup: [soloCu] });
     expect(solo.righe()).toHaveLength(1);
     expect(solo.pg.textContent).not.toContain('Nessun documento');
+  });
+});
+
+describe('"Carica altri" e ricarica della pagina', () => {
+  const uno = (n: number) => riga(n, 'pagato');
+  /** Carica due pagine con "Carica altri" (45 righe su 45), come farebbe l'utente. */
+  const dueViste = async () => {
+    const t = await monta();
+    const servi = async (righe: unknown[], totale: number) => {
+      const [docs, riepilogo, viste] = t.chiamate.splice(0);
+      docs!.ok(t.risposta(righe, totale));
+      riepilogo!.ok({ mesi: [] });
+      viste!.ok({ viste: [] });
+      await t.attesa();
+      return docs!.p;
+    };
+    t.scelta.pagina!();
+    await servi([uno(1), uno(2)], 3);
+    t.pg.tutti().find((n) => n.tag === 'button' && n.textContent.startsWith('Carica altri'))!.ascolti.click!();
+    const seconda = await servi([uno(3)], 3);
+    expect(seconda.offset).toBe(2);
+    expect(t.righe()).toHaveLength(3);
+    return { t, servi };
+  };
+
+  it('al cambio di attività si riparte dalla prima pagina: le righe di prima non restano', async () => {
+    const { t, servi } = await dueViste();
+    t.scelta.business = 'altra';
+    t.scelta.pagina!();
+    const p = await servi([uno(7)], 1);
+    expect([p.business, p.offset]).toEqual(['altra', 0]);
+    expect(t.righe()).toHaveLength(1);
+    expect(t.righe()[0]).toContain('7/2000');
+  });
+
+  it('anche tornando nella sezione o dopo una Modifica: nessuna riga ripetuta', async () => {
+    const { t, servi } = await dueViste();
+    t.scelta.pagina!();
+    const p = await servi([uno(1), uno(2)], 3);
+    expect(p.offset).toBe(0);
+    expect(t.righe()).toHaveLength(2);
   });
 });

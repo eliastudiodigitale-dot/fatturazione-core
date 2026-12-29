@@ -11,11 +11,17 @@ import { gruppoDocumento, gruppoStato, type Gruppo } from './stato-gruppi.js';
 import type { Stato } from './stati.js';
 import { TOT_DOC, TOT_FIRMATO, NOTA_DI_FATTURA, Condizioni, escludiNascosti, ATTIVITA_DOC, DA_VERIFICARE, businessDocumenti, fatturaDiProforma, limiteOffset, perIlike, type Ambito } from './sql.js';
 
+/** Valore del filtro `gruppo` per i documenti senza gruppo ("Non verificato"): non è uno stato mostrato (GRUPPI). */
+export const NON_VERIFICATO = 'non_verificato';
+/** Le origini con un nome proprio (#212): tutte le altre fonti stanno sotto ClickUp. I valori di `fonte` nel DB non cambiano. */
+const FONTI_A_SE = ['stripe', 'gocardless'];
+
 export interface FiltroDocumenti {
   tipo?: string[];
   stato?: string[];
   /** Stato mostrato (#197, src/stato-gruppi.ts); i documenti "Non verificato" non rientrano in nessun gruppo. */
-  gruppo?: Gruppo[];
+  gruppo?: (Gruppo | typeof NON_VERIFICATO)[];
+  /** Origine (#212): `clickup` comprende ogni fonte che non è tra FONTI_A_SE. */
   fonte?: string[];
   business?: string[];
   anno?: number;
@@ -118,11 +124,12 @@ const ORDINI_CLICKUP: Record<keyof typeof ORDINI, (a: RigaClickUp, b: RigaClickU
 };
 
 /**
- * Gli stessi filtri dell'elenco sulle righe che stanno solo in ClickUp. `b` e `delCliente` sono quelli già calcolati per il DB. Origine, pagamento,
+ * Gli stessi filtri dell'elenco sulle righe che stanno solo in ClickUp. `b` e `delCliente` sono quelli già calcolati per il DB. Pagamento,
  * scadenza e "da fatturare" esistono solo per i documenti del DB: con uno di questi non ce n'è nessuna.
+ * Sono task di ClickUp: per l'origine passano senza filtro o con `clickup`.
  */
 function filtraClickUp(righe: RigaClickUp[], f: FiltroDocumenti, b: string[] | null, delCliente: string[] | null, stati: [string, string][]): RigaClickUp[] {
-  if (f.fonte?.length || f.pagamento?.length || f.scadenzaDa || f.scadenzaA || f.daFatturare) return [];
+  if ((f.fonte?.length && !f.fonte.includes('clickup')) || f.pagamento?.length || f.scadenzaDa || f.scadenzaA || f.daFatturare) return [];
   const nomeStato = new Map(stati);
   const cliente = delCliente && new Set(delCliente);
   const q = f.q?.toLowerCase();
@@ -131,7 +138,7 @@ function filtraClickUp(righe: RigaClickUp[], f: FiltroDocumenti, b: string[] | n
     if (f.tipo?.length && !f.tipo.includes(x.tipo)) return false;
     // Come per il DB: un annullato vale il valore "annullato", gli altri lo stato di ClickUp (`cu:<nome>`).
     if (f.stato?.length && !f.stato.includes(x.significato === 'annullata' ? 'annullato' : `cu:${nomeStato.get(x.task_id)}`)) return false;
-    if (f.gruppo?.length && !(x.gruppo && f.gruppo.includes(x.gruppo))) return false;
+    if (f.gruppo?.length && !f.gruppo.includes(x.gruppo ?? NON_VERIFICATO)) return false;
     if (f.anno && x.anno !== f.anno) return false;
     if (f.da || f.a) {
       if (!x.data) return false;
@@ -164,7 +171,10 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
     if (diClickUp.size) parti.push(`(d.stato <> 'annullato' AND d.clickup_task_id = ANY(${cond.parametro(noti.filter(([, n]) => diClickUp.has(n)).map(([id]) => id))}::text[]))`);
     cond.fissa(`(${parti.join(' OR ')})`);
   }
-  if (f.fonte?.length) cond.aggiungi('d.fonte = ANY(?)', f.fonte);
+  if (f.fonte?.length) {
+    const scelte = `d.fonte = ANY(${cond.parametro(f.fonte)}::text[])`;
+    cond.fissa(f.fonte.includes('clickup') ? `(${scelte} OR d.fonte <> ALL(${cond.parametro(FONTI_A_SE)}::text[]))` : scelte);
+  }
   if (f.anno) cond.aggiungi('d.anno = ?', f.anno);
   if (f.daFatturare) {
     // Stessa regola di sdi_daFatturare in src/ui/fattura-sdi.ts, calcolata nel DB: conta la prima fattura non annullata della proforma. Delle proforme prese da
@@ -201,9 +211,9 @@ export async function elencoDocumenti(pool: Interrogabile, ambito: Ambito, f: Fi
   // Il gruppo dipende anche dallo stato di ClickUp in RAM: si calcola con la stessa funzione dello schermo sui documenti che superano gli altri filtri,
   // poi si restringe la query, così totale, somma e pagine restano coerenti. Va per ultimo tra le condizioni.
   if (f.gruppo?.length) {
-    const voluti = new Set<Gruppo | null>(f.gruppo);
+    const voluti = new Set<string>(f.gruppo);
     const candidati = await pool.query(`SELECT d.id, d.stato, d.clickup_task_id, d.data_pagamento FROM documenti d ${cond.where}`, [...cond.params]);
-    const ids = (candidati.rows as { id: string; stato: string; clickup_task_id: string | null; data_pagamento: unknown }[]).filter((x) => voluti.has(gruppoDocumento(x, al))).map((x) => x.id);
+    const ids = (candidati.rows as { id: string; stato: string; clickup_task_id: string | null; data_pagamento: unknown }[]).filter((x) => voluti.has(gruppoDocumento(x, al) ?? NON_VERIFICATO)).map((x) => x.id);
     cond.aggiungi('d.id = ANY(?::bigint[])', ids);
   }
   const { limite, offset } = esporta ? { limite: 5000, offset: 0 } : limiteOffset(f.limite, f.offset);

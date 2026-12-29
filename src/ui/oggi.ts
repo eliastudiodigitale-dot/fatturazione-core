@@ -191,9 +191,9 @@ function codaOggi(D){
   if(F){
     lista(F.riservati_vecchi,'fat:bloccati',doc(0,'documento',function(d){return 'bozza '+fa(d.data_riserva);}));
     lista(F.buchi_numerazione,'fat:mancanti',function(x){return {k:'B'+x.tipo+x.anno+'-'+x.numero,tipo:'info',come:{titolo:'Numero mancante',testo:COME_BUCO},grav:0,quando:null,icona:'attenzione',titolo:(x.tipo==='fattura'?'Fattura ':x.tipo==='nota_credito'?'Nota di credito ':'Proforma ')+x.anno+', numero '+x.numero+' mancante',cliente:'',scad:'numerazione',scadTono:'rosso',business:'',vai:function(){vaiFatture({tipo:x.tipo,anno:String(x.anno)});}};});
-    lista(F.eventi_non_elaborati,'fat:eventi',function(x){return {k:'E'+x.fonte+x.evento_id,tipo:'info',come:{titolo:'Evento non elaborato',testo:COME_EVENTO},grav:1,quando:new Date(x.ricevuto_il).getTime(),icona:'attenzione',titolo:'Evento '+x.fonte+' non elaborato',cliente:'',scad:'ricevuto '+fa(x.ricevuto_il),scadTono:'',business:'',vai:null};});
+    lista(F.eventi_non_elaborati,'fat:eventi',function(x){return {k:'E'+x.fonte+x.evento_id,tipo:'info',come:{titolo:'Evento non elaborato',testo:COME_EVENTO},grav:1,quando:new Date(x.ricevuto_il).getTime(),icona:'attenzione',titolo:'Evento '+fat_nomeOrigine(x.fonte)+' non elaborato',cliente:'',scad:'ricevuto '+fa(x.ricevuto_il),scadTono:'',business:'',vai:null};});
     lista(F.da_fatturare,'fat:fatturare',doc(1,'documento',function(d){return 'emessa '+fa(d.data_riserva);}));
-    lista(F.pagamento_non_tracciato,'pag:incassare',doc(1,'euro',function(d){return d.fonte+' · '+giorno(d.data_riserva);}));
+    lista(F.pagamento_non_tracciato,'pag:incassare',doc(1,'euro',function(d){return fat_nomeOrigine(d.fonte)+' · '+giorno(d.data_riserva);}));
   }
   righe.forEach(function(r){if(r.voceFissa)r.voci=[r.voceFissa];});
   return ordinaRighe(righe);

@@ -26,7 +26,7 @@ import { registraCrmPipeline } from './api-crm-pipeline.js';
 import { inCsv, nonDisponibile, utentiAssegnabili } from './crm-ops.js';
 import { cruscotto, ticketPerHome } from './cruscotto.js';
 import { creaClientiDocumenti, type ClientiDocumenti } from './clienti-documenti.js';
-import { ETICHETTE, GRUPPI, type Gruppo } from './stato-gruppi.js';
+import { ETICHETTE, GRUPPI } from './stato-gruppi.js';
 import type { ClientiCrm } from './clienti-crm.js';
 import type { ClientiScrittura } from './clienti-scrittura.js';
 import type { ConfigStore } from './config-store.js';
@@ -36,7 +36,7 @@ import type { StatoVariabili } from './variabili-attive.js';
 import { urlTask, type Allineamento } from './allineamento-clickup.js';
 import { etichetteIgnote, senzaEtichette } from './sql.js';
 import { cosaFare } from './storico-clickup.js';
-import { dettaglioDocumento, elencoDocumenti, riepilogoMensile, type FiltroDocumenti } from './fatture.js';
+import { NON_VERIFICATO, dettaglioDocumento, elencoDocumenti, riepilogoMensile, type FiltroDocumenti } from './fatture.js';
 import { STATI_PAGAMENTO, giornoValido, type StatoPagamento } from './pagamenti.js';
 import { pianiAmmessi } from './ticket.js';
 import { aggiornaRisposta, cerca, conteggiViste, creaRisposta, eliminaRisposta, elencoRisposte } from './portale.js';
@@ -132,10 +132,11 @@ const giornoCalendario = (v: unknown, nome: string): string | undefined => {
   return s;
 };
 /** pagamento=pagata,scaduta,da_pagare (uno o più, separati da virgola). */
-const gruppiStato = (v: unknown): Gruppo[] | undefined => {
+const gruppiStato = (v: unknown): FiltroDocumenti['gruppo'] => {
   const l = lista(unico(v, 'gruppo'));
-  for (const x of l ?? []) if (!(GRUPPI as readonly string[]).includes(x)) throw new ErroreRichiesta(`gruppo non valido: ${x} (${GRUPPI.join(', ')})`);
-  return l as Gruppo[] | undefined;
+  const ammessi: readonly string[] = [...GRUPPI, NON_VERIFICATO];
+  for (const x of l ?? []) if (!ammessi.includes(x)) throw new ErroreRichiesta(`gruppo non valido: ${x} (${ammessi.join(', ')})`);
+  return l as FiltroDocumenti['gruppo'];
 };
 
 const statiPagamento = (v: unknown): StatoPagamento[] | undefined => {
