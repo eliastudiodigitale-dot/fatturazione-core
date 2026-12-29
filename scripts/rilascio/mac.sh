@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Rilascio, parte del Mac (#23, #208). Un comando:
-#   cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/mac.sh 0.2.5
+#   cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/mac.sh 0.2.6
 # Controlla il commit, fa test e build, costruisce l'immagine e carica sul VPS (utente elia, senza sudo) in una sola cartella immagine, script,
-# migrazione e manifest con le impronte SHA-256. NON cambia nulla di ciò che gira. Alla fine stampa il comando da lanciare sul VPS da root.
+# verifiche e manifest con le impronte SHA-256. NON cambia nulla di ciò che gira. Alla fine stampa il comando da lanciare sul VPS da root.
 # Si usano solo i file del commit HEAD, che deve essere uguale a origin/main.
-#   scripts/rilascio/mac.sh 0.2.5 invia    solo se è caduto il caricamento: ricarica il pacchetto con l'immagine già costruita da HEAD, senza test
+#   scripts/rilascio/mac.sh 0.2.6 invia    solo se è caduto il caricamento: ricarica il pacchetto con l'immagine già costruita da HEAD, senza test
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 TAG="${1:-}"
@@ -36,7 +36,7 @@ git fetch -q origin main || ferma "non riesco a leggere origin/main"
 COMMIT=$(git rev-parse HEAD)
 [ "$COMMIT" = "$(git rev-parse origin/main)" ] || ferma "HEAD non è uguale a origin/main (prima il push o l'aggiornamento della cartella)"
 # Cartella pulita: passano solo i file estranei noti, che non entrano nel pacchetto.
-SPORCO=$(git status --porcelain | grep -vE '^(.. )(.*/)?\.DS_Store$|^\?\? (\.claude/worktrees/|a7-shots\.mjs|a7\.out)$' || true)
+SPORCO=$(git status --porcelain | grep -vE '^(.. )(.*/)?\.DS_Store$|^\?\? (\.claude/worktrees/|\.vscode/|a7-shots\.mjs|a7\.out)$' || true)
 [ -z "$SPORCO" ] || ferma "la cartella non è pulita:
 $SPORCO"
 
@@ -74,9 +74,9 @@ printf '%s\n' "$COMMIT" > "$P/COMMIT"
 cp "$F/vps/comune.sh" "$F/vps/rilascio.sh" "$F/vps/ritorno.sh" "$F/vps/pulizia.sh" "$F/vps/togli-prova.sh" "$P/"
 cp "$R/scripts/vps/togli-chiavi-server.sh" "$P/"
 cp -R "$R/scripts/vps/keycloak-tema" "$P/keycloak-tema"
+cp -R "$R/scripts/vps/keycloak-otp" "$P/keycloak-otp"
 cp "$R/k8s/app.yaml" "$R/k8s/networkpolicy.yaml" "$R/k8s/ingress.yaml" "$R/k8s/ingress-crm.yaml" "$R/k8s/migrazione-job.yaml" "$P/k8s/"
 cp "$F/vps/sql/"*.sql "$P/sql/"
-cp "$R/migrations/013_totale_data_documenti.sql" "$P/sql/"
 for n in 008 010 012 013; do cp "$F/verifica-$n.sql" "$P/sql/verifica_$n.sql"; done
 # Il controllo 7 di verifica-007 pretende heyciar archiviato e reti/visual attivi: era lo stato subito dopo la migrazione, ma le attività si accendono e
 # si spengono dal portale (#187). Qui si toglie quel controllo e resta ciò che garantisce lo schema.

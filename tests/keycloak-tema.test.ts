@@ -1,18 +1,15 @@
-// Tema di accesso del realm p-gestione e cornice per il riquadro dell'OTP (#188): lo script gira con k3s (kubectl), curl, psql e id finti, python3 vero.
+// Tema di accesso del realm p-gestione (#188, #213): le intestazioni del realm restano come si trovano: lo script gira con k3s (kubectl), curl, psql e id finti, python3 vero.
 // Nessun cluster, nessun Keycloak.
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runInNewContext } from 'node:vm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const SCRIPT = new URL('../scripts/vps/keycloak-tema/installa.sh', import.meta.url).pathname;
 const TEMA = new URL('../scripts/vps/keycloak-tema/tema/login/', import.meta.url).pathname;
-const PORTALE = 'https://gestione.example.org';
 const PASSWORD = 'pa"ss\\word-SEGRETA';
 const UTENTE = 'admin-RISERVATO';
-const CSP_NUOVA = `frame-src 'self'; frame-ancestors 'self' ${PORTALE}; object-src 'none';`;
 const REALM_PRIMA = {
   realm: 'p-gestione',
   loginTheme: null,
@@ -68,7 +65,7 @@ case "$*" in
 h=json.load(open(sys.argv[1]))["browserSecurityHeaders"]
 print("Content-Security-Policy: "+h.get("contentSecurityPolicy","")+"\\r")
 if h.get("xFrameOptions"): print("X-Frame-Options: "+h["xFrameOptions"]+"\\r")' "$F/realm.json" > "$intestazioni"
-      rotto intestazioni && [ "$t" = portale ] && printf 'X-Frame-Options: DENY\\r\\n' >> "$intestazioni"
+      rotto intestazioni && [ "$t" = portale ] && printf 'X-Frame-Options: DENY\\r\\n' > "$intestazioni"
       rotto login_rotto && [ "$t" = portale ] && { printf 'errore\\n500'; exit 0; }
     else
       printf "Content-Security-Policy: frame-ancestors 'self';\\r\\nX-Frame-Options: SAMEORIGIN\\r\\n" > "$intestazioni"
@@ -84,7 +81,6 @@ if h.get("xFrameOptions"): print("X-Frame-Options: "+h["xFrameOptions"]+"\\r")' 
       python3 -I -c 'import json,sys
 a=json.load(open(sys.argv[1])); b=json.load(open(sys.argv[2])); a.update(b); json.dump(a,open(sys.argv[1],"w"))' "$F/realm.json" "$corpo"
       printf 204; fi ;;
-  */clients*) cat >/dev/null; if rotto due_origini; then echo '[{"redirectUris":["https://a.example.org/x","https://b.example.org/y"]}]'; else echo '[{"redirectUris":["${PORTALE}/dashboard/callback"],"secret":"SEGRETOCLIENT"}]'; fi ;;
   */admin/realms/p-gestione*) cat >/dev/null; cp "$F/realm.json" "$uscita" ;;
 esac`,
 };
@@ -155,14 +151,14 @@ describe('script del tema', () => {
     expect(montato()).toBe(true);
     const patch = JSON.parse(readFileSync(join(finto, 'patch'), 'utf8')) as { spec: { template: { spec: { volumes: { configMap: { items: { path: string }[] } }[]; containers: { volumeMounts: { mountPath: string; readOnly: boolean }[] }[] } } } };
     expect(patch.spec.template.spec.containers[0]!.volumeMounts[0]).toMatchObject({ mountPath: '/opt/keycloak/themes/portale', readOnly: true });
-    expect(patch.spec.template.spec.volumes[0]!.configMap.items.map((i) => i.path).sort()).toEqual(['login/messages/messages_it.properties', 'login/resources/css/portale.css', 'login/resources/fonts/portalesans.woff2', 'login/resources/js/fuoco.js', 'login/theme.properties']);
+    expect(patch.spec.template.spec.volumes[0]!.configMap.items.map((i) => i.path).sort()).toEqual(['login/messages/messages_it.properties', 'login/resources/css/portale.css', 'login/resources/fonts/portalesans.woff2', 'login/theme.properties']);
     expect(realm()).toMatchObject({ loginTheme: 'portale', internationalizationEnabled: true, supportedLocales: ['it'], defaultLocale: 'it', displayName: 'Gestione' });
-    expect(realm().browserSecurityHeaders).toEqual({ contentSecurityPolicy: CSP_NUOVA, xFrameOptions: '', xContentTypeOptions: 'nosniff' });
+    expect(realm().browserSecurityHeaders).toEqual(REALM_PRIMA.browserSecurityHeaders);
     const prima = JSON.parse(readFileSync(join(stato(), 'realm-prima.json'), 'utf8')) as Record<string, unknown>;
     expect(prima).toMatchObject({ loginTheme: '', browserSecurityHeaders: REALM_PRIMA.browserSecurityHeaders });
     expect(statSync(stato()).mode & 0o777).toBe(0o700);
     expect(statSync(join(stato(), 'realm-prima.json')).mode & 0o777).toBe(0o600);
-    for (const segreto of [PASSWORD, 'SEGRETA', UTENTE, 'TOKENSEGRETO', 'SEGRETOCLIENT']) {
+    for (const segreto of [PASSWORD, 'SEGRETA', UTENTE, 'TOKENSEGRETO']) {
       expect(r.out, segreto).not.toContain(segreto);
       expect(argv(), segreto).not.toContain(segreto);
     }
@@ -266,8 +262,8 @@ describe('script del tema', () => {
     expect(realm()).toEqual(REALM_PRIMA);
   });
 
-  it('tema non visibile nel pod, accesso non riuscito o due indirizzi nel client: il realm non cambia', () => {
-    for (const guasto of ['tema_assente', 'login', 'due_origini']) {
+  it('tema non visibile nel pod o accesso non riuscito: il realm non cambia', () => {
+    for (const guasto of ['tema_assente', 'login']) {
       const r = lancia('', `INSTALLA\n${CREDENZIALI}${CREDENZIALI}${CREDENZIALI}`, guasto);
       expect(r.codice, guasto).toBe(1);
       expect(realm(), guasto).toEqual(REALM_PRIMA);
@@ -325,22 +321,10 @@ describe('file del tema', () => {
     expect(statSync(join(TEMA, 'resources/fonts/portalesans.woff2')).size).toBeGreaterThan(10_000);
   });
 
-  const esegui = (dentro: boolean) => {
-    const inviati: unknown[] = [];
-    const tasti: ((e: { key: string }) => void)[] = [];
-    const window: Record<string, unknown> = { addEventListener: () => undefined };
-    window.parent = dentro ? { postMessage: (d: unknown) => void inviati.push(d) } : window;
-    const classi: string[] = [];
-    runInNewContext(testo('resources/js/fuoco.js'), {
-      window,
-      document: { documentElement: { classList: { add: (c: string) => void classi.push(c) } }, getElementById: () => null, addEventListener: (_t: string, f: (e: { key: string }) => void) => void tasti.push(f) },
-    });
-    for (const f of tasti) for (const key of ['1', 'Escape', 'Enter']) f({ key });
-    return { inviati, classi };
-  };
-
-  it('lo script del tema: nel riquadro Esc manda solo «chiudi», nessun tasto né codice; fuori dal riquadro non fa nulla', () => {
-    expect(esegui(true)).toEqual({ inviati: [{ tipo: 'portale-otp', esito: 'chiudi' }], classi: ['in-riquadro'] });
-    expect(esegui(false)).toEqual({ inviati: [], classi: [] });
+  it('niente più riquadro: nessuno script nel tema e nessuna regola per la cornice', () => {
+    expect(testo('theme.properties')).not.toMatch(/^scripts=/m);
+    expect(existsSync(join(TEMA, 'resources/js'))).toBe(false);
+    expect(testo('resources/css/portale.css')).not.toContain('in-riquadro');
+    expect(readFileSync(SCRIPT, 'utf8')).not.toMatch(/frame-ancestors|xFrameOptions':/);
   });
 });

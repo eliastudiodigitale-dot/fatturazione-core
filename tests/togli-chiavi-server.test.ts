@@ -1,6 +1,6 @@
 // scripts/vps/togli-chiavi-server.sh (#210): gira con k3s (kubectl), id e sleep finti, python3 e coreutils veri. Nessun cluster.
 // Lo stato del "Secret" finto sta in un file yaml sotto $F; i valori sono un segnaposto che non deve mai comparire nell'output né negli argomenti.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +15,8 @@ const NEL_SECRET = ['CIFRATURA_CHIAVI', 'CLICKUP_TOKEN', 'GC_API_TOKEN', 'N8N_TO
 const FINTI: Record<string, string> = {
   id: 'if [ "$1" = -u ]; then case " $ROTTO " in *" utente "*) echo 1000 ;; *) echo 0 ;; esac; fi',
   sleep: 'exit 0',
+  // macOS non ha flock: stessa chiamata di sistema.
+  flock: `[ "$1" = -n ] && shift\nexec python3 -I -c 'import fcntl, sys\nfcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)' "$1" 2>/dev/null`,
   k3s: `rotto() { case " $ROTTO " in *" $1 "*) return 0 ;; esac; return 1; }
 shift; [ "$1" = -n ] && shift 2
 C="$1"; shift
@@ -66,7 +68,7 @@ const lancia = (o: { rotto?: string; scrive?: string; args?: string[] } = {}) =>
   const r = spawnSync('bash', [SCRIPT, ...(o.args ?? [])], {
     input: o.scrive ?? '',
     encoding: 'utf8',
-    env: { PATH: `${join(d, 'bin')}:${process.env.PATH}`, F: f, ROTTO: o.rotto ?? '', CHIAVI_DIR: copie, CHIAVI_GIRI: '2', TMPDIR: d },
+    env: { PATH: `${join(d, 'bin')}:${process.env.PATH}`, F: f, ROTTO: o.rotto ?? '', CHIAVI_DIR: copie, CHIAVI_GIRI: '2', FATT_BASE: join(d, 'base'), TMPDIR: d },
   });
   return { codice: r.status, out: `${r.stdout}${r.stderr}` };
 };
@@ -92,6 +94,20 @@ beforeEach(() => {
 afterEach(() => rmSync(d, { recursive: true, force: true }));
 
 describe('togli-chiavi-server.sh', () => {
+  it("un'altra operazione in corso: STOP senza toccare nulla; finita, si rilancia", async () => {
+    mkdirSync(join(d, 'base/stato'), { recursive: true });
+    const altra = spawn('python3', ['-I', '-c', 'import fcntl, sys, time\nf = open(sys.argv[1], "a")\nfcntl.flock(f, fcntl.LOCK_EX)\nprint(1, flush=True)\ntime.sleep(60)', join(d, 'base/stato/blocco')]);
+    await new Promise((ok) => altra.stdout.once('data', ok));
+    const r = lancia({ scrive: 'TOGLI\n' });
+    const fine = new Promise((ok) => altra.once('exit', ok));
+    altra.kill();
+    await fine;
+    expect(r.codice, r.out).toBe(1);
+    expect(r.out).toContain("un'altra operazione è in corso");
+    expect(argv()).toBe('');
+    expect(lancia({ scrive: 'no\n' }).out).not.toContain("un'altra operazione");
+  });
+
   it('la sintassi è valida e l’elenco delle chiavi è quello che il controllo nel pod sa esaminare', () => {
     expect(spawnSync('bash', ['-n', SCRIPT]).status).toBe(0);
     const riga = /^CHIAVI=\(([^)]*)\)/m.exec(readFileSync(SCRIPT, 'utf8'))![1]!;

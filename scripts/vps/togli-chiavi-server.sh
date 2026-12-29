@@ -2,7 +2,7 @@
 # Toglie dal server la copia delle chiavi che sono già salvate nel portale (#210). Si lancia sul VPS da una sessione root (#208), dopo il rilascio.
 # Arriva sul VPS dentro il pacchetto del rilascio (scripts/rilascio/mac.sh). Nella sessione root, UN comando
 # (mostra l'elenco togliere / tenere e perché, chiede conferma, toglie, riavvia e riprova):
-#      bash /root/fatturazione/0.2.5/togli-chiavi-server.sh
+#      bash /root/fatturazione/0.2.6/togli-chiavi-server.sh
 # Per tornare indietro, sempre da root (il nome esatto del file di copia lo stampa il comando sopra; lo script si copia da solo lì accanto):
 #      bash /root/fatturazione-chiavi/togli-chiavi-server.sh ripristina /root/fatturazione-chiavi/<file di copia>
 # Tocca solo il Secret fatturazione-api-secrets e solo le chiavi dell'elenco CHIAVI. Mai la chiave di cifratura, il DB, Keycloak o i token di n8n.
@@ -22,6 +22,12 @@ QUESTO="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 FISSO="$DIR/togli-chiavi-server.sh"
 
 [ "$(id -u)" = 0 ] || { echo "STOP: serve una sessione root. Non ho fatto nulla."; exit 1; }
+# Una sola operazione alla volta: lo stesso blocco degli script del rilascio (comune.sh), che qui non si include perché lo script gira anche da solo.
+BLOCCO_FILE="${FATT_BASE:-/root/fatturazione}/stato/blocco"
+command -v flock >/dev/null 2>&1 || { echo "STOP: manca il programma flock. Non ho fatto nulla."; exit 1; }
+mkdir -p "${BLOCCO_FILE%/*}"
+exec 9>>"$BLOCCO_FILE"
+flock -n 9 || { echo "STOP: un'altra operazione è in corso (rilascio, ritorno, chiavi o popup). Aspetta che finisca. Non ho fatto nulla."; exit 1; }
 T=$(mktemp -d)
 CAMBIATO=0
 COPIA=""
@@ -85,6 +91,7 @@ if [ "${1:-}" = ripristina ]; then
   [ "$R" = RIPRISTINA ] || { echo "annullato"; exit 1; }
   rimetti "$FILE" || { echo "ESITO: KO ripristino non confermato. Incolla questo output."; exit 1; }
   echo "ESITO: OK Secret ripristinato e servizio pronto."
+  echo "Se la copia è di prima del popup OTP, il popup torna non configurato: rilancia  bash /root/fatturazione/0.2.6/keycloak-otp/installa.sh"
   exit 0
 fi
 [ -z "${1:-}" ] || { echo "uso: togli-chiavi-server.sh | togli-chiavi-server.sh ripristina <file>"; exit 1; }
@@ -202,6 +209,6 @@ echo
 echo "ESITO: OK tolte dal server: ${TOGLIERE[*]}. Il servizio è pronto e usa i valori del portale."
 echo "Per tornare indietro:"
 echo "  cd /root && bash $FISSO ripristina $COPIA"
-echo "La 0.2.4 non parte senza CLICKUP_TOKEN sul server: il ritorno (ritorno.sh) la rimette da questa copia, quindi non cancellarla finché può servire."
-echo "Quando il portale funziona da qualche giorno cancella la copia (contiene segreti):"
+echo "Questa copia serve per rimettere le chiavi sul server (ripristina) e per tornare alla 0.2.4 (che non parte senza CLICKUP_TOKEN sul server)."
+echo "Ricordati di cancellarla tra qualche giorno, quando il portale funziona (contiene segreti):"
 echo "  shred -u $COPIA"

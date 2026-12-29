@@ -336,7 +336,7 @@ Esiti provati su Keycloak 26.8.4, realm `p-gestione`, livello 2 con **Max age** 
 | senza `prompt` né `max_age`, entro 5 minuti | niente | resta quello vecchio |
 | con `prompt=login&max_age=0` | l'accesso completo | |
 
-Il portale, per rinnovare l'OTP, manda la richiesta normale (senza `prompt`, con `max_age=28800`): chiede solo il codice. L'accesso completo (`prompt=login&max_age=0`) è solo il ripiego, usato una volta se Keycloak restituisce un accesso vecchio (`src/dashboard-auth.ts`, `src/dashboard.ts`). La variante con `max_age=28800` non è ancora provata: la prova è al passo 12.3.
+Queste prove riguardano l'accesso via browser. Il rinnovo ogni 5 minuti del portale ora è il popup (passo 15), che non passa da queste richieste; il portale usa l'accesso completo (`prompt=login&max_age=0`) solo quando il popup non può rinnovare.
 
 Per ripetere la prova: con il programma del 12.1 acceso, aspetta 6 minuti e riapri lo stesso indirizzo nella stessa finestra privata. Atteso: solo il codice, ed `eta_secondi` vicino a zero.
 
@@ -349,8 +349,8 @@ Elimina il client `prova-acr`. **Disattiva** l'utente `prova-mfa` (**Users** > `
 Prima riattiva `prova-mfa`, spento al passo 12.2: entra nella console (passo 0), **Users** > `prova-mfa` > **Enabled** ON, poi togli di nuovo la riga dal file `hosts` (passo 14).
 
 1. Finestra privata, `https://gestione.gazzolaelia.it/dashboard`, entra come `prova-mfa` (password e OTP): il portale si apre. Con la password sbagliata o senza codice non si entra.
-2. Rinnovo dell'OTP: aspetta più di 5 minuti e apri una pagina. Il portale chiede di nuovo il codice (#112, #118) in un riquadro sopra la pagina (#188, passo 15). Atteso: Keycloak chiede **solo il codice**, senza password, il riquadro si chiude e l'azione riprende. È anche la prova della variante con `max_age=28800`, mai provata: se chiede anche la password, o compare un errore, annotalo e incollamelo. Il servizio accetta il rinnovo solo se avvenuto da meno di 120 secondi.
-3. Due schede: apri il portale in due schede, aspetta più di 5 minuti, ricarica entrambe. Inserisci il codice nella prima, poi premi il pulsante nella seconda. Atteso: la seconda torna nel portale senza chiedere nulla.
+2. Rinnovo dell'OTP (popup del portale, passo 15): aspetta più di 5 minuti e apri una pagina o salva una modifica. Compare un popup con il solo campo del codice, **Conferma** e **Annulla**; dopo la conferma l'operazione riprende da sola e ciò che avevi scritto c'è ancora. Con tre codici sbagliati, o dopo oltre un'ora dall'ultimo codice, compare **Accedi di nuovo** (password e OTP in una scheda nuova).
+3. Due schede: apri il portale in due schede e aspetta più di 5 minuti. Inserisci il codice nel popup della prima, poi torna alla seconda. Atteso: la seconda si sblocca da sola.
 4. Blocco delle password (mai provato): esci dal portale e, dalla pagina di accesso, scrivi `prova-mfa` con una password SBAGLIATA 5 volte, poi quella giusta. Atteso: rifiuta ancora (il messaggio può restare generico). Dopo qualche minuto si rientra.
 5. Poi entra con `c01` e controlla di vedere tutte le sezioni.
 6. All'uscita Keycloak può chiedere conferma ("Do you want to log out?"): confermi.
@@ -376,28 +376,41 @@ cd /Users/elia/offline/REPO-locali/fatturazione-core && sudo sed -i '' '/ auth\.
 
 Atteso: `0`.
 
-## 15. Finestra OTP sopra il portale (#188): tema e cornice
+## 15. Popup OTP del portale (#213, #214): flusso e client dedicati
 
-Realizzato, **non provato dal vivo**. Riguarda solo il realm `p-gestione`: gli altri realm e programmi non cambiano (#179). Portale e Keycloak si possono rilasciare in qualunque ordine: finché Keycloak non è aggiornato il riquadro resta vuoto e si usa «Apri nella pagina» (il flusso di prima); un tema installato senza il portale nuovo cambia solo l'aspetto delle pagine di accesso.
+Sostituisce il riquadro con la pagina di Keycloak (#188). Il portale mostra un popup proprio con il solo campo del codice e lo verifica con un client riservato, solo dal server. Progetto e rischi: `docs/progetto-otp-nativo.md`. **Mai provato su un Keycloak vero** [DA VERIFICARE].
 
-Lo script `scripts/vps/keycloak-tema/installa.sh` fa tutto: monta il tema (ConfigMap `keycloak-tema-portale` in `/opt/keycloak/themes/portale`, sola lettura), riavvia Keycloak (**tutti** i login fermi per qualche minuto) e nel realm imposta Login theme `portale`, lingua italiana, `Content-Security-Policy: frame-src 'self'; frame-ancestors 'self' <indirizzo del portale>; object-src 'none';` e `X-Frame-Options` vuoto. L'indirizzo del portale lo legge dai Valid redirect URIs del client `p-gestione`. Chiede le conferme `INSTALLA` e le credenziali dell'amministratore del realm `master` (utente, password, OTP), mai `sudo`.
-
-I file arrivano sul VPS dentro il pacchetto del rilascio (`docs/deploy.manifest.md`). Sul VPS, da una sessione aperta come root:
+Tutto lo fa `scripts/vps/keycloak-otp/installa.sh`, dal pacchetto del rilascio, **dopo** il rilascio del portale (VPS, root):
 
 ```bash
-bash /root/fatturazione/0.2.5/keycloak-tema/installa.sh
+bash /root/fatturazione/0.2.6/keycloak-otp/installa.sh
 ```
 
-Se durante il riavvio Keycloak non riparte, o si preme Ctrl-C, lo script toglie da solo il volume del tema (patch inversa sul Deployment) e il realm non viene modificato.
+Nel solo realm `p-gestione`:
+- flusso `otp-portale` (Basic flow): `direct-grant-validate-username` e `direct-grant-validate-otp`, in ordine, entrambi **Required** (senza password);
+- client `p-gestione-otp`: riservato, solo **Direct access grants**, `Full scope allowed` spento, solo lo scope `basic`, token e sessione di 60 secondi, `direct_grant` legato a quel flusso;
+- toglie dalle intestazioni del realm il permesso di incorniciare le pagine dal portale. Il tema resta.
 
-Ritorno indietro (rimette i valori di prima del realm, salvati in `/root/keycloak-tema-stato/realm-prima.json`, poi toglie il tema con un altro riavvio). Con Keycloak fermo toglie solo il volume, e solo se il realm non usa il tema. Se il realm usa il tema `portale` ma il file dei valori di prima manca, sia l'installazione sia il ritorno si fermano senza toccare nulla: si rimettono a mano dalla console Login theme e intestazioni.
+Il flusso di accesso `browser-mfa`, il client `p-gestione` e il flusso direct grant del realm non cambiano. Keycloak non si riavvia.
+
+Lo script scrive nel Secret `fatturazione-api-secrets` due voci facoltative, `KEYCLOAK_OTP_CLIENT_ID` e `KEYCLOAK_OTP_CLIENT_SECRET` (non vanno scritte a mano né messe in `k8s/app.yaml`). Con nessuna o una sola il portale parte lo stesso e il popup propone l'accesso completo. Se il Secret viene ricreato o ripristinato da una copia più vecchia, rilancia lo script.
+
+Solo controllo (nessuna modifica) e ritorno (toglie le due voci, riavvia il portale, elimina client e flusso, rimette le intestazioni), VPS, root:
 
 ```bash
-bash /root/fatturazione/0.2.5/keycloak-tema/installa.sh ritorna
+bash /root/fatturazione/0.2.6/keycloak-otp/installa.sh verifica
 ```
 
-Solo controllo: `bash /root/fatturazione/0.2.5/keycloak-tema/installa.sh verifica`.
+```bash
+bash /root/fatturazione/0.2.6/keycloak-otp/installa.sh ritorna
+```
 
-Se Keycloak viene reinstallato o il suo manifest riapplicato, il volume del tema sparisce: rilancia lo stesso comando. Lo stesso dopo un aggiornamento di Keycloak, controllando l'aspetto delle pagine.
+Utente da togliere subito: si **disabilita** in Keycloak (il codice viene rifiutato, è fuori entro 5 minuti). Ruoli e attività cambiati valgono dal successivo accesso completo.
 
-Da provare dal vivo: riquadro in Chrome, Safari e telefono (cookie, fuoco sul campo del codice), aspetto chiaro e scuro, pagine di errore (codice sbagliato), Esc, «Apri nella pagina», intestazioni effettive (`X-Frame-Options` assente), azione che riprende da sola.
+### Tema di accesso (già installato)
+
+`scripts/vps/keycloak-tema/installa.sh` dà alle pagine di accesso di `p-gestione` l'aspetto del portale, in italiano. Non va rilanciato per il popup: un tema cambiato fa riavviare Keycloak per **tutti**. Serve solo se Keycloak viene reinstallato o il suo manifest riapplicato (il volume del tema sparisce), o dopo un aggiornamento di Keycloak. Chiede `INSTALLA` e le credenziali dell'amministratore di `master`; `ritorna` rimette i valori di prima del realm (`/root/keycloak-tema-stato/realm-prima.json`) e toglie il tema, `verifica` non modifica nulla. VPS, root:
+
+```bash
+bash /root/fatturazione/0.2.6/keycloak-tema/installa.sh
+```

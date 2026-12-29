@@ -3,10 +3,10 @@
 #   bash ritorno.sh           controlli, conferma "RITORNA", poi ripristino e attesa di /readyz
 #   bash ritorno.sh esito     com'è andata l'ultima esecuzione
 # Rimette la configurazione salvata da rilascio.sh: il Deployment intero (immagine e prontezza insieme, mai "set image"), ConfigMap, NetworkPolicy e
-# ingress. Se CLICKUP_TOKEN è stato tolto dal Secret lo rimette prima, dalla copia di togli-chiavi-server.sh: la versione di prima non parte senza.
+# ingress. Solo se la versione di prima è più vecchia della 0.2.5 e CLICKUP_TOKEN è stato tolto dal Secret, la rimette prima dalla copia di
+# togli-chiavi-server.sh: senza, quella versione non parte.
 # Non torna mai sotto la 0.2.4 e si rifiuta se il servizio è fermo per la numerazione.
-# La migrazione 013 resta applicata: è solo il permesso di aggiornare totale e data (GRANT). Nessuna colonna né dato nuovo, e la versione di prima
-# quelle due colonne non le scrive: per lei è come se non ci fosse.
+# Nessuna migrazione da annullare. Le due voci del popup OTP nel Secret restano: le versioni di prima le ignorano.
 OP=ritorno
 # shellcheck source=scripts/rilascio/vps/comune.sh
 source "$(dirname "$0")/comune.sh"
@@ -54,7 +54,7 @@ $(passi_numerazione "$BLOCCO")" 5 ;;
   fi
   immagine_pronta "$v" || ferma "l'immagine fatturazione-core:$v non c'è più in k3s (o non si protegge)"
   r=0
-  token_nel_secret || r=$?
+  if minore "$v" 0.2.5; then token_nel_secret || r=$?; fi
   [ "$r" != 2 ] || ferma "non leggo i nomi del Secret $SEC"
   if [ "$r" = 1 ]; then
     copia=$(copia_con_token) || ferma "CLICKUP_TOKEN non è nel Secret e in $CHIAVI_DIR non c'è una copia che la contenga: la $v non partirebbe.
@@ -62,7 +62,12 @@ Va rimessa a mano nel Secret $SEC prima di tornare indietro."
   fi
   echo "== in funzione: $ora. Torno alla: $v (configurazione salvata in $PRIMA)"
   [ -z "$copia" ] || echo "CLICKUP_TOKEN non è nel Secret: la rimetto (solo quella) da $copia"
-  echo "La migrazione 013 resta applicata: è solo un permesso in più, che la $v non usa."
+  if minore "$v" 0.2.6; then
+    echo "Se il popup OTP è attivo: nella $v il riquadro del codice resta vuoto e si usa «Apri nella pagina». Per riaverlo, PRIMA di tornare indietro va tolto il popup:"
+    echo "  qui sotto rispondi no (o esci con Ctrl-C), lancia il comando che segue e solo dopo rilancia questo script."
+    echo "  Finché questo script aspetta la risposta tiene il blocco, e il comando si fermerebbe."
+    echo "  bash $PKG/keycloak-otp/installa.sh ritorna"
+  fi
   echo "Il servizio si ferma per circa un minuto."
   conferma RITORNA
   distacca
@@ -72,7 +77,7 @@ esegui() {
   local v f r=0 copia valore i ora=""
   inizia_esecuzione
   v=$(versione_salvata) || ferma "nel salvataggio non trovo la versione precedente"
-  token_nel_secret || r=$?
+  if minore "$v" 0.2.5; then token_nel_secret || r=$?; fi
   [ "$r" != 2 ] || ferma "non leggo i nomi del Secret $SEC"
   if [ "$r" = 1 ]; then
     echo "== rimetto CLICKUP_TOKEN nel Secret"
@@ -98,7 +103,7 @@ esegui() {
     if $K -n "$NS" rollout status "deployment/$DEP" --timeout=15s > "$D/rollout" 2>&1; then
       ora=$(versione_di "$(immagine_in_uso)") || ora=""
       if [ "$ora" = "$v" ] && pronto; then
-        esito "ESITO: OK ritorno: in funzione la $v e pronta. La 013 resta applicata (va bene: la $v non usa quel permesso).
+        esito "ESITO: OK ritorno: in funzione la $v e pronta.
 Per rimettere la $TAG:  bash $PKG/rilascio.sh" 0
       fi
     fi

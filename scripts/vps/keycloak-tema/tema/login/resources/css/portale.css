@@ -18,7 +18,3 @@ body,input,button,select,textarea,.pf-v5-c-title,.pf-v5-c-button{font-family:'Po
 .pf-v5-c-login__main a,.pf-v5-c-button.pf-m-link{color:var(--pg-acc) !important}
 .pf-v5-c-helper-text__item.pf-m-error .pf-v5-c-helper-text__item-text,#input-error,#input-error-otp-code{color:var(--pg-red) !important}
 :focus-visible{outline:2px solid var(--pg-acc) !important;outline-offset:1px}
-/* dentro il riquadro del portale: niente intestazione né margini attorno */
-html.in-riquadro #kc-header{display:none}
-html.in-riquadro .pf-v5-c-login,html.in-riquadro .pf-v5-c-login__container{min-height:0;padding:0;margin:0 auto}
-html.in-riquadro .pf-v5-c-login__main{border:0;box-shadow:none;margin:0}

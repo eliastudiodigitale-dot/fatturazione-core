@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Rilascio sul VPS, da una sessione già root (#208). Non si lancia dal repo: fa parte del pacchetto di scripts/rilascio/mac.sh, che stampa il comando completo.
-#   bash rilascio.sh                        controlli, una sola conferma "SI", poi backup, migrazione 013, verifiche, applica, /readyz, verifica finale
+#   bash rilascio.sh                        controlli, una sola conferma "SI", poi backup, verifiche delle migrazioni, applica, /readyz, verifica finale
 #   bash rilascio.sh --accetto-differenze   come sopra, anche se la configurazione del cluster è diversa da quella del rilascio (dopo averle lette)
 #   bash rilascio.sh esito                  com'è andata l'ultima esecuzione (anche dopo una caduta del collegamento)
 # Si può rilanciare: ogni volta ricontrolla tutto e non sovrascrive la configurazione salvata per il ritorno.
@@ -25,7 +25,7 @@ controlla_secret() {
   echo "== Secret (solo i nomi)"
   richiedi fatturazione-api-secrets N8N_TOKEN DASHBOARD_TOKEN OWNER_TOKEN KEYCLOAK_CLIENT_SECRET DASHBOARD_SESSION_SECRET
   grep -qx CLICKUP_TOKEN "$D/chiavi" 2>/dev/null || senza=1
-  for k in STRIPE_API_KEY STRIPE_WEBHOOK_SECRET GC_API_TOKEN GC_WEBHOOK_SECRET TELEGRAM_BOT_TOKEN; do
+  for k in STRIPE_API_KEY STRIPE_WEBHOOK_SECRET GC_API_TOKEN GC_WEBHOOK_SECRET BREVO_API_KEY TELEGRAM_BOT_TOKEN; do
     grep -qx "$k" "$D/chiavi" 2>/dev/null || echo "ATTENZIONE: $k non è nel Secret (va bene solo se è già salvata dal portale)"
   done
   richiedi fatturazione-cifratura cifratura
@@ -69,6 +69,24 @@ importa_immagine() {
   immagine_pronta "$TAG" || ferma "l'immagine fatturazione-core:$TAG non risulta presente e protetta dopo l'import"
 }
 
+# Voci che dalla 0.2.6 non sono più in Impostazioni > Variabili (#215): se una era stata salvata dal portale non si legge più. Solo i NOMI, mai i valori,
+# e solo per informare: se non si legge si va avanti.
+voci_non_piu_lette() {
+  echo "== voci delle Variabili che non si leggono più dal portale (solo i nomi)"
+  metti_sql voci_fuori_pagina.sql voci-fuori-pagina.sql
+  if (SOFT=1; job_sql voci_fuori_pagina.sql > "$D/job.out" 2>&1 && [ "$LOG_LETTO" = 1 ] && grep -qx FINE <<<"$LOG" \
+      && { grep -E '^VOCE [A-Z0-9_]+$' <<<"$LOG" || true; } > "$D/voci") > /dev/null 2>&1; then
+    if [ -s "$D/voci" ]; then
+      sed 's/^VOCE /  - /' "$D/voci"
+      echo "Erano salvate dal portale: dopo il rilascio vale il valore del server o quello predefinito."
+    else
+      echo "Nessuna salvata dal portale."
+    fi
+  else
+    echo "Non riesco a leggerle: vado avanti. Se ne avevi salvata una dal portale, dopo il rilascio vale il valore del server o quello predefinito."
+  fi
+}
+
 fotografa() { # file di destinazione
   metti_sql fotografia.sql fotografia.sql
   job_sql fotografia.sql > "$D/job.out" 2>&1 || return 1
@@ -109,14 +127,14 @@ prepara() {
   cat "$D/prima"
   mkdir -p "$STATO"
   cp "$D/prima" "$STATO/fotografia-prima-$(date +%Y%m%d-%H%M%S)"
+  ! minore "$v" 0.2.6 || voci_non_piu_lette
 
   cat <<RIEPILOGO
 
 == RIEPILOGO
   versione: $v -> $TAG
   backup del database adesso, verificato: senza, mi fermo
-  migrazione 013 (totale e data dei documenti aggiornabili): LANCIANDO IL RILASCIO LA APPROVI E LA APPLICHI. Non cambia nessun dato
-  dal primo giro il servizio nuovo scrive nel database totale e data corretti in ClickUp
+  nessuna migrazione nuova: controllo solo che quelle di prima ci siano
   il servizio si ferma per circa un minuto; la versione di prima resta per il ritorno
   Prima di confermare: in ClickUp nessuna task deve avere la casella fattura spuntata e nr-fattura vuoto.
 RIEPILOGO
@@ -180,13 +198,10 @@ esegui() {
   inizia_esecuzione
   backup_adesso
 
-  echo "== migrazione 013"
-  cp "$SRC/sql/013_totale_data_documenti.sql" "$D/013_totale_data_documenti.sql"
-  job_sql 013_totale_data_documenti.sql || ferma "la migrazione 013 è fallita (il Job è andato in errore, niente di applicato)"
   for n in 013 005 007 008 010 012; do
     echo "== verifica migrazione $n"
     metti_sql "verifica_$n.sql" "verifica_$n.sql"
-    verifica_sql "verifica_$n.sql" || ferma "la migrazione $n non risulta applicata e verificata (la 013 resta applicata: va bene anche con la versione in funzione)"
+    verifica_sql "verifica_$n.sql" || ferma "la migrazione $n non risulta applicata e verificata: questo rilascio non applica migrazioni. Incolla tutto."
   done
 
   echo "== salvo la configurazione attuale"
@@ -226,11 +241,12 @@ Puoi rilanciare  bash $PKG/rilascio.sh  oppure tornare indietro con:  $comando_r
 
   esito "ESITO: OK rilascio $TAG: servizio pronto, login raggiungibile.
 Ritorno alla versione di prima (solo se serve):  $comando_ritorno
-Dopo, quando vuoi, da root:
-  tema di accesso:      bash $PKG/keycloak-tema/installa.sh
+Adesso, da root, per PRIMA cosa il popup OTP (finché non lo lanci, ogni 5 minuti si rifà l'accesso completo):
+  popup OTP:            bash $PKG/keycloak-otp/installa.sh
+Poi, quando vuoi:
   chiavi dal server:    bash $PKG/togli-chiavi-server.sh
-  pulizia dati vecchi:  bash $PKG/pulizia.sh
-  togliere le prove:    bash $PKG/togli-prova.sh <anno> <numero proforma> [numero fattura]" 0
+  togliere le prove:    bash $PKG/togli-prova.sh <anno> <numero proforma> [numero fattura]
+I passi dopo, in ordine: docs/guida-dopo-0.2.6.md (nel repo sul Mac)." 0
 }
 fotografa_confronto() {
   local ultima

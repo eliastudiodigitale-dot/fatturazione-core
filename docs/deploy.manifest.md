@@ -1,9 +1,9 @@
-# Rilascio 0.2.5 di fatturazione-core
+# Rilascio 0.2.6 di fatturazione-core
 
-Lo esegue solo Elia: **un comando sul Mac e uno sul VPS**, da una sessione già aperta come root (#208). Nessuna password di `sudo`.
-Si parte dalla 0.2.4 in produzione. Si applica la **migrazione 013** (solo un permesso: lanciando il rilascio la approvi e la applichi).
+Lo esegue solo Elia: **un comando sul Mac, uno sul VPS** da una sessione già aperta come root (#208), poi **il comando del popup OTP**. Prima di tutto il push.
+Si parte dalla 0.2.5 in produzione. **Nessuna migrazione nuova.** Contiene: popup OTP nativo al posto del riquadro, filtri di Fatturazione a scelta multipla, nomi e istruzioni (i) delle Variabili.
 
-**Gli script nuovi non sono mai stati eseguiti sul VPS** [DA VERIFICARE]: leggi l'output; se l'esito non è `OK`, incollalo.
+**Gli script nuovi non sono mai stati eseguiti sul VPS, e quello del popup mai su un Keycloak vero** [DA VERIFICARE]: leggi l'output; se l'esito non è `OK`, incollalo.
 
 ## Aprire la sessione root sul VPS (dal Mac)
 Con WireGuard acceso. Una sola password, all'apertura; i comandi "VPS, root" qui sotto si incollano in questa finestra.
@@ -15,7 +15,7 @@ cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo -i'
 ## Prima di cominciare
 - **In ClickUp nessuna task deve avere la casella fattura spuntata e `nr-fattura` vuoto.**
 - WireGuard e Docker Desktop accesi. Un momento senza emissioni, non a ridosso delle 6 di mattina.
-- Al primo giro il servizio nuovo scrive nel database totale e data letti in ClickUp: le differenze che esistono già si applicano tutte insieme (il rilascio fa prima il backup).
+- Tieni a portata di mano il telefono: per il popup servono due codici diversi (amministratore di `master` e il tuo utente del portale).
 
 ## 1. Push (Mac)
 Invia a GitHub i commit del rilascio (il rilascio parte solo da lì). Se trova file sensibili si ferma.
@@ -28,76 +28,78 @@ cd /Users/elia/offline/REPO-locali/fatturazione-core && B=$(git branch --show-cu
 Controlli, test, build, immagine, caricamento sul VPS. Non cambia nulla di ciò che gira. Ci vogliono parecchi minuti; il Mac resta sveglio.
 
 ```
-cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/mac.sh 0.2.5
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/mac.sh 0.2.6
 ```
 
-Atteso: `ESITO: OK pacchetto 0.2.5 ...` e, sotto, **il comando da lanciare sul VPS**.
+Atteso: `ESITO: OK pacchetto 0.2.6 ...` e, sotto, **il comando da lanciare sul VPS**.
 Se cade solo il caricamento (i test erano passati):
 
 ```
-cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/mac.sh 0.2.5 invia
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/mac.sh 0.2.6 invia
 ```
 
 ## 3. Rilasciare (VPS, root)
 Incolla il comando stampato dal Mac (contiene l'impronta del pacchetto: copia proprio quello).
-Fa i controlli, mostra un riepilogo e chiede **una sola volta** `SI`. Poi: backup verificato, migrazione 013 e verifiche, copia della configurazione attuale, applica, attesa di `/readyz`, verifica e fotografia dei documenti. Il servizio si ferma per circa un minuto.
+Fa i controlli, elenca i nomi delle voci delle Variabili che non si leggono più (solo informazione), mostra un riepilogo e chiede **una sola volta** `SI`. Poi: backup verificato, verifiche delle migrazioni, copia della configurazione attuale, applica, attesa di `/readyz`, verifica e fotografia dei documenti. Il servizio si ferma per circa un minuto.
 
-Dopo `SI` il lavoro va avanti anche se cade il collegamento. **Ctrl-C non ferma il lavoro**: chiude solo quello che vedi. Per rileggere l'esito:
+Dopo `SI` il lavoro va avanti anche se cade il collegamento. **Ctrl-C non ferma il lavoro**: chiude solo quello che vedi. Per rileggere l'esito (VPS, root):
 
 ```
-bash /root/fatturazione/0.2.5/rilascio.sh esito
+bash /root/fatturazione/0.2.6/rilascio.sh esito
 ```
 
 | Esito | Che cosa fare |
 |---|---|
-| `OK` | finito: entra in `https://gestione.gazzolaelia.it` |
-| `FERMO (prima di cambiare)` | il servizio non è cambiato: sistema il motivo scritto e rilancia `bash /root/fatturazione/0.2.5/rilascio.sh` |
+| `OK` | passa subito al punto 4 |
+| `FERMO (prima di cambiare)` | il servizio non è cambiato: sistema il motivo scritto e rilancia `bash /root/fatturazione/0.2.6/rilascio.sh` |
 | `FERMO PER LA NUMERAZIONE` | **non** tornare indietro: segui i passi stampati |
 | `PARZIALE` | manifest applicati ma qualcosa non va: segui quello che dice, incolla l'output |
 | `SCONOSCIUTO` | non fare altro, incolla l'output |
 
-Se dice che la configurazione del cluster è diversa da quella del rilascio, mostra i nomi delle voci. Solo se le differenze sono volute:
+Se dice che la configurazione del cluster è diversa da quella del rilascio, mostra i nomi delle voci. Solo se le differenze sono volute (VPS, root):
 
 ```
-bash /root/fatturazione/0.2.5/rilascio.sh --accetto-differenze
+bash /root/fatturazione/0.2.6/rilascio.sh --accetto-differenze
 ```
 
-## Ritorno alla 0.2.4 (VPS, root)
-Solo se la 0.2.5 non va. Rimette tutta la configurazione salvata (immagine e prontezza insieme) e, se `CLICKUP_TOKEN` è stato tolto dal Secret, la rimette prima. Si rifiuta se il servizio è fermo per la numerazione. Non va mai sotto la 0.2.4.
+## 4. Popup OTP (VPS, root), subito dopo
+Finché non lo lanci il popup non è attivo: ogni 5 minuti il portale chiede l'accesso completo in una scheda nuova (l'OTP resta obbligatorio). Keycloak **non** si riavvia; il portale si ferma per circa un minuto.
 
 ```
-bash /root/fatturazione/0.2.5/ritorno.sh
+bash /root/fatturazione/0.2.6/keycloak-otp/installa.sh
 ```
 
-La migrazione 013 **resta applicata**: è solo il permesso di aggiornare totale e data, che la 0.2.4 non usa.
+Chiede, nell'ordine: utente, password e OTP dell'amministratore di `master`; la parola `ATTIVA`; il tuo nome utente del portale; un codice OTP del portale non ancora usato. Cosa fa: crea il flusso `otp-portale` e il client `p-gestione-otp`, prova il codice e poi che senza codice non si entra, scrive due voci nel Secret, riavvia il portale e toglie il permesso di incorniciare le pagine di accesso. Al primo dubbio si ferma e toglie ciò che ha creato. Si può rilanciare. Se il codice è rifiutato: esci e rientra nel portale con password e OTP, poi rilancia. Se cade la connessione: rientra e lancia il controllo `verifica` qui sotto.
+
+Esiti: `OK` finito; `PARZIALE` il popup funziona ma è rimasto il permesso di cornice (incolla e rilancia); `STOP` non è attivo, incolla l'output.
+
+Solo controllo e ritorno (VPS, root):
+
+```
+bash /root/fatturazione/0.2.6/keycloak-otp/installa.sh verifica
+```
+
+```
+bash /root/fatturazione/0.2.6/keycloak-otp/installa.sh ritorna
+```
+
+**Non rilanciare il tema di accesso** (`keycloak-tema`): è già installato e rilanciarlo riavvierebbe Keycloak per tutti.
+
+## Ritorno alla 0.2.5 (VPS, root)
+Solo se la 0.2.6 non va. Rimette tutta la configurazione salvata (immagine e prontezza insieme). Si rifiuta se il servizio è fermo per la numerazione. Nella 0.2.5 il riquadro del codice resta vuoto ma «Apri nella pagina» funziona; per riaverlo, **prima** lancia `keycloak-otp/installa.sh ritorna`.
+
+```
+bash /root/fatturazione/0.2.6/ritorno.sh
+```
 
 ## Dopo il rilascio
-1. Nel portale, Impostazioni > Variabili: inserisci le chiavi e controlla che risultino funzionanti.
-2. Tema della finestra dell'OTP (riavvia Keycloak: **tutti** i login fermi per qualche minuto):
-```
-bash /root/fatturazione/0.2.5/keycloak-tema/installa.sh
-```
-3. Togliere dal server le chiavi già salvate nel portale:
-```
-bash /root/fatturazione/0.2.5/togli-chiavi-server.sh
-```
-4. Pulire i vecchi dati dei clienti dal database (conta, chiede `PULISCI`, fa il backup, cancella, controlla):
-```
-bash /root/fatturazione/0.2.5/pulizia.sh
-```
-I dati cancellati **restano nei backup**: nei dump sul VPS (30 giorni, tolti dal primo backup dopo la scadenza), compreso quello fatto prima di pulire, e nelle copie cifrate su B2. Su B2 il blocco dura 30 giorni ma la chiave non può cancellare: senza una regola di scadenza sul bucket le copie restano [DA VERIFICARE nella console Backblaze].
+Chiavi nel portale, rimozione delle chiavi dal server e prova delle proforme: **`docs/guida-dopo-0.2.6.md`**. Gli script stanno nel pacchetto, in `/root/fatturazione/0.2.6/`.
 
-5. Togliere i documenti di prova (#211): prima **cancella la task in ClickUp** (cancellata, non archiviata), poi indica anno, numero della proforma e, se c'è, della fattura. I numeri qui sotto sono un esempio:
-```
-bash /root/fatturazione/0.2.5/togli-prova.sh 2026 18 10
-```
-Toglie solo documenti nati dal portale (mai quelli presi da ClickUp o arrivati da n8n), solo se sono ancora gli ultimi numeri assegnati e la task non esiste più; se nel frattempo è arrivato un documento vero si rifiuta. Chiede `TOGLI`.
-
-Anche per questi l'ultimo esito si rilegge con `esito` (per esempio `bash /root/fatturazione/0.2.5/pulizia.sh esito`).
+Se poi ripristini il Secret da una copia di `togli-chiavi-server.sh` fatta prima del punto 4, rilancia il comando del punto 4.
 
 ## Riferimenti
 - Immagine costruita sul Mac e importata in k3s, senza registry (#23). Deployment `Recreate` con una replica.
-- Salute: `/healthz` (vivo; dalla 0.2.5 è anche la prontezza del pod), `/readyz` (503 = database non raggiungibile o numerazione ferma).
-- Il pacchetto sta in `/root/fatturazione/0.2.5`; configurazione salvata, registri ed esiti in `/root/fatturazione/stato/0.2.5`.
+- Salute: `/healthz` (vivo, ed è anche la prontezza del pod), `/readyz` (503 = database non raggiungibile o numerazione ferma).
+- Il pacchetto sta in `/root/fatturazione/0.2.6`; configurazione salvata, registri ed esiti in `/root/fatturazione/stato/0.2.6`; lo stato del popup in `/root/keycloak-otp-stato`.
 - **Keycloak, ruoli.** Se il portale risponde `forbidden` (`ruolo_mancante` nel log): realm `p-gestione` > Clients > `p-gestione` > Client scopes > `p-gestione-dedicated` > Scope, controlla **Full scope allowed** (oppure un mapper dei ruoli del realm con **Add to ID token**).
 - La guida del rilascio 0.2.0 è in `docs/rilascio-0.2.0.md` (storico, non eseguire).

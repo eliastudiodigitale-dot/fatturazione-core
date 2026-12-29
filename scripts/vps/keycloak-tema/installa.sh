@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Tema delle pagine di accesso del realm p-gestione e permesso di incorniciarle dal portale (finestra dell'OTP, #188). Lo lancia ELIA sul VPS,
-# da una sessione già aperta come root (#208): niente sudo.
+# Tema delle pagine di accesso del realm p-gestione: aspetto del portale, testi in italiano e carattere. Lo lancia ELIA sul VPS, da una sessione già
+# aperta come root (#208): niente sudo.
 #
-# Arriva sul VPS dentro il pacchetto del rilascio (scripts/rilascio/mac.sh). Nella sessione root, UN comando:
-#   bash /root/fatturazione/0.2.5/keycloak-tema/installa.sh
-# Per tornare indietro:  bash /root/fatturazione/0.2.5/keycloak-tema/installa.sh ritorna
-# Solo controllo:        bash /root/fatturazione/0.2.5/keycloak-tema/installa.sh verifica
+# Arriva sul VPS dentro il pacchetto del rilascio (scripts/rilascio/mac.sh). Se il tema è già installato NON va rilanciato apposta: un tema cambiato
+# fa riavviare Keycloak per tutti. Il popup OTP del portale non lo richiede (keycloak-otp/installa.sh).
+#   bash /root/fatturazione/0.2.6/keycloak-tema/installa.sh
+# Per tornare indietro:  bash /root/fatturazione/0.2.6/keycloak-tema/installa.sh ritorna
+# Solo controllo:        bash /root/fatturazione/0.2.6/keycloak-tema/installa.sh verifica
 #
 # Cosa cambia: un ConfigMap col tema, un volume di sola lettura sul Deployment keycloak (riavvio: TUTTI i login fermi per qualche minuto) e, nel solo
-# realm p-gestione, tema di accesso, lingua italiana e intestazioni frame-ancestors / X-Frame-Options. Gli altri realm non si toccano (#179).
+# realm p-gestione, tema di accesso e lingua italiana. Le intestazioni del realm restano come si trovano. Gli altri realm non si toccano (#179).
 # Si può rilanciare: ciò che è già a posto resta com'è. Prima di cambiare il realm si salvano i valori di prima (mai sovrascritti).
 # Regole: la password dell'amministratore passa solo dallo standard input di curl; a schermo mai segreti, email o nomi utente.
 set -uo pipefail
@@ -21,7 +22,6 @@ CT=keycloak
 PG=deploy/postgres
 DB="${KC_TEMA_DB:-keycloak}"
 REALM=p-gestione
-CLIENT=p-gestione
 TEMA=portale
 CM=keycloak-tema-portale
 VOLUME=tema-portale
@@ -33,7 +33,7 @@ DIR="${KC_TEMA_DIR:-/root/keycloak-tema-stato}" # fisso: non dipende da HOME, ch
 PRIMA="$DIR/realm-prima.json"
 GIRI="${KC_TEMA_GIRI:-120}" # attese di 5 secondi: 120 = 10 minuti
 # chiave nel ConfigMap : percorso dentro il tema
-FILE="theme.properties:theme.properties messages_it.properties:messages/messages_it.properties portale.css:resources/css/portale.css fuoco.js:resources/js/fuoco.js portalesans.woff2:resources/fonts/portalesans.woff2"
+FILE="theme.properties:theme.properties messages_it.properties:messages/messages_it.properties portale.css:resources/css/portale.css portalesans.woff2:resources/fonts/portalesans.woff2"
 TOKEN=""
 
 muori() { echo; echo "STOP: $*"; exit 1; }
@@ -147,20 +147,6 @@ x = {'realm': d['realm'], 'loginTheme': d.get('loginTheme') or '', 'internationa
 json.dump(x, open(sys.argv[2], 'w'))
 PY
 }
-# L'indirizzo del portale lo dicono gli indirizzi di ritorno del suo client (#192): uno solo e in https.
-origine_portale() {
-  python3 -I -c 'import sys,json
-from urllib.parse import urlsplit
-try:
-    c=json.load(sys.stdin)[0]
-    o={"%s://%s"%(u.scheme,u.netloc) for u in map(urlsplit,c.get("redirectUris") or []) if u.scheme=="https" and u.netloc and "*" not in u.netloc}
-    assert len(o)==1
-    o=o.pop()
-    assert all(ch.isalnum() or ch in ":/.-" for ch in o)
-    print(o)
-except Exception:
-    sys.exit(1)'
-}
 metti_realm() { # file JSON
   local base codice
   base=$(base_http) || return 1
@@ -183,25 +169,19 @@ ripristina_realm() {
   accedi && metti_realm "$PRIMA"
 }
 configura_realm() {
-  local base origine
-  base=$(base_http) || muori "non trovo l'indirizzo interno di Keycloak"
   accedi || muori "senza l'accesso di amministratore il realm non cambia. Rilancia lo stesso comando (il tema è già installato)."
-  origine=$(curl_admin -f -G --data-urlencode "clientId=$CLIENT" "$base/admin/realms/$REALM/clients" | origine_portale) ||
-    muori "non ricavo l'indirizzo del portale dal client $CLIENT (serve un solo indirizzo https tra i suoi Valid redirect URIs)"
   leggi_realm "$DIR/realm.tmp" || muori "non leggo il realm $REALM"
   campi_realm "$DIR/realm.tmp" "$DIR/realm-ora.json" || muori "risposta del realm non riconosciuta"
   rm -f "$DIR/realm.tmp"
   if [ ! -s "$PRIMA" ]; then cp "$DIR/realm-ora.json" "$PRIMA" && chmod 600 "$PRIMA" || muori "non salvo i valori di prima"; echo "Valori di prima salvati in $PRIMA"; fi
-  python3 -I - "$DIR/realm-ora.json" "$DIR/realm-nuovo.json" "$origine" "$TEMA" <<'PY' || muori "non preparo la modifica del realm"
+  python3 -I - "$DIR/realm-ora.json" "$DIR/realm-nuovo.json" "$TEMA" <<'PY' || muori "non preparo la modifica del realm"
 import sys, json
 d = json.load(open(sys.argv[1]))
-d.update({'loginTheme': sys.argv[4], 'internationalizationEnabled': True, 'supportedLocales': ['it'], 'defaultLocale': 'it'})
-d['browserSecurityHeaders'].update({'contentSecurityPolicy': "frame-src 'self'; frame-ancestors 'self' %s; object-src 'none';" % sys.argv[3], 'xFrameOptions': ''})
+d.update({'loginTheme': sys.argv[3], 'internationalizationEnabled': True, 'supportedLocales': ['it'], 'defaultLocale': 'it'})
 json.dump(d, open(sys.argv[2], 'w'))
 PY
   metti_realm "$DIR/realm-nuovo.json" || muori "realm non modificato. Rilancia lo stesso comando."
-  ORIGINE="$origine"
-  echo "Realm $REALM: tema $TEMA, lingua italiana, cornice ammessa solo da $origine."
+  echo "Realm $REALM: tema $TEMA e lingua italiana."
 }
 
 # --- cluster ---
@@ -265,7 +245,7 @@ controlli() { # quello che deve essere vero prima di toccare qualcosa
 }
 
 cmd_installa() {
-  echo "== installa: tema di accesso del realm $REALM e cornice ammessa solo dal portale."
+  echo "== installa: tema di accesso del realm $REALM."
   prepara; controlli
   local montati imp attuale rotti intest tema R=""
   tema=$(tema_del_realm) || muori "non leggo il tema del realm $REALM: non tocco nulla"
@@ -299,16 +279,20 @@ cmd_installa() {
   kc -n "$NS" exec "deploy/$DEP" -c "$CT" -- ls "$MONTAGGIO/login/theme.properties" </dev/null >/dev/null || muori "il tema non si vede dentro il pod: il realm non è stato modificato"
   configura_realm
   echo
-  if ! confronta_realm "$rotti" "$intest" || ! grep -q -x -F -- "$REALM|frame-src 'self'; frame-ancestors 'self' $ORIGINE; object-src 'none';|" <<<"$INTESTAZIONI"; then
-    grep -q -x -F -- "$REALM|frame-src 'self'; frame-ancestors 'self' $ORIGINE; object-src 'none';|" <<<"$INTESTAZIONI" ||
-      echo "PROBLEMA: il realm $REALM non manda le intestazioni attese per la cornice"
+  local ko=0
+  confronta_realm "$rotti" "$intest" || ko=1
+  # Le intestazioni di questo realm devono essere rimaste come erano.
+  if [ "$(grep "^$REALM|" <<<"$INTESTAZIONI")" != "$(grep "^$REALM|" <<<"$intest")" ]; then
+    echo "PROBLEMA: il realm $REALM risponde con intestazioni diverse da prima"; ko=1
+  fi
+  if [ "$ko" = 1 ]; then
     echo "Rimetto il realm $REALM com'era."
     ripristina_realm && muori "controllo finale non superato: realm ripristinato. Incolla l'output."
     muori "controllo finale non superato e realm NON ripristinato: lancia  bash $0 ritorna"
   fi
   TOKEN=""
   avvisa_manifest
-  echo "ESITO: OK. Prova dal portale: dopo 5 minuti il codice OTP si chiede in un riquadro sopra la pagina."
+  echo "ESITO: OK. Le pagine di accesso del realm $REALM hanno l'aspetto del portale."
   echo "Per tornare indietro: bash $0 ritorna"
 }
 
