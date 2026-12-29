@@ -601,15 +601,18 @@ button.hbb:hover{background:var(--hov)}button.hbb.on{background:var(--accSoft)}
 #modale,#palette{position:fixed;inset:0;background:rgba(11,14,19,.45);display:flex;align-items:flex-start;justify-content:center;padding:9vh 14px;z-index:80;overflow:auto;animation:vela .15s ease-out}
 #modale .sc2{background:var(--sup);border:1px solid var(--line2);border-radius:12px;padding:22px;width:min(580px,100%);box-shadow:var(--sh3);animation:pop-big .18s cubic-bezier(.2,.8,.2,1)}
 #modale h3{font-size:17px;margin-bottom:14px}
-/* Riquadro dell'OTP (#188): sopra ogni altra cosa, senza toccare ciò che c'è sotto. */
+/* Popup dell'OTP (#213): sopra ogni altra cosa, senza toccare ciò che c'è sotto. «opaco»: sessione finita, i dati non restano visibili. */
 #otp{position:fixed;inset:0;z-index:120;display:flex;overflow:auto;padding:12px;background:rgba(11,14,19,.55);animation:vela .15s ease-out}
+#otp.opaco{background:var(--bg);animation:none}
 #otp[hidden],#otp [hidden]{display:none}
-#otp .otp-box{display:flex;flex-direction:column;gap:10px;width:min(420px,100%);margin:auto;padding:18px;background:var(--sup);border:1px solid var(--line2);border-radius:12px;box-shadow:var(--sh3);animation:pop-big .18s cubic-bezier(.2,.8,.2,1)}
-#otp h3{font-size:17px;margin:0}
+#otp .otp-box{width:min(380px,100%);margin:auto;padding:18px;background:var(--sup);border:1px solid var(--line2);border-radius:12px;box-shadow:var(--sh3);animation:pop-big .18s cubic-bezier(.2,.8,.2,1)}
+#otp h3{font-size:17px;margin:0 0 10px}
+#otp .otp-c,#otp form{display:flex;flex-direction:column;gap:10px}
 #otp p{margin:0}
-#otp iframe{display:block;width:100%;height:min(440px,62vh);border:1px solid var(--line);border-radius:8px;background:var(--sup)}
+#otp input{font-size:20px;letter-spacing:.2em;min-height:40px;width:100%}
 #otp .otp-az{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
-#otp a.btn{margin-right:auto;text-decoration:none}
+#otp .otp-az .btn{min-height:32px}
+#otp a.btn{text-decoration:none}
 #modale .az2{display:flex;gap:8px;justify-content:flex-end;margin-top:20px}
 #palette .pl{background:var(--sup);border:1px solid var(--line2);border-radius:14px;width:min(640px,100%);box-shadow:var(--sh3);overflow:hidden;animation:pop-big .16s cubic-bezier(.2,.8,.2,1);align-self:flex-start}
 #palette .pl .in{display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1px solid var(--line);height:52px}

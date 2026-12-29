@@ -247,7 +247,7 @@ describe('conferma dell’accesso recente', () => {
     expect(r.stato).toBe(401);
     expect(r.corpo.rifai_login).toBe(true);
     expect(r.corpo.url_login).toBe(URL_RIAUTENTICAZIONE);
-    expect(URL_RIAUTENTICAZIONE).toBe('/dashboard/login?riautentica=1');
+    expect(URL_RIAUTENTICAZIONE).toBe('/dashboard/login?riautentica=completa');
   });
 
   it('i minuti sono parametrici (default 15); senza auth_time conta come non recente', () => {

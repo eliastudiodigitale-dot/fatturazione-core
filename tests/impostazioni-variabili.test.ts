@@ -192,7 +192,7 @@ describe('permessi e protezioni', () => {
       const h = { ...cookie(['owner'], { accesso }), ...scrive };
       const put = await app.inject({ method: 'PUT', url: `${P}/STRIPE_API_KEY`, headers: h, payload: { valore: SEG } });
       expect(put.statusCode, String(accesso)).toBe(401);
-      expect(put.json()).toMatchObject({ rifai_login: true, url_login: '/dashboard/login?riautentica=1' });
+      expect(put.json()).toMatchObject({ rifai_login: true, url_login: '/dashboard/login?riautentica=completa' });
       const del = await app.inject({ method: 'DELETE', url: `${P}/STRIPE_API_KEY`, headers: h });
       expect(del.statusCode).toBe(401);
       expect(del.json().rifai_login).toBe(true);

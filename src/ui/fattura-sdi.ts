@@ -22,7 +22,7 @@ function sdi_errore(e){
 }
 /**
  * Finestra di un passo del flusso fattura: campo data (oggi, mai futura), spiegazione, avanzamento e errori dentro la finestra (anche 422 e 502, che dicono se il numero è già
- * riservato). Il pulsante parte una volta sola; se l'OTP è scaduto si apre il riquadro sopra la finestra e la richiesta riparte (chiama, #188). Dopo il successo si ricarica la pagina (riapre il dettaglio se era aperto).
+ * riservato). Il pulsante parte una volta sola; se l'OTP è scaduto si apre il popup sopra la finestra e la richiesta riparte (chiama, #213). Dopo il successo si ricarica la pagina (riapre il dettaglio se era aperto).
  */
 function sdi_finestra(titolo,spiega,etichettaData,okTesto,url,d,fatto){
   var oggi=fat_oggi(),corso=false;
@@ -200,7 +200,7 @@ var COP_MAX=5*1024*1024;
 /**
  * Finestra "Invia copia di cortesia": scelta del PDF (accept application/pdf), invio una volta sola, errori in una regione alert, avanzamento in una regione status.
  * Se la copia risulta già inviata (409 copia_gia_inviata) il pulsante diventa "Invia di nuovo" e rimandarla richiede un secondo clic esplicito. Se l'OTP è scaduto (#112) si apre il
- * riquadro sopra la finestra e la richiesta riparte (chiama, #188). Il nome del destinatario non compare: l'email va all'indirizzo della scheda cliente in ClickUp.
+ * popup sopra la finestra e la richiesta riparte (chiama, #213). Il nome del destinatario non compare: l'email va all'indirizzo della scheda cliente in ClickUp.
  */
 function sdi_copia(d){
   var corso=false,forza=false;

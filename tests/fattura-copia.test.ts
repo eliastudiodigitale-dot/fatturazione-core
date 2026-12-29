@@ -546,7 +546,7 @@ describe('portale (script): finestra "Invia copia di cortesia"', () => {
     expect(finestra).toContain("'/copia-cortesia'");
     expect(finestra).toContain("codice==='copia_gia_inviata'");
     expect(finestra).toContain('Invia di nuovo');
-    // L'OTP si chiede nel riquadro sopra la finestra (chiama, #188): la finestra con il file non si chiude.
+    // L'OTP si chiede nel popup sopra la finestra (chiama, #213): la finestra con il file non si chiude.
     expect(finestra).toContain('if(e&&e.dati&&e.dati.rifai_login){fallita(e);return;}');
     expect(finestra).not.toContain('chiudiModale();fallita(e)');
     expect(finestra).toContain('ok.disabled=true;no.disabled=true;f.disabled=true;');

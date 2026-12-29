@@ -62,7 +62,7 @@ function pf_avvisi_liste(d){
 /** Anteprima: il documento è una pagina del servizio (GET, solo owner) mostrata in un iframe senza permessi: i dati del cliente restano nel documento, mai nella pagina del portale. */
 function pf_anteprima(p){
   // L'iframe non sa gestire un 401 (#112): se per l'orologio della pagina l'OTP e' scaduto (S.otpFino, calcolato da /me), prima si chiede di inserirlo. Nessuna richiesta in piu'.
-  if(typeof S.otpFino==='number'&&Date.now()>=S.otpFino){riautentica({otp_richiesto:true,rifai_login:true,url_login:'/dashboard/login?riautentica=1'}).then(function(ok){if(ok)pf_anteprima_apri(p);});return;}
+  if(typeof S.otpFino==='number'&&Date.now()>=S.otpFino){riautentica({otp_richiesto:true,rifai_login:true}).then(function(ok){if(ok)pf_anteprima_apri(p);});return;}
   pf_anteprima_apri(p);
 }
 function pf_anteprima_apri(p){

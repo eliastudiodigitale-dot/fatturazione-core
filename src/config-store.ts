@@ -76,6 +76,7 @@ const CAMPI_CLICKUP: [string, string][] = [
  * Restano fuori di proposito le variabili di avvio, che servono prima che il DB sia raggiungibile o per proteggere il portale stesso:
  * PG_*, APP_PG_*, PORT, KEYCLOAK_* (quelle di login), DASHBOARD_*, N8N_TOKEN, OWNER_TOKEN, CIFRATURA_*, FORZA_BLOCCO, AVVIO_SENZA_CLICKUP.
  * Uniche eccezioni tra le KEYCLOAK_*: le tre KEYCLOAK_EVENTI_* del client di sola lettura per l'archivio su B2 (#156).
+ * KEYCLOAK_OTP_CLIENT_ID e KEYCLOAK_OTP_CLIENT_SECRET (popup OTP, #213) stanno solo nel Secret, scritte dallo script di Keycloak: non entrano qui.
  * Nessuna variabile per i backend dei ticket né per la sincronizzazione del CRM: clienti e ticket stanno solo in ClickUp (#59, #67, #72).
  */
 export function catalogoVariabili(): VoceCatalogo[] {

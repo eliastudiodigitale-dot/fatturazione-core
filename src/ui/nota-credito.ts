@@ -24,7 +24,7 @@ function nc_possibile(d){return d.tipo==='fattura'&&(d.stato==='inviato_sdi'||d.
 /**
  * Finestra "Emetti nota di credito": importo uguale al totale della fattura (solo da leggere, la nota è sempre totale), motivo da elenco, nota facoltativa di 200 caratteri
  * (niente nomi né dati dei clienti), avviso e conferma con una casella. Dopo il successo la finestra mostra il numero da usare sulla piattaforma del commercialista.
- * Con ripresa (nota con il numero già riservato, ClickUp non rispondeva) la stessa richiesta riprende dallo stesso numero. Se l'OTP è scaduto si apre il riquadro sopra la finestra e la richiesta riparte (chiama, #188).
+ * Con ripresa (nota con il numero già riservato, ClickUp non rispondeva) la stessa richiesta riprende dallo stesso numero. Se l'OTP è scaduto si apre il popup sopra la finestra e la richiesta riparte (chiama, #213).
  */
 function nc_emetti(d,ripresa){
   var corso=false,num=d.numero+'/'+d.anno;

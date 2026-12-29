@@ -5,7 +5,8 @@ import type { Config, DashboardConfig } from './config.js';
 import type { Notificatore } from './notifiche.js';
 import type { SlaStore } from './sla.js';
 import { registraUtente } from './crm-ops.js';
-import { registraOperativo, type DepsOperativo } from './dashboard-api.js';
+import { creaCsrf, registraOperativo, type DepsOperativo } from './dashboard-api.js';
+import { creaTentativiOtp, motivoAccessoCompleto, rinnovaSessione, type MotivoAccesso } from './otp-popup.js';
 import { messaggioBlocco } from './blocco.js';
 import { creaBloccoRifiuti, creaRateLimit } from './ratelimit.js';
 import { reteDi } from './notifiche.js';
@@ -18,7 +19,7 @@ import { creaServizioPipeline } from './crm-pipeline.js';
 import { creaServizioEmailCrm } from './crm-email.js';
 import { creaClientiDuplicati } from './clienti-duplicati.js';
 import { creaClientiDocumenti } from './clienti-documenti.js';
-import { COOKIE_LOGIN, COOKIE_SESSIONE, DURATA_SESSIONE_S, ambitoDiSessione, permessiDiSessione, apri, creaOidc, ErroreLogin, ErroreOtpNonRifatto, ErroreServizioLogin, firma, impostaCookie, leggiCookie, nuovoTentativo, richiediOtpRecente, statoOtp, uguali, type Oidc, type Sessione } from './dashboard-auth.js';
+import { COOKIE_LOGIN, COOKIE_SESSIONE, DURATA_SESSIONE_S, ambitoDiSessione, permessiDiSessione, apri, creaOidc, ErroreLogin, ErroreServizioLogin, firma, impostaCookie, leggiCookie, nuovoTentativo, richiediOtpRecente, statoOtp, uguali, URL_RIAUTENTICAZIONE, type EsitoOtp, type Oidc, type Sessione } from './dashboard-auth.js';
 import { paginaDashboard } from './dashboard-ui.js';
 
 export interface DepsDashboard {
@@ -67,20 +68,21 @@ declare module 'fastify' {
  *  - /me: serve al portale per partire e per sapere se l'OTP è valido; nessun dato di clienti o documenti.
  *  - /avvisi/conteggio: il numero sulla campanella, aggiornato ogni minuto (#101, #102).
  *  - /impostazioni/variabili/servizio: solo l'identificativo del processo, per accorgersi del riavvio dopo un salvataggio (#99).
+ *  - /otp: è la rotta con cui si inserisce il codice (#213); chiede sessione e csrf, non legge né scrive dati.
  */
 export const ROTTE_SENZA_OTP: ReadonlySet<string> = new Set([
   '/dashboard/api/me',
   '/dashboard/api/avvisi/conteggio',
   '/dashboard/api/impostazioni/variabili/servizio',
+  '/dashboard/api/otp',
 ]);
 
 /** Valore di Clear-Site-Data a uscita o sessione scaduta (#158). Senza "cookies": cancellerebbe i cookie di tutto gazzolaelia.it (anche la sessione Keycloak su auth.) e romperebbe logout SSO e login in altre schede; il cookie di sessione si azzera con Max-Age=0. */
 export const CLEAR_SITE_DATA = '"cache", "storage"';
 
 /**
- * Contenuto del cookie di login firmato. `r`: è una riautenticazione; `c`: chiede il login completo (ripiego, una volta sola); `u` e `x`: sub e
- * scadenza della sessione d'origine, che restano anche se la sessione manca o scade mentre si inserisce il codice. `o`: al momento di /login la
- * sessione d'origine non era scaduta.
+ * Contenuto del cookie di login firmato. `r`: è una riautenticazione; `u`: sub della sessione d'origine, che resta anche se la sessione manca o scade
+ * mentre si inserisce il codice; `o`: al momento di /login la sessione d'origine era valida; `scheda`: l'accesso è in una scheda nuova aperta dal popup.
  */
 interface TentativoLogin {
   s: string;
@@ -88,12 +90,9 @@ interface TentativoLogin {
   v: string;
   exp: number;
   r?: number;
-  c?: number;
   u?: string;
-  x?: number;
   o?: number;
-  /** La riautenticazione è partita dal riquadro sopra la pagina (#188): il ritorno e gli errori restano pagine da cornice. */
-  f?: number;
+  scheda?: number;
 }
 
 // Cookie di sessione e cookie di login sono firmati con la stessa chiave: ognuno si accetta solo se ha i campi del suo tipo, mai quelli dell'altro.
@@ -105,31 +104,13 @@ const pagina = (titolo: string, corpo: string) =>
   `<!doctype html><html lang="it"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${titolo}</title>` +
   `<body style="font:16px system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.5">${corpo}</body></html>`;
 
-/** Dove arriva il riquadro dell'OTP (#188) a riautenticazione riuscita. */
-export const PERCORSO_OTP_FATTO = '/dashboard/otp-fatto';
+/** Dove finisce l'accesso completo aperto in una scheda nuova dal popup dell'OTP (#213). */
+const PERCORSO_ACCESSO_FATTO = '/dashboard/accesso-fatto';
 
-/** Esito detto alla pagina che contiene il riquadro: solo una di queste parole, mai dati. */
-export type EsitoRiquadro = 'ok' | 'negato' | 'errore';
+/** Sotto questo residuo l'OTP della sessione si considera da rinnovare. */
+const RESIDUO_MINIMO_S = 30;
 
-/**
- * Pagina mostrata DENTRO il riquadro dell'OTP: dice l'esito alla pagina che la contiene con un messaggio verso la sola origine del portale.
- * È l'unica pagina di accesso che si può incorniciare, e solo dal portale stesso (frame-ancestors 'self'). Il messaggio è solo un invito a
- * ricontrollare: la pagina si fida di /me, non di ciò che riceve.
- */
-function paginaRiquadro(reply: FastifyReply, codice: number, esito: EsitoRiquadro, testo: string) {
-  const nonce = randomBytes(16).toString('base64');
-  return reply
-    .code(codice)
-    .header('Content-Type', 'text/html; charset=utf-8')
-    .header('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`)
-    .header('X-Frame-Options', 'SAMEORIGIN')
-    .header('Referrer-Policy', 'no-referrer')
-    .send(
-      `<!doctype html><html lang="it"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Codice OTP</title>` +
-        `<style nonce="${nonce}">body{font:16px system-ui,sans-serif;margin:2rem 1rem;text-align:center;line-height:1.5}</style>` +
-        `<body><p role="status">${testo}</p><script nonce="${nonce}">if(window.parent!==window)window.parent.postMessage({tipo:'portale-otp',esito:'${esito}'},window.location.origin);</script></body></html>`,
-    );
-}
+const TESTO_ACCESSO_COMPLETO = 'Serve un nuovo accesso.';
 
 /**
  * Dashboard: pagina HTML e API di lettura dietro il login Keycloak. Il browser non vede mai token: ha solo un cookie di sessione
@@ -141,13 +122,18 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
   const oidc: Oidc = creaOidc(cfg, { fetchFn: d.fetchFn, ora });
   const sicuro = cfg.urlBase.startsWith('https://');
   const redirectUri = `${cfg.urlBase}/dashboard/callback`;
-  // L'unico altro sito che la pagina può incorniciare: il servizio di accesso, dalla configurazione (mai un valore fisso, #192).
-  const origineAccesso = new URL(cfg.issuer).origin;
   const limite = creaRateLimit(300);
   const limiteLogin = creaRateLimit(20);
   // Callback di login (#54.5): al massimo 10 al minuto per IP; 5 rifiutate in 10 minuti bloccano l'IP per 15 minuti.
   const limiteCallback = creaRateLimit(10, ora);
   const bloccoCallback = creaBloccoRifiuti({ max: 5, finestraMs: 10 * 60_000, bloccoMs: 15 * 60_000, ora });
+  // Popup OTP (#213): limite di richieste a parte, per persona, e tentativi per persona e per famiglia di sessioni, in memoria.
+  const limiteOtp = creaRateLimit(20, ora);
+  const tentativi = creaTentativiOtp({ ora });
+  if (!cfg.otp) {
+    const perche = cfg.otpScartato ? 'nome del client in KEYCLOAK_OTP_CLIENT_ID non valido o uguale a quello del portale' : 'mancano KEYCLOAK_OTP_CLIENT_ID e KEYCLOAK_OTP_CLIENT_SECRET (servono entrambe)';
+    app.log.warn({ evento: 'otp_non_configurato' }, `popup OTP non configurato: ${perche}: si chiede l’accesso completo`);
+  }
 
   const sessioneDa = (req: FastifyRequest) => eSessione(apri<Sessione>(leggiCookie(req.headers.cookie, COOKIE_SESSIONE, sicuro), cfg.sessionSecret, ora()));
   const tentativoDa = (req: FastifyRequest) => eTentativo(apri<TentativoLogin>(leggiCookie(req.headers.cookie, COOKIE_LOGIN, sicuro), cfg.sessionSecret, ora()));
@@ -189,50 +175,39 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
   app.get('/', async (_req, reply) => reply.redirect('/dashboard'));
   app.get('/dashboard/', async (_req, reply) => reply.redirect('/dashboard'));
 
-  app.get(PERCORSO_OTP_FATTO, async (_req, reply) => paginaRiquadro(reply, 200, 'ok', 'Codice accettato.'));
+  // Pagina statica senza script né dati: non afferma nulla di verificato, chi la apre a mano vede solo il testo.
+  app.get(PERCORSO_ACCESSO_FATTO, async (_req, reply) =>
+    reply.type('text/html; charset=utf-8').send(pagina('Accesso riuscito', '<p>Accesso riuscito. Torna alla scheda di prima: l’operazione riprende da sola. Puoi chiudere questa.</p>')),
+  );
 
   app.get('/dashboard', async (req, reply) => {
     if (!sessioneDa(req)) return reply.redirect('/dashboard/login');
     const nonce = randomBytes(16).toString('base64');
     reply.header('Content-Type', 'text/html; charset=utf-8');
     // Script e stile inline ammessi solo con il nonce di questa risposta; il browser può chiamare solo questo stesso host.
-    reply.header('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-src 'self' ${origineAccesso}; img-src data:; font-src data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`);
+    reply.header('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-src 'self'; img-src data:; font-src data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`);
     reply.header('X-Frame-Options', 'DENY');
     reply.header('Referrer-Policy', 'no-referrer');
     return paginaDashboard(nonce);
   });
 
-  app.get<{ Querystring: { riautentica?: string; finestra?: string } }>('/dashboard/login', async (req, reply) => {
-    // Riquadro dell'OTP (#188): vale solo insieme a una riautenticazione, mai per l'accesso normale.
-    const inRiquadro = req.query.riautentica !== undefined && req.query.finestra === '1';
-    if (!limiteLogin(req.ip)) {
-      if (inRiquadro) return paginaRiquadro(reply, 429, 'errore', 'Troppi tentativi, riprova tra un minuto.');
-      return reply.code(429).type('text/html').send(pagina('Troppi tentativi', '<p>Troppi tentativi, riprova tra un minuto.</p>'));
-    }
-    // Un valore sconosciuto di `riautentica` vale come il rinnovo, che ha i controlli più stretti (accesso appena rifatto, stessa persona, stessa scadenza).
+  app.get<{ Querystring: { riautentica?: string; scheda?: string } }>('/dashboard/login', async (req, reply) => {
+    if (!limiteLogin(req.ip)) return reply.code(429).type('text/html').send(pagina('Troppi tentativi', '<p>Troppi tentativi, riprova tra un minuto.</p>'));
+    // Ogni valore di `riautentica` chiede l'accesso completo: il solo OTP lo raccoglie il popup (#213).
     const riautentica = req.query.riautentica !== undefined;
-    const completa = req.query.riautentica === 'completa';
     const sessione = riautentica ? sessioneDa(req) : undefined;
-    // OTP ancora valido (es. rifatto in un'altra scheda): non c'è nulla da chiedere a Keycloak, che non chiederebbe il codice.
-    if (sessione && !completa && !richiediOtpRecente(sessione, ora())) return reply.redirect(inRiquadro ? PERCORSO_OTP_FATTO : '/dashboard');
-    // Nel ripiego la sessione può essere scaduta nel frattempo: l'origine si eredita dal cookie del tentativo appena fallito.
-    const primo = completa && !sessione ? tentativoDa(req) : undefined;
     const t = nuovoTentativo();
     let url: string;
     try {
-      url = await oidc.urlLogin({ stato: t.stato, nonce: t.nonce, challenge: t.challenge, redirectUri, completa });
+      url = await oidc.urlLogin({ stato: t.stato, nonce: t.nonce, challenge: t.challenge, redirectUri, completa: riautentica });
     } catch (e) {
       req.log.error({ err: (e as Error).message }, 'login dashboard: Keycloak non raggiungibile');
-      if (inRiquadro) return paginaRiquadro(reply, 502, 'errore', 'Il servizio di accesso non risponde. Riprova più tardi.');
       return reply.code(502).type('text/html').send(pagina('Accesso non disponibile', '<p>Il servizio di accesso non risponde. Riprova più tardi.</p>'));
     }
-    const u = sessione?.sub ?? primo?.u;
-    const x = sessione?.exp ?? primo?.x;
     const tentativo: TentativoLogin = {
       s: t.stato, n: t.nonce, v: t.verifier, exp: t.exp,
-      ...(riautentica ? { r: 1, u, x, ...(u !== undefined && x !== undefined && x * 1000 > ora() ? { o: 1 } : {}) } : {}),
-      ...(completa ? { c: 1 } : {}),
-      ...(inRiquadro ? { f: 1 } : {}),
+      ...(riautentica ? { r: 1, ...(sessione ? { u: sessione.sub, o: 1 } : {}) } : {}),
+      ...(riautentica && req.query.scheda === '1' ? { scheda: 1 } : {}),
     };
     reply.header('Set-Cookie', impostaCookie(COOKIE_LOGIN, firma(tentativo, cfg.sessionSecret), { maxAgeS: 600, sicuro }));
     return reply.redirect(url);
@@ -240,12 +215,8 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
 
   app.get<{ Querystring: { code?: string; state?: string; error?: string } }>('/dashboard/callback', async (req, reply) => {
     const rete = reteDi(req.ip);
-    // Dice solo COME presentare la risposta (pagina del riquadro dell'OTP o pagina intera), mai se accettarla. Il cookie del tentativo può mancare
-    // (scaduto dopo 10 minuti): allora lo dice il browser, altrimenti il riquadro resterebbe muto (rifiutato dalle intestazioni).
-    const inRiquadro = tentativoDa(req)?.f === 1 || req.headers['sec-fetch-dest'] === 'iframe';
     if (bloccoCallback.bloccato(req.ip) || !limiteCallback(req.ip)) {
       req.log.warn({ evento: 'login', esito: 'limitato', rete }, 'login dashboard: troppe richieste dalla stessa rete');
-      if (inRiquadro) return paginaRiquadro(reply, 429, 'errore', 'Troppi tentativi, riprova più tardi.');
       return reply.code(429).type('text/html').send(pagina('Troppi tentativi', '<p>Troppi tentativi, riprova più tardi.</p>'));
     }
     // Ogni rifiuto conta per il blocco; il quinto in 10 minuti blocca l'IP e fa partire l'avviso.
@@ -256,30 +227,20 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
         d.notif.accesso?.({ motivo: 'tentativi_ripetuti', ip: req.ip });
       }
       reply.header('Set-Cookie', impostaCookie(COOKIE_LOGIN, '', { maxAgeS: 0, sicuro }));
-      if (inRiquadro) return paginaRiquadro(reply, codice, 'negato', msg);
       return reply.code(codice).type('text/html').send(pagina('Accesso negato', `<p>${msg}</p><p><a href="/dashboard/login">Riprova</a></p>`));
     };
     if (req.query.error) return negato(403, 'Accesso non concesso.', 'errore_da_keycloak');
     const tentativo = tentativoDa(req);
     const { code, state } = req.query;
-    // Nel riquadro, ritorno di un tentativo che non è più quello del cookie (scaduto, o sostituito da quello di un'altra scheda): il codice non si
-    // scambia, non conta per il blocco dell'IP e il cookie resta com'è (serve all'altra scheda). Il limite di richieste al minuto vale lo stesso.
-    // Chi falsifica Sec-Fetch-Dest ottiene solo di non far contare richieste che comunque non arrivano a Keycloak: i tentativi veri (cookie e state
-    // giusti, o `error`) non passano di qui.
-    if (inRiquadro && (!tentativo || !state || !uguali(state, tentativo.s))) {
-      req.log.info({ evento: 'login', esito: 'tentativo_superato', rete }, 'login dashboard: ritorno nel riquadro di un tentativo non più valido');
-      return paginaRiquadro(reply, 400, 'negato', 'Richiesta di accesso non valida o scaduta.');
-    }
     if (!tentativo || !code || !state || !uguali(state, tentativo.s)) return negato(400, 'Richiesta di accesso non valida o scaduta.', 'richiesta_non_valida');
     const riautentica = tentativo.r === 1;
-    // Step-up OTP (#112): chi rifà l'accesso deve essere la stessa persona della sessione d'origine (dal cookie di login, anche se la sessione è scaduta
-    // o sparita durante l'OTP); un'altra persona non prende il posto senza uscire prima. La scadenza resta quella d'origine.
+    // Riautenticazione (#112): chi rifà l'accesso deve essere la stessa persona della sessione d'origine (dal cookie di login, anche se la sessione è
+    // scaduta o sparita nel frattempo); un'altra persona non prende il posto senza uscire prima.
     const precedente = riautentica ? sessioneDa(req) : undefined;
     const attesi = riautentica ? [tentativo.u, precedente?.sub].filter((x) => x !== undefined) : [];
-    const scadenze = riautentica ? [tentativo.x, precedente?.exp].filter((x) => x !== undefined) : [];
     let s: Sessione;
     try {
-      s = await oidc.completaLogin({ code, verifier: tentativo.v, nonce: tentativo.n, redirectUri, riautentica, scadenzaSessione: scadenze.length ? Math.min(...scadenze) : undefined });
+      s = await oidc.completaLogin({ code, verifier: tentativo.v, nonce: tentativo.n, redirectUri, riautentica });
       if (attesi.some((sub) => sub !== s.sub)) return negato(403, 'Accesso non consentito per questo utente.', 'riautenticazione_altro_utente', { sub: s.sub });
       // Chi entra diventa assegnabile (ticket e attività): si salvano solo sub, ruoli e attività, mai nome ed email (#76). Un errore qui non deve impedire l'accesso.
       await registraUtente(d.pool, s).catch((e: Error) => req.log.warn({ err: e.message }, 'registrazione utente dashboard non riuscita'));
@@ -291,14 +252,7 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
       if (!err || err instanceof ErroreServizioLogin) {
         req.log.error({ evento: 'login', esito: 'errore', rete, ...cause }, 'login dashboard: errore durante lo scambio con Keycloak');
         reply.header('Set-Cookie', impostaCookie(COOKIE_LOGIN, '', { maxAgeS: 0, sicuro }));
-        if (inRiquadro) return paginaRiquadro(reply, 502, 'errore', 'Il servizio di accesso non risponde. Riprova più tardi.');
         return reply.code(502).type('text/html').send(pagina('Accesso non disponibile', '<p>Il servizio di accesso non risponde. Riprova più tardi.</p><p><a href="/dashboard/login">Riprova</a></p>'));
-      }
-      // OTP non rifatto al primo tentativo: non è un attacco (Keycloak può ritenere il codice ancora valido), si ripiega una volta sola sul login
-      // completo, senza avviso né conteggio per il blocco. Il cookie di login resta: il ripiego ne eredita l'origine.
-      if (err instanceof ErroreOtpNonRifatto && !tentativo.c) {
-        req.log.info({ evento: 'login', esito: 'ripiego_completo', rete }, 'login dashboard: OTP non rifatto, si chiede il login completo');
-        return reply.redirect(`/dashboard/login?riautentica=completa${inRiquadro ? '&finestra=1' : ''}`);
       }
       if (err.codice) d.notif.accesso?.({ motivo: err.codice, sub: err.soggetto?.sub, ruolo: err.soggetto?.ruolo, ip: req.ip });
       return negato(403, 'Accesso non consentito per questo utente.', err.codice ?? err.message, { sub: err.soggetto?.sub, ruolo: err.soggetto?.ruolo });
@@ -306,28 +260,103 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
     reply.header('Set-Cookie', [impostaCookie(COOKIE_LOGIN, '', { maxAgeS: 0, sicuro }), impostaCookie(COOKIE_SESSIONE, firma(s, cfg.sessionSecret), { maxAgeS: DURATA_SESSIONE_S, sicuro })]);
     // Solo identificativo, ruoli e metodi: niente email né token.
     req.log.info({ evento: 'login', esito: 'ok', sub: s.sub, ruoli: s.ruoli, acr: s.acr, amr: s.amr, rete, ...(riautentica ? { otp_rifatto: true } : {}) }, 'login dashboard');
-    // Un OTP rifatto in una sessione ancora aperta non è un nuovo accesso: niente nuovo avviso "login owner". Senza sessione d'origine non scaduta
-    // (anche con ?riautentica=1 o =completa) è un accesso nuovo e l'avviso parte.
+    // Un accesso rifatto in una sessione ancora aperta non è un nuovo accesso: niente nuovo avviso "login owner". Senza sessione d'origine valida
+    // (anche con ?riautentica) è un accesso nuovo e l'avviso parte.
     const rinnovo = riautentica && tentativo.o === 1 && tentativo.u === s.sub;
     if (s.ruoli.includes('owner') && !rinnovo) d.notif.accesso?.({ motivo: 'login_owner', sub: s.sub, ruolo: 'owner', ip: req.ip });
-    return reply.redirect(inRiquadro ? PERCORSO_OTP_FATTO : '/dashboard');
+    return reply.redirect(tentativo.scheda === 1 ? PERCORSO_ACCESSO_FATTO : '/dashboard');
   });
 
-  app.post('/dashboard/logout', async (req, reply) => {
-    req.log.info({ evento: 'logout', sub: sessioneDa(req)?.sub ?? null }, 'logout dashboard');
-    // Clear-Site-Data: il browser butta cache, cookie e dati locali del portale prima di andare a Keycloak (il 302 lo porta comunque al logout).
+  // «Esci»: la pagina manda una fetch senza corpo con X-Richiesta (un form darebbe 415, e `form-action 'self'` fermerebbe il rinvio a Keycloak).
+  // Non chiede la sessione: anche a sessione scaduta i cookie si azzerano. L'indirizzo di uscita lo costruisce il server e ci va la pagina.
+  app.post('/dashboard/logout', { preHandler: [creaCsrf(cfg.urlBase)] }, async (req, reply) => {
+    // Prima di azzerare il cookie: la sua famiglia non si rinnova più col popup, nemmeno con una copia del cookie.
+    const uscente = sessioneDa(req);
+    if (typeof uscente?.origine === 'string') tentativi.esci(uscente.origine, uscente.exp);
+    req.log.info({ evento: 'logout', sub: uscente?.sub ?? null }, 'logout dashboard');
+    // Clear-Site-Data: il browser butta cache, cookie e dati locali del portale prima di andare a Keycloak.
     reply.header('Clear-Site-Data', CLEAR_SITE_DATA);
     // Anche il cookie di login: un tentativo rimasto a metà non deve lasciare la sua sessione d'origine a chi entra dopo l'uscita.
     reply.header('Set-Cookie', [impostaCookie(COOKIE_SESSIONE, '', { maxAgeS: 0, sicuro }), impostaCookie(COOKIE_LOGIN, '', { maxAgeS: 0, sicuro })]);
     const url = await oidc.urlLogout().catch(() => undefined);
-    return reply.redirect(url ?? '/dashboard/login');
+    return { url: url ?? '/dashboard/login' };
   });
+
+  const motivoOtp = (s: Sessione): MotivoAccesso | undefined => (otpAttivo ? motivoAccessoCompleto(s, cfg, tentativi, ora()) : 'non_configurato');
+  const accessoCompleto = (reply: FastifyReply, motivo: MotivoAccesso) =>
+    reply.code(403).send({ codice: 'accesso_completo', motivo, errore: TESTO_ACCESSO_COMPLETO, url_login: URL_RIAUTENTICAZIONE });
+
+  // Popup OTP (#213): la persona la dice solo la sessione firmata, il browser manda solo il codice. Mai il codice, l'utente, i token o le risposte
+  // di Keycloak nei log e nelle risposte. Non tocca il DB: funziona a numerazione ferma. Non risponde mai rifai_login né otp_richiesto.
+  if (otpAttivo)
+    app.post<{ Body: { codice: string } }>(
+      '/dashboard/api/otp',
+      {
+        bodyLimit: 1024,
+        schema: { body: { type: 'object', additionalProperties: false, required: ['codice'], properties: { codice: { type: 'string', pattern: '^[0-9]{6,8}$' } } } },
+        // Il limite si conta dopo sessione e csrf, per persona: un anonimo (o un altro sito) non può chiudere il popup a chi è dentro.
+        preHandler: [
+          richiediSessione,
+          creaCsrf(cfg.urlBase),
+          async (req, reply) => {
+            if (!limiteOtp(req.sessione!.sub)) return reply.code(429).header('Retry-After', '60').send({ codice: 'attendi', errore: 'Troppi tentativi, aspetta un minuto.', attesa_s: 60 });
+          },
+        ],
+      },
+      async (req, reply) => {
+        const s = req.sessione!;
+        const attuale = statoOtp(s, ora());
+        // Già rinnovato (un'altra scheda): a Keycloak non si chiede nulla.
+        if (attuale.valido && attuale.residuo_s >= RESIDUO_MINIMO_S) return { ok: true, otp: { ...attuale, attivo: true } };
+        const motivo = motivoOtp(s);
+        if (motivo) return accessoCompleto(reply, motivo);
+        const { utente, origine } = s as Sessione & { utente: string; origine: string };
+        // Prenotazione sincrona, prima di ogni await: due invii insieme fanno una sola chiamata.
+        const posto = tentativi.prenota(s.sub);
+        if (!posto.ok) return reply.code(429).header('Retry-After', String(posto.attesa_s)).send({ codice: 'attendi', errore: 'Aspetta qualche secondo e riprova.', attesa_s: posto.attesa_s });
+        const rete = reteDi(req.ip);
+        const registro = (esito: string) => ({ evento: 'otp', esito, sub: s.sub, rete });
+        try {
+          let esito: EsitoOtp;
+          try {
+            esito = await oidc.verificaOtp({ utente, sub: s.sub, codice: req.body.codice, nonChiusa: () => req.log.warn(registro('otp_sessione_non_chiusa'), 'otp: sessione di Keycloak non chiusa') });
+          } catch (e) {
+            req.log.error({ ...registro('guasto'), errMsg: e instanceof ErroreServizioLogin ? e.message : (e as Error).name }, 'otp: servizio di accesso non disponibile');
+            return reply.code(503).send({ codice: 'accesso_non_disponibile', errore: 'Il servizio di accesso non risponde. Riprova.' });
+          }
+          if (esito === 'client_rifiutato') {
+            req.log.error(registro(esito), 'otp: Keycloak rifiuta il client del popup (controllare le due variabili)');
+            return accessoCompleto(reply, 'non_configurato');
+          }
+          if (esito === 'errato' || esito === 'altro_utente') {
+            const r = tentativi.errore(origine, s.sub, s.exp);
+            req.log.warn(registro(esito), 'otp: codice non accettato');
+            if (esito === 'altro_utente') return accessoCompleto(reply, 'mfa_mancante');
+            if (r.chiuso) return accessoCompleto(reply, 'troppi_errori');
+            return reply.code(422).send({ codice: 'otp_errato', errore: 'Codice non accettato. Aspetta che l’app ne mostri uno nuovo e riprova.', tentativi_rimasti: r.rimasti });
+          }
+          // Uscita mentre Keycloak rispondeva: un codice mandato un attimo prima del logout non rimette in vita la sessione.
+          if (tentativi.uscita(origine)) return accessoCompleto(reply, 'uscita');
+          const adesso = ora();
+          const maxAgeS = s.exp - Math.floor(adesso / 1000);
+          if (maxAgeS <= 0) return reply.code(401).header('Clear-Site-Data', CLEAR_SITE_DATA).send({ errore: 'sessione scaduta o assente' });
+          tentativi.successo(origine);
+          const nuova = rinnovaSessione(s, adesso);
+          reply.header('Set-Cookie', impostaCookie(COOKIE_SESSIONE, firma(nuova, cfg.sessionSecret), { maxAgeS, sicuro }));
+          req.log.info(registro(esito), 'otp accettato');
+          return { ok: true, otp: { ...statoOtp(nuova, adesso), attivo: true } };
+        } finally {
+          tentativi.libera(s.sub);
+        }
+      },
+    );
 
   app.get('/dashboard/api/me', { preHandler: [richiediSessione] }, async (req) => {
     const s = req.sessione!;
     const a = ambitoDiSessione(s);
-    // sub: la pagina controlla che dopo il codice OTP la persona sia la stessa; accesso_origine: l'unico altro sito da cui accetta messaggi (il riquadro).
-    return { sub: s.sub, accesso_origine: origineAccesso, nome: s.nome, email: s.email, ruoli: s.ruoli, business: a.business, soldi: a.soldi, permessi: permessiDiSessione(s), otp: { ...statoOtp(s, ora()), attivo: otpAttivo },
+    // sub: la pagina controlla che dopo il codice OTP la persona sia la stessa. `utente` e `origine` della sessione non escono mai.
+    const motivo = motivoOtp(s);
+    return { sub: s.sub, nome: s.nome, email: s.email, ruoli: s.ruoli, business: a.business, soldi: a.soldi, permessi: permessiDiSessione(s), otp: { ...statoOtp(s, ora()), attivo: otpAttivo, rinnovabile: motivo === undefined, ...(motivo ? { motivo } : {}), ...(typeof s.auth_time === 'number' ? { auth_time: s.auth_time } : {}) },
       ...(d.blocco?.bloccato ? { numerazione_ferma: messaggioBlocco(d.blocco.motivo ?? '') } : {}) };
   });
 

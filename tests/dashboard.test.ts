@@ -158,21 +158,14 @@ describe('accesso', () => {
     await app.close();
   });
 
-  it('con ?riautentica=1 il login è quello normale (niente prompt, max_age della sessione): Keycloak chiede solo l\u2019OTP (#119)', async () => {
+  it('con ogni valore di ?riautentica il login chiede a Keycloak di rifare tutto l\u2019accesso (prompt=login, max_age=0)', async () => {
     const { app } = await costruisciDash();
-    const u = new URL(String((await app.inject({ method: 'GET', url: '/dashboard/login?riautentica=1' })).headers.location));
-    expect(u.searchParams.has('prompt')).toBe(false);
-    expect(u.searchParams.get('max_age')).toBe('28800');
-    expect(u.searchParams.get('acr_values')).toBe('mfa');
-    await app.close();
-  });
-
-  it('con ?riautentica=completa il login chiede a Keycloak di rifare tutto l\u2019accesso (prompt=login, max_age=0)', async () => {
-    const { app } = await costruisciDash();
-    const u = new URL(String((await app.inject({ method: 'GET', url: '/dashboard/login?riautentica=completa' })).headers.location));
-    expect(u.searchParams.get('prompt')).toBe('login');
-    expect(u.searchParams.get('max_age')).toBe('0');
-    expect(u.searchParams.get('acr_values')).toBe('mfa');
+    for (const valore of ['completa', '1', '']) {
+      const u = new URL(String((await app.inject({ method: 'GET', url: `/dashboard/login?riautentica=${valore}` })).headers.location));
+      expect(u.searchParams.get('prompt')).toBe('login');
+      expect(u.searchParams.get('max_age')).toBe('0');
+      expect(u.searchParams.get('acr_values')).toBe('mfa');
+    }
     await app.close();
   });
 
@@ -195,12 +188,12 @@ describe('accesso', () => {
     const h = { cookie: a.sessione! };
     const me = (await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: h })).json();
     expect(me).toEqual({
-      sub: 'utente-1', accesso_origine: new URL(ISSUER).origin, nome: 'Elia Prova', email: 'elia@example.org', ruoli: ['owner'], business: null, soldi: true,
+      sub: 'utente-1', nome: 'Elia Prova', email: 'elia@example.org', ruoli: ['owner'], business: null, soldi: true,
       permessi: {
         ticketScrive: true, crmScrive: true, crmAnagrafica: true, fatture: true, impostazioni: true,
         impostazioniBusiness: true, impostazioniVariabili: true, impostazioniFatturazione: true, impostazioniCrm: true, utenti: true, audit: true, avvisi: true, proforme: true, fattureScrive: true, fatturePagamenti: true,
       },
-      otp: { valido: true, residuo_s: expect.any(Number), attivo: false }, // le prove spengono l'OTP step-up (tests/helpers.ts); tests/otp-step-up.test.ts lo prova acceso
+      otp: { valido: true, residuo_s: expect.any(Number), attivo: false, rinnovabile: false, motivo: 'non_configurato', auth_time: expect.any(Number) }, // le prove spengono l'OTP step-up (tests/helpers.ts); tests/otp-step-up.test.ts lo prova acceso
     });
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/ticket', headers: h })).json().totale).toBe(0); // i ticket non sono più nel DB (#74)
     const kpi = (await app.inject({ method: 'GET', url: '/dashboard/api/kpi/panoramica?giorni=30', headers: h })).json();
@@ -430,9 +423,9 @@ describe('sessione', () => {
   it('uscita: azzera il cookie e rimanda al logout di Keycloak', async () => {
     const { app, kc } = await costruisciDash();
     const a = await accedi(app, kc, (n) => claimsBase({}, n));
-    const r = await app.inject({ method: 'POST', url: '/dashboard/logout', headers: { cookie: a.sessione! } });
-    expect(r.statusCode).toBe(302);
-    expect(String(r.headers.location)).toContain(`${ISSUER}/protocol/openid-connect/logout`);
+    const r = await app.inject({ method: 'POST', url: '/dashboard/logout', headers: { cookie: a.sessione!, 'x-richiesta': 'portale' } });
+    expect(r.statusCode).toBe(200);
+    expect(String(r.json().url)).toContain(`${ISSUER}/protocol/openid-connect/logout`);
     expect(cookieDa(r, '__Host-dash_sess')).toMatch(/Max-Age=0/);
     await app.close();
   });
@@ -457,11 +450,9 @@ describe('browser: intestazioni, cookie e uscita (#158)', () => {
     for (const d of ["default-src 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'", "connect-src 'self'", 'img-src data:', 'font-src data:']) expect(csp, d).toContain(d);
     expect(csp).toMatch(/script-src 'nonce-[^']+';/);
     expect(csp).toMatch(/style-src 'nonce-[^']+';/);
-    // Un solo altro sito ammesso, e solo come contenuto del riquadro dell'OTP (#188): il servizio di accesso, dalla configurazione.
-    const origine = new URL(ISSUER).origin;
-    expect(csp.split('; ')).toContain(`frame-src 'self' ${origine}`);
-    const resto = csp.replace(`frame-src 'self' ${origine}`, '');
-    for (const vietato of ['unsafe-inline', 'unsafe-eval', '*', 'http:', 'https:']) expect(resto, vietato).not.toContain(vietato);
+    // L'unico riquadro è l'anteprima delle proforme, dello stesso sito.
+    expect(csp.split('; ')).toContain("frame-src 'self'");
+    for (const vietato of ['unsafe-inline', 'unsafe-eval', '*', 'http:', 'https:']) expect(csp, vietato).not.toContain(vietato);
     expect(r.headers['x-frame-options']).toBe('DENY');
     expect(r.headers['referrer-policy']).toBe('no-referrer');
     expect(r.headers['x-content-type-options']).toBe('nosniff');
@@ -488,7 +479,7 @@ describe('browser: intestazioni, cookie e uscita (#158)', () => {
       await app.inject({ method: 'GET', url: '/dashboard/api/filtri', headers: h }),
       await app.inject({ method: 'GET', url: '/dashboard/api/kpi/panoramica?da=non-una-data', headers: h }), // errore di validazione
       await app.inject({ method: 'GET', url: '/dashboard/api/non-esiste', headers: h }), // 404
-      await app.inject({ method: 'POST', url: '/dashboard/logout', headers: h }),
+      await app.inject({ method: 'POST', url: '/dashboard/logout', headers: { ...h, 'x-richiesta': 'portale' } }),
     ];
     expect(risposte.map((r) => r.statusCode)).toContain(401);
     expect(risposte.map((r) => r.statusCode)).toContain(404);
@@ -499,13 +490,13 @@ describe('browser: intestazioni, cookie e uscita (#158)', () => {
     await app.close();
   });
 
-  it('uscita: Clear-Site-Data (cache, storage; mai cookies) e redirect a Keycloak intatto', async () => {
+  it('uscita: Clear-Site-Data (cache, storage; mai cookies) e indirizzo di uscita di Keycloak intatto', async () => {
     const { app, kc } = await costruisciDash();
     const a = await accedi(app, kc, (n) => claimsBase({}, n));
-    const r = await app.inject({ method: 'POST', url: '/dashboard/logout', headers: { cookie: a.sessione! } });
-    expect(r.statusCode).toBe(302);
+    const r = await app.inject({ method: 'POST', url: '/dashboard/logout', headers: { cookie: a.sessione!, 'x-richiesta': 'portale' } });
+    expect(r.statusCode).toBe(200);
     expect(r.headers['clear-site-data']).toBe('"cache", "storage"');
-    expect(String(r.headers.location)).toContain(`${ISSUER}/protocol/openid-connect/logout`);
+    expect(String(r.json().url)).toContain(`${ISSUER}/protocol/openid-connect/logout`);
     const c = cookieDa(r, '__Host-dash_sess')!;
     expect(c).toMatch(/Max-Age=0/);
     expect(c).toMatch(/Secure/);
@@ -673,7 +664,7 @@ describe('MFA e avvisi sugli accessi (#54.5)', () => {
     const { app, kc } = await costruisciDash(undefined, { logger });
     const ok = await accedi(app, kc, (n) => claimsBase({}, n));
     await accedi(app, kc, (n) => claimsBase({ acr: undefined }, n));
-    await app.inject({ method: 'POST', url: '/dashboard/logout', headers: { cookie: ok.sessione! } });
+    await app.inject({ method: 'POST', url: '/dashboard/logout', headers: { cookie: ok.sessione!, 'x-richiesta': 'portale' } });
     const log = righe.map((r) => JSON.parse(r) as Record<string, unknown>);
     expect(log.find((l) => l.evento === 'login' && l.esito === 'ok')).toMatchObject({ sub: 'utente-1', ruoli: ['owner'], acr: 'mfa', amr: ['pwd', 'otp'] });
     expect(log.find((l) => l.evento === 'login' && l.esito === 'rifiutato')).toMatchObject({ motivo: 'mfa_mancante', sub: 'utente-1' });
@@ -1237,7 +1228,7 @@ describe('aggiornamento automatico e stato dei dati (P8)', () => {
   });
 
   it('la sessione scaduta ferma il badge solo in Oggi', () => {
-    expect(S).toContain('if(!(S.oggiVivo&&sessioneScaduta()))aggiornaBadge();');
+    expect(S).toContain('if(otp_aperto())otp_verifica(true);else if(!(S.oggiVivo&&sessioneScaduta()))aggiornaBadge();');
   });
 
   it('il timer di interruzione di chiama() si cancella; alla chiusura il popover riporta il fuoco sull\u2019indicatore', () => {

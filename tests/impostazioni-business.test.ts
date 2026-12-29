@@ -296,7 +296,7 @@ describe('business (id dello spazio ClickUp, colore, stato: nessun nome nel DB, 
       ] as const) {
         const r = await chiama(m, url, { s, corpo });
         expect(r.statusCode, `${m} ${url}`).toBe(401);
-        expect(r.json()).toMatchObject({ rifai_login: true, url_login: '/dashboard/login?riautentica=1' });
+        expect(r.json()).toMatchObject({ rifai_login: true, url_login: '/dashboard/login?riautentica=completa' });
       }
       expect((await chiama('GET', `${P}/business`, { s })).statusCode).toBe(200);
     }
@@ -530,7 +530,7 @@ describe('registro attività', () => {
     for (const s of [sessione(['owner'], { authTime: adesso() - 16 * 60 }), sessione(['owner'], { authTime: null })]) {
       const r = await chiama('GET', `${P}/audit/export`, { s });
       expect(r.statusCode).toBe(401);
-      expect(r.json()).toMatchObject({ rifai_login: true, url_login: '/dashboard/login?riautentica=1' });
+      expect(r.json()).toMatchObject({ rifai_login: true, url_login: '/dashboard/login?riautentica=completa' });
       expect(r.headers['content-type']).not.toMatch(/csv/);
       expect((await chiama('GET', `${P}/audit`, { s })).statusCode).toBe(200); // la sola lettura del registro no
     }

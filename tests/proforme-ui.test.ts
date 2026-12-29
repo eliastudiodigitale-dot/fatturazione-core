@@ -146,7 +146,7 @@ function monta(o: { permessi?: Record<string, boolean>; risposta?: unknown; stat
     chiudiModale: () => void chiusure.modale++,
     avviso: (msg: string, err?: boolean) => void chiusure.avvisi.push({ msg, err: Boolean(err) }),
     fallita: (e: unknown) => void chiusure.fallite.push(e),
-    // Riquadro dell'OTP (#188): qui si rinuncia.
+    // Popup dell'OTP (#213): qui si rinuncia.
     riautentica: (d: unknown) => (chiusure.otp.push(d), Promise.resolve(false)),
     campo: (testo: string, ctrl: Nodo) => {
       const l = new Nodo('label');
@@ -469,7 +469,7 @@ describe('Approva e Rifiuta (P3)', () => {
     expect(t.stato.carica).toBe(0);
   });
 
-  it('Approva: i codici dello strato ClickUp diventano frasi; 409 aggiorna l’elenco; 401 con rifai_login apre il riquadro, senza chiudere la finestra', async () => {
+  it('Approva: i codici dello strato ClickUp diventano frasi; 409 aggiorna l’elenco; 401 con rifai_login apre il popup, senza chiudere la finestra', async () => {
     const giu = await apri('Approva');
     giu.stato.scrittura = { status: 502, corpo: { errore: 'clickup_non_disponibile' } };
     pulsante(giu.finestre[0]!.corpo, 'Approva').ascolti.click![0]!();
@@ -648,7 +648,7 @@ describe('Approvate da inviare e Invia email (P4)', () => {
     expect(t.stato.carica).toBe(1);
   });
 
-  it('login troppo vecchio (rifai_login): apre il riquadro e la finestra con le note resta', async () => {
+  it('login troppo vecchio (rifai_login): apre il popup e la finestra con le note resta', async () => {
     const t = await apri(DA_INVIARE([doc('16/2026')]));
     perTag(t.radice(), 'button').filter((b) => b.getAttribute('aria-label') === 'Invia email della proforma 16/2026')[0]!.ascolti.click![0]!();
     t.stato.scrittura = { status: 401, corpo: { errore: 'Conferma di nuovo l’accesso', rifai_login: true } };
@@ -770,10 +770,10 @@ describe('Bozze da creare (#123, #131)', () => {
     expect(testo).toContain('pubTrackId mancante');
   });
 
-  it('errori: OTP scaduto apre il riquadro; ClickUp giù resta nella finestra e si può riprovare; 409 aggiorna l’elenco', async () => {
+  it('errori: OTP scaduto apre il popup; ClickUp giù resta nella finestra e si può riprovare; 409 aggiorna l’elenco', async () => {
     const otp = await apri();
     crea(otp, 'b1').ascolti.click![0]!();
-    otp.stato.scrittura = { status: 401, corpo: { errore: 'otp_richiesto', codice: 'otp_richiesto', otp_richiesto: true, rifai_login: true, url_login: '/dashboard/login?riautentica=1' } };
+    otp.stato.scrittura = { status: 401, corpo: { errore: 'otp_richiesto', codice: 'otp_richiesto', otp_richiesto: true, rifai_login: true, url_login: '/dashboard/login?riautentica=completa' } };
     pulsante(otp.finestre[0]!.corpo, 'Crea proforma').ascolti.click![0]!();
     await flush();
     await flush();

@@ -76,15 +76,28 @@ function io(){return S.me.email||S.me.nome;}
 
 // ---------------------------------------------------------------- rete
 /**
- * opz.senzaLogin: su 401 non porta al login ma lancia un errore con status 401 (lo usa l'aggiornamento automatico di Oggi); opz.timeoutMs: interrompe la
- * richiesta dopo quel tempo; opz.sfondo: richiesta di contorno (conteggi, avvisi), che con l'OTP scaduto fallisce in silenzio senza aprire il riquadro.
- * Con l'OTP scaduto (401 rifai_login) la richiesta apre il riquadro e, a codice accettato, riparte UNA volta: il servizio l'aveva rifiutata prima di
- * fare qualunque cosa. Il corpo resta solo in questa memoria.
+ * opz.senzaLogin: su 401 non porta al login né apre il popup, lancia un errore con status 401 (aggiornamento automatico di Oggi e popup dell'OTP);
+ * opz.timeoutMs: interrompe la richiesta dopo quel tempo; opz.sfondo: richiesta di contorno (conteggi, avvisi), che con l'OTP scaduto fallisce in
+ * silenzio senza aprire il popup.
+ * Con l'OTP scaduto (401 rifai_login) la richiesta apre il popup e, a codice accettato, riparte UNA volta: il servizio l'aveva rifiutata prima di
+ * fare qualunque cosa. Con la sessione finita (401 senza rifai_login) e la pagina già avviata succede lo stesso, anche per le richieste di contorno:
+ * la pagina non si lascia. Solo al primo caricamento si va al login. Il corpo resta solo in questa memoria.
+ * Una scrittura (non GET) rimasta in attesa più di 15 minuti dall'apertura del popup non riparte da sola (prudenza sulla numerazione).
  */
 function chiama(metodo,path,body,opz){
   var o={method:metodo,credentials:'same-origin',headers:{Accept:'application/json'}};
   if(metodo!=='GET')o.headers['X-Richiesta']='portale';
   if(body!==undefined){o.headers['Content-Type']='application/json';o.body=JSON.stringify(body);}
+  /* Apre il popup per questa richiesta: vero = ripartire, falso = rinuncia, errore = scrittura aspettata troppo (i dati restano in pagina). */
+  function attendi(dati){
+    var p=riautentica(dati);
+    return p.then(function(ok){
+      if(ok&&metodo!=='GET'&&p.dal&&Date.now()-p.dal>15*60*1000){
+        var t=new Error('È passato troppo tempo: ripeti l’operazione.');t.status=401;t.annullataOtp=true;avviso(t.message,true);throw t;
+      }
+      return ok;
+    });
+  }
   function manda(ripresa){
     var ta=0;
     if(opz&&opz.timeoutMs&&window.AbortController){var ac=new AbortController();o.signal=ac.signal;ta=setTimeout(function(){ac.abort();},opz.timeoutMs);}
@@ -96,13 +109,18 @@ function chiama(metodo,path,body,opz){
           // OTP scaduto (#112): l'errore porta i dati e il segno otp, così chi aggiorna in silenzio (Oggi) sa che serve l'OTP e non un nuovo accesso.
           return r.json().catch(function(){return {};}).then(function(j){var e401=new Error('sessione scaduta');e401.status=401;if(j&&j.rifai_login){e401.dati=j;e401.otp=Boolean(j.otp_richiesto);}throw e401;});
         }
-        // 401 con rifai_login: la sessione c'e' ma serve l'OTP (o un accesso recente, #58 D11). Sessione scaduta o assente: login come sempre.
+        // 401 con rifai_login: la sessione c'e' ma serve l'OTP (o un accesso recente, #58 D11). Senza: sessione scaduta o assente.
         return r.json().catch(function(){return {};}).then(function(j){
-          if(!j||!j.rifai_login){location.href='/dashboard/login';throw new Error('sessione scaduta');}
+          if(!j||!j.rifai_login){
+            if(!S.me){location.href='/dashboard/login';throw new Error('sessione scaduta');}
+            var fine=new Error('sessione scaduta');fine.status=401;
+            if(ripresa)throw fine;
+            return attendi({sessione_finita:true}).then(function(ok){if(ok)return manda(true);throw fine;});
+          }
           var er=new Error(j.errore||'Conferma di nuovo l’accesso');er.status=401;
           if(ripresa)throw er; // rifiutata anche dopo il codice: si mostra l'errore, niente giri a vuoto
           if(opz&&opz.sfondo){er.dati=j;throw er;}
-          return riautentica(j).then(function(ok){
+          return attendi(j).then(function(ok){
             if(ok)return manda(true);
             var no=new Error('Serve il codice OTP: azione non eseguita.');no.status=401;no.annullataOtp=true;throw no;
           });
@@ -117,7 +135,7 @@ function qs(p){var q=new URLSearchParams();Object.keys(p||{}).forEach(function(k
 function api(path,p,opz){return chiama('GET',path+qs(p),undefined,opz);}
 /** Esportazioni: passano dalla sessione (scaricaSicuro) così, se l'OTP e' scaduto (#112), si apre la riautenticazione invece di una pagina d'errore. Il nome del file e' quello del servizio. */
 function scarica(path,p){return scaricaSicuro(path,p).catch(fallita);}
-/** Scarica un file con la sessione; su 401 con rifai_login chiede l'OTP e riparte una volta, invece di mostrare una pagina d'errore: va usato per i CSV delle azioni sensibili. Gli altri usano scarica. */
+/** Scarica un file con la sessione; su 401 (OTP scaduto o sessione finita) apre il popup e riparte una volta, invece di mostrare una pagina d'errore: va usato per i CSV delle azioni sensibili. Gli altri usano scarica. */
 function scaricaSicuro(path,p,nomeFile){
   var o={method:'GET',credentials:'same-origin',headers:{Accept:'application/json'}};
   function manda(ripresa){
@@ -133,7 +151,12 @@ function scaricaSicuro(path,p,nomeFile){
       return r.json().catch(function(){return {};}).then(function(j){
         var e=new Error((j&&j.errore)||('errore '+r.status));e.dati=j;e.status=r.status;
         if(r.status===401){
-          if(!j||!j.rifai_login){location.href='/dashboard/login';e.message='sessione scaduta';throw e;}
+          if(!j||!j.rifai_login){
+            e.message='sessione scaduta';e.dati=undefined;
+            if(!S.me){location.href='/dashboard/login';throw e;}
+            if(!ripresa)return riautentica({sessione_finita:true}).then(function(ok){if(ok)return manda(true);throw e;});
+            throw e;
+          }
           if(!ripresa)return riautentica(j).then(function(ok){
             if(ok)return manda(true);
             e.dati=undefined;e.message='Serve il codice OTP: azione non eseguita.';throw e;
@@ -146,22 +169,7 @@ function scaricaSicuro(path,p,nomeFile){
   }
   return manda(false);
 }
-/** Dove tornare dopo la riautenticazione: solo la parte dopo # (mai un indirizzo), solo caratteri delle rotte del portale, per 10 minuti. */
-function salvaRitorno(){
-  try{
-    var h=location.hash;
-    if(/^#\/[A-Za-z0-9_\-\/?=&%.,+~]{0,300}$/.test(h))sessionStorage.setItem('portale.ritorno',JSON.stringify({h:h,t:Date.now()}));
-  }catch(e){}
-}
-function ripristinaRitorno(){
-  try{
-    var v=sessionStorage.getItem('portale.ritorno');sessionStorage.removeItem('portale.ritorno');
-    if(!v)return;
-    var x=JSON.parse(v);
-    if(x&&typeof x.h==='string'&&Date.now()-x.t<600000&&/^#\/[A-Za-z0-9_\-\/?=&%.,+~]{0,300}$/.test(x.h)&&(!location.hash||location.hash==='#'||location.hash==='#/'))history.replaceState(null,'',location.pathname+x.h);
-  }catch(e){}
-}
-/** OTP scaduto o accesso non recente (401 rifai_login): apre il riquadro sopra la pagina (otp.ts). Vero se il codice è stato accettato, falso se si rinuncia. */
+/** OTP scaduto, accesso non recente o sessione finita: apre il popup (otp.ts). Vero se l'accesso è rinnovato, falso se si rinuncia. */
 function riautentica(dati){return otp_chiedi(dati);}
 
 // ---------------------------------------------------------------- formati
@@ -506,8 +514,21 @@ function menuUtente(ancora){
     {testo:'Scorciatoie da tastiera',icona:'comando',hint:'?',fn:aiuto},
     {testo:'Impostazioni',icona:'impostazioni',fn:function(){vai('impostazioni/'+(puo('impostazioni')?'sla':'personalizza'));}},
     {sep:1},
-    {testo:'Esci',icona:'esci',fn:function(){var f=E('form',{method:'post',action:'/dashboard/logout'});document.body.appendChild(f);f.submit();}}
+    {testo:'Esci',icona:'esci',fn:function(){esci();}}
   ]),{sopra:true});
+}
+/** «Esci»: richiesta senza corpo; il servizio azzera i cookie e dice dove andare. Se non riesce lo dice (ko, o un avviso) e non finge l'uscita. */
+function esci(ko){
+  return fetch('/dashboard/logout',{method:'POST',credentials:'same-origin',headers:{Accept:'application/json','X-Richiesta':'portale'}}).then(function(r){
+    if(!r.ok)throw new Error('uscita');
+    return r.json();
+  }).then(function(j){
+    if(!j||!j.url)throw new Error('uscita');
+    location.href=j.url;
+  }).catch(function(){
+    var t='Uscita non riuscita: sei ancora dentro. Riprova.';
+    if(ko)ko(t);else avviso(t,true);
+  });
 }
 function menu(){
   var R=rotta(),l=$('#lato'),fa=document.activeElement,chiave=fa&&l.contains(fa)?fa.getAttribute('data-nav'):null;
@@ -545,7 +566,7 @@ function aggiornaBriciole(){
   if(R.sub&&SOTTO_NOMI[R.sub]&&R.sez!=='fatture')parti.push(SOTTO_NOMI[R.sub]);
   parti.forEach(function(p,i){if(i)c.appendChild(I('destra','s'));c.appendChild(i===parti.length-1?E('b',{text:p,'aria-current':'page'}):E('span',{text:p}));});
 }
-/** In Oggi (S.oggiVivo) un 401 non porta al login da qui: lo mostra la pagina con il suo invito (segnaScaduta, oggi.ts). Altrove resta il reindirizzamento. */
+/** In Oggi (S.oggiVivo) il 401 lo gestisce la pagina (segnaScaduta, oggi.ts): invito per l'OTP, popup «sessione finita». Altrove il popup lo apre chiama. */
 function aggiornaBadge(){
   var opz={senzaLogin:Boolean(S.oggiVivo),sfondo:true};
   function ko(e){if(e&&e.status===401&&S.oggiVivo)segnaScaduta(e);}
@@ -653,8 +674,8 @@ function aiuto(){
   modale('Scorciatoie da tastiera',E('div',{class:'col'},corpo),[{testo:'Chiudi',pri:true}]);
 }
 document.addEventListener('keydown',function(ev){
-  // con il riquadro dell'OTP aperto la pagina dietro non riceve tasti: Esc chiude solo il riquadro
-  if(otp_aperto()){if(ev.key==='Escape'){ev.preventDefault();ev.stopPropagation();otp_fine(false);}return;}
+  // con il popup dell'OTP aperto la pagina dietro non riceve tasti: Esc chiude solo il popup
+  if(otp_aperto()){if(ev.key==='Escape'){ev.preventDefault();ev.stopPropagation();otp_esc();}return;}
   var el=ev.target,tipo=el&&el.tagName;
   var scrive=tipo==='INPUT'||tipo==='TEXTAREA'||tipo==='SELECT'||(el&&el.isContentEditable);
   if((ev.metaKey||ev.ctrlKey)&&(ev.key==='k'||ev.key==='K')){ev.preventDefault();paletta();return;}

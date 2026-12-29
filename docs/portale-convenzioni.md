@@ -183,15 +183,19 @@ Codice: `src/fattura-copia.ts` (logica), `src/email-fattura-copia.ts` (testo, fu
 - Dopo l'invio riuscito la casella `invio-copia` della task passa a vero (campo trovato per nome; se manca nella lista: 422 `campo_invio_copia_mancante` e l'email non parte). Già vero: 409 `copia_gia_inviata`; si rimanda solo con `forza` (la finestra lo chiede con un secondo clic) e il registro (`fattura.copia_inviata`) segna `forzata`. Se l'email parte ma il segno non si scrive: 502 `stato_non_aggiornato` (`email_inviata`), il clic dopo scrive solo il segno senza rimandare. Esito incerto di Brevo: 502 `email_esito_incerto`.
 - Registro: solo numero, anno e tipo. Avvisi (`fattura_copia_non_inviata`, `fattura_copia_flag_non_scritto`): solo codice, id della task e numero.
 
-## Riquadro dell'OTP sopra la pagina (#188)
-Codice: `src/ui/otp.ts`, `chiama` e `scaricaSicuro` in `src/ui/nucleo.ts`, rotte in `src/dashboard.ts`; test `tests/finestra-otp.test.ts`.
-- Le parti nuove usano `chiama`/`api`/`scaricaSicuro` e non gestiscono `rifai_login`: la richiesta rifiutata apre il riquadro e riparte da sola una volta. Se si rinuncia, l'errore ha `annullataOtp` (messaggio «azione non eseguita») e non ha `dati`.
-- **Mai** chiudere il proprio modale o svuotare i campi prima di mostrare l'errore di una richiesta: il riquadro è un livello a parte (`#otp`) e la pagina sotto resta com'è, inerte.
-- Richieste di contorno o a tempo (conteggi, attese di ClickUp): `{sfondo:true}`, così non aprono il riquadro da sole; l'errore porta `dati.rifai_login`.
-- I valori dell'azione in attesa stanno solo nella memoria della pagina, mai in `localStorage` o simili.
-- Messaggi (`postMessage`): solo dall'iframe aperto; dall'origine del portale `ok`, `negato`, `errore` (pagina `/dashboard/otp-fatto` e pagine di errore del callback), dall'origine di Keycloak solo `chiudi` (Esc, tema). `ok` è solo un invito: fanno fede `/me` (`otp.valido`) e lo stesso `sub`.
-- Cornici: la pagina ha `frame-src 'self'` più l'origine di `KEYCLOAK_ISSUER`; nessuna pagina del portale è incorniciabile da altri; `frame-ancestors 'self'` solo per la pagina di ritorno, le pagine di errore nel riquadro e le API.
-- Callback: «nel riquadro» è `f` del cookie di login o `Sec-Fetch-Dest: iframe` (solo presentazione). Lì un ritorno senza `error` e senza cookie valido o con `state` diverso mostra l'errore ma non conta per il blocco dell'IP e non azzera il cookie (un'altra scheda).
+## Popup OTP nativo (#213)
+Codice: `src/ui/otp.ts`, `chiama` e `scaricaSicuro` in `src/ui/nucleo.ts`, `src/otp-popup.ts`, `POST /dashboard/api/otp` in `src/dashboard.ts`, `verificaOtp` in `src/dashboard-auth.ts`; test `tests/otp-popup.test.ts`. Contratto: `docs/progetto-otp-nativo.md`.
+- Le parti nuove usano `chiama`/`api`/`scaricaSicuro` e non gestiscono `rifai_login`: la richiesta rifiutata apre il popup e riparte da sola una volta. Se si rinuncia, l'errore ha `annullataOtp` (messaggio «azione non eseguita») e non ha `dati`.
+- **Mai** chiudere il proprio modale o svuotare i campi prima di mostrare l'errore di una richiesta: il popup è un livello a parte (`#otp`) e la pagina sotto resta com'è, inerte.
+- Sessione finita (401 senza `rifai_login`) a pagina avviata: stesso popup, velo opaco e «Esci», anche per le richieste di contorno. Solo al primo caricamento si va al login.
+- Una scrittura aspettata più di 15 minuti dall'apertura del popup non riparte: errore con `annullataOtp` e messaggio di ripetere. Letture e download ripartono sempre.
+- «Esci»: `esci()` in `src/ui/nucleo.ts` (fetch POST con `X-Richiesta`, il server risponde l'indirizzo di uscita). Mai un form.
+- Richieste di contorno o a tempo (conteggi, attese di ClickUp): `{sfondo:true}`, così con l'OTP scaduto non aprono il popup da sole; l'errore porta `dati.rifai_login`.
+- I valori dell'azione in attesa stanno solo nella memoria della pagina, mai in `localStorage` o simili. Il codice sta solo nel campo.
+- Dopo un codice accettato decide `/me` (`otp.valido` e stesso `sub`) se riprendere.
+- Accesso completo: `/dashboard/login?riautentica=completa&scheda=1` in una scheda nuova, che finisce su `/dashboard/accesso-fatto`.
+- Variabili facoltative `KEYCLOAK_OTP_CLIENT_ID` e `KEYCLOAK_OTP_CLIENT_SECRET` (solo nel Secret): senza, il popup propone subito l'accesso completo.
+- Cornici: la pagina ha `frame-src 'self'` (anteprima delle proforme); nessuna pagina del portale è incorniciabile da altri.
 
 ## Archivio su B2: motore dell'export (#151, #156, #164, #169)
 Codice: `src/export-registro.ts` (giro, stato, avvisi), `src/b2.ts`, `src/keycloak-eventi.ts`, `cifraFile`/`decifraFile` in `src/cifratura.ts`, `scripts/export/leggi-export.ts`, test `tests/export-registro.test.ts`. Nessuna dipendenza nuova.

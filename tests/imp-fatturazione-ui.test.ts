@@ -179,7 +179,7 @@ const monta = (stato: Stato = STATO, getFallisce = false) => {
     avviso: (m: string) => void toast.push(m),
     annuncia: (m: string) => void toast.push(`annuncio: ${m}`),
     chiedi: (titolo: string, testo: string, ok: string, fn: () => void) => void conferme.push({ titolo, testo, ok, fn }),
-    // Riquadro dell'OTP (#188): qui si rinuncia (false), salvo che il test dica altrimenti.
+    // Popup dell'OTP (#213): qui si rinuncia (false), salvo che il test dica altrimenti.
     riautentica: (d: unknown) => (riautenticazioni.push(d), Promise.resolve(false)),
   };
   const nomi = ['T', 'add', 'E', 'enc', 'qs', 'chiama', 'api', 'inp', 'btn', 'tag', 'vuoto', 'data', 'fallita', ...NOMI_IMP];
@@ -298,7 +298,7 @@ describe('Impostazioni > Fatturazione: salvataggio dei dati', () => {
     expect(t.corpo.textContent).not.toContain('Partita IVA non valida');
   });
 
-  it('errore senza campi: messaggio generale; accesso non recente: si apre il riquadro dell’OTP e, rinunciando, si dice che l’azione non è stata eseguita', async () => {
+  it('errore senza campi: messaggio generale; accesso non recente: si apre il popup dell’OTP e, rinunciando, si dice che l’azione non è stata eseguita', async () => {
     const t = monta();
     await t.pronto;
     t.ctl.rispondi = () => ({ status: 500, corpo: { errore: 'Errore del server' } });

@@ -185,6 +185,10 @@ export interface DashboardConfig {
   acrRichiesto: string;
   /** Metodi (amr) ammessi come secondo fattore: almeno uno deve comparire nel token. */
   amrAmmessi: string[];
+  /** Client riservato del popup OTP (#213, direct grant con il solo OTP). Assente = il popup chiede sempre l'accesso completo. */
+  otp?: { clientId: string; clientSecret: string };
+  /** true = le due variabili ci sono ma il nome del client non è accettabile (serve solo all'avviso nel log). */
+  otpScartato?: boolean;
 }
 
 /**
@@ -454,6 +458,13 @@ export function caricaConfig(env: Env = process.env): Config {
       acrRichiesto: acr,
       amrAmmessi: [...new Set(amr)],
     };
+    // Popup OTP (#213): facoltative e insieme. Mai un errore all'avvio; il client del popup non può essere quello del portale.
+    const otpId = opt(env, 'KEYCLOAK_OTP_CLIENT_ID');
+    const otpSegreto = opt(env, 'KEYCLOAK_OTP_CLIENT_SECRET');
+    if (otpId && otpSegreto) {
+      if (/^[A-Za-z0-9._-]{1,128}$/.test(otpId) && otpId !== cfg.dashboard.clientId) cfg.dashboard.otp = { clientId: otpId, clientSecret: otpSegreto };
+      else cfg.dashboard.otpScartato = true;
+    }
   }
   cfg.cifratura = leggiCifratura(env);
   Object.assign(cfg, leggiExport(env));

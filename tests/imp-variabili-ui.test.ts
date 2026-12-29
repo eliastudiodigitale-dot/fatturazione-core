@@ -210,7 +210,7 @@ const monta = (voci: Voce[] = VOCI, cifratura = true, getFallisce = false, extra
     avviso: (m: string) => void toast.push(m),
     chiedi: (titolo: string, testo: string, ok: string, fn: () => void) => void conferme.push({ titolo, testo, ok, fn }),
     modale: (titolo: string, corpo: Nodo, azioni: { testo: string }[]) => void popup.push({ titolo, corpo, azioni }),
-    // il riquadro dell'OTP: `stato.otp` dice se il codice viene accettato (di norma si rinuncia)
+    // il popup dell'OTP: `stato.otp` dice se il codice viene accettato (di norma si rinuncia)
     riautentica: (d: unknown) => (riautenticazioni.push(d), Promise.resolve(stato.otp)),
   };
   const nomi = ['T', 'add', 'E', 'enc', 'qs', 'chiama', 'api', 'sel', 'inp', 'btn', 'tag', 'vuoto', 'data', 'fallita', ...NOMI_IMP];
@@ -500,7 +500,7 @@ describe('Impostazioni > Variabili: editor per tipo e voci non segrete', () => {
   it('401 con rifai_login: si apre la riautenticazione, nessun errore nel campo, i pulsanti tornano attivi', async () => {
     const t = monta();
     await t.pronto;
-    t.stato.rispondi = () => ({ status: 401, corpo: { errore: 'conferma di nuovo l’accesso', rifai_login: true, url_login: '/dashboard/login?riautentica=1' } });
+    t.stato.rispondi = () => ({ status: 401, corpo: { errore: 'conferma di nuovo l’accesso', rifai_login: true, url_login: '/dashboard/login?riautentica=completa' } });
     const r = riga(t.corpo, 'PROVA_INTERO');
     scrivi(ctrlDi(r, 'PROVA_INTERO'), '60');
     bottone(r, 'Salva').dispatch('click');
@@ -510,12 +510,12 @@ describe('Impostazioni > Variabili: editor per tipo e voci non segrete', () => {
     expect(bottone(r, 'Salva').disabled).toBe(false);
   });
 
-  it('codice accettato nel riquadro: la stessa richiesta riparte una sola volta, segreto compreso, e il valore non finisce in nessuna memoria (#188)', async () => {
+  it('codice accettato nel popup: la stessa richiesta riparte una sola volta, segreto compreso, e il valore non finisce in nessuna memoria (#188)', async () => {
     const t = monta();
     await t.pronto;
     t.stato.otp = true;
     let rifiuti = 1;
-    t.stato.rispondi = () => (rifiuti-- > 0 ? { status: 401, corpo: { errore: 'x', rifai_login: true, otp_richiesto: true, url_login: '/dashboard/login?riautentica=1' } } : undefined);
+    t.stato.rispondi = () => (rifiuti-- > 0 ? { status: 401, corpo: { errore: 'x', rifai_login: true, otp_richiesto: true, url_login: '/dashboard/login?riautentica=completa' } } : undefined);
     scrivi(ctrlDi(t.corpo, 'STRIPE_API_KEY'), SEGRETO);
     bottone(riga(t.corpo, 'STRIPE_API_KEY'), 'Sostituisci').dispatch('click');
     t.conferme[0]!.fn();
@@ -687,7 +687,7 @@ describe('Impostazioni > Variabili: segreti di sola scrittura', () => {
   it('401 con rifai_login su un segreto: riautenticazione, il campo resta vuoto', async () => {
     const t = monta();
     await t.pronto;
-    t.stato.rispondi = () => ({ status: 401, corpo: { errore: 'conferma di nuovo l’accesso', rifai_login: true, url_login: '/dashboard/login?riautentica=1' } });
+    t.stato.rispondi = () => ({ status: 401, corpo: { errore: 'conferma di nuovo l’accesso', rifai_login: true, url_login: '/dashboard/login?riautentica=completa' } });
     scrivi(campoSegreto(t, 'STRIPE_WEBHOOK_SECRET'), SEGRETO);
     bottone(riga(t.corpo, 'STRIPE_WEBHOOK_SECRET'), 'Salva nel portale').dispatch('click');
     t.conferme[0]!.fn();
@@ -1046,7 +1046,7 @@ describe('Impostazioni > Variabili: variabili attive', () => {
     const k = 'STRIPE_API_KEY';
     const t = monta();
     await t.pronto;
-    t.stato.rispondi = () => ({ status: 401, corpo: { errore: 'x', rifai_login: true, otp_richiesto: true, url_login: '/dashboard/login?riautentica=1' } });
+    t.stato.rispondi = () => ({ status: 401, corpo: { errore: 'x', rifai_login: true, otp_richiesto: true, url_login: '/dashboard/login?riautentica=completa' } });
     const errore = (x: ReturnType<typeof monta>) => tutti(riga(x.corpo, k), (n) => n.getAttribute('role') === 'alert')[0]!.textContent;
     scrivi(ctrlDi(t.corpo, k), SEGRETO);
     bottone(riga(t.corpo, k), 'Sostituisci').dispatch('click');

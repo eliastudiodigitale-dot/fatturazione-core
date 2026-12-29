@@ -33,10 +33,10 @@ Richiesta: cookie di sessione, `X-Richiesta: portale`, `Content-Type: applicatio
 | 403 | errore csrf di oggi | manca l'intestazione o origine diversa | no |
 | 403 | `{codice:'accesso_completo', motivo, errore, url_login}` | il popup non può rinnovare (2.4) | no |
 | 422 | `{codice:'otp_errato', errore, tentativi_rimasti}` | Keycloak risponde `invalid_grant` e restano tentativi | sì |
-| 429 | `{codice:'attendi', errore, attesa_s}` + `Retry-After` | tentativo in corso, meno di 2 s dall'ultimo errore, limite IP | no |
+| 429 | `{codice:'attendi', errore, attesa_s}` + `Retry-After` | tentativo in corso, meno di 2 s dall'ultimo errore, limite di richieste per `sub` | no |
 | 503 | `{codice:'accesso_non_disponibile', errore}` | Keycloak giù, 5xx, 429, timeout, risposta illeggibile | no |
 
-- **Ordine dei controlli:** limite IP, sessione, csrf, formato (Fastify può anticipare il formato: non cambia nulla); OTP ancora valido per almeno 30 s → 200; motivo di 2.4 → 403; tentativo in corso o attesa → 429; poi Keycloak.
+- **Ordine dei controlli:** sessione, csrf, limite di richieste per `sub` (20 al minuto), formato (Fastify anticipa il formato: non cambia nulla). Il limite si conta dopo la sessione e non per IP, così un anonimo non può chiudere il popup a tutti. Poi: OTP ancora valido per almeno 30 s → 200; motivo di 2.4 → 403; tentativo in corso o attesa → 429; poi Keycloak.
 - **Dopo la risposta di Keycloak e prima di `Set-Cookie`** si ricontrolla che quell'`origine` non sia uscita nel frattempo: altrimenti un codice inviato un attimo prima del logout rimetterebbe in vita la sessione. In quel caso 403 con motivo `uscita`.
 - Il terzo errore consecutivo risponde direttamente 403 `accesso_completo`, motivo `troppi_errori`.
 - La rotta non risponde **mai** `rifai_login` né `otp_richiesto`: riaprirebbero il popup.
@@ -46,7 +46,7 @@ Richiesta: cookie di sessione, `X-Richiesta: portale`, `Content-Type: applicatio
 
 ### 2.2 `GET /dashboard/api/me`
 
-Si toglie `accesso_origine`. In `otp` si aggiungono `rinnovabile: boolean` e, se falso, `motivo`. È lo stesso controllo della rotta (una funzione sola, 2.4).
+Si toglie `accesso_origine`. In `otp` si aggiungono `rinnovabile: boolean`, `auth_time` (ora dell'ultimo OTP della sessione, serve al popup per riconoscere un accesso nuovo) e, se falso, `motivo`. È lo stesso controllo della rotta (una funzione sola, 2.4).
 
 ### 2.3 Sessione: campi nuovi del cookie firmato, facoltativi
 
@@ -82,7 +82,7 @@ In memoria del processo (una replica, `Recreate`), **mai nel cookie**: un cookie
 
 - Per `origine`: errori consecutivi; un codice giusto azzera, il terzo chiude il popup per quella famiglia fino a un nuovo login. Più schede condividono il conteggio; un altro dispositivo no.
 - Per `sub`: 10 errori in un'ora, anche non consecutivi, chiudono il popup per un'ora (`creaBloccoRifiuti`). L'accesso completo resta possibile.
-- Per IP: `creaRateLimit(20)`, separato da `limiteLogin` e `limiteCallback`. È un aiuto: l'IP arriva da `X-Forwarded-For` [DA VERIFICARE], la difesa vera è per `sub` e `origine`.
+- Richieste: `creaRateLimit(20)` per `sub`, dopo sessione e csrf, separato da `limiteLogin` e `limiteCallback`. Nessun limite per IP su questa rotta.
 - Un solo tentativo alla volta per `sub`: si prenota in modo sincrono prima di ogni `await` e si libera in `finally`. Almeno 2 s dopo un errore, perché per Keycloak due errori entro 1 s valgono 60 s di attesa.
 - Contano solo gli `invalid_grant` e il `sub` diverso. Guasti, client rifiutato e timeout no.
 - Mappe con tetto e `potaTesta`. Un riavvio azzera i conteggi: accettato, chi attacca non può provocarlo e resta il blocco di Keycloak (5 errori).
@@ -112,6 +112,13 @@ Finora ogni rinnovo rileggeva i ruoli da Keycloak. Col popup restano quelli dell
 ### 2.8 Client non configurato
 
 `KEYCLOAK_OTP_CLIENT_ID` e `KEYCLOAK_OTP_CLIENT_SECRET` sono facoltative e stanno **entrambe nel Secret** `fatturazione-api-secrets`, scritte dallo script. Così `k8s/app.yaml` non cambia, il confronto della configurazione del rilascio non segnala differenze e nel codice non ci sono nomi fissi. Con zero o una sola variabile il servizio parte, scrive un avviso nel log e il popup propone subito **Accedi di nuovo**.
+
+### 2.9 Scritture in attesa e uscita
+
+- Una **scrittura** (metodo diverso da GET) rimasta in attesa **più di 15 minuti** dall'apertura del popup non riparte da sola, per prudenza sulla numerazione: il popup si chiude, la pagina resta com'è con i dati inseriti e un messaggio breve dice di ripetere l'operazione. A 15 minuti esatti riparte ancora. Letture e download ripartono sempre. I segreti delle Variabili si comportano come con **Annulla** («Non salvata: riscrivi il valore»).
+- **Esci** (menu e velo «sessione finita»): `fetch` POST `/dashboard/logout` senza corpo con `X-Richiesta: portale`. La rotta controlla il csrf, non chiede la sessione, azzera i cookie, segna uscita la famiglia e risponde 200 con `{url}` di uscita di Keycloak; la pagina ci va con `location.href`. Se la richiesta fallisce la pagina lo dice e non finge l'uscita.
+- A popup aperto il giro al minuto rilegge `/me` in silenzio: a sessione finita il velo diventa opaco.
+- In Oggi la sessione finita apre il popup opaco; l'OTP scaduto resta la fascia con il pulsante.
 
 ## 3. Modello delle minacce
 

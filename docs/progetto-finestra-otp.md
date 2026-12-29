@@ -1,3 +1,5 @@
+**Superato da #213** (vedi `docs/progetto-otp-nativo.md`).
+
 # Progetto: finestra OTP sopra il portale (#188)
 
 **Stato: realizzato il 2026-12-26, non provato dal vivo** (né browser né Keycloak vero; non rilasciato). Ciò che segue sotto «Scelta» è il progetto di partenza, dalla ricognizione del 2026-12-25: i numeri di riga sono quelli di allora.

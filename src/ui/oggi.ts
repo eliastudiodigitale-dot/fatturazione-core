@@ -651,8 +651,18 @@ function motivoPausa(c){
 }
 var POLL={otp:false,ok:null,coda:null,generato:null,errori:0,errore:null,offline:false,scaduta:false,volo:0,seq:0,manuale:false,timer:0};
 function sessioneScaduta(){return POLL.scaduta;}
-/** 401 visto da altre richieste (il badge): stesso invito ad accedere di nuovo, senza reindirizzare. */
-function segnaScaduta(e){if(e&&e.otp)POLL.otp=true;if(POLL.scaduta)return;POLL.scaduta=true;clearTimeout(POLL.timer);oggiIndicatore();}
+/**
+ * 401 visto da Oggi o dal badge, senza reindirizzare. OTP scaduto: fascia con il pulsante. Sessione finita (401 senza dati): anche il popup
+ * opaco, aperto una volta sola, quando si passa a scaduta; ad accesso rifatto il popup fa ripartire Oggi.
+ */
+function segnaScaduta(e){
+  var fine=Boolean(e&&!e.dati);
+  if(e&&e.otp)POLL.otp=true;
+  if(POLL.scaduta&&!(fine&&POLL.otp))return; // già scaduta: si va avanti solo se dall'OTP si passa alla sessione finita
+  if(fine)POLL.otp=false;
+  POLL.scaduta=true;clearTimeout(POLL.timer);oggiIndicatore();
+  if(fine)riautentica({sessione_finita:true});
+}
 /** Una riga della coda ha un'azione in corso (richiesta non ancora conclusa). */
 function oggiAzioneInCorso(){var Q=S.oggi.q;return Boolean(Q&&Q.righe.some(function(r){return r.occupata;}));}
 /** Azione in corso oppure finestra "Annulla" aperta: in entrambi i casi la coda non si ricostruisce. */
@@ -688,8 +698,8 @@ function oggiIndicatore(){
   if(w.getAttribute('data-k')===chiave)return;
   w.setAttribute('data-k',chiave);w.textContent='';
   if(!tipo)return;
-  if(tipo==='scaduta'&&POLL.otp)w.appendChild(E('span',{class:'ag-ban rosso',role:'alert'},[I('allarme','s'),E('span',{class:'ag-bt',text:'Serve di nuovo il codice OTP (vale 5 minuti). Inseriscilo per continuare.'}),E('button',{type:'button',class:'ag-bb',text:'Inserisci il codice',on:{click:function(){riautentica({otp_richiesto:true,rifai_login:true,url_login:'/dashboard/login?riautentica=1'});}}})]));
-  else if(tipo==='scaduta')w.appendChild(E('span',{class:'ag-ban rosso',role:'alert'},[I('allarme','s'),E('span',{class:'ag-bt',text:'Sessione scaduta. Accedi di nuovo per continuare.'}),E('button',{type:'button',class:'ag-bb',text:'Accedi',on:{click:function(){location.href='/dashboard/login';}}})]));
+  if(tipo==='scaduta'&&POLL.otp)w.appendChild(E('span',{class:'ag-ban rosso',role:'alert'},[I('allarme','s'),E('span',{class:'ag-bt',text:'Serve di nuovo il codice OTP (vale 5 minuti). Inseriscilo per continuare.'}),E('button',{type:'button',class:'ag-bb',text:'Inserisci il codice',on:{click:function(){riautentica({otp_richiesto:true,rifai_login:true});}}})]));
+  else if(tipo==='scaduta')w.appendChild(E('span',{class:'ag-ban rosso',role:'alert'},[I('allarme','s'),E('span',{class:'ag-bt',text:'Sessione scaduta. Accedi di nuovo per continuare.'}),E('button',{type:'button',class:'ag-bb',text:'Accedi',on:{click:function(){riautentica({sessione_finita:true});}}})]));
   else w.appendChild(E('span',{class:'ag-ban',role:'alert'},[I('allarme','s'),E('span',{class:'ag-bt',text:(tipo==='offline'?'Sei offline. ':'Aggiornamento non riuscito. ')+'Resto sugli ultimi dati.'}),E('button',{type:'button',class:'ag-bb',text:'Riprova',on:{click:function(){oggiAggiorna(true);}}})]));
 }
 /** Un ricaricamento di /oggi. manuale = richiesto dall'utente (Aggiorna ora, tasto r, Riprova). Mai un ridisegno se i dati sono uguali. */

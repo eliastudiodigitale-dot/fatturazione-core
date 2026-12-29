@@ -31,7 +31,7 @@ const risposta = (status: number, corpo: unknown, nonJson = false) => ({
   json: () => (nonJson ? Promise.reject(new Error('non json')) : Promise.resolve(corpo)),
   blob: () => Promise.resolve({ finto: 'blob' }),
 });
-const RIFAI = { errore: 'conferma di nuovo l’accesso', rifai_login: true, url_login: '/dashboard/login?riautentica=1' };
+const RIFAI = { errore: 'conferma di nuovo l’accesso', rifai_login: true, url_login: '/dashboard/login?riautentica=completa' };
 
 describe('chiama: 401 e riautenticazione (#58 D11)', () => {
   const crea = (r: unknown) => {
@@ -40,12 +40,13 @@ describe('chiama: 401 e riautenticazione (#58 D11)', () => {
       fetch: () => Promise.resolve(r),
       location,
       window: {},
+      S: { me: null },
       riautentica: () => Promise.resolve(false),
     });
     return { chiama, location };
   };
 
-  it('401 con rifai_login: nessun reindirizzamento; rinunciando al riquadro l’errore non ha dati e l’azione non riparte', async () => {
+  it('401 con rifai_login: nessun reindirizzamento; rinunciando al popup l’errore non ha dati e l’azione non riparte', async () => {
     const { chiama, location } = crea(risposta(401, RIFAI));
     const e = (await chiama('PUT', '/impostazioni/variabili/X', { valore: 1 }).catch((x: Errore) => x)) as Errore;
     expect(e).toBeInstanceOf(Error);
@@ -54,7 +55,7 @@ describe('chiama: 401 e riautenticazione (#58 D11)', () => {
     expect(location.href).toBe('');
   });
 
-  it('401 senza rifai_login: porta ancora al login', async () => {
+  it('401 senza rifai_login al primo caricamento: porta ancora al login', async () => {
     for (const r of [risposta(401, { errore: 'non autenticato' }), risposta(401, {}, true)]) {
       const { chiama, location } = crea(r);
       const e = (await chiama('GET', '/me').catch((x: Errore) => x)) as Errore;
@@ -86,79 +87,16 @@ describe('chiama: 401 e riautenticazione (#58 D11)', () => {
     fallita(Object.assign(new Error('x'), { dati: RIFAI }));
     fallita(new Error('boom'));
     fallita('testo');
-    expect(chiamate).toEqual(['riautentica:/dashboard/login?riautentica=1', 'avviso:boom:true', 'avviso:testo:true']);
+    expect(chiamate).toEqual(['riautentica:/dashboard/login?riautentica=completa', 'avviso:boom:true', 'avviso:testo:true']);
   });
 });
 
-describe('riautentica e ritorno alla pagina', () => {
-  const finti = () => {
-    const mem: Record<string, string> = {};
-    const stato = { sostituito: '' };
-    const modali: { titolo: string; corpo: { a?: { text?: string } }; azioni: { testo: string; pri?: boolean; fn?: () => void }[] }[] = [];
-    const amb = {
-      location: { href: '', hash: '#/impostazioni/variabili', pathname: '/dashboard' },
-      sessionStorage: {
-        getItem: (k: string) => (k in mem ? mem[k] : null),
-        setItem: (k: string, v: string) => void (mem[k] = v),
-        removeItem: (k: string) => void delete mem[k],
-      },
-      history: { replaceState: (_a: unknown, _b: unknown, u: string) => void (stato.sostituito = u) },
-      E: (tag: string, a?: { text?: string }) => ({ tag, a }),
-      modale: (titolo: string, corpo: { a?: { text?: string } }, azioni: { testo: string; pri?: boolean; fn?: () => void }[]) => void modali.push({ titolo, corpo, azioni }),
-    };
-    return { mem, modali, amb, stato };
-  };
-
-  it('riautentica apre il riquadro sopra la pagina (#188), che non tocca né l’indirizzo né la finestra aperta', () => {
+describe('riautentica', () => {
+  it('apre il popup sopra la pagina (#213), che non tocca né l’indirizzo né la finestra aperta', () => {
     const aperti: unknown[] = [];
     const riautentica = compila<(d: Dati) => unknown>(['riautentica'], 'riautentica', { otp_chiedi: (d: unknown) => (aperti.push(d), 'promessa') });
     expect(riautentica(RIFAI)).toBe('promessa');
     expect(aperti).toEqual([RIFAI]);
-  });
-
-  it('salvaRitorno accetta solo rotte del portale; ripristinaRitorno le rimette una volta, solo a pagina senza rotta e non scadute', () => {
-    const f = () => {
-      const x = finti();
-      const fn = compila<{ salva: () => void; ripristina: () => void }>(['salvaRitorno', 'ripristinaRitorno'], '{salva:salvaRitorno,ripristina:ripristinaRitorno}', x.amb);
-      return { ...x, ...fn };
-    };
-    // rotta valida con parametri
-    let t = f();
-    t.amb.location.hash = '#/ticket?stato=aperto,in_lavorazione';
-    t.salva();
-    expect(t.mem['portale.ritorno']).toBeDefined();
-    t.amb.location.hash = '';
-    t.ripristina();
-    expect(t.stato.sostituito).toBe('/dashboard#/ticket?stato=aperto,in_lavorazione');
-    expect(t.mem['portale.ritorno']).toBeUndefined(); // una sola volta
-    // niente di pericoloso né fuori dal portale
-    for (const h of ['#/x?u=javascript:alert(1)', '#/<script>', 'https://altro.example.net', '#', '', '#/a\\b', '#/' + 'a'.repeat(400)]) {
-      t = f();
-      t.amb.location.hash = h;
-      t.salva();
-      expect(t.mem['portale.ritorno'], h).toBeUndefined();
-    }
-    // già in una rotta: non si tocca
-    t = f();
-    t.mem['portale.ritorno'] = JSON.stringify({ h: '#/crm/clienti', t: Date.now() });
-    t.amb.location.hash = '#/report';
-    t.ripristina();
-    expect(t.stato.sostituito).toBe('');
-    // scaduto oppure manomesso in sessionStorage
-    for (const v of [JSON.stringify({ h: '#/crm', t: Date.now() - 11 * 60000 }), JSON.stringify({ h: 'https://altro.example.net', t: Date.now() }), JSON.stringify({ h: '#/x?u=javascript:1', t: Date.now() }), 'non json']) {
-      t = f();
-      t.mem['portale.ritorno'] = v;
-      t.amb.location.hash = '';
-      t.ripristina();
-      expect(t.stato.sostituito, v).toBe('');
-      expect(t.mem['portale.ritorno']).toBeUndefined();
-    }
-  });
-
-  it("l'avvio ripristina la rotta prima di disegnare la pagina", () => {
-    const avvia = blocco('avvia');
-    expect(avvia.indexOf('ripristinaRitorno()')).toBeGreaterThan(0);
-    expect(avvia.indexOf('ripristinaRitorno()')).toBeLessThan(avvia.indexOf('carica();aggiornaBadge()'));
   });
 });
 
@@ -171,6 +109,7 @@ describe('scaricaSicuro', () => {
     const amb = {
       fetch: (url: string, init: never) => (chiamate.push({ url, init }), Promise.resolve(r)),
       location,
+      S: { me: null },
       qs: compila<(p: unknown) => string>(['qs'], 'qs', {}),
       URL: { createObjectURL: () => (log.push('url'), 'blob:finto'), revokeObjectURL: () => log.push('revoca') },
       E: (_t: string, at: { href: string; download: string }) => Object.assign(a, at),
@@ -191,15 +130,15 @@ describe('scaricaSicuro', () => {
     expect(log).toEqual(['url', 'aggiunto', 'click', 'tolto', 'revoca']);
   });
 
-  it('401 rifai_login: apre il riquadro; rinunciando nessun file, errore senza dati e nessun reindirizzamento', async () => {
+  it('401 rifai_login: apre il popup; rinunciando nessun file, errore senza dati e nessun reindirizzamento', async () => {
     const { scarica, log, location } = crea(risposta(401, RIFAI));
     const e = (await scarica('/audit/csv', {}).catch((x: Errore) => x)) as Errore;
-    expect(log).toEqual(['riautentica:/dashboard/login?riautentica=1']);
+    expect(log).toEqual(['riautentica:/dashboard/login?riautentica=completa']);
     expect([e.status, e.message, e.dati]).toEqual([401, 'Serve il codice OTP: azione non eseguita.', undefined]);
     expect(location.href).toBe('');
   });
 
-  it('401 semplice porta al login; altri errori lanciano il messaggio del server', async () => {
+  it('401 semplice al primo caricamento porta al login; altri errori lanciano il messaggio del server', async () => {
     const r1 = crea(risposta(401, { errore: 'no' }));
     const e1 = (await r1.scarica('/x', {}).catch((x: Errore) => x)) as Errore;
     expect([r1.location.href, e1.message]).toEqual(['/dashboard/login', 'sessione scaduta']);
@@ -325,7 +264,7 @@ describe('nuovi file di interfaccia: regole del portale', () => {
   });
 
   it('niente innerHTML, stili in linea, backtick, nomi di attività o host nei nuovi pezzi', () => {
-    for (const pezzo of [IMP_VARIABILI, IMP_BUSINESS, blocco('riautentica'), blocco('scaricaSicuro'), blocco('salvaRitorno'), blocco('ripristinaRitorno'), blocco('impostazioni')]) {
+    for (const pezzo of [IMP_VARIABILI, IMP_BUSINESS, blocco('riautentica'), blocco('scaricaSicuro'), blocco('impostazioni')]) {
       expect(pezzo).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML|style=|style:|setAttribute\(['"]style/);
       expect(pezzo).not.toMatch(/heyciar|serrandasu|gazzolaelia|example\.org|@locale|Rossi/i);
       expect(pezzo).not.toContain('`');

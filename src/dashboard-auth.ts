@@ -22,6 +22,10 @@ export interface Sessione {
   auth_time?: number;
   /** Identificativo casuale della sessione, nuovo a ogni login (e a ogni OTP rifatto): un cookie di sessione non sopravvive a un nuovo accesso (niente session fixation). */
   sid?: string;
+  /** `preferred_username` di Keycloak: serve al popup dell'OTP (#213). Sta solo nel cookie firmato: mai nei log, in /me o nel DB (#76). */
+  utente?: string;
+  /** Identificativo casuale della «famiglia» di cookie: nuovo a ogni accesso completo, conservato dai rinnovi col popup. */
+  origine?: string;
 }
 
 export const DURATA_SESSIONE_S = 8 * 3600;
@@ -32,14 +36,13 @@ export const MAX_AGE_ACCESSO_S = DURATA_SESSIONE_S;
 const TOLLERANZA_ORARIO_S = 300;
 
 /**
- * Pagina di login per rinnovare l'autenticazione delle azioni sensibili: Keycloak (step-up a livelli, #119) chiede solo l'OTP. Il login completo
- * (prompt=login&max_age=0, password e OTP) è solo il ripiego, con `?riautentica=completa`.
+ * Accesso completo (prompt=login&max_age=0, password e OTP). Il rinnovo con il solo OTP lo fa il popup del portale (#213), senza lasciare la pagina.
  */
-export const URL_RIAUTENTICAZIONE = '/dashboard/login?riautentica=1';
+export const URL_RIAUTENTICAZIONE = '/dashboard/login?riautentica=completa';
 
 /** Finestra dell'OTP (#112): ogni operazione del portale chiede che l'OTP di Keycloak sia stato inserito negli ultimi 5 minuti. Solo costante nel codice, nessuna variabile. */
 export const FINESTRA_OTP_MINUTI = 5;
-/** Alla riautenticazione per l'OTP il nuovo auth_time deve essere di pochi istanti fa (Keycloak lo aggiorna quando rifà l'OTP): altrimenti è un accesso vecchio riproposto e si rifiuta. */
+/** Alla riautenticazione il nuovo auth_time deve essere di pochi istanti fa (Keycloak lo aggiorna quando rifà l'accesso): altrimenti è un accesso vecchio riproposto e si rifiuta. */
 export const ETA_MASSIMA_RIAUTENTICAZIONE_S = 120;
 
 export interface RispostaRifaiLogin {
@@ -204,17 +207,22 @@ export class ErroreLogin extends Error {
  */
 export class ErroreServizioLogin extends ErroreLogin {}
 
-/**
- * Nella riautenticazione Keycloak ha restituito un accesso vecchio: l'OTP non è stato rifatto (es. per lui il livello 2 è ancora valido).
- * Il callback ripiega una volta sul login completo; se fallisce anche quello è un rifiuto.
- */
-export class ErroreOtpNonRifatto extends ErroreLogin {}
+/** Esito di un codice OTP mandato a Keycloak dal popup (#213). I guasti sono `ErroreServizioLogin`. */
+export type EsitoOtp = 'ok' | 'errato' | 'altro_utente' | 'client_rifiutato';
+/** Tempo complessivo per scoperta, chiavi, token e controlli; più al massimo TEMPO_CHIUSURA_MS per chiudere la sessione: sotto i 20 s del browser. */
+export const TEMPO_OTP_MS = 15_000;
+export const TEMPO_CHIUSURA_MS = 3_000;
 
 export interface Oidc {
-  /** `completa`: prompt=login&max_age=0, per far rifare tutto l'accesso (password e OTP); solo come ripiego della riautenticazione. */
+  /** `completa`: prompt=login&max_age=0, per far rifare tutto l'accesso (password e OTP): ogni riautenticazione via Keycloak. */
   urlLogin(p: { stato: string; nonce: string; challenge: string; redirectUri: string; completa?: boolean }): Promise<string>;
-  /** Scambia il codice e restituisce la sessione già verificata. `riautentica`: l'accesso deve essere appena rifatto (auth_time di pochi istanti fa, step-up OTP #112); `scadenzaSessione` (secondi Unix): la sessione che si rinnova non vive oltre quella in corso (massimo 8 ore, #58 D11). */
-  completaLogin(p: { code: string; verifier: string; nonce: string; redirectUri: string; riautentica?: boolean; scadenzaSessione?: number }): Promise<Sessione>;
+  /** Scambia il codice e restituisce la sessione già verificata. `riautentica`: l'accesso deve essere appena rifatto (auth_time di pochi istanti fa, #112). */
+  completaLogin(p: { code: string; verifier: string; nonce: string; redirectUri: string; riautentica?: boolean }): Promise<Sessione>;
+  /**
+   * Prova un codice OTP con il client riservato del popup (direct grant: utente e OTP, senza password), controlla che la persona sia `sub` e chiude
+   * subito la sessione Keycloak appena nata (`nonChiusa` se non ci riesce). I token non escono mai da qui.
+   */
+  verificaOtp(p: { utente: string; sub: string; codice: string; nonChiusa?: () => void }): Promise<EsitoOtp>;
   urlLogout(): Promise<string | undefined>;
 }
 
@@ -280,8 +288,8 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
     return k;
   }
 
-  /** Verifica firma RS256, emittente, destinatario, scadenza e nonce di un ID token. */
-  async function verificaIdToken(token: string, nonce: string): Promise<Record<string, unknown>> {
+  /** Forma, algoritmo RS256 e firma di un JWT del realm; restituisce i claim, ancora da controllare. */
+  async function verificaFirma(token: string): Promise<Record<string, unknown>> {
     const parti = token.split('.');
     if (parti.length !== 3) throw new ErroreLogin('token non valido');
     const [h, c, sig] = parti as [string, string, string];
@@ -297,6 +305,12 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
     const jwk = await chiaveDi(intestazione.kid);
     const chiave = createPublicKey({ key: jwk, format: 'jwk' });
     if (!verify('sha256', Buffer.from(`${h}.${c}`), chiave, daB64u(sig))) throw new ErroreLogin('firma non valida');
+    return claims;
+  }
+
+  /** Verifica firma RS256, emittente, destinatario, scadenza e nonce di un ID token. */
+  async function verificaIdToken(token: string, nonce: string): Promise<Record<string, unknown>> {
+    const claims = await verificaFirma(token);
     const adesso = Math.floor(ora() / 1000);
     if (claims.iss !== cfg.issuer) throw new ErroreLogin('emittente non valido');
     const aud = Array.isArray(claims.aud) ? (claims.aud as unknown[]) : [claims.aud];
@@ -309,7 +323,7 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
     return claims;
   }
 
-  function sessioneDaClaims(claims: Record<string, unknown>, riautentica = false, scadenzaSessione?: number): Sessione {
+  function sessioneDaClaims(claims: Record<string, unknown>, riautentica = false): Sessione {
     const realm = (claims.realm_access as { roles?: unknown } | undefined)?.roles;
     const client = (claims.resource_access as Record<string, { roles?: unknown }> | undefined)?.[cfg.clientId]?.roles;
     const tutti = [...(Array.isArray(realm) ? realm : []), ...(Array.isArray(client) ? client : [])].map(String);
@@ -325,8 +339,8 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
     const authTime = claims.auth_time;
     if (typeof authTime !== 'number' || !Number.isFinite(authTime) || adesso - authTime > MAX_AGE_ACCESSO_S) throw new ErroreLogin('mfa mancante', 'mfa_mancante', soggetto);
     if (authTime > adesso + TOLLERANZA_ORARIO_S) throw new ErroreLogin('auth_time nel futuro');
-    // Step-up OTP (#112, #119): nella riautenticazione Keycloak rifà l'OTP (o, nel ripiego, tutto l'accesso) e aggiorna auth_time; uno più vecchio vuol dire che l'OTP non è stato chiesto.
-    if (riautentica && adesso - authTime > ETA_MASSIMA_RIAUTENTICAZIONE_S) throw new ErroreOtpNonRifatto('otp non rifatto', 'mfa_mancante', soggetto);
+    // Riautenticazione (#112): Keycloak rifà l'accesso e aggiorna auth_time; uno più vecchio vuol dire che non è stato rifatto.
+    if (riautentica && adesso - authTime > ETA_MASSIMA_RIAUTENTICAZIONE_S) throw new ErroreLogin('otp non rifatto', 'mfa_mancante', soggetto);
 
     if (ruoli.length === 0) throw new ErroreLogin('nessun ruolo della dashboard assegnato', 'ruolo_mancante', soggetto);
     const grezzo = claims[cfg.claimBusiness];
@@ -338,13 +352,40 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
       email: typeof claims.email === 'string' ? claims.email.slice(0, 254) : null,
       ruoli,
       business: ruoli.includes('owner') ? null : business,
-      // Con la riautenticazione (OTP) la durata massima resta quella della sessione in corso: un OTP rifatto non allunga le 8 ore (#58 D11).
-      exp: riautentica && typeof scadenzaSessione === 'number' ? Math.min(adesso + DURATA_SESSIONE_S, scadenzaSessione) : adesso + DURATA_SESSIONE_S,
+      // Dopo un accesso completo la sessione dura 8 ore intere (#58 D11); il popup dell'OTP non la allunga mai.
+      exp: adesso + DURATA_SESSIONE_S,
       acr: String(claims.acr),
       amr,
       auth_time: authTime,
       sid: randomBytes(16).toString('base64url'),
+      ...(typeof claims.preferred_username === 'string' && claims.preferred_username.length >= 1 && claims.preferred_username.length <= 255 ? { utente: claims.preferred_username } : {}),
+      origine: randomBytes(16).toString('base64url'),
     };
+  }
+
+  /** Chiude la sessione nata con il codice OTP: un tentativo, 204 atteso. Falso se non riesce. */
+  async function chiudiSessione(x: { fine: string | undefined; refresh: string | undefined }, intestazioni: Record<string, string>): Promise<boolean> {
+    const { fine, refresh } = x;
+    if (!fine || !refresh || !(fine.startsWith('https://') || fine.startsWith('http://localhost'))) return false;
+    const limite = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    const scaduto = new Promise<false>((ok) => {
+      timer = setTimeout(() => {
+        limite.abort();
+        ok(false);
+      }, TEMPO_CHIUSURA_MS);
+    });
+    try {
+      const chiusa = f(fine, { method: 'POST', headers: intestazioni, body: new URLSearchParams({ refresh_token: refresh }), signal: limite.signal, redirect: 'error' }).then(
+        (r) => r.status === 204,
+        () => false,
+      );
+      return await Promise.race([chiusa, scaduto]);
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   return {
@@ -375,7 +416,59 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
         body: corpo,
       });
       if (!r.id_token) throw new ErroreLogin('Keycloak non ha restituito un ID token');
-      return sessioneDaClaims(await verificaIdToken(r.id_token, p.nonce), p.riautentica === true, p.scadenzaSessione);
+      return sessioneDaClaims(await verificaIdToken(r.id_token, p.nonce), p.riautentica === true);
+    },
+    async verificaOtp(p) {
+      const otp = cfg.otp;
+      if (!otp) return 'client_rifiutato';
+      const limite = new AbortController();
+      const timer = setTimeout(() => limite.abort(), TEMPO_OTP_MS);
+      const scaduto = new Promise<never>((_ok, no) => limite.signal.addEventListener('abort', () => no(new ErroreServizioLogin('Keycloak troppo lento')), { once: true }));
+      scaduto.catch(() => undefined);
+      const entro = <T>(x: Promise<T>): Promise<T> => Promise.race([x, scaduto]);
+      const intestazioni = {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Authorization: `Basic ${Buffer.from(`${encodeURIComponent(otp.clientId)}:${encodeURIComponent(otp.clientSecret)}`).toString('base64')}`,
+      };
+      // La sessione Keycloak da chiudere, appena c'è: si chiude anche se i controlli dopo falliscono.
+      let emessa: { fine: string | undefined; refresh: string | undefined } | undefined;
+      try {
+        const s = await entro(scopri());
+        let r: Response;
+        try {
+          r = await entro(f(s.token_endpoint, { method: 'POST', headers: intestazioni, body: new URLSearchParams({ grant_type: 'password', username: p.utente, otp: p.codice }), signal: limite.signal, redirect: 'error' }));
+        } catch (e) {
+          throw e instanceof ErroreLogin ? e : new ErroreServizioLogin(`Keycloak non raggiungibile (${(e as Error).name})`);
+        }
+        if (r.status >= 500 || r.status === 429) throw new ErroreServizioLogin(`Keycloak ha risposto ${r.status}`);
+        let corpo: { error?: unknown; access_token?: unknown; refresh_token?: unknown } | null;
+        try {
+          corpo = (await entro(r.json())) as typeof corpo;
+        } catch {
+          throw new ErroreServizioLogin('risposta di Keycloak illeggibile');
+        }
+        // L'esito lo dice il campo `error` del corpo, non lo stato HTTP.
+        if (corpo?.error === 'invalid_grant') return 'errato';
+        if (corpo?.error === 'invalid_client' || corpo?.error === 'unauthorized_client') return 'client_rifiutato';
+        const access = corpo?.access_token;
+        const refresh = typeof corpo?.refresh_token === 'string' && corpo.refresh_token ? corpo.refresh_token : undefined;
+        if (refresh || typeof access === 'string') emessa = { fine: s.end_session_endpoint, refresh };
+        if (!r.ok || corpo?.error !== undefined || typeof access !== 'string') throw new ErroreServizioLogin(`risposta di Keycloak inattesa (${r.status})`);
+        const claims = await entro(verificaFirma(access));
+        const adesso = Math.floor(ora() / 1000);
+        if (claims.iss !== cfg.issuer) throw new ErroreServizioLogin('emittente del token OTP non valido');
+        if (claims.azp !== otp.clientId) throw new ErroreServizioLogin('azp del token OTP non valido');
+        if (typeof claims.exp !== 'number' || claims.exp + 60 < adesso) throw new ErroreServizioLogin('token OTP scaduto');
+        if (typeof claims.sub !== 'string' || !claims.sub) throw new ErroreServizioLogin('token OTP senza soggetto');
+        return claims.sub === p.sub ? 'ok' : 'altro_utente';
+      } catch (e) {
+        if (e instanceof ErroreServizioLogin) throw e;
+        // Firma o chiave sconosciute e ogni altro imprevisto: guasto, nessun rinnovo. Mai il messaggio di un errore non nostro.
+        throw new ErroreServizioLogin(e instanceof ErroreLogin ? e.message : 'risposta di Keycloak inattesa');
+      } finally {
+        clearTimeout(timer);
+        if (emessa && !(await chiudiSessione(emessa, intestazioni))) p.nonChiusa?.();
+      }
     },
     async urlLogout() {
       const s = await scopri();

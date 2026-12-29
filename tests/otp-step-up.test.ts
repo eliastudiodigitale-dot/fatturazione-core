@@ -1,6 +1,6 @@
 // OTP step-up (#112, #118): anche con la sessione attiva via cookie, ogni operazione del portale (letture e azioni) chiede che l'OTP di Keycloak sia stato inserito
-// negli ultimi 5 minuti; altrimenti 401 `otp_richiesto` e il portale apre la riautenticazione: solo OTP (#119), con il login completo (prompt=login, max_age=0)
-// come ripiego. Keycloak finto, Postgres di prova.
+// negli ultimi 5 minuti; altrimenti 401 `otp_richiesto`. Il solo OTP lo raccoglie il popup (tests/otp-popup.test.ts, #213); qui l'accesso completo
+// via Keycloak (prompt=login, max_age=0). Keycloak finto, Postgres di prova.
 import { createSign, generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
@@ -118,7 +118,7 @@ describe('regola dell’OTP recente (funzioni pure)', () => {
     for (const s of [sessione(ORA - 301), sessione(ORA - 3600), sessione(undefined), sessione(Number.NaN)]) {
       const r = richiediOtpRecente(s, ORA_MS)!;
       expect(r.stato).toBe(401);
-      expect(r.corpo).toEqual({ errore: 'inserisci di nuovo il codice OTP', codice: 'otp_richiesto', otp_richiesto: true, rifai_login: true, url_login: '/dashboard/login?riautentica=1' });
+      expect(r.corpo).toEqual({ errore: 'inserisci di nuovo il codice OTP', codice: 'otp_richiesto', otp_richiesto: true, rifai_login: true, url_login: '/dashboard/login?riautentica=completa' });
     }
   });
 
@@ -147,7 +147,7 @@ describe('ogni rotta /dashboard/api chiede l’OTP (acceso per default)', () => 
           expect(codiceDi(res), `${r.metodo} ${r.percorso} è esente`).not.toBe('otp_richiesto');
         } else {
           expect(res.statusCode, `${ruolo} ${r.metodo} ${r.percorso}`).toBe(401);
-          expect(res.json(), `${ruolo} ${r.metodo} ${r.percorso}`).toMatchObject({ codice: 'otp_richiesto', otp_richiesto: true, rifai_login: true, url_login: '/dashboard/login?riautentica=1' });
+          expect(res.json(), `${ruolo} ${r.metodo} ${r.percorso}`).toMatchObject({ codice: 'otp_richiesto', otp_richiesto: true, rifai_login: true, url_login: '/dashboard/login?riautentica=completa' });
         }
       }
     }
@@ -172,7 +172,7 @@ describe('ogni rotta /dashboard/api chiede l’OTP (acceso per default)', () => 
     const h = { cookie: cookie(['owner'], 3600) };
     const me = await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: h });
     expect(me.statusCode).toBe(200);
-    expect(me.json().otp).toEqual({ valido: false, residuo_s: 0, attivo: true });
+    expect(me.json().otp).toEqual({ valido: false, residuo_s: 0, attivo: true, rinnovabile: false, motivo: 'non_configurato', auth_time: expect.any(Number) });
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/avvisi/conteggio', headers: h })).statusCode).toBe(200);
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/impostazioni/variabili/servizio', headers: h })).statusCode).toBe(200);
     const recente = (await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: { cookie: cookie(['owner'], 60) } })).json().otp;
@@ -182,8 +182,8 @@ describe('ogni rotta /dashboard/api chiede l’OTP (acceso per default)', () => 
     await app.close();
   });
 
-  it('le esenzioni sono tre e solo queste (nessuna lettura di dati di clienti o documenti)', () => {
-    expect([...ROTTE_SENZA_OTP].sort()).toEqual(['/dashboard/api/avvisi/conteggio', '/dashboard/api/impostazioni/variabili/servizio', '/dashboard/api/me']);
+  it('le esenzioni sono quattro e solo queste (nessuna lettura di dati di clienti o documenti)', () => {
+    expect([...ROTTE_SENZA_OTP].sort()).toEqual(['/dashboard/api/avvisi/conteggio', '/dashboard/api/impostazioni/variabili/servizio', '/dashboard/api/me', '/dashboard/api/otp']);
   });
 
   it('senza sessione resta il 401 di sempre (sessione scaduta o assente), non otp_richiesto; la pagina /dashboard rimanda al login', async () => {
@@ -247,7 +247,7 @@ describe('le azioni senza OTP recente non fanno nulla', () => {
   });
 });
 
-describe('riautenticazione per l’OTP (solo OTP, login completo come ripiego)', () => {
+describe('riautenticazione con accesso completo (password e OTP)', () => {
   type App = Awaited<ReturnType<typeof portale>>['app'];
   type Kc = ReturnType<typeof keycloakFinto>;
   const unisci = (...c: (string | undefined)[]) => c.filter(Boolean).join('; ');
@@ -274,24 +274,23 @@ describe('riautenticazione per l’OTP (solo OTP, login completo come ripiego)',
     const sess = cookieDa(cb, '__Host-dash_sess');
     return { login, dest, cb, sessione: sess ? soloValore(sess) : undefined, cookieLogin };
   }
-  const RIPIEGO = '/dashboard/login?riautentica=completa';
   const vecchio = (n: string) => claims(n, { auth_time: adesso() - 600 });
   /** Cookie di sessione con scadenza scelta (secondi Unix). */
   const conScadenza = (exp: number) => `__Host-dash_sess=${firma({ sub: 'sub-owner-1', nome: 'Elia Prova', email: null, ruoli: ['owner'], business: null, exp, auth_time: exp - 3600 }, SEGRETO)}`;
 
-  it('giro completo: OTP scaduto, 401; si rifà solo l’OTP (niente prompt=login); con il token fresco la stessa richiesta passa', async () => {
+  it('giro completo: OTP scaduto, 401; accesso completo (prompt=login, max_age=0); con il token fresco la stessa richiesta passa', async () => {
     const { app, kc } = await portale({});
     const vecchia = cookie(['owner'], 3600);
     const prima = await app.inject({ method: 'GET', url: '/dashboard/api/ticket', headers: { cookie: vecchia } });
     expect(prima.statusCode).toBe(401);
     const { url_login } = prima.json();
-    const g = await giro(app, kc, vecchia, (n) => claims(n), true);
-    expect(url_login).toBe('/dashboard/login?riautentica=1');
-    expect(g.dest.searchParams.has('prompt')).toBe(false);
-    expect(g.dest.searchParams.get('max_age')).toBe('28800');
+    expect(url_login).toBe('/dashboard/login?riautentica=completa');
+    const g = await giro(app, kc, vecchia, (n) => claims(n), 'completa');
+    expect(g.dest.searchParams.get('prompt')).toBe('login');
+    expect(g.dest.searchParams.get('max_age')).toBe('0');
     expect(g.dest.searchParams.get('acr_values')).toBe('mfa');
     expect(g.cb.statusCode).toBe(302);
-    expect(g.sessione).toBeDefined();
+    expect(g.cb.headers.location).toBe('/dashboard');
     const dopo = await app.inject({ method: 'GET', url: '/dashboard/api/ticket', headers: { cookie: g.sessione! } });
     expect(dopo.statusCode).toBe(200);
     expect((await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: { cookie: g.sessione! } })).json().otp.valido).toBe(true);
@@ -307,56 +306,20 @@ describe('riautenticazione per l’OTP (solo OTP, login completo come ripiego)',
     await app.close();
   });
 
-  it('OTP ancora valido e ?riautentica=1 (due schede): redirect a /dashboard senza andare a Keycloak; con completa invece ci va', async () => {
-    const { app } = await portale({});
-    const r = await app.inject({ method: 'GET', url: '/dashboard/login?riautentica=1', headers: { cookie: cookie(['owner'], 60) } });
-    expect(r.statusCode).toBe(302);
-    expect(r.headers.location).toBe('/dashboard');
-    expect(r.headers['set-cookie']).toBeUndefined();
-    const c = await app.inject({ method: 'GET', url: '/dashboard/login?riautentica=completa', headers: { cookie: cookie(['owner'], 60) } });
-    const u = new URL(String(c.headers.location));
-    expect(u.searchParams.get('prompt')).toBe('login');
-    expect(u.searchParams.get('max_age')).toBe('0');
-    expect(u.searchParams.get('acr_values')).toBe('mfa');
-    await app.close();
-  });
-
-  it('un valore sconosciuto o ripetuto di riautentica vale come il rinnovo: niente prompt, tentativo marcato, stessi controlli', async () => {
+  it('ogni valore di riautentica vale come completa, anche con l’OTP ancora valido: prompt=login, tentativo marcato, stessa persona pretesa', async () => {
     const { app, kc } = await portale({});
-    for (const valore of ['pippo', '', '1&riautentica=completa']) {
-      const g = await giro(app, kc, cookie(['owner'], 3600), (n) => claims(n, { sub: 'altra-persona' }), valore);
-      expect(g.dest.searchParams.has('prompt'), valore).toBe(false);
-      expect(contenuto(g.cookieLogin), valore).toMatchObject({ r: 1, u: 'sub-owner-1' });
-      expect(contenuto(g.cookieLogin).c, valore).toBeUndefined();
+    for (const valore of ['1', 'pippo', '', '1&riautentica=completa']) {
+      const g = await giro(app, kc, cookie(['owner'], 60), (n) => claims(n, { sub: 'altra-persona' }), valore);
+      expect(g.dest.searchParams.get('prompt'), valore).toBe('login');
+      const t = contenuto(g.cookieLogin);
+      expect(t, valore).toMatchObject({ r: 1, u: 'sub-owner-1', o: 1 });
+      expect(Object.keys(t).sort(), valore).toEqual(['exp', 'n', 'o', 'r', 's', 'u', 'v']);
       expect(g.cb.statusCode, valore).toBe(403);
     }
     await app.close();
   });
 
-  it('Keycloak risponde con un accesso vecchio (OTP non rifatto): un solo ripiego sul login completo, senza avviso né blocco anche ripetendo', async () => {
-    const accessi: EventoAccesso[] = [];
-    const { app, kc } = await portale({ accessi });
-    const vecchia = cookie(['owner'], 3600);
-    let primo!: Awaited<ReturnType<typeof giro>>;
-    // oltre i 5 rifiuti che bloccherebbero l'IP (e sotto il limite di 10 callback al minuto)
-    for (let i = 0; i < 7; i++) {
-      primo = await giro(app, kc, vecchia, vecchio, true);
-      expect(primo.cb.statusCode).toBe(302);
-      expect(primo.cb.headers.location).toBe(RIPIEGO);
-      expect(primo.sessione).toBeUndefined();
-      expect(primo.cb.headers['set-cookie']).toBeUndefined(); // il cookie di login resta: il ripiego ne eredita l'origine
-    }
-    expect(accessi).toEqual([]);
-    const secondo = await giro(app, kc, vecchia, (n) => claims(n), 'completa', { cookiePrima: primo.cookieLogin });
-    expect(secondo.dest.searchParams.get('prompt')).toBe('login');
-    expect(contenuto(secondo.cookieLogin)).toMatchObject({ r: 1, c: 1, u: 'sub-owner-1' });
-    expect(secondo.cb.headers.location).toBe('/dashboard');
-    expect(secondo.sessione).toBeDefined();
-    expect(accessi).toEqual([]);
-    await app.close();
-  });
-
-  it('se fallisce anche il login completo è un rifiuto: 403, avviso, nessun altro ripiego e conta per il blocco', async () => {
+  it('accesso non rifatto: è un rifiuto (403, avviso, conta per il blocco), senza ripieghi', async () => {
     const accessi: EventoAccesso[] = [];
     const { app, kc } = await portale({ accessi });
     const vecchia = cookie(['owner'], 3600);
@@ -378,15 +341,15 @@ describe('riautenticazione per l’OTP (solo OTP, login completo come ripiego)',
     expect(si.cb.headers.location).toBe('/dashboard');
     expect(si.sessione).toBeDefined();
     const no = await giro(app, kc, cookie(['owner'], 3600), eta(121), true);
-    expect(no.cb.headers.location).toBe(RIPIEGO);
+    expect(no.cb.statusCode).toBe(403);
     expect(no.sessione).toBeUndefined();
     await app.close();
   });
 
-  it('errore di Keycloak durante il rinnovo: nessuna sessione', async () => {
+  it('errore di Keycloak durante la riautenticazione: nessuna sessione', async () => {
     const { app } = await portale({});
     const vecchia = cookie(['owner'], 3600);
-    const login = await app.inject({ method: 'GET', url: '/dashboard/login?riautentica=1', headers: { cookie: vecchia } });
+    const login = await app.inject({ method: 'GET', url: '/dashboard/login?riautentica=completa', headers: { cookie: vecchia } });
     const stato = new URL(String(login.headers.location)).searchParams.get('state')!;
     const cb = await app.inject({ method: 'GET', url: `/dashboard/callback?error=login_required&state=${encodeURIComponent(stato)}`, headers: { cookie: unisci(soloValore(cookieDa(login, '__Host-dash_oidc')!), vecchia) } });
     expect(cb.statusCode).toBe(403);
@@ -394,7 +357,7 @@ describe('riautenticazione per l’OTP (solo OTP, login completo come ripiego)',
     await app.close();
   });
 
-  it('un’altra persona è rifiutata anche se la sessione d’origine scade o sparisce mentre si inserisce il codice, ripiego compreso', async () => {
+  it('un’altra persona è rifiutata anche se la sessione d’origine scade o sparisce durante l’accesso', async () => {
     const t0 = Date.now();
     let ms = t0;
     const { app, kc } = await portale({ ora: () => ms });
@@ -406,26 +369,6 @@ describe('riautenticazione per l’OTP (solo OTP, login completo come ripiego)',
       expect(g.cb.statusCode).toBe(403);
       expect(g.sessione).toBeUndefined();
     }
-    // ripiego chiesto a sessione ormai scaduta: l'origine viene dal cookie del primo tentativo
-    ms = t0;
-    const primo = await giro(app, kc, inCorso, vecchio, true);
-    ms = t0 + 200_000;
-    const secondo = await giro(app, kc, inCorso, altro, 'completa', { cookiePrima: primo.cookieLogin });
-    expect(contenuto(secondo.cookieLogin)).toMatchObject({ u: 'sub-owner-1', x: Math.floor(t0 / 1000) + 100 });
-    expect(secondo.cb.statusCode).toBe(403);
-    expect(secondo.sessione).toBeUndefined();
-    await app.close();
-  });
-
-  it('il rinnovo non allunga la scadenza anche se la sessione scade mentre si inserisce il codice: la sessione nuova è già scaduta', async () => {
-    const t0 = Date.now();
-    let ms = t0;
-    const { app, kc } = await portale({ ora: () => ms });
-    const exp = Math.floor(t0 / 1000) + 100;
-    const g = await giro(app, kc, conScadenza(exp), (n) => claims(n, { auth_time: Math.floor(ms / 1000) }), true, { traLoginECallback: () => ((ms = t0 + 200_000), undefined) });
-    expect(g.cb.statusCode).toBe(302);
-    expect(contenuto(g.sessione!).exp).toBe(exp);
-    expect((await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: { cookie: g.sessione! } })).statusCode).toBe(401);
     await app.close();
   });
 
@@ -448,24 +391,14 @@ describe('riautenticazione per l’OTP (solo OTP, login completo come ripiego)',
     await app.close();
   });
 
-  it('la sessione rinnovata con l\u2019OTP non vive oltre quella in corso (massimo 8 ore, #58 D11); un accesso normale prende le 8 ore intere', async () => {
+  it('dopo un accesso completo la sessione dura 8 ore intere, anche se quella in corso stava per scadere', async () => {
     const { app, kc } = await portale({});
-    const scadenza = (c: string) => (JSON.parse(Buffer.from(c.split('=')[1]!.split('.')[0]!, 'base64url').toString('utf8')) as { exp: number }).exp;
-    const inCorso = cookie(['owner'], 3600); // exp = adesso + 3600
-    const vecchiaExp = scadenza(inCorso);
-    const rinnovata = await giro(app, kc, inCorso, (n) => claims(n), true);
-    expect(scadenza(rinnovata.sessione!)).toBe(vecchiaExp);
-    expect(scadenza(rinnovata.sessione!)).toBeLessThan(adesso() + 8 * 3600 - 3000);
-    // una sessione in corso che scade tra più di 8 ore (non reale) non allunga: vale il minimo
-    const normale = await giro(app, kc, undefined, (n) => claims(n), false);
-    expect(scadenza(normale.sessione!)).toBeGreaterThan(adesso() + 8 * 3600 - 60);
-    // senza sessione precedente anche la riautenticazione prende le 8 ore
-    const senza = await giro(app, kc, undefined, (n) => claims(n), true);
-    expect(scadenza(senza.sessione!)).toBeGreaterThan(adesso() + 8 * 3600 - 60);
+    const g = await giro(app, kc, conScadenza(adesso() + 300), (n) => claims(n), 'completa');
+    expect(contenuto(g.sessione!).exp).toBeGreaterThan(adesso() + 8 * 3600 - 60);
     await app.close();
   });
 
-  it('un OTP rifatto non è un nuovo accesso: nessun nuovo avviso "login owner"; un accesso normale invece lo manda', async () => {
+  it('un accesso rifatto non è un nuovo accesso: nessun nuovo avviso "login owner"; un accesso normale invece lo manda', async () => {
     const accessi: EventoAccesso[] = [];
     const { app, kc } = await portale({ accessi });
     await giro(app, kc, cookie(['owner'], 3600), (n) => claims(n), true);
@@ -475,36 +408,26 @@ describe('riautenticazione per l’OTP (solo OTP, login completo come ripiego)',
     await app.close();
   });
 
-  it('il logout azzera anche il cookie di login: dopo un ripiego e l’uscita, =completa è un accesso nuovo e avvisa', async () => {
-    const accessi: EventoAccesso[] = [];
-    const { app, kc } = await portale({ accessi });
-    const vecchia = cookie(['owner'], 3600);
-    const primo = await giro(app, kc, vecchia, vecchio, true);
-    expect(primo.cb.headers.location).toBe(RIPIEGO);
-    const uscita = await app.inject({ method: 'POST', url: '/dashboard/logout', headers: { cookie: unisci(primo.cookieLogin, vecchia) } });
-    const azzerato = cookieDa(uscita, '__Host-dash_oidc');
-    expect(azzerato).toMatch(/Max-Age=0/);
-    // come il browser: il cookie azzerato non si rimanda più, altrimenti resterebbe quello del primo tentativo
-    const rimasto = /Max-Age=0/.test(azzerato ?? '') ? undefined : primo.cookieLogin;
-    const dopo = await giro(app, kc, undefined, (n) => claims(n), 'completa', { cookiePrima: rimasto });
-    expect(dopo.sessione).toBeDefined();
-    expect(accessi.map((a) => a.motivo)).toEqual(['login_owner']);
+  it('il logout azzera anche il cookie di login', async () => {
+    const { app } = await portale({});
+    const uscita = await app.inject({ method: 'POST', url: '/dashboard/logout', headers: { cookie: cookie(['owner'], 60), 'x-richiesta': 'portale' } });
+    expect(cookieDa(uscita, '__Host-dash_oidc')).toMatch(/Max-Age=0/);
     await app.close();
   });
 
   it('il cookie di login non vale come sessione: 401 (mai 500) su tutte le rotte, esenti da OTP comprese', async () => {
     const { app } = await portale({});
-    for (const [percorso, headers] of [['/dashboard/login', {}], ['/dashboard/login?riautentica=1', { cookie: cookie(['owner'], 3600) }], ['/dashboard/login?riautentica=completa', { cookie: cookie(['owner'], 3600) }]] as const) {
+    for (const [percorso, headers] of [['/dashboard/login', {}], ['/dashboard/login?riautentica=completa', { cookie: cookie(['owner'], 3600) }]] as const) {
       const login = await app.inject({ method: 'GET', url: percorso, headers });
       const valore = soloValore(cookieDa(login, '__Host-dash_oidc')!).split('=')[1]!;
       const h = { cookie: `__Host-dash_sess=${valore}` };
       for (const url of [...ROTTE_SENZA_OTP, '/dashboard/api/ticket']) {
-        const r = await app.inject({ method: 'GET', url, headers: h });
+        const r = await app.inject(url === '/dashboard/api/otp' ? { method: 'POST', url, headers: h, payload: { codice: '123456' } } : { method: 'GET', url, headers: h });
         expect(r.statusCode, `${percorso} ${url}`).toBe(401);
         expect(r.json()).toEqual({ errore: 'sessione scaduta o assente' });
       }
       expect((await app.inject({ method: 'GET', url: '/dashboard', headers: h })).headers.location).toBe('/dashboard/login');
-      expect((await app.inject({ method: 'GET', url: '/dashboard/login?riautentica=1', headers: h })).statusCode).toBe(302);
+      expect((await app.inject({ method: 'GET', url: '/dashboard/login?riautentica=completa', headers: h })).statusCode).toBe(302);
     }
     await app.close();
   });
@@ -516,11 +439,9 @@ describe('riautenticazione per l’OTP (solo OTP, login completo come ripiego)',
     const cb = await app.inject({ method: 'GET', url: '/dashboard/callback?code=codice1&state=qualsiasi', headers: { cookie: `__Host-dash_oidc=${valore}` } });
     expect(cb.statusCode).toBe(400);
     expect(cookieDa(cb, '__Host-dash_sess')).toBeUndefined();
-    // nel ripiego un cookie di sessione messo al posto di quello di login non fa da origine
+    // un cookie di sessione messo al posto di quello di login non fa da origine
     const login = await app.inject({ method: 'GET', url: '/dashboard/login?riautentica=completa', headers: { cookie: `__Host-dash_oidc=${valore}` } });
-    const nuovo = contenuto(soloValore(cookieDa(login, '__Host-dash_oidc')!));
-    expect(nuovo.u).toBeUndefined();
-    expect(nuovo.x).toBeUndefined();
+    expect(contenuto(soloValore(cookieDa(login, '__Host-dash_oidc')!)).u).toBeUndefined();
     await app.close();
   });
 
@@ -548,15 +469,6 @@ describe('riautenticazione per l’OTP (solo OTP, login completo come ripiego)',
       expect(g.sessione, valore).toBeDefined();
       expect(accessi.map((a) => a.motivo), valore).toEqual(['login_owner']);
     }
-    // ripiego: l'origine era viva al primo /login ma è scaduta al secondo
-    accessi.length = 0;
-    const inCorso = conScadenza(Math.floor(t0 / 1000) + 100);
-    const primo = await giro(app, kc, inCorso, vecchio, true);
-    ms = t0 + 200_000;
-    const secondo = await giro(app, kc, inCorso, fresco, 'completa', { cookiePrima: primo.cookieLogin });
-    expect(contenuto(secondo.cookieLogin).o).toBeUndefined();
-    expect(secondo.sessione).toBeDefined();
-    expect(accessi.map((a) => a.motivo)).toEqual(['login_owner']);
     await app.close();
   });
 
@@ -587,10 +499,9 @@ describe('riautenticazione per l’OTP (solo OTP, login completo come ripiego)',
 
 describe('portale (script): la UI gestisce l’OTP', () => {
   const S = _perTest.SCRIPT;
-  it('la finestra mostra il testo dell’OTP e porta alla riautenticazione, una sola volta anche con più richieste insieme', () => {
-    expect(S).toContain('Inserisci di nuovo il codice OTP');
-    expect(S).toContain('dati.otp_richiesto');
-    expect(S).toContain('if(OTP.att)return OTP.att.promessa;');
+  it('il popup chiede il codice, uno solo anche con più richieste insieme', () => {
+    expect(S).toContain("text:'Codice OTP'");
+    expect(S).toContain('return OTP.att.promessa;}');
     expect(S).toContain('function riautentica(dati){return otp_chiedi(dati);}');
   });
   it('la pagina che non carica per l’OTP lo chiede (errVista), il caricamento iniziale compreso', () => {
@@ -616,7 +527,7 @@ describe('portale (script): la UI gestisce l’OTP', () => {
   it('l’aggiornamento in silenzio di Oggi riceve il 401 con i dati e mostra l’invito all’OTP, non "Sessione scaduta"', () => {
     expect(S).toContain('e401.otp=Boolean(j.otp_richiesto)');
     expect(S).toContain('Serve di nuovo il codice OTP (vale 5 minuti). Inseriscilo per continuare.');
-    expect(S).toContain("on:{click:function(){riautentica({otp_richiesto:true,rifai_login:true,url_login:'/dashboard/login?riautentica=1'});}}");
+    expect(S).toContain("on:{click:function(){riautentica({otp_richiesto:true,rifai_login:true});}}");
   });
   it('l’anteprima in iframe controlla l’OTP prima di aprirsi, con l’orologio della pagina (nessuna richiesta in più)', () => {
     expect(S).toContain("if(typeof S.otpFino==='number'&&Date.now()>=S.otpFino){riautentica(");
@@ -658,7 +569,7 @@ describe('portale (script): sintassi e riga di avvio', () => {
     const blocco = S.slice(i, S.indexOf('\navvia();', i));
     expect(i).toBeGreaterThan(0);
     const eseguibile = blocco.split('\n').map(codice).join('\n');
-    for (const istruzione of ['S.me=r[0]', 'S.opz=r[1]', 'S.utenti=r[2].utenti', 'S.piani=r[3]', 'S.otpFino=', 'disegnaBarra()', 'ripristinaRitorno()', 'carica();aggiornaBadge()']) expect(eseguibile, istruzione).toContain(istruzione);
+    for (const istruzione of ['S.me=r[0]', 'S.opz=r[1]', 'S.utenti=r[2].utenti', 'S.piani=r[3]', 'S.otpFino=', 'disegnaBarra()', 'carica();aggiornaBadge()']) expect(eseguibile, istruzione).toContain(istruzione);
     // le assegnazioni iniziali stanno ciascuna su una riga senza commento `//` nel mezzo
     for (const riga of blocco.split('\n').filter((r) => /S\.(utenti|piani|otpFino)=/.test(r))) expect(riga, riga).not.toMatch(/\/\/.*S\.(utenti|piani|otpFino)=/);
   });

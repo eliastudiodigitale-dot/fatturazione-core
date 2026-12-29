@@ -145,17 +145,23 @@ const statiPagamento = (v: unknown): StatoPagamento[] | undefined => {
   return l as StatoPagamento[] | undefined;
 };
 
-export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richiediSessione: preHandlerAsyncHookHandler, urlBase: string) {
-  const { pool, cfg } = d;
-  const P = '/dashboard/api';
-
-  // Protezione dalle richieste fatte da altri siti con il cookie dell'utente: le scritture devono avere un'intestazione che un altro sito
-  // non può aggiungere (non c'è CORS) e, se il browser manda l'origine, deve essere quella del portale.
-  const csrf = async (req: FastifyRequest, reply: FastifyReply) => {
+/**
+ * Protezione dalle richieste fatte da altri siti con il cookie dell'utente: le scritture devono avere un'intestazione che un altro sito
+ * non può aggiungere (non c'è CORS) e, se il browser manda l'origine, deve essere quella del portale.
+ */
+export function creaCsrf(urlBase: string) {
+  return async (req: FastifyRequest, reply: FastifyReply) => {
     if (req.headers['x-richiesta'] !== 'portale') return reply.code(403).send({ errore: 'richiesta non valida' });
     const origin = req.headers.origin;
     if (origin && origin !== urlBase) return reply.code(403).send({ errore: 'origine non consentita' });
   };
+}
+
+export function registraOperativo(app: FastifyInstance, d: DepsOperativo, richiediSessione: preHandlerAsyncHookHandler, urlBase: string) {
+  const { pool, cfg } = d;
+  const P = '/dashboard/api';
+
+  const csrf = creaCsrf(urlBase);
   const lettura = [richiediSessione];
   const scrittura = [richiediSessione, csrf];
 

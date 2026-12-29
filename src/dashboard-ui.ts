@@ -75,9 +75,8 @@ function avvia(){
     mostraFermo(S.me.numerazione_ferma);
     window.addEventListener('hashchange',function(){carica(true);});
     $('#modale').addEventListener('click',function(ev){if(ev.target===this)chiudiModale();});
-    ripristinaRitorno();
     carica();aggiornaBadge();
-    setInterval(function(){if(!(S.oggiVivo&&sessioneScaduta()))aggiornaBadge();},60000); // con la sessione scaduta Oggi mostra l'invito ad accedere: niente reindirizzamento automatico
+    setInterval(function(){if(otp_aperto())otp_verifica(true);else if(!(S.oggiVivo&&sessioneScaduta()))aggiornaBadge();},60000); // a popup aperto: /me in silenzio, così a sessione finita il velo diventa opaco; con Oggi scaduta niente conteggi
   }).catch(errVista);
 }
 avvia();
