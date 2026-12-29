@@ -1,6 +1,6 @@
 # STATO
 
-Aggiornato: 2026-12-28 (in produzione la 0.2.5, 021b71c; decisioni #186-#213). Ultimi test (9405026, Node 24.22.2): 2730 su 2730 in 97 file, typecheck, typecheck:test e build OK, revisore OK; `bash -n` OK su 27d553d; per i test usare `caffeinate -dimsu` (Mac in sleep: falsi errori); storia in `git log` e `docs/diario/`. File sovrascritto a ogni chiusura (max 80 righe).
+Aggiornato: 2026-12-29 (in produzione la 0.2.5, 021b71c; decisioni #186-#216; 0.2.6 in lavorazione, non rilasciata). Ultimi test (9405026, Node 24.22.2): 2730 su 2730 in 97 file, typecheck, typecheck:test e build OK, revisore OK; `bash -n` OK su 27d553d; per i test usare `caffeinate -dimsu` (Mac in sleep: falsi errori); storia in `git log` e `docs/diario/`. File sovrascritto a ogni chiusura (max 80 righe).
 
 ## Fatto
 - Specifica SPEC.md (fb69474). Memoria di progetto e orchestratore (2abc331: agenti in `.claude/agents/`, comandi /orchestra, /decidi, /chiudi; che una nuova sessione parta davvero come orchestratore [DA VERIFICARE]).
@@ -62,9 +62,9 @@ Aggiornato: 2026-12-28 (in produzione la 0.2.5, 021b71c; decisioni #186-#213). U
 - Piani SLA per le altre attività. Testi a 13 px e assi a 12 px sotto i 14 px della #57. jsdom come devDependency: non approvata. 409 `totale_diverso`. IP ridotti nel log accessi (#76). Cosa fare dei file dell'export su B2 dopo i 12 mesi. La 009 (RLS) la approva e la applica Elia (#54.7) [DA VERIFICARE: #58 D2 dice ancora RLS in 007]. U-F2 (Nuova fattura, Converti) sospesa fino al piano di migrazione. Provider SDI ferma (#111.7).
 
 ## Prossimo passo
-1) Popup OTP nativo del portale (#213): modalità tecnica da progettare e verificare; ogni modifica a Keycloak la lancia Elia.
-2) Filtri di Fatturazione (#212): pillole di stati e tipi a scelta multipla; Origine solo Stripe, GoCardless, ClickUp.
-3) Variabili (#210): nome semplice e icona (i) per tutte le voci, anche quelle senza valore; il raggruppamento resta.
+1) 0.2.6, popup OTP nativo del portale (#213, #214): approvato, in progettazione; codice non scritto; ogni modifica a Keycloak la lancia Elia con un solo comando da root.
+2) 0.2.6, filtri di Fatturazione (#212): scritti, non committati, in revisione.
+3) 0.2.6, Variabili (#210, #215): da fare; 21 voci tolte dalla pagina, le altre 42 con nome semplice e (i); il raggruppamento resta.
 4) Rilascio di quanto sopra (lo esegue Elia).
 5) Chiavi mancanti inserite dal portale e funzionanti, poi `togli-chiavi-server.sh`.
 6) Prova completa delle proforme (#209, #211), flusso già acceso e n8n "auto_pro-forma" spento senza esecuzioni in attesa (mai insieme): proforma finta di un progetto finto, cliente finto con email di Elia (dati dello studio compilati, Brevo, Gotenberg, lista 3d e Rendering impostata), Pagata, Inviata SDI (solo data, numero e stato); poi Elia cancella la task in ClickUp e lancia `togli-prova.sh`. Un pagamento Stripe/GoCardless durante la prova rende la fattura finta non più eliminabile.
