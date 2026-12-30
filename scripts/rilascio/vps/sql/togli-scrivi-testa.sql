@@ -4,7 +4,7 @@
 \pset format unaligned
 SET LOCAL lock_timeout = '15s';
 SELECT pg_advisory_xact_lock(hashtext('sdi|ordine-data')) IS NOT NULL;
-SELECT ultimo FROM contatori WHERE anno = __ANNO__ AND tipo IN ('proforma', 'fattura') ORDER BY tipo FOR UPDATE;
+SELECT ultimo FROM contatori WHERE anno = __ANNO__ AND tipo IN ('proforma', 'fattura', 'nota_credito') ORDER BY tipo FOR UPDATE;
 DO $c$
 DECLARE v text;
 BEGIN

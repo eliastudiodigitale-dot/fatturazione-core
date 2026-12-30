@@ -15,6 +15,7 @@ import { firma } from '../src/dashboard-auth.js';
 import { contestoEmissione } from '../src/emissione.js';
 import { creaScannerFatture } from '../src/fatture-scanner.js';
 import { transitoProcesso } from '../src/transito.js';
+import { MOTIVI_NOTA } from '../src/nota-credito.js';
 import { leggiArgomentiTask, verificaTask } from '../src/verifica-task.js';
 import { CONTAINER } from './setup/env.js';
 import { ClickUpFinto, admin, cfgConListe, costruisci, notificheFinte, poolApp, riservaTest, svuota } from './helpers.js';
@@ -100,7 +101,8 @@ case "$C" in
   patch) echo PATCH >> "$F/fatti"; rotto patch && exit 1; p=\${A#*--patch-file }; grep -q '"CLICKUP_TOKEN"' "\${p%% *}" && echo CLICKUP_TOKEN >> "$F/nomi-api" ;;
   scale) n=\${A##*--replicas=}; if [ "$n" = 1 ] && rotto accendi; then exit 1; fi; echo "SCALE $n" >> "$F/fatti"; echo "$n" > "$F/repliche" ;;
   exec) case "$A" in
-      *verifica-task.js*) cat "$F/pod" 2>/dev/null; rotto pod && exit 1; exit 0 ;;
+      *verifica-task.js*) t=\${A#*verifica-task.js }; t=\${t%% *}
+        if [ -f "$F/pod-$t" ]; then cat "$F/pod-$t"; else cat "$F/pod" 2>/dev/null; fi; rotto pod && exit 1; exit 0 ;;
       *) rotto keycloak && { echo "non raggiungibile"; exit 1; }; echo "HTTP 200" ;;
     esac ;;
 esac
@@ -123,14 +125,15 @@ const scriviFinti = (dir: string, finti: Record<string, string>) => {
   for (const [n, t] of Object.entries(finti)) writeFileSync(join(dir, n), t, { mode: 0o755 });
 };
 
-/** mac.sh vero con git, npm, docker e ssh finti: il "VPS" è una cartella. */
-function lanciaMac(o: { fase?: 'invia'; sporco?: string; origine?: string; invioRotto?: boolean; testRotti?: boolean; guasta?: (repo: string) => void } = {}) {
+/** mac.sh (o mac-togli-prova.sh) vero con git, npm, docker e ssh finti: il "VPS" è una cartella. */
+function lanciaMac(o: { script?: 'mac-togli-prova.sh'; fase?: 'invia'; sporco?: string; origine?: string; invioRotto?: boolean; testRotti?: boolean; guasta?: (repo: string) => void } = {}) {
   const radice = mkdtempSync(join(BASE_DIR, 'mac-'));
   const bin = join(radice, 'bin');
   const casa = join(radice, 'casa-vps');
   mkdirSync(casa);
   mkdirSync(join(radice, 'repo/scripts/rilascio'), { recursive: true });
-  writeFileSync(join(radice, 'repo/scripts/rilascio/mac.sh'), leggi('scripts/rilascio/mac.sh'));
+  const script = o.script ?? 'mac.sh';
+  writeFileSync(join(radice, 'repo/scripts/rilascio', script), leggi(`scripts/rilascio/${script}`));
   // Ciò che "git archive HEAD" restituisce: i file veri del repo (copiati, così un test può guastarli).
   const sorgente = join(radice, 'sorgente');
   mkdirSync(sorgente);
@@ -164,11 +167,12 @@ C="\${@: -1}"
 [ -z "$INVIO_ROTTO" ] || { cat >/dev/null; exit 255; }
 cd '${casa}' && HOME='${casa}' bash -c "$C"`,
   });
-  const r = spawnSync('bash', [join(radice, 'repo/scripts/rilascio/mac.sh'), '0.2.6', ...(o.fase ? [o.fase] : [])], {
+  const argomenti = o.script ? [] : ['0.2.6', ...(o.fase ? [o.fase] : [])];
+  const r = spawnSync('bash', [join(radice, 'repo/scripts/rilascio', script), ...argomenti], {
     encoding: 'utf8',
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: radice, SPORCO: o.sporco ?? ' M .DS_Store\\n?? a7.out\\n?? .claude/worktrees/\\n?? a7-shots.mjs\\n?? n8n/.DS_Store\\n', ORIGINE: o.origine ?? '', INVIO_ROTTO: o.invioRotto ? '1' : '', TEST_ROTTI: o.testRotti ? '1' : '' },
   });
-  return { ...r, casa, chiamate: readFileSync(chiamate, 'utf8'), pacchetto: join(casa, 'pacchetto-fatturazione/0.2.6') };
+  return { ...r, casa, chiamate: readFileSync(chiamate, 'utf8'), pacchetto: join(casa, 'pacchetto-fatturazione', o.script ? 'togli-prova' : '0.2.6') };
 }
 
 /** Un "VPS": pacchetto vero fatto da mac.sh, stato del cluster in file. */
@@ -222,7 +226,7 @@ afterAll(async () => {
 });
 
 describe('script del pacchetto', () => {
-  const SCRIPT = ['scripts/rilascio/mac.sh', ...readdirSync(join(REPO, 'scripts/rilascio/vps')).filter((x) => x.endsWith('.sh')).map((x) => `scripts/rilascio/vps/${x}`), 'scripts/vps/togli-chiavi-server.sh', 'scripts/vps/keycloak-tema/installa.sh', 'scripts/vps/keycloak-otp/installa.sh'];
+  const SCRIPT = ['scripts/rilascio/mac.sh', 'scripts/rilascio/mac-togli-prova.sh', ...readdirSync(join(REPO, 'scripts/rilascio/vps')).filter((x) => x.endsWith('.sh')).map((x) => `scripts/rilascio/vps/${x}`), 'scripts/vps/togli-chiavi-server.sh', 'scripts/vps/keycloak-tema/installa.sh', 'scripts/vps/keycloak-otp/installa.sh'];
   it.each(SCRIPT)('%s: sintassi valida', (s) => {
     expect(spawnSync('bash', ['-n', join(REPO, s)], { encoding: 'utf8' }).stderr).toBe('');
   });
@@ -230,7 +234,7 @@ describe('script del pacchetto', () => {
   it('nessun file del pacchetto ha un nome che ferma il push', () => {
     const vietati = /\.env|secret|\.key|\.pem|credential|token/i;
     const nomi = (d: string) => (readdirSync(join(REPO, d), { recursive: true }) as string[]).map((x) => `${d}/${x}`);
-    const tutti = [...nomi('scripts/rilascio/vps'), 'scripts/rilascio/mac.sh', 'src/verifica-task.ts', 'tests/pacchetto-rilascio.test.ts', 'scripts/vps/togli-chiavi-server.sh', ...nomi('scripts/vps/keycloak-tema'), ...nomi('scripts/vps/keycloak-otp'), 'tests/keycloak-otp.test.ts'];
+    const tutti = [...nomi('scripts/rilascio/vps'), 'scripts/rilascio/mac.sh', 'scripts/rilascio/mac-togli-prova.sh', 'src/verifica-task.ts', 'tests/pacchetto-rilascio.test.ts', 'scripts/vps/togli-chiavi-server.sh', ...nomi('scripts/vps/keycloak-tema'), ...nomi('scripts/vps/keycloak-otp'), 'tests/keycloak-otp.test.ts'];
     expect(tutti.filter((x) => vietati.test(x))).toEqual([]);
     const caricati = readdirSync(PACCHETTO, { recursive: true }) as string[];
     expect(caricati.filter((x) => vietati.test(x))).toEqual([]);
@@ -734,6 +738,7 @@ function clickupProva() {
     campo('campo-nr-f', 'nr-fattura', 'number'), campo('campo-flag-f', 'fattura', 'checkbox'), campo('campo-tot-f', 't-fattura', 'currency'),
     campo('campo-pagata', 'pagata', 'checkbox'), campo('campo-incasso', 'd-incasso', 'date'), campo('d-fatt', 'd-fattura', 'date'),
     campo('campo-tipo-doc', 'tipo-doc', 'drop_down', ['proforma', 'fattura', 'nota-credito']),
+    campo('campo-nr-nota', 'nr-nota', 'number'), campo('campo-tot-n', 't-nota', 'currency'), campo('campo-data-n', 'd-nota', 'date'), campo('d-nota-fatt', 'nota-fatt', 'tasks'),
   ]);
   finto.aggiungiCrm(LISTA, {
     id: 'prova',
@@ -763,6 +768,12 @@ describe('togli-prova.sh', () => {
     return { pf, ft };
   }
   const POD = 'TASK assente\nNUMERI liberi\nFINE\n';
+  const notaDi = (idFattura: string | number, task: string | null = 'task-nota') => documento(`dashboard|nc:${idFattura}|nota_credito`, {}, task, { tipo: 'nota_credito' as never });
+  async function conNota(task: string | null = 'task-nota') {
+    const s = await scenario();
+    return { ...s, nc: await notaDi(s.ft.id, task) };
+  }
+  const CON_NOTA = { args: [String(ANNO), '2', '2', '1'] };
   const togli = (v: Vps, o: Parameters<typeof lancia>[2] = {}) => {
     writeFileSync(join(v.f, 'immagine'), 'fatturazione-core:0.2.6\n');
     if (!existsSync(join(v.f, 'pod'))) writeFileSync(join(v.f, 'pod'), POD);
@@ -836,10 +847,92 @@ describe('togli-prova.sh', () => {
     await admin.query('UPDATE documenti SET clickup_task_id = NULL WHERE id = $1', [pf.id]);
     await rifiutato(/NO la proforma non ha una task/);
   });
-  it('nota di credito', async () => {
+  it('nota di credito presente ma non indicata: rifiutato, e suggerisce il quarto argomento', async () => {
+    await conNota();
+    await rifiutato(/NO esiste una nota di credito collegata o successiva alla fattura \(se è quella di prova, indica il suo numero come quarto argomento\)/);
+  });
+
+  it('proforma, fattura e nota di credito: tolte insieme, i tre contatori indietro, il pod interrogato per le due task', async () => {
+    const { ft } = await conNota();
+    const v = vps();
+    const r = togli(v, CON_NOTA);
+    expect(r.status, r.tutto).toBe(0);
+    expect(r.stdout).toContain(`Tolgo proforma 2/${ANNO}, fattura 2/${ANNO} e nota di credito 1/${ANNO}`);
+    expect(r.stdout).toContain(`ESITO: OK togli-prova: tolte la proforma 2/${ANNO}, la fattura 2/${ANNO} e la nota di credito 1/${ANNO}`);
+    expect(await documenti()).toEqual(['fattura 1', 'proforma 1']);
+    expect(await contatori()).toEqual({ fattura: 1, nota_credito: 0, proforma: 1 });
+    expect(await righe('SELECT 1 FROM pagamenti')).toEqual([]);
+    expect(await righe('SELECT 1 FROM storico s LEFT JOIN documenti d ON d.id = s.documento_id WHERE d.id IS NULL')).toEqual([]);
+    expect((await righe(`SELECT dettagli FROM audit_log WHERE azione = 'documento.prova_rimosso'`))[0].dettagli).toMatchObject({ nota: 1, task: 'task-prova', task_nota: 'task-nota' });
+    expect(file(v, 'fatti').trim().split('\n')).toEqual(['SCALE 0', 'SCALE 1']);
+    for (const t of ['task-prova', 'task-nota']) expect(file(v, 'argv')).toContain(`dist/verifica-task.js ${t} ${ANNO} 2 2`);
+    await expect(admin.query('DELETE FROM documenti')).rejects.toThrow(/non consentita/);
+    await expect(admin.query('DELETE FROM storico')).rejects.toThrow(/non consentita/);
+    expect((await documento('dopo|proforma', {}, 'x', { tipo: 'proforma' })).numero).toBe(2);
+    expect((await documento('dopo|fattura', {}, 'x')).numero).toBe(2);
+    expect((await notaDi(ft.id)).numero).toBe(1);
+  });
+
+  it.each([
+    ['di un’altra fattura', async () => notaDi((await righe(`SELECT id FROM documenti WHERE ref = 'vera|fattura'`))[0].id), /NO la nota di credito 1\/\d+ non si riferisce alla fattura 2/],
+    ['con il contatore avanti', async (ft: string) => { await notaDi(ft); await admin.query(`UPDATE contatori SET ultimo = 2 WHERE tipo = 'nota_credito'`); }, /NO il contatore delle note di credito non è fermo alla 1/],
+    ['con una nota successiva', async (ft: string) => { await notaDi(ft); await notaDi('999999', 'altra-nota'); }, /NO esiste una nota di credito con un numero successivo alla 1/],
+    ['inesistente', async () => {}, /NO la nota di credito 1\/\d+ non esiste/],
+    ['senza task', async (ft: string) => notaDi(ft, null), /NO la nota di credito non ha una task/],
+    ['sulla task della fattura', async (ft: string) => notaDi(ft, 'task-prova'), /NO la nota di credito è sulla stessa task della fattura/],
+    ['con un altro documento sulla sua task', async (ft: string) => { await notaDi(ft); await documento('altro|fattura', {}, 'task-nota', { tipo: 'proforma' }); }, /NO sulla task della nota di credito c'è anche proforma 3/],
+  ] as [string, (ft: string) => Promise<unknown>, RegExp][])('nota %s: rifiutato senza cambiare nulla', async (_, prepara, atteso) => {
     const { ft } = await scenario();
-    await documento(`dashboard|nc:${ft.id}|nota_credito`, {}, 'task-prova', { tipo: 'nota_credito' as never });
-    await rifiutato(/NO esiste una nota di credito/);
+    await prepara(String(ft.id));
+    await rifiutato(atteso, CON_NOTA);
+  });
+
+  it('la task della nota esiste ancora: nulla cambia', async () => {
+    await conNota();
+    const prima = { d: await documenti(), c: await contatori() };
+    const v = vps();
+    writeFileSync(join(v.f, 'pod-task-nota'), 'TASK presente\nNUMERI liberi\nFINE\n');
+    const r = togli(v, CON_NOTA);
+    expect(r.status, r.tutto).toBe(1);
+    expect(r.stdout).toContain('la task task-nota esiste ancora in ClickUp');
+    expect(await documenti()).toEqual(prima.d);
+    expect(await contatori()).toEqual(prima.c);
+    expect(file(v, 'fatti')).toBe('');
+  });
+
+  it('nota senza la fattura negli argomenti: uso, nulla cambia', async () => {
+    await conNota();
+    await rifiutato(/uso:/, { args: [String(ANNO), '2', '0', '1'] });
+  });
+
+  it.each([
+    ['non ha tolto nulla', 'appeso_togli_scrivi.sql', /NON risultano tolti[\s\S]*Rilancia: {2}bash [^\n]*togli-prova\.sh \d+ 2 2 1 /, 5],
+    ['aveva già tolto', 'eseguito_appeso_togli_scrivi.sql', /risultano TOLTI/, 2],
+  ])('con la nota, il Job non si conclude e %s', async (_, rotto, atteso, restano) => {
+    await conNota();
+    const r = togli(vps(), { ...CON_NOTA, rotto });
+    expect(r.status, r.tutto).toBe(3);
+    expect(r.stdout).toMatch(atteso);
+    expect(await documenti()).toHaveLength(restano);
+  });
+
+  it.each([
+    ['sulla stessa task', 'task-prova'],
+    ['su un’altra task', 'task-altra'],
+  ])('una proforma annullata si toglie da sola, poi un secondo lancio toglie quella precedente (%s)', async (_, task) => {
+    await documento('vera|proforma', {}, 'task-vera', { tipo: 'proforma' });
+    await documento('prova|proforma', {}, 'task-prova', { tipo: 'proforma' });
+    await documento('prova2|proforma', {}, task, { tipo: 'proforma' });
+    await admin.query(`UPDATE documenti SET stato = 'annullato' WHERE numero > 1`);
+    const v = vps();
+    const uno = togli(v, { args: [String(ANNO), '3'] });
+    expect(uno.status, uno.tutto).toBe(0);
+    expect(await documenti()).toEqual(['proforma 1', 'proforma 2']);
+    expect(await contatori()).toEqual({ proforma: 2 });
+    const due = togli(v, { args: [String(ANNO), '2'] });
+    expect(due.status, due.tutto).toBe(0);
+    expect(await documenti()).toEqual(['proforma 1']);
+    expect(await contatori()).toEqual({ proforma: 1 });
   });
   it.each(['stripe', 'gocardless'])('fonte o incasso %s', async (fornitore) => {
     const { ft } = await scenario();
@@ -905,7 +998,7 @@ describe('togli-prova.sh', () => {
     expect(file(v, 'repliche')).toBe('1\n');
   });
 
-  const sqlVerifica = () => leggi(`${SQL_VPS}/togli-verifica.sql`).replaceAll('__ANNO__', String(ANNO)).replaceAll('__PF__', '2').replaceAll('__FT__', '2');
+  const sqlVerifica = () => leggi(`${SQL_VPS}/togli-verifica.sql`).replaceAll('__ANNO__', String(ANNO)).replaceAll('__PF__', '2').replaceAll('__FT__', '2').replaceAll('__NC__', '0');
 
   it('il controllo dopo aspetta la transazione ancora aperta di chi toglie (stesso blocco)', async () => {
     await scenario();
@@ -984,7 +1077,11 @@ describe('togli-prova.sh', () => {
         const r = await m.app.inject({ method: 'POST', url, headers: OWNER, payload: {} });
         expect(r.statusCode, `${url} ${r.body}`).toBe(200);
       };
-      return { finto, post, chiudi: () => m.app.close() };
+      const emettiNota = async (ref: string) => {
+        const r = await m.app.inject({ method: 'POST', url: `/dashboard/api/documenti/${encodeURIComponent(ref)}/nota-credito`, headers: OWNER, payload: { motivo: MOTIVI_NOTA[0]![0] } });
+        expect(r.statusCode, r.body).toBeLessThan(300);
+      };
+      return { finto, post, emettiNota, chiudi: () => m.app.close() };
     }
     const taskDellaProforma = async () => (await righe(`SELECT clickup_task_id AS t, ref FROM documenti WHERE tipo = 'proforma'`))[0] as { t: string; ref: string };
     const nati = async () => (await righe('SELECT tipo, numero, fonte FROM documenti ORDER BY tipo DESC')).map((x) => `${x.tipo} ${x.numero} ${x.fonte}`);
@@ -1007,6 +1104,26 @@ describe('togli-prova.sh', () => {
       await p.post(`/dashboard/api/documenti/${encodeURIComponent(ref)}/segna-sdi`);
       await p.chiudi();
       await togliEControlla();
+    });
+
+    it('"Crea proforma", Approva, "Inviata SDI" e nota di credito dal portale', async () => {
+      const p = await portale();
+      await p.post('/dashboard/api/proforme/prova/crea');
+      await p.post('/dashboard/api/proforme/prova/approva');
+      const { ref } = await taskDellaProforma();
+      await p.post(`/dashboard/api/documenti/${encodeURIComponent(ref)}/segna-sdi`);
+      const [ft] = await righe(`SELECT ref FROM documenti WHERE tipo = 'fattura'`);
+      await p.emettiNota(ft.ref);
+      await p.chiudi();
+      expect(await documenti()).toEqual(['fattura 1', 'nota_credito 1', 'proforma 1']);
+      const [{ t: taskNota }] = await righe(`SELECT clickup_task_id AS t FROM documenti WHERE tipo = 'nota_credito'`);
+      const v = vps();
+      const r = togli(v, { args: [String(ANNO), '1', '1', '1'] });
+      expect(r.status, r.tutto).toBe(0);
+      expect(file(v, 'argv')).toContain(`dist/verifica-task.js ${taskNota} ${ANNO} 1 1`);
+      expect(await documenti()).toEqual([]);
+      expect(await contatori()).toEqual({ fattura: 0, nota_credito: 0, proforma: 0 });
+      expect(await righe('SELECT 1 FROM storico')).toEqual([]);
     });
 
     it('"Crea proforma", Approva e fattura numerata dallo scanner dopo il clic in ClickUp', async () => {
@@ -1065,13 +1182,15 @@ describe('togli-prova.sh', () => {
     expect(file(v, 'repliche')).toBe('1\n');
   });
 
-  const sqlScrivi = (task: string, pf = 2, ft = 2) =>
+  const sqlScrivi = (task: string, nota: { numero: number; task: string } = { numero: 0, task: '' }) =>
     ['togli-scrivi-testa.sql', 'togli-controlli.sql', 'togli-scrivi-coda.sql']
       .map((f) => leggi(`${SQL_VPS}/${f}`))
       .join('')
       .replaceAll('__ANNO__', String(ANNO))
-      .replaceAll('__PF__', String(pf))
-      .replaceAll('__FT__', String(ft))
+      .replaceAll('__PF__', '2')
+      .replaceAll('__FT__', '2')
+      .replaceAll('__NC__', String(nota.numero))
+      .replaceAll('__TASKNC__', nota.task)
       .replaceAll('__TASK__', task);
   const psql = (sql: string) =>
     new Promise<{ stato: number | null; testo: string }>((ok) => {
@@ -1100,11 +1219,78 @@ describe('togli-prova.sh', () => {
     expect(await documenti()).toEqual(['fattura 1', 'fattura 2', 'proforma 1', 'proforma 2', 'proforma 3']);
   });
 
+  it('dentro la transazione anche la task della nota cambiata viene rifiutata', async () => {
+    await conNota();
+    const r = await psql(sqlScrivi('task-prova', { numero: 1, task: 'nota-di-prima' }));
+    expect(r.testo).toContain('la task della nota di credito è cambiata');
+    expect(await documenti()).toHaveLength(5);
+    expect((await righe(`SELECT tgenabled FROM pg_trigger WHERE tgname IN ('documenti_no_delete', 'storico_append_only')`)).map((x) => x.tgenabled)).toEqual(['O', 'O']);
+  });
+
   it('dentro la transazione la task cambiata viene rifiutata e i trigger restano accesi', async () => {
     await scenario();
     const r = await psql(sqlScrivi('task-di-prima'));
     expect(r.testo).toContain('la task della proforma è cambiata');
     expect((await righe(`SELECT tgenabled FROM pg_trigger WHERE tgname IN ('documenti_no_delete', 'storico_append_only')`)).map((x) => x.tgenabled)).toEqual(['O', 'O']);
+  });
+});
+
+describe('mac-togli-prova.sh: consegna senza rilascio', () => {
+  const ANNO = Number(new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome', year: 'numeric' }).format(new Date()));
+  const consegna = (v: Vps) => {
+    const m = lanciaMac({ script: 'mac-togli-prova.sh', sporco: '' });
+    expect(m.status, m.stdout + m.stderr).toBe(0);
+    const comando = m.stdout.split('\n').find((l) => l.startsWith('install -d -m 700 /root/fatturazione'))!.replaceAll('/home/elia', m.casa).replaceAll('/root/fatturazione', v.base);
+    return { m, comando };
+  };
+  const esegui = (v: Vps, comando: string) => spawnSync('bash', ['-c', comando], { encoding: 'utf8', env: v.env });
+
+  it('pacchetto minimo con impronte che tornano; copiato in <base>/togli-prova toglie tutto, senza toccare la copia del rilascio', async () => {
+    const pf = await documento('prova|proforma', {}, 'task-prova', { tipo: 'proforma' });
+    const ft = await documento(`dashboard|conv:${pf.id}|fattura`, {}, 'task-prova');
+    await documento(`dashboard|nc:${ft.id}|nota_credito`, {}, 'task-nota', { tipo: 'nota_credito' as never });
+    const v = vps();
+    const { m, comando } = consegna(v);
+    expect((readdirSync(m.pacchetto, { recursive: true }) as string[]).sort()).toEqual([
+      'COMMIT', 'IMPRONTE', 'VERSIONE', 'backup.sh', 'comune.sh', 'k8s', 'k8s/migrazione-job.yaml', 'lib-job.sh', 'sql',
+      ...readdirSync(join(REPO, SQL_VPS)).filter((x) => x.startsWith('togli-')).map((x) => `sql/${x}`), 'togli-prova.sh',
+    ].sort());
+    expect(spawnSync('sha256sum', ['-c', '--quiet', 'IMPRONTE'], { cwd: m.pacchetto }).status).toBe(0);
+    expect(readFileSync(join(m.pacchetto, 'VERSIONE'), 'utf8')).toBe('togli-prova\n');
+    expect(m.chiamate).not.toMatch(/npm|docker|sudo|push/);
+    expect(comando).not.toContain('togli-prova.sh');
+    expect(m.stdout).toContain('cd /root && bash /root/fatturazione/togli-prova/togli-prova.sh <anno> <proforma> <fattura> <nota>');
+
+    const prima = readFileSync(join(v.pkg, 'IMPRONTE'), 'utf8');
+    const c = esegui(v, comando);
+    expect(c.status, c.stdout + c.stderr).toBe(0);
+    expect(await righe('SELECT 1 FROM documenti')).toHaveLength(3); // la copia non toglie nulla
+    writeFileSync(join(v.f, 'immagine'), 'fatturazione-core:0.2.6\n');
+    writeFileSync(join(v.f, 'pod'), 'TASK assente\nNUMERI liberi\nFINE\n');
+    const r = lancia({ ...v, pkg: join(v.base, 'togli-prova') }, 'togli-prova.sh', { args: [String(ANNO), '1', '1', '1'], input: 'TOGLI\n' });
+    expect(r.status, r.tutto).toBe(0);
+    expect(r.stdout).toContain('ESITO: OK togli-prova');
+    expect(await righe('SELECT 1 FROM documenti')).toEqual([]);
+    expect(readFileSync(join(v.base, 'stato/togli-prova/togli-prova.esito'), 'utf8')).toContain('ESITO: OK');
+    expect(readFileSync(join(v.base, '0.2.6/IMPRONTE'), 'utf8')).toBe(prima);
+  });
+
+  it('un file alterato viene rifiutato, sia dal comando di copia sia dallo script', () => {
+    const v = vps();
+    const { m, comando } = consegna(v);
+    writeFileSync(join(m.pacchetto, 'sql/togli-verifica.sql'), 'SELECT 1;\n');
+    expect(esegui(v, comando).status).not.toBe(0);
+    const r = lancia({ ...v, pkg: join(v.base, 'togli-prova') }, 'togli-prova.sh', { args: [String(ANNO), '1'] });
+    expect(r.status, r.tutto).toBe(1);
+    expect(r.stdout).toContain('le impronte del pacchetto non tornano');
+    expect(file(v, 'argv')).toBe('');
+  });
+
+  it('modifiche non committate nei file del pacchetto: si ferma e non carica nulla', () => {
+    const r = lanciaMac({ script: 'mac-togli-prova.sh', sporco: ' M scripts/rilascio/vps/togli-prova.sh\\n' });
+    expect(r.status, r.stdout + r.stderr).toBe(1);
+    expect(r.stdout).toContain('modifiche non committate');
+    expect(existsSync(r.pacchetto)).toBe(false);
   });
 });
 

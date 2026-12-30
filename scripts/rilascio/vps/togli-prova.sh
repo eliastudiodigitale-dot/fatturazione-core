@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Toglie i documenti di prova dal database e riporta i contatori (#211), da root, un comando (parte del pacchetto di scripts/rilascio/mac.sh):
-#   bash togli-prova.sh <anno> <numero proforma> [numero fattura]
+# Toglie i documenti di prova dal database e riporta i contatori (#211), da root, un comando (parte del pacchetto di scripts/rilascio/mac.sh, o da solo con
+# scripts/rilascio/mac-togli-prova.sh, senza rilascio):
+#   bash togli-prova.sh <anno> <numero proforma> [numero fattura] [numero nota di credito]
 #   bash togli-prova.sh esito
-# Prima cancella la task in ClickUp (cancellata, non archiviata). Si toglie solo se: i numeri sono gli ultimi assegnati, stanno sulla stessa task, la
-# task non esiste più in ClickUp (un 404 certo, chiesto dal pod) e nessun'altra porta quei numeri; solo documenti nati dal portale (mai quelli presi
-# da ClickUp o arrivati da n8n), niente note di credito, Stripe o GoCardless.
+# Prima cancella le task in ClickUp (cancellate, non archiviate). Si toglie solo se: i numeri sono gli ultimi assegnati, proforma e fattura stanno sulla
+# stessa task, le task non esistono più in ClickUp (un 404 certo, chiesto dal pod) e nessun'altra porta quei numeri; solo documenti nati dal portale
+# (mai quelli presi da ClickUp o arrivati da n8n), niente Stripe o GoCardless. La nota di credito si toglie solo se indicata, insieme alla sua fattura.
 # Backup, servizio a zero repliche (così non può reimportare da ciò che ha già letto), una sola transazione, servizio riacceso.
 OP=togli-prova
 # shellcheck source=scripts/rilascio/vps/comune.sh
@@ -13,15 +14,29 @@ SPENTO=0
 SCRIVENDO=0       # 1 = il Job che cancella è in ballo
 NON_RIACCENDERE=0 # 1 = quel Job può ancora cancellare: il servizio resta fermo
 
-uso() { echo "uso: bash $0 <anno> <numero proforma> [numero fattura]  |  bash $0 esito"; exit 1; }
+uso() { echo "uso: bash $0 <anno> <numero proforma> [numero fattura] [numero nota di credito, solo con la fattura]  |  bash $0 esito"; exit 1; }
 argomenti() {
   ANNO="${1:-}"
   PF="${2:-}"
   FT="${3:-0}"
-  [ "$#" -le 3 ] && [[ "$ANNO" =~ ^20[0-9]{2}$ ]] && [[ "$PF" =~ ^[1-9][0-9]{0,5}$ ]] && [[ "$FT" =~ ^(0|[1-9][0-9]{0,5})$ ]] || uso
+  NC="${4:-0}"
+  [ "$#" -le 4 ] && [[ "$ANNO" =~ ^20[0-9]{2}$ ]] && [[ "$PF" =~ ^[1-9][0-9]{0,5}$ ]] && [[ "$FT" =~ ^(0|[1-9][0-9]{0,5})$ ]] \
+    && [[ "$NC" =~ ^(0|[1-9][0-9]{0,5})$ ]] && { [ "$NC" = 0 ] || [ "$FT" != 0 ]; } || uso
+  ARGOMENTI="$ANNO $PF $FT$([ "$NC" = 0 ] || echo " $NC")" # per i comandi da rilanciare
 }
 # I segnaposto ricevono solo valori già validati (cifre e id di task).
-compila() { sed -i.orig "s/__ANNO__/$ANNO/g; s/__PF__/$PF/g; s/__FT__/$FT/g; s/__TASK__/$1/g" "$D/$2" && rm -f "$D/$2.orig"; }
+# compila <task proforma> <file> [task nota di credito]
+compila() { sed -i.orig "s/__ANNO__/$ANNO/g; s/__PF__/$PF/g; s/__FT__/$FT/g; s/__NC__/$NC/g; s/__TASK__/$1/g; s/__TASKNC__/${3:-}/g" "$D/$2" && rm -f "$D/$2.orig"; }
+# Chiede al pod se la task $1 non esiste più e se i numeri sono liberi. Solo un esito certo fa andare avanti.
+controlla_task() {
+  echo "== la task $1 in ClickUp (chiesto dal pod)"
+  $K -n "$NS" exec "deployment/$DEP" -- /nodejs/bin/node dist/verifica-task.js "$1" "$ANNO" "$PF" "$FT" > "$D/pod" 2>/dev/null || ferma "il controllo nel pod non è riuscito (ClickUp non risponde o non è configurato)"
+  grep -E '^(TASK|NUMERI|NUMERO) ' "$D/pod" || true
+  grep -qx FINE "$D/pod" || ferma "il controllo nel pod non è arrivato in fondo"
+  ! grep -qx 'TASK presente' "$D/pod" || ferma "la task $1 esiste ancora in ClickUp: cancellala (non basta archiviarla) e rilancia"
+  grep -qx 'TASK assente' "$D/pod" || ferma "ClickUp non dà una risposta certa sulla task: non tolgo nulla"
+  grep -qx 'NUMERI liberi' "$D/pod" || ferma "in ClickUp un'altra task porta questi numeri o uno successivo (righe NUMERO): è arrivato altro, o va corretto"
+}
 
 riaccendi() {
   $K -n "$NS" scale "deployment/$DEP" --replicas=1 > /dev/null || return 1
@@ -43,7 +58,7 @@ prima_di_ignoto() {
 Guarda:  k3s kubectl -n platform get job fatturazione-migrazione
          k3s kubectl -n platform get pods -l job-name=fatturazione-migrazione
 Quando il Job è concluso (o non c'è più) riaccendi:  $CMD_ACCENDI
-Poi rilancia:  bash $PKG/togli-prova.sh $ANNO $PF $FT   (l'anteprima dice se i documenti ci sono ancora)" 4
+Poi rilancia:  bash $PKG/togli-prova.sh $ARGOMENTI   (l'anteprima dice se i documenti ci sono ancora)" 4
   fi
   NON_RIACCENDERE=0
   metti_sql togli_verifica.sql togli-verifica.sql
@@ -57,14 +72,14 @@ Poi rilancia:  bash $PKG/togli-prova.sh $ANNO $PF $FT   (l'anteprima dice se i d
   # Solo una riga KO dice che il controllo è stato fatto davvero: un Job fallito, scaduto sul blocco o non concluso non dice nulla sui documenti.
   if grep -q '^KO ' "$D/verifica.out"; then
     esito "ESITO: PARZIALE $OP $TAG: il Job non risultava concluso e l'ho eliminato. Nel database i documenti NON risultano tolti (righe KO qui sopra).
-Rilancia:  bash $PKG/togli-prova.sh $ANNO $PF $FT   (l'anteprima dice cosa c'è)" 3
+Rilancia:  bash $PKG/togli-prova.sh $ARGOMENTI   (l'anteprima dice cosa c'è)" 3
   fi
   esito "ESITO: PARZIALE $OP $TAG: il Job non risultava concluso e l'ho eliminato, ma non sono riuscito a controllare il database: non so se i documenti sono stati tolti.
-Per ricontrollare:  bash $PKG/togli-prova.sh $ANNO $PF $FT   (l'anteprima legge il database: \"non esiste\" = tolti; le righe DOC = ancora lì, e prima di TOGLI puoi annullare)" 3
+Per ricontrollare:  bash $PKG/togli-prova.sh $ARGOMENTI   (l'anteprima legge il database: \"non esiste\" = tolti; le righe DOC = ancora lì, e prima di TOGLI puoi annullare)" 3
 }
 
 prepara() {
-  local v replicas task
+  local v replicas task task_nc=""
   radice
   trap chiusura EXIT
   blocca
@@ -86,29 +101,37 @@ prepara() {
   task=$(sed -n 's/^DOC proforma .* task=\([A-Za-z0-9_-]\{1,40\}\)$/\1/p' <<<"$LOG" | sed -n 1p)
   [ -n "$task" ] || ferma "non ricavo la task della proforma"
 
-  echo "== la task $task in ClickUp (chiesto dal pod)"
-  $K -n "$NS" exec "deployment/$DEP" -- /nodejs/bin/node dist/verifica-task.js "$task" "$ANNO" "$PF" "$FT" > "$D/pod" 2>/dev/null || ferma "il controllo nel pod non è riuscito (ClickUp non risponde o non è configurato)"
-  grep -E '^(TASK|NUMERI|NUMERO) ' "$D/pod" || true
-  grep -qx FINE "$D/pod" || ferma "il controllo nel pod non è arrivato in fondo"
-  ! grep -qx 'TASK presente' "$D/pod" || ferma "la task $task esiste ancora in ClickUp: cancellala (non basta archiviarla) e rilancia"
-  grep -qx 'TASK assente' "$D/pod" || ferma "ClickUp non dà una risposta certa sulla task: non tolgo nulla"
-  grep -qx 'NUMERI liberi' "$D/pod" || ferma "in ClickUp un'altra task porta questi numeri o uno successivo (righe NUMERO): è arrivato altro, o va corretto"
+  if [ "$NC" != 0 ]; then
+    task_nc=$(sed -n 's/^DOC nota_credito .* task=\([A-Za-z0-9_-]\{1,40\}\)$/\1/p' <<<"$LOG" | sed -n 1p)
+    [ -n "$task_nc" ] || ferma "non ricavo la task della nota di credito"
+  fi
+  controlla_task "$task"
+  [ "$NC" = 0 ] || controlla_task "$task_nc"
 
   echo
-  echo "Tolgo proforma $PF/$ANNO$([ "$FT" = 0 ] || echo " e fattura $FT/$ANNO") con storico e pagamenti."
-  echo "I contatori tornano a: proforme $((PF - 1))$([ "$FT" = 0 ] || echo ", fatture $((FT - 1))"). Il servizio si ferma per circa un minuto."
+  if [ "$NC" = 0 ]; then
+    echo "Tolgo proforma $PF/$ANNO$([ "$FT" = 0 ] || echo " e fattura $FT/$ANNO") con storico e pagamenti."
+  else
+    echo "Tolgo proforma $PF/$ANNO, fattura $FT/$ANNO e nota di credito $NC/$ANNO con storico e pagamenti."
+  fi
+  echo "I contatori tornano a: proforme $((PF - 1))$([ "$FT" = 0 ] || echo ", fatture $((FT - 1))")$([ "$NC" = 0 ] || echo ", note di credito $((NC - 1))"). Il servizio si ferma per circa un minuto."
   conferma TOGLI
   printf '%s' "$task" > "$D/task"
   mkdir -p "$STATO"
   cp "$D/task" "$STATO/togli-prova.task"
-  distacca "$ANNO" "$PF" "$FT"
+  printf '%s' "$task_nc" > "$STATO/togli-prova.task-nc"
+  distacca "$ANNO" "$PF" "$FT" "$NC"
 }
 
 esegui() {
-  local task i
+  local task task_nc="" i
   inizia_esecuzione
   task=$(cat "$STATO/togli-prova.task")
   [[ "$task" =~ ^[A-Za-z0-9_-]{1,40}$ ]] || ferma "task non valida"
+  if [ "$NC" != 0 ]; then
+    task_nc=$(cat "$STATO/togli-prova.task-nc")
+    [[ "$task_nc" =~ ^[A-Za-z0-9_-]{1,40}$ ]] || ferma "task della nota di credito non valida"
+  fi
   backup_adesso
   echo "== fermo il servizio"
   SPENTO=1
@@ -121,7 +144,7 @@ esegui() {
   [ ! -s "$D/pods" ] || ferma "il servizio non si ferma"
   echo "== tolgo i documenti e riporto i contatori (una sola transazione)"
   metti_sql togli_scrivi.sql togli-scrivi-testa.sql togli-controlli.sql togli-scrivi-coda.sql
-  compila "$task" togli_scrivi.sql
+  compila "$task" togli_scrivi.sql "$task_nc"
   SCRIVENDO=1
   if ! job_sql togli_scrivi.sql; then
     ferma "non ho tolto nulla (la transazione è annullata). $(grep -o 'RIFIUTO: .*' <<<"$LOG" | sed -n 1p)"
@@ -129,7 +152,7 @@ esegui() {
   SCRIVENDO=0
   CAMBIATO=1
   metti_sql togli_verifica.sql togli-verifica.sql
-  compila "$task" togli_verifica.sql
+  compila "$task" togli_verifica.sql "$task_nc"
   if ! (SOFT=1; verifica_sql togli_verifica.sql); then
     esito "ESITO: PARZIALE $OP $TAG: documenti tolti, ma la verifica dopo non è OK. Il servizio si riaccende. Incolla tutto." 3
   fi
@@ -140,7 +163,10 @@ esegui() {
     case "$BLOCCO" in numeri | campi) esito "$(testo_numerazione "$BLOCCO")" 5 ;; esac
     esito "ESITO: PARZIALE $OP $TAG: documenti tolti e verificati, ma il servizio non risulta pronto. Controlla dal Mac con scripts/rilascio/verifica.sh." 3
   fi
-  esito "ESITO: OK togli-prova: tolta la proforma $PF/$ANNO$([ "$FT" = 0 ] || echo " e la fattura $FT/$ANNO"). La prossima proforma sarà la $PF$([ "$FT" = 0 ] || echo ", la prossima fattura la $FT")." 0
+  if [ "$NC" = 0 ]; then
+    esito "ESITO: OK togli-prova: tolta la proforma $PF/$ANNO$([ "$FT" = 0 ] || echo " e la fattura $FT/$ANNO"). La prossima proforma sarà la $PF$([ "$FT" = 0 ] || echo ", la prossima fattura la $FT")." 0
+  fi
+  esito "ESITO: OK togli-prova: tolte la proforma $PF/$ANNO, la fattura $FT/$ANNO e la nota di credito $NC/$ANNO. La prossima proforma sarà la $PF, la prossima fattura la $FT, la prossima nota di credito la $NC." 0
 }
 
 case "${1:-}" in
