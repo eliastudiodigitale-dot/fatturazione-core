@@ -602,6 +602,9 @@ button.hbb:hover{background:var(--hov)}button.hbb.on{background:var(--accSoft)}
 #modale .sc2{background:var(--sup);border:1px solid var(--line2);border-radius:12px;padding:22px;width:min(580px,100%);box-shadow:var(--sh3);animation:pop-big .18s cubic-bezier(.2,.8,.2,1)}
 #modale h3{font-size:17px;margin-bottom:14px}
 /* Popup dell'OTP (#213): sopra ogni altra cosa, senza toccare ciò che c'è sotto. «opaco»: sessione finita, i dati non restano visibili. */
+.uscita{position:fixed;inset:0;z-index:200;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:16px;background:var(--bg);text-align:center}
+.uscita p{margin:0}
+.uscita .az{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
 #otp{position:fixed;inset:0;z-index:120;display:flex;overflow:auto;padding:12px;background:rgba(11,14,19,.55);animation:vela .15s ease-out}
 #otp.opaco{background:var(--bg);animation:none}
 #otp[hidden],#otp [hidden]{display:none}
@@ -792,6 +795,7 @@ svg.ch.gx .hit[data-clic]{cursor:pointer}
 .pf-t .btn[disabled]{opacity:.6;cursor:not-allowed}
 .pf-st{margin:0;min-height:22px;font-size:14px}
 .pf-st:focus{outline:none}
+.pf-passi{margin:0;padding-left:18px;font-size:14px}
 .pf-er{margin:0;font-size:14px;color:var(--redInk)}
 .pf-er:empty{display:none}
 #modale textarea#pf-note{width:100%;min-height:120px;resize:vertical}

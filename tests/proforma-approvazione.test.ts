@@ -5,13 +5,14 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import type pg from 'pg';
 import { ErroreClickUp, type CampoLista } from '../src/clickup.js';
 import { firma } from '../src/dashboard-auth.js';
+import { creaClienteEmailFinto } from '../src/email-brevo.js';
 import { contestoEmissione } from '../src/emissione.js';
 import { creaGotenberg } from '../src/gotenberg.js';
 import { provaLockDocumento } from '../src/lock-documento.js';
 import { pdfPerInvio, refProforma, refVocePf, type DepsApprovazione, type VocePf } from '../src/proforma-approvazione.js';
 import { transitoProcesso } from '../src/transito.js';
 import { FONTI_INTERNE, giroWorker } from '../src/worker.js';
-import { ClickUpFinto, admin, cfgConListe, cfgTest, costruisci, logCatturato, logMuto, notificheFinte, poolApp, svuota } from './helpers.js';
+import { ClickUpFinto, STATI_DOCUMENTI, admin, cfgConListe, cfgTest, costruisci, logCatturato, logMuto, notificheFinte, poolApp, svuota } from './helpers.js';
 
 const pool = poolApp();
 afterAll(async () => {
@@ -37,6 +38,8 @@ const ENV = {
   CLICKUP_LIST_ID_PROFORMA: DOC,
   CLICKUP_LIST_ID_CLIENTI: CLIENTI,
   PROFORME_FLUSSO_ATTIVO: 'true',
+  BREVO_API_KEY: 'chiave-brevo-di-prova',
+  EMAIL_MITTENTE: 'fatture@studio-prova.example',
 };
 const adesso = () => Math.floor(Date.now() / 1000);
 /** Cookie di sessione firmato. `authTime`: undefined = login di 30 secondi fa; null = nessun auth_time; un numero = quell'istante. */
@@ -96,6 +99,7 @@ async function salvaStudio() {
 
 function scenario(o: { senzaRel?: boolean; senzaCliente?: boolean; senzaPub?: boolean } = {}) {
   const finto = new ClickUpFinto();
+  finto.statiPerLista.set(DOC, STATI_DOCUMENTI);
   finto.campiPerLista.set(LISTA, CAMPI(o));
   finto.campiPerLista.set(CLIENTI, CAMPI_CLIENTI());
   finto.campiPerLista.set(DOC, CAMPI_DOC(o));
@@ -140,13 +144,15 @@ async function monta(o: { clickup?: ClickUpFinto; env?: Record<string, string | 
   if (o.salvaStudio !== false) await salvaStudio();
   const finto = o.clickup ?? scenario();
   const g = gotenbergFinto();
-  const r = await costruisci({ pool: o.pool ?? pool, cfg: cfgConListe({ ...ENV, ...o.env }, LISTE), clickup: finto, sbloccato: o.sbloccato, logger: o.logger, dashboard: { gotenbergFetch: g.fetchFn } });
-  return { ...r, finto, g, cfg: cfgConListe({ ...ENV, ...o.env }, LISTE) };
+  const email = creaClienteEmailFinto();
+  const r = await costruisci({ pool: o.pool ?? pool, cfg: cfgConListe({ ...ENV, ...o.env }, LISTE), clickup: finto, sbloccato: o.sbloccato, logger: o.logger, dashboard: { gotenbergFetch: g.fetchFn, email } });
+  return { ...r, finto, g, email, cfg: cfgConListe({ ...ENV, ...o.env }, LISTE) };
 }
 type Montato = Awaited<ReturnType<typeof monta>>;
 const approva = (m: Montato, id = 'p1', headers: Record<string, string> = OWNER) => m.app.inject({ method: 'POST', url: `${P}/${id}/approva`, headers, payload: {} });
 const rifiuta = (m: Montato, id = 'p1', headers: Record<string, string> = OWNER) => m.app.inject({ method: 'POST', url: `${P}/${id}/rifiuta`, headers, payload: {} });
-const note = (m: Montato, testo: string, id = 'p1', headers: Record<string, string> = OWNER) => m.app.inject({ method: 'POST', url: `${P}/${id}/note`, headers, payload: { testo } });
+const riprova = (m: Montato, payload: object, id = 'p1', headers: Record<string, string> = OWNER) => m.app.inject({ method: 'POST', url: `${P}/${id}/riprova-email`, headers, payload });
+const conNote = (m: Montato, note: string, id = 'p1', headers: Record<string, string> = OWNER) => m.app.inject({ method: 'POST', url: `${P}/${id}/approva`, headers, payload: { note } });
 const documenti = async () => (await admin.query(`SELECT numero, anno, stato, clickup_task_id, totale::text AS totale FROM documenti ORDER BY id`)).rows;
 const contatore = async () => (await admin.query(`SELECT ultimo FROM contatori`)).rows[0]?.ultimo;
 const REF = refProforma('p1');
@@ -182,14 +188,18 @@ async function tuttoIlDb(): Promise<string> {
 }
 
 describe('permessi e guardie', () => {
-  it('senza sessione 401; amministrazione e assistenza 403 su approva, rifiuta e note; senza CSRF 403; ClickUp mai toccato', async () => {
+  it('senza sessione 401; amministrazione e assistenza 403 su approva, rifiuta e riprova email; senza CSRF 403; ClickUp mai toccato', async () => {
     const m = await monta();
     for (const az of ['approva', 'rifiuta']) {
       expect((await m.app.inject({ method: 'POST', url: `${P}/p1/${az}`, headers: { 'x-richiesta': 'portale' }, payload: {} })).statusCode).toBe(401);
       expect((await m.app.inject({ method: 'POST', url: `${P}/p1/${az}`, headers: { cookie: OWNER.cookie }, payload: {} })).statusCode).toBe(403); // niente intestazione CSRF
       for (const h of [AMM, ASS]) expect((await m.app.inject({ method: 'POST', url: `${P}/p1/${az}`, headers: h, payload: {} })).statusCode).toBe(403);
     }
-    for (const h of [AMM, ASS]) expect((await note(m, 'x', 'p1', h)).statusCode).toBe(403);
+    for (const h of [AMM, ASS]) {
+      expect((await riprova(m, { ultimo: null }, 'p1', h)).statusCode).toBe(403);
+      expect((await m.app.inject({ method: 'GET', url: `${P}/email-da-riprovare`, headers: h })).statusCode).toBe(403);
+    }
+    expect((await riprova(m, { ultimo: null }, 'p1', OWNER_VECCHIO)).statusCode).toBe(401);
     expect(m.finto.chiamate).toBe(0);
     expect(await documenti()).toEqual([]);
     expect(await contatore()).toBeUndefined();
@@ -262,7 +272,7 @@ describe('Approva', () => {
     const r = await approva(m);
     expect(r.statusCode).toBe(200);
     const e = r.json();
-    expect(e).toMatchObject({ stato: 'creato', ripresa: false, gia_completa: false, pdf_pronto: true });
+    expect(e).toMatchObject({ stato: 'creato', ripresa: false, gia_completa: false, pdf_pronto: false, email: { esito: 'inviata' } });
     const numero = `1/${e.anno}`;
     expect(e.numero).toBe(numero);
     // DB: un documento 'creato' con l'id della task, totale 970
@@ -275,7 +285,8 @@ describe('Approva', () => {
     const t = m.finto.task.get(e.task_id)!;
     expect(t.lista).toBe(DOC);
     expect(t.t!.nome).toBe(`F-Render Villa Bianchi-${e.anno}`);
-    expect(t.t!.stato).toBeUndefined(); // "pf inviata" solo in P4: stato predefinito della lista
+    expect(t.t!.stato).toBe('pf inviata'); // nasce già "Da pagare" (#219)
+    expect(m.email.inviate).toHaveLength(1);
     const valore = (id: string) => t.t!.campi.find((c) => c.id === id)?.value;
     expect(valore('campo-chiave')).toBe(`proforma|${e.anno}|1`);
     expect(valore('campo-nr-p')).toBe(1);
@@ -298,9 +309,10 @@ describe('Approva', () => {
     expect(m.g.st.html[0]).toContain(`<span class="num">${numero.replace('/', ' / ')}</span>`);
     expect(m.g.st.html[0]).not.toContain('class="anteprima"');
     expect(m.g.st.html[0]).toContain('<div class="box"></div>'); // riquadro delle note vuoto: le note vanno solo nell'email (#109)
-    const voce = transitoProcesso.leggi<VocePf>(refVocePf(REF))!;
-    expect(Buffer.from(voce.pdf!, 'base64').toString()).toBe('%PDF-1.4 finto');
-    expect(voce.nomeFile).toBe(`Mario_Rossi_Srl-PF1-${e.anno}.pdf`);
+    // lo stesso PDF va in allegato all'email, poi sparisce dalla RAM
+    expect(Buffer.from(m.email.inviate[0]!.allegati![0]!.base64, 'base64').toString()).toBe('%PDF-1.4 finto');
+    expect(m.email.inviate[0]!.allegati![0]!.nome).toBe(`Mario_Rossi_Srl-PF1-${e.anno}.pdf`);
+    expect(transitoProcesso.leggi<VocePf>(refVocePf(REF))).toBeUndefined();
     expect(transitoProcesso.ha(REF)).toBe(false); // cliente e righe cancellati a fine procedura
     // registro: numero, anno, tipo; nessun nome
     const audit = (await admin.query(`SELECT chi, azione, oggetto, business, dettagli FROM audit_log WHERE azione = 'proforma.approvata'`)).rows;
@@ -697,37 +709,38 @@ describe('Rifiuta', () => {
 });
 
 describe('note al cliente (solo in RAM, #109)', () => {
-  it('prima dell’approvazione 409; poi si salvano in RAM cifrata, restano col PDF, non vanno nel DB né nel PDF; vuoto = nessuna nota', async () => {
+  it('con l’email partita: note nel corpo, mai nel PDF né nel DB, e poi tolte dalla RAM', async () => {
     const m = await monta();
-    expect((await note(m, NOTA)).statusCode).toBe(409);
-    await approva(m);
-    const r = await note(m, `${NOTA}\nsecondo rigo\tcon tabulazione`);
-    expect(r.statusCode).toBe(200);
-    expect(r.json()).toMatchObject({ salvate: true });
-    const voce = transitoProcesso.leggi<VocePf>(refVocePf(REF))!;
-    expect(voce.note).toBe(`${NOTA}\nsecondo rigo\tcon tabulazione`);
-    expect(voce.pdf).toBeDefined(); // le note non cancellano il PDF
-    expect(m.g.st.html.join('')).not.toContain(NOTA); // mai nel PDF
+    expect((await conNote(m, `${NOTA}\nsecondo rigo\tcon tabulazione`)).statusCode).toBe(200);
+    expect(m.email.inviate).toHaveLength(1);
+    expect(m.email.inviate[0]!.testo).toContain(NOTA);
+    expect(m.g.st.html.join('')).not.toContain(NOTA);
     expect(await tuttoIlDb()).not.toContain(NOTA);
-    // il worker toglie `<ref>`, non `<ref>|pf`
-    transitoProcesso.togli(REF);
-    expect(transitoProcesso.leggi<VocePf>(refVocePf(REF))?.note).toBeDefined();
-    const v = await note(m, '   ');
-    expect(v.statusCode).toBe(200);
-    expect(transitoProcesso.leggi<VocePf>(refVocePf(REF))!.note).toBeUndefined();
-    expect(transitoProcesso.leggi<VocePf>(refVocePf(REF))!.pdf).toBeDefined();
+    expect(transitoProcesso.leggi<VocePf>(refVocePf(REF))).toBeUndefined();
     await m.app.close();
   });
 
-  it('troppo lunghe o con caratteri di controllo: 400; non serve il login recente', async () => {
+  it('con l’email non partita le note restano in RAM cifrata col PDF, per "Riprova email"', async () => {
     const m = await monta();
-    await approva(m);
-    expect((await note(m, 'x'.repeat(2001))).statusCode).toBe(400);
-    expect((await note(m, 'ok\u0001no')).statusCode).toBe(400);
-    expect((await note(m, 'ok no')).statusCode).toBe(400);
-    expect((await note(m, 'x'.repeat(2000))).statusCode).toBe(200);
-    expect((await note(m, 'nota', 'p1', OWNER_VECCHIO)).statusCode).toBe(200);
-    expect((await m.app.inject({ method: 'POST', url: `${P}/p1/note`, headers: OWNER, payload: {} })).statusCode).toBe(400); // testo obbligatorio
+    m.email.fallisci('rifiutata');
+    const r = await conNote(m, NOTA);
+    expect(r.statusCode).toBe(200);
+    expect(r.json().email).toMatchObject({ esito: 'fallita' });
+    transitoProcesso.togli(REF); // il worker toglie `<ref>`, non `<ref>|pf`
+    const voce = transitoProcesso.leggi<VocePf>(refVocePf(REF))!;
+    expect(voce.note).toBe(NOTA);
+    expect(voce.pdf).toBeDefined();
+    expect(await tuttoIlDb()).not.toContain(NOTA);
+    expect((await riprova(m, { ultimo: r.json().email.ultimo })).json().email.esito).toBe('inviata');
+    expect(m.email.inviate[0]!.testo).toContain(NOTA);
+    await m.app.close();
+  });
+
+  it('troppo lunghe o con caratteri di controllo: 400 e nessun numero', async () => {
+    const m = await monta();
+    for (const t of ['x'.repeat(2001), 'ok\u0001no', 'ok\u2028no']) expect((await conNote(m, t)).statusCode).toBe(400);
+    expect(await contatore()).toBeUndefined();
+    expect((await conNote(m, 'x'.repeat(2000))).statusCode).toBe(200);
     await m.app.close();
   });
 });
@@ -735,8 +748,8 @@ describe('note al cliente (solo in RAM, #109)', () => {
 describe('PDF per l’invio (P4)', () => {
   it('con la voce in RAM usa quella; dopo un riavvio (voce persa) rigenera lo stesso documento da ClickUp, con le note vuote', async () => {
     const m = await monta();
-    await approva(m);
-    await note(m, NOTA);
+    m.email.fallisci('rifiutata');
+    await conNote(m, NOTA);
     const deps: DepsApprovazione = {
       portale: m.portale!,
       pool,
@@ -777,8 +790,8 @@ describe('nessun dato dei clienti fuori da ClickUp', () => {
     m.g.st.ok = false;
     await approva(m);
     m.g.st.ok = true;
-    await approva(m);
-    await note(m, NOTA);
+    m.email.fallisci('rifiutata');
+    await conNote(m, NOTA);
     await rifiuta(m, 'p2');
     const tutto = [await tuttoIlDb(), righe.join('\n'), JSON.stringify(m.notif.lista)].join('\n');
     for (const s of SENSIBILI) expect(tutto, s).not.toContain(s);

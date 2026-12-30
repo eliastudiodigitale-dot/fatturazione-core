@@ -193,10 +193,13 @@ describe('quota, cache e guasti di ClickUp', () => {
     };
     const { app: a } = await app({ clickup: finto });
     await a.inject({ method: 'GET', url: URL, headers: OWNER });
+    // La prova dei livelli delle sottotask parte di lato, in corsia di sfondo: qui fa una sola lettura (la lista, senza nipoti).
+    await new Promise((r) => setTimeout(r, 30));
+    expect(finto.campioneListaChiamate).toBe(1);
     expect(finto.ultimiFiltri).toMatchObject({ campi: [{ campoId: 'f-pf', valore: true }], soloPadri: true, archiviate: false });
-    expect(finto.perCategoria.background).toBe(0);
+    expect(finto.perCategoria.background).toBe(1); // solo la prova dei livelli
     expect(elenchi).toBe(1);
-    expect(finto.chiamate).toBeLessThanOrEqual(4); // campi, elenco filtrato, nome dello spazio (x2: campi Business e nome)
+    expect(finto.chiamate - finto.campioneListaChiamate).toBeLessThanOrEqual(4); // campi, elenco filtrato, nome dello spazio (x2: campi Business e nome)
     // Elenco, badge e ricarica della pagina entro 3 minuti: l'elenco (la richiesta costosa) non si rilegge. Campi e nome dello spazio hanno la loro
     // cache di 3 minuti nel client vero (non nel finto).
     await a.inject({ method: 'GET', url: URL, headers: OWNER });

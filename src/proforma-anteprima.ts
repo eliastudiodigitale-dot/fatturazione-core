@@ -4,16 +4,17 @@
 // (5) i dati del cliente dalla scheda in CLIENTI, letta al momento; (6) htmlProforma.
 // Niente viene salvato: né nel DB, né nei log, né su disco, né in cache (#59, #74, #97). Nei log e negli avvisi finiscono solo codici di problema e id di
 // task, mai nomi, importi o altri dati del cliente. Il numero è quello provvisorio dell'elenco (B1, B2…): il numero reale lo assegna l'approvazione (P3).
+import { createHmac } from 'node:crypto';
 import type { Config } from './config.js';
 import type { Interrogabile } from './db.js';
 import type { Notificatore } from './notifiche.js';
 import { campiAffidabili as campiClienteAffidabili, scopriCampiCliente, type ChiaveCampoCliente } from './clickup-campi.js';
-import { ErroreClickUp, type TaskDettaglio } from './clickup.js';
-import type { PortaleClickUp } from './clickup-cache.js';
-import { htmlProforma, type ClienteProforma } from './proforma-html.js';
+import { ErroreClickUp, type SottotaskLetta, type TaskCrm, type TaskDettaglio } from './clickup.js';
+import { clickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
+import { htmlProforma, type ClienteProforma, type RigaProforma, type TotaliProforma } from './proforma-html.js';
 import { figliDiretti, ProblemaProforma, righeETotali, sottotaskSecondoLivello, totaliProgetto, MAX_SOTTOTASK_LIVELLO2, type CodiceProblemaProforma, type Livello2, type RisultatoRighe } from './proforma-righe.js';
-import { leggiProformeDaApprovare, scopriCampiProgetto, selezionaProgetti, type CampiProgetto, type FonteProforme } from './proforme-da-approvare.js';
-import { ETICHETTE_STUDIO, leggiStudio } from './studio.js';
+import { leggiProformeDaApprovare, normNome, scopriCampiProgetto, selezionaProgetti, type CampiProgetto, type FonteProforme } from './proforme-da-approvare.js';
+import { ETICHETTE_STUDIO, leggiStudio, type StudioLetto } from './studio.js';
 
 export type CodiceAnteprima =
   | CodiceProblemaProforma
@@ -25,7 +26,7 @@ export type CodiceAnteprima =
   | 'cliente_campi_non_affidabili';
 
 /** `avviso`: non blocca e non sta nel documento. */
-export type EsitoAnteprima = { ok: true; html: string; avviso?: string } | { ok: false; stato: 404 | 409 | 422; codice: CodiceAnteprima; messaggio: string; mancanti?: string[] };
+export type EsitoAnteprima = { ok: true; html: string; avviso?: string; /** Impronta di ciò che si vede (con `chiave`). */ impronta?: string } | { ok: false; stato: 404 | 409 | 422; codice: CodiceAnteprima; messaggio: string; mancanti?: string[] };
 
 export const MESSAGGI: Record<CodiceAnteprima, { stato: 404 | 409 | 422; testo: string }> = {
   flusso_non_attivo: { stato: 409, testo: 'Il flusso proforme è spento o non configurato (Impostazioni > Variabili).' },
@@ -54,6 +55,18 @@ export interface DepsAnteprima {
   notif: Pick<Notificatore, 'anomalia'>;
   /** Per le prove. */
   ora?: () => Date;
+  /** Chiave dell'impronta di ciò che si vede (la stessa di ContestoEmissione): senza, l'anteprima non la dà. */
+  chiave?: Buffer;
+  /** Solo conteggi e codici: mai nomi o importi. */
+  log?: LogRighe;
+}
+
+/**
+ * Impronta HMAC degli ingressi del documento, senza numero, data e nonce: Approva la ricalcola sui dati appena letti e, se è diversa da quella
+ * dell'anteprima, non consuma nessun numero. Non si può risalire al contenuto senza la chiave.
+ */
+export function improntaAnteprima(chiave: Buffer, studio: StudioLetto, cliente: ClienteProforma, righe: RigaProforma[], totali: TotaliProforma): string {
+  return createHmac('sha256', chiave).update('anteprima-proforma-v1\0').update(JSON.stringify([studio.dati, studio.logo, cliente, righe, totali])).digest('base64url');
 }
 
 export const AVVISO_SOMMA = 'La somma delle righe non coincide con il «Firmato per» del progetto.';
@@ -112,19 +125,76 @@ export async function leggiCliente(portale: PortaleClickUp, crm: Config['crm'], 
   };
 }
 
+export interface LogRighe {
+  info?(o: object, msg: string): void;
+}
+
+/** Perché una sottotask di 2° livello si rilegge da sola (nel log solo il codice). */
+type MotivoSingola = 'livelli_non_provati' | 'insieme_non_leggibile' | 'assente' | 'diversa' | 'campi_vuoti' | 'descrizione_assente' | 'figli_diversi';
+
+/** La sottotask com'è nel progetto (`p`) e nella lettura d'insieme (`t`) è la stessa, con i campi che contano e la descrizione. */
+function confronta(p: TaskCrm, t: SottotaskLetta | undefined, idFirmato: string | undefined): MotivoSingola | undefined {
+  if (!t) return 'assente';
+  if (t.parent !== p.parent || t.archiviata || p.archiviata) return 'diversa';
+  if (Object.keys(p.campi).length === 0 || Object.keys(t.campi).length === 0) return 'campi_vuoti';
+  const firmato = (x: TaskCrm) => JSON.stringify((idFirmato ? x.campi[idFirmato] : null) ?? null);
+  if (firmato(p) !== firmato(t) || normNome(p.stato.nome) !== normNome(t.stato.nome)) return 'diversa';
+  if (!t.conDescrizione) return 'descrizione_assente';
+  return undefined;
+}
+
+/** La sottotask di 2° livello costruita dalle due letture d'insieme (importi e stati dal progetto, descrizioni dall'altra), oppure il motivo per cui no. */
+function daInsieme(progetto: TaskDettaglio, c: TaskCrm, insieme: Map<string, SottotaskLetta>, idFirmato: string | undefined): Livello2 | MotivoSingola {
+  const t = insieme.get(c.id);
+  const motivo = confronta(c, t, idFirmato);
+  if (motivo) return motivo;
+  const inP = progetto.sottotask.filter((f) => f.parent === c.id);
+  const idInP = new Set(inP.map((f) => f.id));
+  if ([...insieme.values()].some((f) => f.parent === c.id && !idInP.has(f.id))) return 'figli_diversi';
+  const figli: TaskCrm[] = [];
+  for (const f of inP) {
+    const altra = insieme.get(f.id);
+    if (confronta(f, altra, idFirmato)) return 'figli_diversi';
+    figli.push({ ...f, descrizione: altra!.descrizione });
+  }
+  return { task: { ...c, descrizione: t!.descrizione, lista: progetto.lista, archiviata: false, sottotask: [] }, figli };
+}
+
 /**
- * Righe e totali del progetto: le sottotask di 2° livello si rileggono una per una da ClickUp (campi, descrizione e figli propri), senza cache.
+ * Righe e totali del progetto. Le sottotask di 2° livello si prendono dalla lettura del progetto e da quella d'insieme (`sottotaskDi`); quando una
+ * delle due non basta a fidarsi (mancanze o differenze, anche nei figli) quella sottotask si rilegge da sola, come sempre. Nessuna cache.
  * Lancia ProblemaProforma (fail closed, #105.4); i guasti di ClickUp risalgono come eccezioni.
  */
-export async function leggiRighe(portale: PortaleClickUp, progetto: TaskDettaglio, { ids, doppi }: Pick<CampiProgetto, 'ids' | 'doppi'>): Promise<RisultatoRighe> {
+export async function leggiRighe(portale: PortaleClickUp, progetto: TaskDettaglio, { ids, doppi }: Pick<CampiProgetto, 'ids' | 'doppi'>, log?: LogRighe): Promise<RisultatoRighe> {
   totaliProgetto(progetto, ids, doppi);
   const sotto = sottotaskSecondoLivello(progetto);
   if (sotto.length > MAX_SOTTOTASK_LIVELLO2) throw new ProblemaProforma('troppe_sottotask');
+  const idLivello2 = new Set(sotto.map((t) => t.id));
+  if (progetto.sottotask.some((t) => t.parent !== null && idLivello2.has(t.parent))) portale.segnaLivelliProvati();
+  let insieme: Map<string, SottotaskLetta> | undefined;
+  let senza: MotivoSingola = 'livelli_non_provati';
+  if (sotto.length > 0 && portale.livelliProvati()) {
+    try {
+      insieme = new Map((await portale.sottotaskDi(progetto.id)).map((t) => [t.id, t]));
+    } catch (e) {
+      // Un rifiuto o una forma inattesa: si legge tutto una per una. ClickUp che non risponde è un errore, non un ripiego.
+      if (!(e instanceof ErroreClickUp) || clickUpNonDisponibile(e)) throw e;
+      senza = 'insieme_non_leggibile';
+    }
+  }
   const livello2: Livello2[] = [];
+  const singole: Partial<Record<MotivoSingola, number>> = {};
   for (const c of sotto) {
+    const r = insieme ? daInsieme(progetto, c, insieme, ids.firmatoPer) : senza;
+    if (typeof r !== 'string') {
+      livello2.push(r);
+      continue;
+    }
+    singole[r] = (singole[r] ?? 0) + 1;
     const task = await portale.taskDiretta(c.id);
     if (!task.archiviata) livello2.push({ task, figli: figliDiretti(progetto, task) });
   }
+  if (Object.keys(singole).length > 0) log?.info?.({ evento: 'proforma_sottotask_singole', singole }, 'proforma: sottotask rilette una per una');
   return righeETotali(progetto, livello2, ids, doppi);
 }
 
@@ -161,11 +231,12 @@ export async function anteprimaProforma(deps: DepsAnteprima, taskId: string, o: 
 
   try {
     // 3. Sottotask di 2° livello, ciascuna riletta per intero; righe dalle "done", totale da valorepf.
-    const { righe, totali, sommaNonCoincide } = await leggiRighe(portale, progetto, campi);
+    const { righe, totali, sommaNonCoincide } = await leggiRighe(portale, progetto, campi, deps.log);
     // 4. Il cliente dalla sua scheda.
     const { cliente } = await leggiCliente(portale, cfg.crm, ammesso.clienteId);
     const html = htmlProforma({ studio: studio.dati, logo: studio.logo, cliente, righe, totali, numero: voce.numero, anteprima: true, data: ora() }, { nonce: o.nonce });
-    return { ok: true, html, ...(sommaNonCoincide ? { avviso: AVVISO_SOMMA } : {}) };
+    const impronta = deps.chiave ? improntaAnteprima(deps.chiave, studio, cliente, righe, totali) : undefined;
+    return { ok: true, html, ...(sommaNonCoincide ? { avviso: AVVISO_SOMMA } : {}), ...(impronta ? { impronta } : {}) };
   } catch (e) {
     if (e instanceof ProblemaProforma || e instanceof ProblemaCliente) return segnala(e.codice);
     throw e;

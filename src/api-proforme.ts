@@ -1,7 +1,7 @@
 // API del portale: proforme da approvare (flusso proforme P1 e P2, #103, #105). Solo owner (permesso `proforme`). Registrata da registraOperativo (src/dashboard-api.ts).
 // Legge al momento da ClickUp con lo strato del portale (corsia interattiva, cache in RAM di 3 minuti, #65, #87): i progetti con la casella "proforma"
 // vera. Nessun dato nel DB, nei log o su disco (#59, #74, #97). P2: anteprima del documento (HTML identico al PDF, generato in RAM, mostrato in un iframe
-// sandbox della pagina); P3: approvazione, rifiuto e note al cliente (src/proforma-approvazione.ts, #110).
+// sandbox della pagina); P3: approvazione con email, "Riprova email" e rifiuto (src/proforma-approvazione.ts, src/proforma-invio.ts, #110, #219), con l'avanzamento a passi.
 // Guasti di ClickUp: 502 `clickup_non_disponibile` (error handler di src/app.ts); un problema di una lista (campi, id) è un esito della lista, non un errore.
 import type { FastifyInstance } from 'fastify';
 import type { DepsOperativo } from './dashboard-api.js';
@@ -9,7 +9,9 @@ import { consenti, ctx, type Guardie } from './api-comune.js';
 import { richiediOtpRecente } from './dashboard-auth.js';
 import { contestoEmissione } from './emissione.js';
 import { creaGotenberg } from './gotenberg.js';
-import { approvaProforma, rifiutaProforma, salvaNote, NOTE_MAX, type DepsApprovazione, type Richiedente } from './proforma-approvazione.js';
+import { rifiutaProforma, NOTE_MAX, type DepsApprovazione, type Richiedente } from './proforma-approvazione.js';
+import { creaAvanzamento, type Avanzamento } from './proforma-avanzamento.js';
+import { ErroreCrm } from './crm-ops.js';
 import { ErroreClickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
 import { ErroreCodaClickUpPiena } from './clickup.js';
 import { guasto, testoDi } from './clienti-documenti.js';
@@ -20,7 +22,7 @@ import { anteprimaProforma } from './proforma-anteprima.js';
 import { escapeHtml } from './proforma-html.js';
 import { obj, testoOVuoto } from './api-comune.js';
 import { creaClienteEmail } from './email-brevo.js';
-import { elencaDaInviare, inviaProforma, type DocumentoDaInviare } from './proforma-invio.js';
+import { approvaEInvia, elencaDaRiprovare, riprovaEmail, type EmailDaRiprovare, type RichiestaRiprova } from './proforma-invio.js';
 import { randomBytes } from 'node:crypto';
 
 const P = '/dashboard/api/proforme';
@@ -85,13 +87,13 @@ export interface RispostaDaApprovare {
   vecchio: boolean;
 }
 
-export interface RispostaDaInviare {
+export interface RispostaDaRiprovare {
   attivo: boolean;
   configurato: boolean;
-  /** Brevo è configurato (chiave e mittente): se no, "Invia email" non può funzionare e il portale lo dice. */
+  /** Brevo è configurato (chiave e mittente): se no, non si può approvare né riprovare e il portale lo dice. */
   email_configurata: boolean;
   totale: number;
-  documenti: DocumentoDaInviare[];
+  documenti: EmailDaRiprovare[];
   vecchio: boolean;
 }
 
@@ -139,15 +141,17 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
     return { attivo: cfg.attivo, configurato: true, totale: r.bozze.length, bozze: r.bozze, liste: r.liste, vecchio: r.vecchio };
   });
 
-  // Avvisi non bloccanti dell'ultima anteprima (#193): fuori dal documento, che resta identico al PDF. Solo id della task e una frase fissa, in RAM.
-  const avvisiAnteprima = new Map<string, string>();
+  const ctxEmissione = contestoEmissione(deps.cfg, deps.transito);
+  const avanzamento = creaAvanzamento();
+  // Dell'ultima anteprima, fuori dal documento (che resta identico al PDF): l'avviso non bloccante (#193) e l'impronta di ciò che si è visto. In RAM.
+  const viste = new Map<string, { avviso: string | null; impronta: string | null }>();
   app.get<{ Params: { taskId: string } }>(
     `${P}/:taskId/anteprima/avviso`,
     { preHandler: lettura, schema: { params: obj({ taskId: taskIdSchema }, ['taskId']) } },
     async (req, reply) => {
       accesso(req);
       reply.header('Cache-Control', 'no-store');
-      return { avviso: avvisiAnteprima.get(req.params.taskId) ?? null };
+      return viste.get(req.params.taskId) ?? { avviso: null, impronta: null };
     },
   );
 
@@ -166,12 +170,16 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
         if (json) return reply.code(stato).header('Cache-Control', 'no-store').send({ errore: codice, messaggio, ...(mancanti ? { mancanti } : {}) });
         return reply.code(stato).headers(intestazioni).send(paginaErrore(nonce, messaggio, codice, mancanti));
       };
-      avvisiAnteprima.delete(req.params.taskId);
+      viste.delete(req.params.taskId);
       if (!deps.clickup) return fallimento(409, 'flusso_non_attivo', 'ClickUp non è configurato: il flusso proforme non può funzionare.');
       let esito;
+      avanzamento.azzera(req.params.taskId);
+      avanzamento.passo(req.params.taskId, 'anteprima', 'letture');
       try {
-        esito = await anteprimaProforma({ portale: deps.clickup, fonte: fonteDaPortale(deps.clickup, { conNomeCliente: false }), pool: deps.pool, cfg: deps.cfg, notif: deps.notif }, req.params.taskId, { nonce });
+        esito = await anteprimaProforma({ portale: deps.clickup, fonte: fonteDaPortale(deps.clickup, { conNomeCliente: false }), pool: deps.pool, cfg: deps.cfg, notif: deps.notif, chiave: ctxEmissione.chiave, log: req.log }, req.params.taskId, { nonce });
+        avanzamento.fine(req.params.taskId, 'anteprima', { ok: esito.ok, ...(esito.ok ? {} : { codice: esito.codice }) });
       } catch (e) {
+        avanzamento.fine(req.params.taskId, 'anteprima', { ok: false, codice: 'errore' });
         // ClickUp non risponde (502) o coda piena (503): lo stesso esito del resto del portale, ma leggibile dentro l'iframe.
         const stato = e instanceof ErroreClickUpNonDisponibile ? 502 : e instanceof ErroreCodaClickUpPiena ? 503 : 0;
         if (!stato) throw e;
@@ -179,10 +187,8 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
         return fallimento(stato, stato === 502 ? 'clickup_non_disponibile' : 'clickup_coda_piena', 'ClickUp non risponde: riprova tra poco.');
       }
       if (!esito.ok) return fallimento(esito.stato, esito.codice, esito.messaggio, esito.mancanti);
-      if (esito.avviso) {
-        if (avvisiAnteprima.size >= 200) avvisiAnteprima.clear();
-        avvisiAnteprima.set(req.params.taskId, esito.avviso);
-      }
+      if (viste.size >= 200) viste.clear();
+      viste.set(req.params.taskId, { avviso: esito.avviso ?? null, impronta: esito.impronta ?? null });
       // Nel log solo il fatto (mai nomi, importi o id del cliente).
       req.log.info({ evento: 'proforma_anteprima' }, 'anteprima proforma generata');
       return reply.code(200).headers(intestazioni).send(esito.html);
@@ -192,7 +198,11 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
   app.get(`${P}/da-approvare`, { preHandler: lettura }, async (req, reply) => {
     accesso(req);
     reply.header('Cache-Control', 'no-store');
-    if (cfg.attivo) rinfresca(req, listeProgetti());
+    if (cfg.attivo) {
+      rinfresca(req, listeProgetti());
+      // In corsia di sfondo e senza aspettarla: serve ad anteprima e Approva delle prossime volte.
+      void deps.clickup?.provaLivelli(listeProgetti().filter((l): l is string => Boolean(l)), req.log);
+    }
     return leggi(true);
   });
 
@@ -204,9 +214,11 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
     return { attivo: r.attivo, configurato: r.configurato, da_approvare: r.totale, vecchio: r.vecchio };
   });
 
-  // ------------------------------------------------------------ P3: approva, rifiuta, note (#110)
-  const ctxEmissione = contestoEmissione(deps.cfg, deps.transito);
+  // ------------------------------------------------------------ P3: approva, rifiuta, riprova email (#110, #219)
   const pdf = creaGotenberg({ url: cfg.gotenbergUrl, fetchFn: deps.gotenbergFetch });
+  // Chi invia le email: quello delle prove, oppure Brevo con la chiave della configurazione. Senza chiave nessuno (409 email_non_configurata).
+  const clienteEmail = (req: Parameters<typeof ctx>[0]) => deps.email ?? (deps.cfg.email ? creaClienteEmail({ apiKey: deps.cfg.email.apiKey, log: req.log }) : undefined);
+  const emailConfigurata = Boolean(deps.email ?? (deps.cfg.email?.apiKey && deps.cfg.email.mittente));
   const depsApprovazione = (req: Parameters<typeof ctx>[0]): DepsApprovazione => ({
     portale: deps.clickup!,
     pool: deps.pool,
@@ -221,29 +233,56 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
     return { ambito, sub: s.sub, ruoli: s.ruoli.join(','), rete: req.ip };
   };
   /** Controlli comuni delle scritture: permesso (solo owner), OTP degli ultimi 5 minuti (401 otp_richiesto, #112, #110.3), ClickUp configurato. */
-  const preparaScrittura = (req: Parameters<typeof ctx>[0], reply: { code(n: number): { send(b: unknown): unknown } }, azione: string, recente: boolean) => {
+  const preparaScrittura = (req: Parameters<typeof ctx>[0], reply: { code(n: number): { send(b: unknown): unknown } }, azione: string) => {
     consenti(ctx(req).p.proforme, azione);
-    if (recente) {
-      const r = richiediOtpRecente(req.sessione!);
-      if (r) return reply.code(r.stato).send(r.corpo);
-    }
+    const r = richiediOtpRecente(req.sessione!);
+    if (r) return reply.code(r.stato).send(r.corpo);
     if (!deps.clickup) return reply.code(409).send({ errore: 'ClickUp non è configurato: il flusso proforme non può funzionare.', codice: 'flusso_non_attivo' });
     return undefined;
   };
 
-  app.post<{ Params: { taskId: string } }>(
+  // Approva: numero, PDF, task "pf inviata" ed email, in una richiesta sola. Il corpo porta le note (facoltative, mai nel PDF) e l'impronta dell'anteprima.
+  app.post<{ Params: { taskId: string }; Body: { note?: string; impronta?: string } | undefined }>(
     `${P}/:taskId/approva`,
-    { preHandler: guardie.scrittura, schema: { params: obj({ taskId: taskIdSchema }, ['taskId']) } },
+    { preHandler: guardie.scrittura, schema: { params: obj({ taskId: taskIdSchema }, ['taskId']), body: obj({ note: testoOVuoto(NOTE_MAX), impronta: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$' } }) } },
     async (req, reply) => {
-      const no = preparaScrittura(req, reply, 'approvare le proforme', true);
+      const no = preparaScrittura(req, reply, 'approvare le proforme');
       if (no) return no;
       // Fail closed (#4): bloccato o stato del blocco ignoto = nessun numero.
       if (!deps.blocco || deps.blocco.bloccato) return reply.code(503).send({ errore: 'servizio in modalità bloccata: nessuna emissione consentita', codice: 'servizio_bloccato' });
-      const r = await approvaProforma(depsApprovazione(req), req.params.taskId, richiedente(req));
-      // Nel log solo numero e anno (mai nomi, importi, email o id del cliente).
-      req.log.info({ evento: 'proforma_approvata', numero: r.numero, ripresa: r.ripresa }, 'proforma approvata dal portale');
+      const id = req.params.taskId;
+      // I passi si scrivono solo da quando il lavoro ha il lock: chi aspetta in fila non cancella quelli di chi sta lavorando.
+      let cominciato = false;
+      let numeroVisto: string | undefined;
+      avanzamento.azzera(id);
+      const passo: DepsApprovazione['passo'] = (fase, numero) => {
+        cominciato = true;
+        numeroVisto = numero ?? numeroVisto;
+        avanzamento.passo(id, 'approva', fase, numero);
+      };
+      let r;
+      try {
+        r = await approvaEInvia({ ...depsApprovazione(req), email: clienteEmail(req), passo }, id, richiedente(req), { note: req.body?.note, impronta: req.body?.impronta });
+      } catch (e) {
+        if (cominciato) avanzamento.fine(id, 'approva', { ok: false, ...(numeroVisto ? { numero: numeroVisto } : {}), codice: e instanceof ErroreCrm ? String(e.extra?.codice ?? 'errore') : 'errore' });
+        throw e;
+      }
+      avanzamento.fine(id, 'approva', { ok: true, numero: r.numero, email: r.email.esito });
+      // Nel log solo numero, anno ed esito (mai nomi, importi, email, note o id del cliente).
+      req.log.info({ evento: 'proforma_approvata', numero: r.numero, ripresa: r.ripresa, email: r.email.esito }, 'proforma approvata dal portale');
       reply.header('Cache-Control', 'no-store');
       return r;
+    },
+  );
+
+  // Il passo in corso di anteprima o approvazione: solo RAM, nessuna chiamata a ClickUp, nessun dato del cliente.
+  app.get<{ Params: { taskId: string } }>(
+    `${P}/:taskId/avanzamento`,
+    { preHandler: lettura, schema: { params: obj({ taskId: taskIdSchema }, ['taskId']) } },
+    async (req, reply): Promise<{ avanzamento: Avanzamento | null }> => {
+      accesso(req);
+      reply.header('Cache-Control', 'no-store');
+      return { avanzamento: avanzamento.leggi(req.params.taskId) ?? null };
     },
   );
 
@@ -251,7 +290,7 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
     `${P}/:taskId/rifiuta`,
     { preHandler: guardie.scrittura, schema: { params: obj({ taskId: taskIdSchema }, ['taskId']) } },
     async (req, reply) => {
-      const no = preparaScrittura(req, reply, 'rifiutare le proforme', true);
+      const no = preparaScrittura(req, reply, 'rifiutare le proforme');
       if (no) return no;
       const r = await rifiutaProforma(depsApprovazione(req), req.params.taskId, richiedente(req));
       req.log.info({ evento: 'proforma_rifiutata' }, 'proforma rifiutata dal portale');
@@ -266,7 +305,7 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
     `${P}/:taskId/crea`,
     { preHandler: guardie.scrittura, schema: { params: obj({ taskId: taskIdSchema }, ['taskId']) } },
     async (req, reply): Promise<EsitoCreaProforma | unknown> => {
-      const no = preparaScrittura(req, reply, 'creare le proforme', true);
+      const no = preparaScrittura(req, reply, 'creare le proforme');
       if (no) return no;
       const r = await creaProformaDaBozza(depsApprovazione(req), req.params.taskId, richiedente(req));
       // Nel log solo l'esito (mai nomi, importi o id del cliente).
@@ -276,45 +315,34 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
     },
   );
 
-  // Note al cliente (facoltative, dopo l'approvazione): solo in RAM cifrata, mai nel PDF (#109). Nel log nemmeno la lunghezza.
-  app.post<{ Params: { taskId: string }; Body: { testo: string } }>(
-    `${P}/:taskId/note`,
-    { preHandler: guardie.scrittura, schema: { params: obj({ taskId: taskIdSchema }, ['taskId']), body: obj({ testo: testoOVuoto(NOTE_MAX) }, ['testo']) } },
-    async (req, reply) => {
-      const no = preparaScrittura(req, reply, 'aggiungere note alle proforme', false);
-      if (no) return no;
-      const r = await salvaNote(depsApprovazione(req), req.params.taskId, req.body.testo);
-      reply.header('Cache-Control', 'no-store');
-      return r;
-    },
-  );
-
-  // ------------------------------------------------------------ P4: approvate da inviare, invio dell'email (#103, #106, #109)
-  // Chi invia le email: quello delle prove, oppure Brevo con la chiave della configurazione. Senza chiave nessuno (409 email_non_configurata).
-  const clienteEmail = (req: Parameters<typeof ctx>[0]) => deps.email ?? (deps.cfg.email ? creaClienteEmail({ apiKey: deps.cfg.email.apiKey, log: req.log }) : undefined);
-  const emailConfigurata = Boolean(deps.email ?? (deps.cfg.email?.apiKey && deps.cfg.email.mittente));
-
-  app.get(`${P}/da-inviare`, { preHandler: lettura }, async (req, reply) => {
+  // ------------------------------------------------------------ email da riprovare (#219)
+  app.get(`${P}/email-da-riprovare`, { preHandler: lettura }, async (req, reply) => {
     accesso(req);
     reply.header('Cache-Control', 'no-store');
-    const base = { email_configurata: emailConfigurata, totale: 0, documenti: [] as DocumentoDaInviare[], vecchio: false };
-    if (!cfg.attivo) return { attivo: false, configurato: false, ...base } satisfies RispostaDaInviare;
-    if (!deps.clickup || cfg.liste.length === 0) return { attivo: true, configurato: false, ...base } satisfies RispostaDaInviare;
+    const base = { email_configurata: emailConfigurata, totale: 0, documenti: [] as EmailDaRiprovare[], vecchio: false };
+    if (!cfg.attivo) return { attivo: false, configurato: false, ...base } satisfies RispostaDaRiprovare;
+    if (!deps.clickup || cfg.liste.length === 0) return { attivo: true, configurato: false, ...base } satisfies RispostaDaRiprovare;
     rinfresca(req, [deps.cfg.clickup?.listId.proforma]);
-    const r = await elencaDaInviare({ ...depsApprovazione(req), email: clienteEmail(req) });
-    return { attivo: true, configurato: true, email_configurata: emailConfigurata, totale: r.documenti.length, documenti: r.documenti, vecchio: r.vecchio } satisfies RispostaDaInviare;
+    const r = await elencaDaRiprovare({ ...depsApprovazione(req), email: clienteEmail(req), allineamento: deps.allineamento });
+    return { attivo: true, configurato: true, email_configurata: emailConfigurata, totale: r.documenti.length, documenti: r.documenti, vecchio: r.vecchio } satisfies RispostaDaRiprovare;
   });
 
-  // Invia l'email della proforma approvata (note facoltative nel corpo: se ci sono sostituiscono quelle salvate). Un solo invio anche con due clic.
-  app.post<{ Params: { taskId: string }; Body: { note?: string } | undefined }>(
-    `${P}/:taskId/invia`,
-    { preHandler: guardie.scrittura, schema: { params: obj({ taskId: taskIdSchema }, ['taskId']), body: obj({ note: testoOVuoto(NOTE_MAX) }) } },
+  // Rimanda l'email di una proforma approvata. `ultimo` è l'esito che la pagina ha visto: se nel frattempo è cambiato non si invia (409 esito_cambiato).
+  app.post<{ Params: { taskId: string }; Body: RichiestaRiprova }>(
+    `${P}/:taskId/riprova-email`,
+    {
+      preHandler: guardie.scrittura,
+      schema: {
+        params: obj({ taskId: taskIdSchema }, ['taskId']),
+        body: obj({ note: testoOVuoto(NOTE_MAX), ultimo: { anyOf: [{ type: 'null' }, { type: 'string', pattern: '^[0-9]{1,18}$' }] }, conferma_incerto: { type: 'boolean' } }, ['ultimo']),
+      },
+    },
     async (req, reply) => {
-      const no = preparaScrittura(req, reply, 'inviare le proforme', true);
+      const no = preparaScrittura(req, reply, 'inviare le proforme');
       if (no) return no;
-      const r = await inviaProforma({ ...depsApprovazione(req), email: clienteEmail(req) }, req.params.taskId, richiedente(req), req.body?.note);
+      const r = await riprovaEmail({ ...depsApprovazione(req), email: clienteEmail(req) }, req.params.taskId, richiedente(req), req.body);
       // Nel log solo numero ed esito (mai nomi, indirizzi, importi o note).
-      req.log.info({ evento: 'proforma_inviata', numero: r.numero, gia_inviata: r.gia_inviata, solo_stato: r.solo_stato }, 'proforma inviata dal portale');
+      req.log.info({ evento: 'proforma_email_riprovata', numero: r.numero, esito: r.email.esito }, 'email della proforma riprovata dal portale');
       reply.header('Cache-Control', 'no-store');
       return r;
     },

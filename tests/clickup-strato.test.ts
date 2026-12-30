@@ -1088,3 +1088,42 @@ describe('error handler: ClickUp non disponibile e coda piena', () => {
     expect(log).not.toContain('troppe richieste interattive');
   });
 });
+
+describe('lettura d’insieme e creazione letta (#219)', () => {
+  const squadre = (n: number) => json({ teams: Array.from({ length: n }, (_, i) => ({ id: `w${i + 1}` })) });
+
+  it('sottotaskDi: una sola ricerca per madre, comprese le chiuse e le descrizioni; il workspace si chiede una volta', async () => {
+    const { chiamate, fetchFn } = fetchFinto((c) => (c.url.endsWith('/team') ? squadre(1) : json({ tasks: [{ id: 's1', name: 'a', parent: 'p', markdown_description: '' }, { id: 's2', name: 'b', parent: 's1' }], last_page: true })));
+    const cu = client(fetchFn);
+    const r = await cu.sottotaskDi('p');
+    await cu.sottotaskDi('p');
+    expect(r.map((t) => [t.id, t.parent, t.conDescrizione])).toEqual([['s1', 'p', true], ['s2', 's1', false]]);
+    expect(chiamate.map((c) => new URL(c.url).pathname)).toEqual(['/api/v2/team', '/api/v2/team/w1/task', '/api/v2/team/w1/task']);
+    const q = query(chiamate[1]!.url);
+    expect([q.get('parent'), q.get('subtasks'), q.get('include_closed'), q.get('include_markdown_description')]).toEqual(['p', 'true', 'true', 'true']);
+  });
+
+  it('sottotaskDi: con due workspace o con una task senza madre (filtro ignorato) non ci si fida', async () => {
+    const due = fetchFinto(() => squadre(2));
+    await expect(client(due.fetchFn).sottotaskDi('p')).rejects.toMatchObject({ status: 422 });
+    expect(due.chiamate).toHaveLength(1);
+    const senza = fetchFinto((c) => (c.url.endsWith('/team') ? squadre(1) : json({ tasks: [{ id: 'x', name: 'x' }] })));
+    await expect(client(senza.fetchFn).sottotaskDi('p')).rejects.toMatchObject({ status: 422 });
+  });
+
+  it('creaTaskLetta: un errore del server non si riprova (la task potrebbe esserci già)', async () => {
+    const { chiamate, fetchFn } = fetchFinto(() => new Response('{}', { status: 500 }));
+    await expect(client(fetchFn).creaTaskLetta('L', { nome: 'n', descrizione: '', campi: [] })).rejects.toMatchObject({ status: 500 });
+    expect(chiamate).toHaveLength(1);
+  });
+
+  it('campioneLista: al massimo 3 pagine, sottotask e chiuse comprese, e un errore del server non si riprova', async () => {
+    const tante = fetchFinto(() => json({ tasks: [{ id: 'x', name: 'x' }], last_page: false }));
+    expect(await client(tante.fetchFn).campioneLista('L')).toHaveLength(3);
+    const q = query(tante.chiamate[0]!.url);
+    expect([tante.chiamate.length, q.get('subtasks'), q.get('include_closed'), q.get('archived')]).toEqual([3, 'true', 'true', 'false']);
+    const guasto = fetchFinto(() => new Response('{}', { status: 500 }));
+    await expect(client(guasto.fetchFn).campioneLista('L')).rejects.toMatchObject({ status: 500 });
+    expect(guasto.chiamate).toHaveLength(1);
+  });
+});

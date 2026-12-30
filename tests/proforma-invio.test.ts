@@ -1,15 +1,32 @@
-// Flusso proforme P4 (#103, #106, #109, #110): le proforme approvate da inviare e "Invia email" con Brevo finto. Postgres reale; ClickUp, Gotenberg e Brevo finti. Dati FINTI.
-// Una sola email anche con dieci clic insieme, task già "pf inviata" = nessuna email nuova, note solo nel corpo (mai nel PDF) e cancellate dopo l'invio, guasti di
-// Brevo e di ClickUp senza cambi di stato sbagliati, PDF rigenerato dopo un riavvio, niente dati dei clienti nel DB, nei log, negli avvisi e nel registro.
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+// Flusso proforme (#103, #106, #109, #110, #219): Approva con email in un passo, "Riprova email" e le approvate la cui email non è partita. Postgres reale; ClickUp,
+// Gotenberg e Brevo finti. Dati FINTI. Un solo numero, una sola task e una sola email anche con dieci clic insieme; il segno dell'invio si salva prima di Brevo;
+// con esito incerto non si rimanda senza conferma, neanche dopo un riavvio; niente dati dei clienti nel DB, nei log, negli avvisi, nel registro e nell'avanzamento.
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type pg from 'pg';
-import { ErroreClickUp, type CampoLista } from '../src/clickup.js';
+import { ErroreClickUp, type CampoLista, type SottotaskLetta } from '../src/clickup.js';
 import { firma } from '../src/dashboard-auth.js';
+import { creaStratoPortale } from '../src/clickup-cache.js';
 import { creaClienteEmailFinto } from '../src/email-brevo.js';
 import { provaLockDocumento } from '../src/lock-documento.js';
-import { STATO_PF_INVIATA, refProforma, refVocePf, type VocePf } from '../src/proforma-approvazione.js';
+import { scriviInvio } from '../src/proforma-email-stato.js';
+import { refProforma, refVocePf, type VocePf } from '../src/proforma-approvazione.js';
 import { transitoProcesso } from '../src/transito.js';
-import { ClickUpFinto, admin, cfgConListe, cfgTest, costruisci, logCatturato, poolApp, svuota } from './helpers.js';
+import { osservaScritture } from '../src/allineamento-clickup.js';
+import { FONTI_INTERNE, giroWorker } from '../src/worker.js';
+import { ClickUpFinto, STATI_DOCUMENTI, admin, cfgConListe, cfgTest, costruisci, logCatturato, logMuto, notificheFinte, poolApp, svuota } from './helpers.js';
+
+// I passi dichiarati, nell'ordine: il registro vero, con una nota di ciò che gli si chiede.
+const passiDichiarati = vi.hoisted(() => [] as string[]);
+vi.mock('../src/proforma-avanzamento.js', async (originale) => {
+  const vero = await originale<typeof import('../src/proforma-avanzamento.js')>();
+  return {
+    ...vero,
+    creaAvanzamento: (ora?: () => number) => {
+      const r = vero.creaAvanzamento(ora);
+      return { ...r, passo: (...a: Parameters<typeof r.passo>) => (a[1] === 'approva' && passiDichiarati.push(a[2]), r.passo(...a)) };
+    },
+  };
+});
 
 const pool = poolApp();
 afterAll(async () => {
@@ -90,6 +107,7 @@ async function salvaStudio() {
 
 function scenario() {
   const finto = new ClickUpFinto();
+  finto.statiPerLista.set(DOC, STATI_DOCUMENTI);
   finto.campiPerLista.set(LISTA, CAMPI());
   finto.campiPerLista.set(CLIENTI, CAMPI_CLIENTI());
   finto.campiPerLista.set(DOC, CAMPI_DOC());
@@ -129,7 +147,7 @@ function gotenbergFinto() {
 }
 
 /** `brevo`: completo (chiave, mittente e copia nascosta), senza_mittente (solo la chiave) o nessuno (nessuna chiave: il servizio non invia email). */
-async function monta(o: { clickup?: ClickUpFinto; brevo?: 'completo' | 'senza_mittente' | 'nessuno'; extra?: Record<string, string | undefined>; logger?: unknown } = {}) {
+async function monta(o: { allineamento?: Parameters<typeof costruisci>[0]['allineamento']; clickup?: ClickUpFinto; brevo?: 'completo' | 'senza_mittente' | 'nessuno'; extra?: Record<string, string | undefined>; logger?: unknown } = {}) {
   await salvaStudio();
   const finto = o.clickup ?? scenario();
   const g = gotenbergFinto();
@@ -138,16 +156,21 @@ async function monta(o: { clickup?: ClickUpFinto; brevo?: 'completo' | 'senza_mi
   const variabili = { ...BASE_ENV, ...(modo === 'completo' ? BREVO : modo === 'senza_mittente' ? { BREVO_API_KEY: BREVO.BREVO_API_KEY } : {}), ...o.extra };
   const cfg = cfgConListe(variabili, LISTE);
   // Con "nessuno" il trasporto finto non si inietta: si prova il percorso vero (senza chiave: 409), che non apre nessuna connessione.
-  const r = await costruisci({ pool, cfg, clickup: finto, logger: o.logger, dashboard: { gotenbergFetch: g.fetchFn, ...(modo === 'nessuno' ? {} : { email: brevo }) } });
+  const r = await costruisci({ pool, cfg, clickup: finto, allineamento: o.allineamento, logger: o.logger, dashboard: { gotenbergFetch: g.fetchFn, ...(modo === 'nessuno' ? {} : { email: brevo }) } });
   return { ...r, finto, g, brevo, cfg };
 }
 type Montato = Awaited<ReturnType<typeof monta>>;
-const approva = (m: Montato, id = 'p1') => m.app.inject({ method: 'POST', url: `${P}/${id}/approva`, headers: OWNER, payload: {} });
-const note = (m: Montato, testo: string, id = 'p1') => m.app.inject({ method: 'POST', url: `${P}/${id}/note`, headers: OWNER, payload: { testo } });
-const invia = (m: Montato, id = 'p1', headers: Record<string, string> = OWNER, payload: object = {}) => m.app.inject({ method: 'POST', url: `${P}/${id}/invia`, headers, payload });
-const daInviare = (m: Montato, headers: Record<string, string> = OWNER) => m.app.inject({ method: 'GET', url: `${P}/da-inviare`, headers });
+const approva = (m: Montato, payload: object = {}, id = 'p1', headers: Record<string, string> = OWNER) => m.app.inject({ method: 'POST', url: `${P}/${id}/approva`, headers, payload });
+const riprova = (m: Montato, payload: object, id = 'p1', headers: Record<string, string> = OWNER) => m.app.inject({ method: 'POST', url: `${P}/${id}/riprova-email`, headers, payload });
+const daRiprovare = async (m: Montato) => (await m.app.inject({ method: 'GET', url: `${P}/email-da-riprovare`, headers: OWNER })).json();
+const avanzamento = async (m: Montato, id = 'p1') => (await m.app.inject({ method: 'GET', url: `${P}/${id}/avanzamento`, headers: OWNER })).json().avanzamento;
 const REF = refProforma('p1');
-const statiImpostati = (m: Montato) => m.finto.aggiornamenti.filter((a) => a.mod.stato !== undefined);
+const righeInvio = async () => (await admin.query(`SELECT id::text AS id, da_stato, a_stato, dettaglio FROM storico WHERE dettaglio ? 'invio' ORDER BY storico.id`)).rows as { id: string; da_stato: string | null; a_stato: string; dettaglio: Record<string, unknown> }[];
+const invii = async () => (await righeInvio()).map((r) => r.dettaglio.invio);
+const idDoc = async () => (await admin.query(`SELECT id::text AS id FROM documenti WHERE ref = $1`, [REF])).rows[0].id as string;
+const contatore = async () => (await admin.query(`SELECT ultimo FROM contatori`)).rows[0]?.ultimo;
+const taskDoc = (m: Montato) => [...m.finto.task.keys()][0]!;
+const statoTask = (m: Montato) => m.finto.modifiche.get(taskDoc(m))?.stato?.nome ?? m.finto.task.get(taskDoc(m))!.t!.stato;
 
 async function tuttoIlDb(): Promise<string> {
   let s = '';
@@ -156,461 +179,666 @@ async function tuttoIlDb(): Promise<string> {
 }
 const documenti = async () => (await admin.query(`SELECT numero, anno, stato, clickup_task_id FROM documenti ORDER BY id`)).rows;
 
-/** Approva p1 e restituisce l'esito. */
-async function approvata(m: Montato) {
-  const r = await approva(m);
-  expect(r.statusCode).toBe(200);
-  return r.json() as { numero: string; anno: number; task_id: string };
+/** Come un pod riavviato: la RAM è vuota, il DB e ClickUp restano. */
+async function riavvia(m: Montato) {
+  await m.app.close();
+  transitoProcesso.togli(REF);
+  transitoProcesso.togli(refVocePf(REF));
+  return monta({ clickup: m.finto });
 }
 
 describe('permessi e guardie', () => {
-  it('senza sessione 401; amministrazione e assistenza 403 su elenco e invio; senza CSRF 403; nessuna email, nessuna scrittura', async () => {
+  it('senza sessione 401; amministrazione e assistenza 403; senza CSRF 403; OTP vecchio 401; nessuna email né numero', async () => {
     const m = await monta();
-    await approvata(m);
-    const scritture = m.finto.aggiornamenti.length;
-    expect((await m.app.inject({ method: 'GET', url: `${P}/da-inviare` })).statusCode).toBe(401);
-    expect((await m.app.inject({ method: 'POST', url: `${P}/p1/invia`, headers: { 'x-richiesta': 'portale' }, payload: {} })).statusCode).toBe(401);
-    expect((await m.app.inject({ method: 'POST', url: `${P}/p1/invia`, headers: { cookie: OWNER.cookie }, payload: {} })).statusCode).toBe(403);
+    const url = `${P}/p1/riprova-email`;
+    expect((await m.app.inject({ method: 'GET', url: `${P}/email-da-riprovare` })).statusCode).toBe(401);
+    expect((await m.app.inject({ method: 'POST', url, headers: { 'x-richiesta': 'portale' }, payload: { ultimo: null } })).statusCode).toBe(401);
+    expect((await m.app.inject({ method: 'POST', url, headers: { cookie: OWNER.cookie }, payload: { ultimo: null } })).statusCode).toBe(403);
     for (const h of [AMM, ASS]) {
-      expect((await daInviare(m, h)).statusCode).toBe(403);
-      expect((await invia(m, 'p1', h)).statusCode).toBe(403);
+      for (const g of ['email-da-riprovare', 'p1/avanzamento']) expect((await m.app.inject({ method: 'GET', url: `${P}/${g}`, headers: h })).statusCode).toBe(403);
+      expect((await riprova(m, { ultimo: null }, 'p1', h)).statusCode).toBe(403);
     }
+    for (const r of [await riprova(m, { ultimo: null }, 'p1', OWNER_VECCHIO), await approva(m, {}, 'p1', OWNER_VECCHIO)]) {
+      expect(r.statusCode).toBe(401);
+      expect(r.json().rifai_login).toBe(true);
+    }
+    expect((await riprova(m, {})).statusCode).toBe(400); // "ultimo" obbligatorio
     expect(m.brevo.inviate).toEqual([]);
-    expect(m.finto.aggiornamenti).toHaveLength(scritture);
+    expect(await contatore()).toBeUndefined();
     await m.app.close();
   });
 
-  it('login più vecchio di 15 minuti: 401 rifai_login e nessuna email', async () => {
+  it('le rotte di prima ("Invia email", note, approvate da inviare) non ci sono più', async () => {
     const m = await monta();
-    await approvata(m);
-    const r = await invia(m, 'p1', OWNER_VECCHIO);
-    expect(r.statusCode).toBe(401);
-    expect(r.json().rifai_login).toBe(true);
-    expect(m.brevo.inviate).toEqual([]);
+    expect((await m.app.inject({ method: 'POST', url: `${P}/p1/invia`, headers: OWNER, payload: {} })).statusCode).toBe(404);
+    expect((await m.app.inject({ method: 'POST', url: `${P}/p1/note`, headers: OWNER, payload: { testo: 'x' } })).statusCode).toBe(404);
+    expect((await m.app.inject({ method: 'GET', url: `${P}/da-inviare`, headers: OWNER })).statusCode).toBe(404);
     await m.app.close();
   });
 
-  it('interruttore spento: elenco vuoto e invio 409 flusso_non_attivo, senza leggere ClickUp', async () => {
+  it('interruttore spento: elenco vuoto, approva e riprova 409 flusso_non_attivo senza leggere ClickUp', async () => {
     const m = await monta({ extra: { PROFORME_FLUSSO_ATTIVO: 'false' } });
-    const e = (await daInviare(m)).json();
-    expect(e).toMatchObject({ attivo: false, configurato: false, totale: 0, documenti: [] });
-    const r = await invia(m);
-    expect(r.statusCode).toBe(409);
-    expect(r.json().codice).toBe('flusso_non_attivo');
+    expect(await daRiprovare(m)).toMatchObject({ attivo: false, configurato: false, totale: 0, documenti: [] });
+    for (const r of [await approva(m), await riprova(m, { ultimo: null })]) {
+      expect(r.statusCode).toBe(409);
+      expect(r.json().codice).toBe('flusso_non_attivo');
+    }
     expect(m.finto.chiamate).toBe(0);
-    expect(m.brevo.inviate).toEqual([]);
     await m.app.close();
   });
 });
 
-describe('elenco "approvate da inviare"', () => {
-  it('prima dell’approvazione è vuoto; dopo compare con numero, totale, attività, data e PDF pronto; dopo le note lo dice; dopo l’invio sparisce', async () => {
+describe('Approva e invia', () => {
+  it('un clic: numero, PDF, task "pf inviata", una sola email con le note nel corpo e non nel PDF; storico previsto, iniziato, inviata', async () => {
     const m = await monta();
-    expect((await daInviare(m)).json()).toMatchObject({ attivo: true, configurato: true, email_configurata: true, totale: 0, documenti: [] });
-    const a = await approvata(m);
-    const e = (await daInviare(m)).json();
-    expect(e.totale).toBe(1);
-    expect(e.documenti[0]).toMatchObject({ task_id: 'p1', numero: a.numero, anno: a.anno, totale: 970, attivita: VISUAL, attivita_nome: 'visual', pdf_pronto: true, note_salvate: false });
-    expect(e.documenti[0].documento).toContain(`F-Render Villa Bianchi-${a.anno}`);
-    expect(e.documenti[0].data).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    await note(m, NOTA);
-    expect((await daInviare(m)).json().documenti[0].note_salvate).toBe(true);
-    expect((await invia(m)).statusCode).toBe(200);
-    expect((await daInviare(m)).json()).toMatchObject({ totale: 0, documenti: [] });
-    await m.app.close();
-  });
-
-  it('non compaiono le task già "pf inviata", quelle finite (pagate, completate) né quelle non più in ClickUp; un progetto solo da approvare non compare', async () => {
-    const m = await monta();
-    await approvata(m);
-    const id = [...m.finto.task.keys()][0]!;
-    // task già "pf inviata" in ClickUp (a mano o per l'automazione)
-    m.finto.modifiche.set(id, { stato: { nome: 'PF inviata', tipo: 'custom' } });
-    m.cache!.svuota();
-    expect((await daInviare(m)).json().documenti).toEqual([]);
-    // task finita
-    m.finto.modifiche.set(id, { stato: { nome: 'pagata', tipo: 'closed' } });
-    m.cache!.svuota();
-    expect((await daInviare(m)).json().documenti).toEqual([]);
-    // di nuovo aperta: compare
-    m.finto.modifiche.set(id, { stato: { nome: 'to do', tipo: 'open' } });
-    m.cache!.svuota();
-    expect((await daInviare(m)).json().documenti).toHaveLength(1);
-    // archiviata in ClickUp: non compare
-    m.finto.archiviate.add(id);
-    m.cache!.svuota();
-    expect((await daInviare(m)).json().documenti).toEqual([]);
-    await m.app.close();
-  });
-
-  it('una proforma con la fattura sulla stessa task non è più da inviare', async () => {
-    const m = await monta();
-    await approvata(m);
-    const id = [...m.finto.task.keys()][0]!;
-    await admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, data_riserva, stato, fonte, business, payload, totale, clickup_task_id) VALUES ('dashboard|conv:x|fattura', 2026, 'fattura', 1, now(), 'creato', 'dashboard', $1, '{}', 970, $2)`, [VISUAL, id]);
-    expect((await daInviare(m)).json().documenti).toEqual([]);
-    await m.app.close();
-  });
-
-  it('Brevo non configurato: l’elenco lo dice (email_configurata false)', async () => {
-    const m = await monta({ brevo: 'nessuno' });
-    expect((await daInviare(m)).json().email_configurata).toBe(false);
-    await m.app.close();
-  });
-});
-
-describe('Invia email', () => {
-  it('invia una sola email al destinatario della scheda cliente: oggetto, copia nascosta, PDF in allegato, note solo nel corpo; poi la task è "pf inviata" e le note spariscono', async () => {
-    const m = await monta();
-    const a = await approvata(m);
-    await note(m, NOTA);
-    const r = await invia(m);
-    expect(r.statusCode).toBe(200);
-    expect(r.json()).toEqual({ numero: a.numero, gia_inviata: false, solo_stato: false, stato: 'pf inviata' });
+    const r = await approva(m, { note: NOTA });
+    expect(r.statusCode, r.body).toBe(200);
+    const a = r.json();
+    expect(a).toMatchObject({ stato: 'creato', email: { esito: 'inviata' } });
+    expect(a.numero).toBe(`1/${a.anno}`);
     expect(m.brevo.inviate).toHaveLength(1);
     const e = m.brevo.inviate[0]!;
     expect(e.oggetto).toBe(`Hai una nuova fattura proforma ${a.numero}`);
     expect(e.a).toEqual([{ email: 'mario@rossi.example' }]);
     expect(e.bcc).toEqual([{ email: 'amministrazione@studio-prova.example' }]);
     expect(e.mittente).toEqual({ email: 'fatture@studio-prova.example', nome: 'Studio Prova' });
-    expect(e.allegati).toHaveLength(1);
     expect(e.allegati![0]!.nome).toBe(`Mario_Rossi_Srl-PF1-${a.anno}.pdf`);
-    expect(Buffer.from(e.allegati![0]!.base64, 'base64').toString()).toBe('%PDF-1.4 finto');
     expect(e.html).toContain(NOTA);
     expect(e.testo).toContain(NOTA);
-    // #109: le note non sono mai nel PDF
-    for (const h of m.g.st.html) expect(h).not.toContain(NOTA);
-    // stato della task del documento
-    expect(statiImpostati(m)).toEqual([{ taskId: a.task_id, mod: { stato: STATO_PF_INVIATA } }]);
-    // RAM: PDF e note cancellati dopo l'invio riuscito
-    expect(transitoProcesso.leggi<VocePf>(refVocePf(REF))).toBeUndefined();
-    // nessuno stato nuovo nel DB (#110.2)
-    expect((await documenti())[0]).toMatchObject({ stato: 'creato', clickup_task_id: a.task_id });
-    // registro: solo numero, anno, tipo
-    const audit = (await admin.query(`SELECT chi, azione, oggetto, business, dettagli FROM audit_log WHERE azione = 'proforma.inviata'`)).rows;
-    expect(audit).toHaveLength(1);
-    expect(audit[0]).toMatchObject({ chi: 'owner', oggetto: REF, business: VISUAL, dettagli: { numero: 1, anno: a.anno, tipo: 'proforma' } });
-    await m.app.close();
-  });
-
-  it('senza note l’email non ha il riquadro delle note; senza copia nascosta configurata non c’è bcc', async () => {
-    const m = await monta({ brevo: 'senza_mittente', extra: { EMAIL_MITTENTE: 'fatture@studio-prova.example' } });
-    await approvata(m);
-    expect((await invia(m)).statusCode).toBe(200);
-    const e = m.brevo.inviate[0]!;
-    expect(e.html).not.toContain('>Note<');
-    expect(e.bcc).toBeUndefined();
-    await m.app.close();
-  });
-
-  it('le note nel corpo della richiesta sostituiscono quelle salvate', async () => {
-    const m = await monta();
-    await approvata(m);
-    await note(m, NOTA);
-    expect((await invia(m, 'p1', OWNER, { note: 'Nota nuova dal modulo' })).statusCode).toBe(200);
-    expect(m.brevo.inviate[0]!.html).toContain('Nota nuova dal modulo');
-    expect(m.brevo.inviate[0]!.html).not.toContain(NOTA);
-    await m.app.close();
-  });
-
-  it('senza note nella richiesta valgono quelle già salvate', async () => {
-    const n = await monta();
-    await approvata(n);
-    await note(n, NOTA);
-    await invia(n, 'p1', OWNER, {});
-    expect(n.brevo.inviate[0]!.html).toContain(NOTA);
-    await n.app.close();
-  });
-
-  it('note troppo lunghe: 400 senza inviare', async () => {
-    const m = await monta();
-    await approvata(m);
-    expect((await invia(m, 'p1', OWNER, { note: 'x'.repeat(2001) })).statusCode).toBe(400);
-    expect(m.brevo.inviate).toEqual([]);
-    await m.app.close();
-  });
-
-  it('dieci clic insieme: una sola email e una sola scrittura dello stato; gli altri trovano il lavoro già fatto', async () => {
-    const m = await monta();
-    await approvata(m);
-    const risposte = await Promise.all(Array.from({ length: 10 }, () => invia(m)));
-    expect(risposte.map((r) => r.statusCode)).toEqual(Array(10).fill(200));
-    const corpi = risposte.map((r) => r.json() as { gia_inviata: boolean });
-    expect(corpi.filter((c) => !c.gia_inviata)).toHaveLength(1);
-    expect(corpi.filter((c) => c.gia_inviata)).toHaveLength(9);
-    expect(m.brevo.inviate).toHaveLength(1);
-    expect(statiImpostati(m)).toHaveLength(1);
-    await m.app.close();
-  });
-
-  it('secondo invio dopo quello riuscito: gia_inviata, nessuna email nuova', async () => {
-    const m = await monta();
-    await approvata(m);
-    await invia(m);
-    const r = await invia(m);
-    expect(r.statusCode).toBe(200);
-    expect(r.json()).toMatchObject({ gia_inviata: true, solo_stato: false });
-    expect(m.brevo.inviate).toHaveLength(1);
-    expect(statiImpostati(m)).toHaveLength(1);
-    await m.app.close();
-  });
-
-  it('task già "pf inviata" in ClickUp (a mano, o per l’automazione): nessuna email, nessuna scrittura', async () => {
-    const m = await monta();
-    await approvata(m);
-    const id = [...m.finto.task.keys()][0]!;
-    m.finto.modifiche.set(id, { stato: { nome: 'pf inviata', tipo: 'custom' } });
-    const r = await invia(m);
-    expect(r.statusCode).toBe(200);
-    expect(r.json().gia_inviata).toBe(true);
-    expect(m.brevo.inviate).toEqual([]);
-    expect(statiImpostati(m)).toEqual([]);
-    await m.app.close();
-  });
-
-  it('proforma non approvata: 409 non_approvata; mai riservato nessun numero', async () => {
-    const m = await monta();
-    const r = await invia(m);
-    expect(r.statusCode).toBe(409);
-    expect(r.json().codice).toBe('non_approvata');
-    expect(m.brevo.inviate).toEqual([]);
-    expect(await documenti()).toEqual([]);
-    await m.app.close();
-  });
-
-  it('dopo un riavvio (RAM persa) il PDF si rigenera da ClickUp con Gotenberg e l’email parte identica; le note perse non bloccano', async () => {
-    const m = await monta();
-    await approvata(m);
-    await note(m, NOTA);
-    const prima = Buffer.from(transitoProcesso.leggi<VocePf>(refVocePf(REF))!.pdf!, 'base64').toString();
-    transitoProcesso.togli(refVocePf(REF));
     expect(m.g.st.html).toHaveLength(1);
-    expect((await invia(m)).statusCode).toBe(200);
-    expect(m.g.st.html).toHaveLength(2);
-    expect(m.g.st.html[1]).toBe(m.g.st.html[0]); // stesso numero e stessa data: stesso documento
-    expect(Buffer.from(m.brevo.inviate[0]!.allegati![0]!.base64, 'base64').toString()).toBe(prima);
-    expect(m.brevo.inviate[0]!.html).not.toContain(NOTA);
+    expect(m.g.st.html[0]).not.toContain(NOTA);
+    expect(statoTask(m)).toBe('pf inviata');
+    expect(transitoProcesso.leggi<VocePf>(refVocePf(REF))).toBeUndefined();
+    expect((await documenti())[0]).toMatchObject({ stato: 'creato', clickup_task_id: a.task_id });
+    const righe = await righeInvio();
+    expect(righe.map((x) => x.dettaglio.invio)).toEqual(['previsto', 'iniziato', 'inviata']);
+    for (const x of righe.slice(1)) {
+      expect(x.da_stato).toBe(x.a_stato);
+      expect(Object.keys(x.dettaglio).sort()).toEqual(['da', 'invio']);
+    }
+    const audit = (await admin.query(`SELECT chi, oggetto, business, dettagli FROM audit_log WHERE azione = 'proforma.inviata'`)).rows;
+    expect(audit).toEqual([{ chi: 'owner', oggetto: REF, business: VISUAL, dettagli: { numero: 1, anno: a.anno, tipo: 'proforma' } }]);
+    expect(await daRiprovare(m)).toMatchObject({ totale: 0, documenti: [] });
     await m.app.close();
   });
 
-  it('dopo un riavvio e con Gotenberg giù: 502 pdf_non_generato, nessuna email, nessuno stato cambiato', async () => {
+  it('le righe dell’email non compaiono nello storico degli stati del documento', async () => {
     const m = await monta();
-    await approvata(m);
-    transitoProcesso.togli(refVocePf(REF));
-    m.g.st.ok = false;
-    const r = await invia(m);
-    expect(r.statusCode).toBe(502);
-    expect(r.json().codice).toBe('pdf_non_generato');
-    expect(m.brevo.inviate).toEqual([]);
-    expect(statiImpostati(m)).toEqual([]);
-    expect(m.notif.lista.map((x) => x.codice)).toContain('proforma_pdf_non_generato');
+    await approva(m);
+    const d = (await m.app.inject({ method: 'GET', url: `/dashboard/api/documenti/${encodeURIComponent(REF)}`, headers: OWNER })).json();
+    const passaggi = d.storico as { a_stato: string }[];
+    expect(passaggi.map((x) => x.a_stato)).toEqual(['riservato', 'creato']);
     await m.app.close();
   });
 
-  it('un altro lavoro sul documento (il worker, un altro pod): 409 documento_in_lavorazione, nessuna email', async () => {
+  it('dieci clic insieme: un numero, una task, una email', async () => {
     const m = await monta();
-    await approvata(m);
-    const lock = await provaLockDocumento(pool, REF);
-    expect(lock).toBeDefined();
-    const r = await invia(m);
-    await lock!.rilascia();
+    const risposte = await Promise.all(Array.from({ length: 10 }, () => approva(m)));
+    expect(risposte.filter((r) => r.statusCode === 200).length).toBeGreaterThan(0);
+    expect(await contatore()).toBe(1);
+    expect(m.finto.task.size).toBe(1);
+    expect(m.brevo.inviate).toHaveLength(1);
+    await m.app.close();
+  });
+
+  it('secondo clic dopo il successo: gia_inviata, nessuna email nuova', async () => {
+    const m = await monta();
+    await approva(m);
+    expect((await approva(m)).json().email.esito).toBe('gia_inviata');
+    expect(m.brevo.inviate).toHaveLength(1);
+    await m.app.close();
+  });
+
+  it('nessun numero se non si potrebbe inviare: Brevo o mittente mancanti, email del cliente, stato "pf inviata"', async () => {
+    for (const brevo of ['nessuno', 'senza_mittente'] as const) {
+      const m = await monta({ brevo });
+      const r = await approva(m);
+      expect(r.statusCode).toBe(409);
+      expect(r.json().codice).toBe(brevo === 'nessuno' ? 'email_non_configurata' : 'mittente_mancante');
+      expect(await contatore()).toBeUndefined();
+      await m.app.close();
+    }
+    const m = await monta();
+    await m.finto.impostaCampo('cli-rossi', 'cc-email', 'non-una-email');
+    expect((await approva(m)).json().codice).toBe('email_cliente_mancante');
+    await m.finto.impostaCampo('cli-rossi', 'cc-email', 'mario@rossi.example');
+    m.finto.statiPerLista.set(DOC, []);
+    m.cache!.svuota();
+    const r = await approva(m);
+    expect(r.statusCode).toBe(422);
+    expect(r.json().codice).toBe('stato_pf_inviata_mancante');
+    expect(await contatore()).toBeUndefined();
+    expect(m.finto.task.size).toBe(0);
+    await m.app.close();
+  });
+
+  it('progetto cambiato dopo l’anteprima: 409 senza numero; con l’anteprima riaperta si approva', async () => {
+    const m = await monta();
+    const vista = async () => {
+      expect((await m.app.inject({ method: 'GET', url: `${P}/p1/anteprima`, headers: OWNER })).statusCode).toBe(200);
+      return (await m.app.inject({ method: 'GET', url: `${P}/p1/anteprima/avviso`, headers: OWNER })).json().impronta as string;
+    };
+    const impronta = await vista();
+    expect(impronta).toMatch(/^[A-Za-z0-9_-]{20,64}$/);
+    await m.finto.impostaCampo('p1', 'f-vpf', '999');
+    const r = await approva(m, { impronta });
     expect(r.statusCode).toBe(409);
-    expect(r.json().codice).toBe('documento_in_lavorazione');
-    expect(m.brevo.inviate).toEqual([]);
-    expect((await invia(m)).statusCode).toBe(200); // libero: parte
+    expect(r.json().codice).toBe('cambiata_dopo_anteprima');
+    expect(await contatore()).toBeUndefined();
+    m.cache!.svuota();
+    expect((await approva(m, { impronta: await vista() })).statusCode).toBe(200);
+    await m.app.close();
+  });
+
+  it('relazioni non confermate dalla creazione: si scrivono a parte', async () => {
+    const m = await monta();
+    m.finto.ignoraRelazioniAllaCreazione = true;
+    const r = await approva(m);
+    expect(r.statusCode).toBe(200);
+    expect(m.finto.collegamenti.map((c) => c.campoId)).toEqual(['d-prog', 'd-cli', 'f-rel']);
+    await m.app.close();
+  });
+
+  it('ClickUp rifiuta la creazione con le relazioni (400): un solo nuovo tentativo senza, una sola task', async () => {
+    const m = await monta();
+    let tentativi = 0;
+    m.finto.faiFallire = (op) => (op === 'crea' && ++tentativi === 1 ? new ErroreClickUp(400, 'campo non valido') : undefined);
+    const r = await approva(m);
+    expect(r.statusCode, r.body).toBe(200);
+    expect(tentativi).toBe(2);
+    expect(m.finto.task.size).toBe(1);
+    expect(m.finto.collegamenti.map((c) => c.campoId)).toEqual(['d-prog', 'd-cli', 'f-rel']);
     await m.app.close();
   });
 });
 
-describe('fail closed: nessun cambio di stato se l’email non parte', () => {
-  it('senza email nella scheda del cliente: 422 email_cliente_mancante, avviso senza dati, nessuno stato', async () => {
+describe('email non partita o incerta', () => {
+  it('rifiuto certo dopo la riserva: 200, numero tenuto, in "Email da riprovare"; "Riprova" la invia una volta sola', async () => {
     const m = await monta();
-    await approvata(m);
-    await m.finto.impostaCampo('cli-rossi', 'cc-email', '');
-    const r = await invia(m);
-    expect(r.statusCode).toBe(422);
-    expect(r.json().codice).toBe('email_cliente_mancante');
-    expect(m.brevo.inviate).toEqual([]);
-    expect(statiImpostati(m)).toEqual([]);
-    const a = m.notif.lista.find((x) => x.codice === 'proforma_email_non_inviata')!;
-    expect(a.dettagli).toMatchObject({ codice: 'email_cliente_mancante', task: 'p1' });
-    await m.app.close();
-  });
-
-  it('email del cliente non valida: 422, nessuna email', async () => {
-    const m = await monta();
-    await approvata(m);
-    await m.finto.impostaCampo('cli-rossi', 'cc-email', 'non-una-email');
-    const r = await invia(m);
-    expect(r.statusCode).toBe(422);
-    expect(m.brevo.inviate).toEqual([]);
-    await m.app.close();
-  });
-
-  it('Brevo non configurato (nessuna chiave): 409 email_non_configurata, niente rete, niente stato', async () => {
-    const m = await monta({ brevo: 'nessuno' });
-    await approvata(m);
-    const r = await invia(m);
-    expect(r.statusCode).toBe(409);
-    expect(r.json().codice).toBe('email_non_configurata');
-    expect(statiImpostati(m)).toEqual([]);
-    await m.app.close();
-  });
-
-  it('mittente mancante: 409 mittente_mancante, nessuna email', async () => {
-    const m = await monta({ brevo: 'senza_mittente' });
-    await approvata(m);
-    const r = await invia(m);
-    expect(r.statusCode).toBe(409);
-    expect(r.json().codice).toBe('mittente_mancante');
-    expect(m.brevo.inviate).toEqual([]);
-    await m.app.close();
-  });
-
-  it('errore di Brevo (servizio giù): 502, stato invariato, PDF e note restano in RAM e al secondo tentativo l’email parte una volta sola', async () => {
-    const m = await monta();
-    await approvata(m);
-    await note(m, NOTA);
-    m.brevo.fallisci('servizio_non_disponibile');
-    const r = await invia(m);
-    expect(r.statusCode).toBe(502);
-    expect(r.json().codice).toBe('email_non_inviata');
-    expect(statiImpostati(m)).toEqual([]);
-    const voce = transitoProcesso.leggi<VocePf>(refVocePf(REF))!;
-    expect(voce.pdf).toBeDefined();
-    expect(voce.note).toBe(NOTA);
-    expect(voce.inviata).toBeUndefined();
-    expect(m.notif.lista.find((x) => x.codice === 'proforma_email_non_inviata')!.dettagli).toMatchObject({ codice: 'servizio_non_disponibile', task: 'p1' });
-    expect((await invia(m)).statusCode).toBe(200);
+    m.brevo.fallisci('chiave_errata');
+    const r = await approva(m, { note: NOTA });
+    expect(r.statusCode).toBe(200);
+    const a = r.json();
+    expect(a.email).toMatchObject({ esito: 'fallita', codice: 'chiave_errata' });
+    expect(await contatore()).toBe(1);
+    expect(await invii()).toEqual(['previsto', 'iniziato', 'fallita']);
+    const e = await daRiprovare(m);
+    expect(e.documenti).toHaveLength(1);
+    expect(e.documenti[0]).toMatchObject({ task_id: 'p1', numero: a.numero, totale: 970, attivita: VISUAL, esito: 'fallita', codice: 'chiave_errata', ultimo: a.email.ultimo, note_salvate: true });
+    expect(m.notif.lista.find((x) => x.codice === 'proforma_email_non_inviata')!.dettagli).toMatchObject({ codice: 'chiave_errata', task: 'p1' });
+    const x = await riprova(m, { ultimo: a.email.ultimo });
+    expect(x.json()).toMatchObject({ numero: a.numero, email: { esito: 'inviata' } });
     expect(m.brevo.inviate).toHaveLength(1);
     expect(m.brevo.inviate[0]!.html).toContain(NOTA);
-    expect(statiImpostati(m)).toHaveLength(1);
+    expect((await daRiprovare(m)).documenti).toEqual([]);
     await m.app.close();
   });
 
-  it('timeout o rete caduta verso Brevo: l’esito è incerto, il messaggio NON dice "non è partita" e manda a controllare il registro di Brevo; stato invariato, PDF e note in RAM', async () => {
-    for (const codice of ['tempo_scaduto', 'non_raggiungibile'] as const) {
+  it('esito incerto (timeout, rete, servizio giù): non si rimanda senza conferma, neanche dopo un riavvio', async () => {
+    for (const codice of ['tempo_scaduto', 'non_raggiungibile', 'servizio_non_disponibile'] as const) {
       await svuota();
-      const m = await monta();
-      await approvata(m);
-      await note(m, NOTA);
+      let m = await monta();
       m.brevo.fallisci(codice);
-      const r = await invia(m);
-      expect(r.statusCode).toBe(502);
-      const j = r.json();
-      expect(j.codice).toBe('email_esito_incerto');
-      expect(j.esito_incerto).toBe(true);
-      expect(j.errore).toContain('potrebbe essere partita');
-      expect(j.errore).toContain('registro dei transazionali su Brevo');
-      expect(j.errore).not.toContain('non è partita');
+      const a = (await approva(m)).json();
+      expect(a.email).toMatchObject({ esito: 'incerta' });
+      expect(a.email.messaggio).toContain('potrebbe essere partita');
+      m = await riavvia(m);
+      // Anche "Approva" ripetuto non manda nulla.
+      expect((await approva(m)).json().email.esito).toBe('incerta');
+      const no = await riprova(m, { ultimo: a.email.ultimo });
+      expect(no.statusCode).toBe(409);
+      expect(no.json().codice).toBe('conferma_richiesta');
       expect(m.brevo.inviate).toEqual([]);
-      expect(statiImpostati(m)).toEqual([]);
-      expect(transitoProcesso.leggi<VocePf>(refVocePf(REF))!.note).toBe(NOTA);
-      expect(m.notif.lista.find((x) => x.codice === 'proforma_email_non_inviata')!.dettagli).toMatchObject({ codice });
+      expect((await riprova(m, { ultimo: a.email.ultimo, conferma_incerto: true })).json().email.esito).toBe('inviata');
+      expect(m.brevo.inviate).toHaveLength(1);
       await m.app.close();
     }
   });
 
-  it('un errore certo di Brevo (servizio giù) continua a dire che l’email non è partita', async () => {
-    const m = await monta();
-    await approvata(m);
-    m.brevo.fallisci('servizio_non_disponibile');
-    const j = (await invia(m)).json();
-    expect(j.codice).toBe('email_non_inviata');
-    expect(j.errore).toContain('non è partita');
-    await m.app.close();
-  });
-
-  it('le note si salvano sotto il lock del documento: con un altro lavoro in corso 409 documento_in_lavorazione, senza toccare la voce in RAM', async () => {
-    const m = await monta();
-    await approvata(m);
-    const lock = await provaLockDocumento(pool, REF);
-    const r = await note(m, NOTA);
-    await lock!.rilascia();
-    expect(r.statusCode).toBe(409);
-    expect(r.json().codice).toBe('documento_in_lavorazione');
-    expect(transitoProcesso.leggi<VocePf>(refVocePf(REF))!.note).toBeUndefined();
-    expect((await note(m, NOTA)).statusCode).toBe(200);
-    await m.app.close();
-  });
-
-  it('chiave di Brevo rifiutata: 422 (non si riprova da soli), nessuno stato', async () => {
-    const m = await monta();
-    await approvata(m);
-    m.brevo.fallisci('chiave_errata');
-    const r = await invia(m);
-    expect(r.statusCode).toBe(422);
-    expect(statiImpostati(m)).toEqual([]);
-    await m.app.close();
-  });
-
-  it('totale del progetto cambiato dopo l’approvazione: 409 totale_cambiato, nessuna email', async () => {
-    const m = await monta();
-    await approvata(m);
-    await m.finto.impostaCampo('p1', 'f-vpf', '2000');
-    const r = await invia(m);
-    expect(r.statusCode).toBe(409);
-    expect(r.json().codice).toBe('totale_cambiato');
+  it('servizio caduto tra "iniziato" e l’esito: vale incerto, dopo il riavvio serve la conferma; il PDF si rigenera identico', async () => {
+    let m = await monta();
+    m.brevo.fallisci('rifiutata');
+    await approva(m);
+    const html = m.g.st.html[0];
+    const iniziato = await scriviInvio(pool, await idDoc(), 'iniziato');
+    m = await riavvia(m);
+    expect((await daRiprovare(m)).documenti[0]).toMatchObject({ esito: 'incerta', ultimo: iniziato });
+    expect((await riprova(m, { ultimo: iniziato })).json().codice).toBe('conferma_richiesta');
     expect(m.brevo.inviate).toEqual([]);
+    expect((await riprova(m, { ultimo: iniziato, conferma_incerto: true })).json().email.esito).toBe('inviata');
+    expect(m.g.st.html[0]).toBe(html);
     await m.app.close();
   });
 
-  it('l’email parte ma lo stato non si aggiorna: 502 stato_non_aggiornato con email_inviata; il clic dopo aggiorna solo lo stato e NON rimanda l’email', async () => {
+  it('se "iniziato" non si riesce a salvare, Brevo non viene chiamato', async () => {
     const m = await monta();
-    await approvata(m);
-    await note(m, NOTA);
-    m.finto.faiFallire = (op) => (op === 'aggiorna' ? new ErroreClickUp(500, 'giù') : undefined);
-    const r = await invia(m);
-    expect(r.statusCode).toBe(502);
-    expect(r.json()).toMatchObject({ codice: 'stato_non_aggiornato', email_inviata: true });
+    await admin.query(`CREATE FUNCTION prova_no_iniziato() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.dettaglio->>'invio' = 'iniziato' THEN RAISE EXCEPTION 'no'; END IF; RETURN NEW; END $$;
+      CREATE TRIGGER prova_no_iniziato BEFORE INSERT ON storico FOR EACH ROW EXECUTE FUNCTION prova_no_iniziato()`);
+    try {
+      const r = await approva(m);
+      expect(r.statusCode).toBe(200);
+      expect(r.json().email).toMatchObject({ esito: 'non_inviata', codice: 'invio_non_registrato' });
+      const x = await riprova(m, { ultimo: r.json().email.ultimo });
+      expect(x.statusCode).toBe(503);
+      expect(m.brevo.inviate).toEqual([]);
+      expect((await daRiprovare(m)).documenti[0]).toMatchObject({ esito: 'non_partita' });
+    } finally {
+      await admin.query(`DROP TRIGGER prova_no_iniziato ON storico; DROP FUNCTION prova_no_iniziato()`);
+    }
+    await m.app.close();
+  });
+
+  it('due "Riprova" con lo stesso ultimo esito: una sola chiamata a Brevo', async () => {
+    const m = await monta();
+    m.brevo.fallisci('rifiutata');
+    const ultimo = (await approva(m)).json().email.ultimo;
+    const [a, b] = await Promise.all([riprova(m, { ultimo }), riprova(m, { ultimo })]);
+    expect([a.statusCode, b.statusCode].sort()).toEqual([200, 409]);
     expect(m.brevo.inviate).toHaveLength(1);
-    expect(statiImpostati(m)).toEqual([]);
-    const voce = transitoProcesso.leggi<VocePf>(refVocePf(REF))!;
-    expect(voce.inviata).toBe(true);
-    expect(voce.note).toBeUndefined(); // le note servivano solo all'email: già cancellate
-    expect(m.notif.lista.map((x) => x.codice)).toContain('proforma_email_stato_non_aggiornato');
-    m.finto.faiFallire = undefined;
-    const r2 = await invia(m);
-    expect(r2.statusCode).toBe(200);
-    expect(r2.json()).toMatchObject({ gia_inviata: false, solo_stato: true });
-    expect(m.brevo.inviate).toHaveLength(1); // nessuna seconda email
-    expect(statiImpostati(m)).toHaveLength(1);
-    expect(transitoProcesso.leggi<VocePf>(refVocePf(REF))).toBeUndefined();
     await m.app.close();
   });
 
-  it('ClickUp giù prima dell’invio: 502 e nessuna email', async () => {
+  it('riprova: totale cambiato o email del cliente mancante, nessun invio; con un altro lavoro in corso 409 e la riga non compare in elenco', async () => {
     const m = await monta();
-    await approvata(m);
-    m.finto.giu = true;
-    const r = await invia(m);
-    expect(r.statusCode).toBe(502);
+    m.brevo.fallisci('rifiutata');
+    const ultimo = (await approva(m)).json().email.ultimo;
+    await m.finto.impostaCampo('p1', 'f-vpf', '2000');
+    expect((await riprova(m, { ultimo })).json().codice).toBe('totale_cambiato');
+    await m.finto.impostaCampo('p1', 'f-vpf', '970');
+    await m.finto.impostaCampo('cli-rossi', 'cc-email', '');
+    expect((await riprova(m, { ultimo })).json().codice).toBe('email_cliente_mancante');
+    const lock = await provaLockDocumento(pool, REF);
+    expect((await riprova(m, { ultimo })).json().codice).toBe('documento_in_lavorazione');
+    expect((await daRiprovare(m)).documenti).toEqual([]);
+    await lock!.rilascia();
+    expect((await daRiprovare(m)).documenti).toHaveLength(1);
     expect(m.brevo.inviate).toEqual([]);
+    await m.app.close();
+  });
+
+  it('pagata, completata o annullata secondo lo stato già in memoria: non è tra le "Email da riprovare", senza chiamate in più', async () => {
+    let visto: 'bozza' | 'pagata' | 'completata' | 'annullata' = 'bozza';
+    const allineamento = { significato: () => visto, attivita: () => null, osserva: async () => {}, giro: async () => {}, scritto: () => {}, scrivendo: () => undefined };
+    const m = await monta({ allineamento: allineamento as unknown as NonNullable<Parameters<typeof costruisci>[0]['allineamento']> });
+    m.brevo.fallisci('rifiutata');
+    await approva(m);
+    expect((await daRiprovare(m)).documenti).toHaveLength(1);
+    for (const s of ['pagata', 'completata', 'annullata'] as const) {
+      visto = s;
+      expect((await daRiprovare(m)).documenti, s).toEqual([]);
+    }
+    await m.app.close();
+  });
+
+  it('il client osservato (quello vero del servizio) vede anche la task creata da Approva', async () => {
+    const finto = scenario();
+    const scritte: [string, string | null, string | null][] = [];
+    const scrivendo: string[] = [];
+    const osservato = osservaScritture(finto, (id, stato, lista) => scritte.push([id, stato, lista]), (id) => void scrivendo.push(id));
+    const m = await monta({ clickup: osservato as unknown as ClickUpFinto });
+    expect((await approva(m)).statusCode).toBe(200);
+    const doc = [...finto.task.keys()][0]!;
+    expect(scritte).toContainEqual([doc, 'pf inviata', DOC]);
+    expect(scrivendo).toContain(doc);
+    await m.app.close();
+  });
+
+  it('nota vuota esplicita in "Riprova email" = nota cancellata; senza il campo resta quella di prima', async () => {
+    const m = await monta();
+    m.brevo.fallisci('rifiutata');
+    let ultimo = (await approva(m, { note: NOTA })).json().email.ultimo;
+    m.brevo.fallisci('rifiutata');
+    ultimo = (await riprova(m, { ultimo })).json().email.ultimo;
+    expect(transitoProcesso.leggi<VocePf>(refVocePf(REF))!.note).toBeTruthy();
+    expect((await riprova(m, { ultimo, note: '' })).json().email.esito).toBe('inviata');
+    expect(JSON.stringify(m.brevo.inviate.map((x) => [x.html, x.testo]))).not.toContain(NOTA.split('\n')[0]);
+    await m.app.close();
+  });
+
+  it('le note si tengono anche se Approva si ferma dopo la riserva; la ripresa non dice "nessun numero consumato"', async () => {
+    const m = await monta();
+    m.finto.faiFallire = (op) => (op === 'collega' ? new ErroreClickUp(503, 'giù') : undefined);
+    expect((await approva(m, { note: NOTA })).statusCode).toBe(502);
+    expect(transitoProcesso.leggi<VocePf>(refVocePf(REF))!.note).toBeTruthy();
+    m.finto.faiFallire = undefined;
+    m.finto.statiPerLista.set(DOC, []);
+    const m2 = await monta({ clickup: m.finto });
+    const r = await approva(m2);
+    expect(r.statusCode).toBe(422);
+    expect(r.json()).toMatchObject({ codice: 'stato_pf_inviata_mancante', numero_riservato: true });
+    expect(r.json().errore).toContain('è già assegnato');
+    expect(r.json().errore).not.toContain('Nessun numero consumato');
+    await m.app.close();
+    await m2.app.close();
+  });
+
+  it('senza documento, un clic senza note scarta quelle rimaste in RAM da un tentativo di prima', async () => {
+    const m = await monta();
+    expect((await approva(m, { note: NOTA, impronta: 'vecchia' })).statusCode).toBe(409);
+    expect(await documenti()).toEqual([]);
+    expect((await approva(m)).json().email.esito).toBe('inviata');
+    expect(JSON.stringify(m.brevo.inviate.map((x) => [x.html, x.testo]))).not.toContain(NOTA);
+    await m.app.close();
+  });
+
+  it('ripresa: anche un guasto di ClickUp nelle letture iniziali dice che il numero è già assegnato', async () => {
+    const m = await monta();
+    m.finto.faiFallire = (op) => (op === 'collega' ? new ErroreClickUp(503, 'giù') : undefined);
+    expect((await approva(m)).statusCode).toBe(502);
+    const leggi = m.finto.leggiTask.bind(m.finto);
+    m.finto.faiFallire = undefined;
+    m.finto.leggiTask = async () => {
+      throw new ErroreClickUp(503, 'giù');
+    };
+    const m2 = await monta({ clickup: m.finto });
+    const r = await approva(m2);
+    expect(r.statusCode).toBe(502);
+    expect(r.json()).toMatchObject({ codice: 'clickup_non_disponibile', numero_riservato: true, numero: expect.stringMatching(/^1\//) });
+    m.finto.leggiTask = leggi;
+    await m.app.close();
+    await m2.app.close();
+  });
+
+  it('clic ripetuto su una già approvata con l’email ancora da mandare: se la task è pagata non si invia', async () => {
+    const m = await monta();
+    m.brevo.fallisci('rifiutata');
+    await approva(m);
+    await scriviInvio(pool, await idDoc(), 'previsto');
+    m.finto.modifiche.set(taskDoc(m), { stato: { nome: 'pagata', tipo: 'done' } });
+    const r = await approva(m);
+    expect(r.json().email.esito).toBe('non_prevista');
+    expect(m.brevo.inviate).toEqual([]);
+    expect(await contatore()).toBe(1);
+    await m.app.close();
+  });
+
+  it('proforma pagata, annullata o già fatturata: l’email non si invia', async () => {
+    const m = await monta();
+    m.brevo.fallisci('rifiutata');
+    const ultimo = (await approva(m)).json().email.ultimo;
+    m.finto.modifiche.set(taskDoc(m), { stato: { nome: 'pagata', tipo: 'done' } });
+    expect((await riprova(m, { ultimo })).json().codice).toBe('stato_non_ammesso');
+    m.finto.modifiche.delete(taskDoc(m));
+    await admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, data_riserva, stato, fonte, business, payload, totale, clickup_task_id) VALUES ('dashboard|conv:x|fattura', 2026, 'fattura', 1, now(), 'creato', 'dashboard', $1, '{}', 970, $2)`, [VISUAL, taskDoc(m)]);
+    expect((await riprova(m, { ultimo })).json().codice).toBe('stato_non_ammesso');
+    expect((await daRiprovare(m)).documenti).toEqual([]);
+    expect(m.brevo.inviate).toEqual([]);
+    await m.app.close();
+  });
+
+  it('crollo dopo la riserva, poi il giro del worker: stesso numero, task "pf inviata", email da riprovare e una sola email', async () => {
+    const m = await monta();
+    m.finto.faiFallire = (op) => (op === 'crea' ? new ErroreClickUp(503, 'giù') : undefined);
+    expect((await approva(m)).statusCode).toBe(502);
+    m.finto.faiFallire = undefined;
+    expect(await giroWorker({ pool, api: m.finto, cfg: m.cfg.clickup!, log: logMuto, notif: notificheFinte() }, FONTI_INTERNE)).toEqual({ creati: 1 });
+    expect(statoTask(m)).toBe('pf inviata');
+    expect(await invii()).toEqual(['previsto']);
+    expect(m.brevo.inviate).toEqual([]);
+    expect((await daRiprovare(m)).documenti[0]).toMatchObject({ esito: 'non_partita', numero: expect.stringMatching(/^1\//) });
+    const r = await approva(m);
+    expect(r.json().email.esito).toBe('inviata');
+    expect(await contatore()).toBe(1);
+    expect(m.finto.task.size).toBe(1);
+    expect(m.brevo.inviate).toHaveLength(1);
+    await m.app.close();
+  });
+
+  it('giro del worker senza lo stato "pf inviata" nella lista: task senza stato, un avviso, email da riprovare', async () => {
+    const m = await monta();
+    m.finto.faiFallire = (op) => (op === 'crea' ? new ErroreClickUp(503, 'giù') : undefined);
+    expect((await approva(m)).statusCode).toBe(502);
+    m.finto.faiFallire = undefined;
+    m.finto.statiPerLista.set(DOC, []);
+    const notif = notificheFinte();
+    expect(await giroWorker({ pool, api: m.finto, cfg: m.cfg.clickup!, log: logMuto, notif }, FONTI_INTERNE)).toEqual({ creati: 1 });
+    expect(m.finto.task.get(taskDoc(m))!.t!.stato).toBeUndefined();
+    expect(JSON.stringify(notif.lista)).toContain('pf inviata');
+    expect(await invii()).toEqual(['previsto']);
+    expect(m.brevo.inviate).toEqual([]);
+    await m.app.close();
+  });
+
+  it('crollo dopo la riserva, senza worker: il clic dopo completa e invia una volta', async () => {
+    const m = await monta();
+    m.finto.faiFallire = (op) => (op === 'collega' ? new ErroreClickUp(503, 'giù') : undefined);
+    m.finto.ignoraRelazioniAllaCreazione = true;
+    expect((await approva(m)).statusCode).toBe(502);
+    m.finto.faiFallire = undefined;
+    expect((await approva(m)).json().email.esito).toBe('inviata');
+    expect(await contatore()).toBe(1);
+    expect(m.finto.task.size).toBe(1);
+    expect(m.brevo.inviate).toHaveLength(1);
+    await m.app.close();
+  });
+});
+
+describe('approvate col flusso di prima (senza segno dell’invio)', () => {
+  async function vecchia(stato: string) {
+    const m = await monta();
+    const task = await m.finto.creaTask(DOC, { nome: 'F-vecchia', descrizione: '', campi: [], stato });
+    await admin.query(`INSERT INTO documenti (ref, anno, tipo, numero, data_riserva, stato, fonte, business, payload, totale, clickup_task_id) VALUES ($1, 2026, 'proforma', 1, now(), 'creato', 'dashboard', $2, '{}', 970, $3)`, [REF, VISUAL, task]);
+    return m;
+  }
+
+  it('task ancora bozza: in elenco come "vecchia"; si invia solo con conferma e la task passa a "pf inviata"', async () => {
+    const m = await vecchia('to do');
+    expect((await daRiprovare(m)).documenti).toEqual([expect.objectContaining({ esito: 'vecchia', ultimo: null })]);
+    expect((await riprova(m, { ultimo: null })).json().codice).toBe('conferma_richiesta');
+    expect((await riprova(m, { ultimo: null, conferma_incerto: true })).json().email.esito).toBe('inviata');
+    expect(m.brevo.inviate).toHaveLength(1);
+    expect(statoTask(m)).toBe('pf inviata');
+    await m.app.close();
+  });
+
+  it('task già "pf inviata": inviata col flusso di prima, niente in elenco e nessuna email', async () => {
+    const m = await vecchia('pf inviata');
+    expect((await daRiprovare(m)).documenti).toEqual([]);
+    expect((await riprova(m, { ultimo: null, conferma_incerto: true })).json().email.esito).toBe('gia_inviata');
+    expect(m.brevo.inviate).toEqual([]);
+    await m.app.close();
+  });
+
+  it('ClickUp che non si legge: "non_verificato", senza azioni', async () => {
+    const m = await vecchia('to do');
+    m.finto.giu = true;
+    m.cache!.svuota();
+    expect((await daRiprovare(m)).documenti).toEqual([expect.objectContaining({ esito: 'non_verificato' })]);
+    await m.app.close();
+  });
+});
+
+describe('avanzamento', () => {
+  it('i passi dichiarati sono quelli in corso e l’esito finale si scrive sempre', async () => {
+    const m = await monta();
+    expect(await avanzamento(m)).toBeNull();
+    const visti: string[] = [];
+    const invia = m.brevo.inviaEmail.bind(m.brevo);
+    m.brevo.inviaEmail = async (x) => {
+      visti.push((await avanzamento(m)).fase);
+      return invia(x);
+    };
+    // Ogni chiamata a ClickUp che scrive guarda, mentre è in corso, quale passo è dichiarato.
+    for (const nome of ['creaTaskLetta', 'impostaCampo'] as const) {
+      const vero = (m.finto[nome] as (...x: unknown[]) => Promise<unknown>).bind(m.finto);
+      (m.finto as unknown as Record<string, unknown>)[nome] = async (...x: unknown[]) => {
+        visti.push((await avanzamento(m)).fase);
+        return vero(...x);
+      };
+    }
+    await approva(m);
+    expect(visti).toEqual(['task', 'collegamenti', 'collegamenti', 'email']);
+    expect(await avanzamento(m)).toMatchObject({ tipo: 'approva', fase: 'fine', numero: expect.stringMatching(/^1\//), esito: { ok: true, email: 'inviata' } });
+    await m.app.close();
+  });
+
+  it('i passi di Approva, nell’ordine: letture, numero, pdf, task, collegamenti, email', async () => {
+    const m = await monta();
+    passiDichiarati.length = 0;
+    await approva(m);
+    expect([...new Set(passiDichiarati)]).toEqual(['letture', 'numero', 'pdf', 'task', 'collegamenti', 'email']);
+    await m.app.close();
+  });
+
+  it('errore prima del numero: fine con ok falso e il codice', async () => {
+    const m = await monta();
+    await m.finto.impostaCampo('cli-rossi', 'cc-email', '');
+    await approva(m);
+    expect(await avanzamento(m)).toMatchObject({ fase: 'fine', esito: { ok: false, codice: 'email_cliente_mancante' } });
     await m.app.close();
   });
 });
 
 describe('nessun dato dei clienti fuori da ClickUp e dall’email', () => {
-  it('dopo approvazione, note, guasti di Brevo e di ClickUp e invio: né DB, né log, né avvisi, né registro contengono nomi, email, importi, note o id del cliente', async () => {
+  it('dopo approvazione, guasti di Brevo e di ClickUp e invio: né DB, né log, né avvisi, né registro, né avanzamento contengono nomi, email, note o id del cliente', async () => {
     const { righe, logger } = logCatturato();
     const m = await monta({ logger });
-    await approvata(m);
-    await note(m, NOTA);
     m.brevo.fallisci('servizio_non_disponibile');
-    await invia(m);
+    const ultimo = (await approva(m, { note: NOTA })).json().email.ultimo;
+    const passi = JSON.stringify(await avanzamento(m));
     await m.finto.impostaCampo('cli-rossi', 'cc-email', '');
-    await invia(m);
+    await riprova(m, { ultimo, conferma_incerto: true });
     await m.finto.impostaCampo('cli-rossi', 'cc-email', 'mario@rossi.example');
-    m.finto.faiFallire = (op) => (op === 'aggiorna' ? new ErroreClickUp(500, 'giù') : undefined);
-    await invia(m);
-    m.finto.faiFallire = undefined;
-    await invia(m);
-    expect(m.brevo.inviate).toHaveLength(1);
-    const tutto = [await tuttoIlDb(), righe.join('\n'), JSON.stringify(m.notif.lista)].join('\n');
+    expect((await riprova(m, { ultimo, conferma_incerto: true })).json().email.esito).toBe('inviata');
+    const tutto = [await tuttoIlDb(), righe.join('\n'), JSON.stringify(m.notif.lista), passi, JSON.stringify(await daRiprovare(m))].join('\n');
     for (const s of SENSIBILI) expect(tutto, s).not.toContain(s);
-    const log = righe.join('\n');
-    expect(log).toContain('proforma_inviata');
-    expect(log).toContain('email_non_inviata');
+    // Nessuna chiave che la pulizia conta come dato personale nelle righe dell'invio.
+    for (const r of await righeInvio()) expect(Object.keys(r.dettaglio).filter((k) => !['da', 'invio', 'codice', 'clickup_task_id'].includes(k))).toEqual([]);
+    expect(righe.join('\n')).toContain('proforma_email_riprovata');
+    await m.app.close();
+  });
+});
+
+describe('lettura d’insieme delle sottotask: chiamate a ClickUp e ripiego', () => {
+  /** Il progetto p1 con `n` sottotask di secondo livello (e la nipote c1), come le manda il ClickUp vero: la GET del progetto porta anche le nipoti. */
+  function conSottotask(n: number) {
+    const finto = scenario();
+    finto.discendentiNelGet = true;
+    for (let i = 4; i <= n; i++) finto.aggiungiCrm(LISTA, { id: `s${i}`, nome: `Fase ${i}`, descrizione: `descrizione ${i}`, parent: 'p1', stato: CHIUSA, campi: { 'f-firm': '10' } });
+    return finto;
+  }
+  const METODI = ['leggiTask', 'sottotaskDi', 'creaTaskLetta', 'cercaPerChiave', 'collegaProgetto', 'modificaRelazione', 'impostaCampo', 'aggiornaTask', 'elencaTaskCrm', 'cercaPerCampo'] as const;
+  function conta(finto: ClickUpFinto) {
+    const viste: string[] = [];
+    for (const nome of METODI) {
+      const vero = (finto[nome] as (...a: unknown[]) => unknown).bind(finto);
+      (finto as unknown as Record<string, unknown>)[nome] = (...a: unknown[]) => (viste.push(nome), vero(...a));
+    }
+    return viste;
+  }
+  /** La nipote finita diventa una riga anche lei. */
+  const conNipoteFinita = (finto: ClickUpFinto) => (finto.crm.set(LISTA, finto.crm.get(LISTA)!.map((t) => (t.id === 'c1' ? { ...t, stato: CHIUSA } : t))), finto);
+  /** Come nella pagina: l'elenco da approvare è già in cache quando si apre l'anteprima. */
+  const elenco = async (m: Montato) => {
+    expect((await m.app.inject({ method: 'GET', url: `${P}/da-approvare`, headers: OWNER })).statusCode).toBe(200);
+    // La prova dei livelli parte di lato: le si dà il tempo di finire prima di contare le chiamate.
+    await new Promise((r) => setTimeout(r, 30));
+  };
+  const anteprima = async (m: Montato) => (await m.app.inject({ method: 'GET', url: `${P}/p1/anteprima`, headers: OWNER })).body.replace(/nonce[="'-]+[A-Za-z0-9+/_=-]+/g, '');
+
+  it('3 chiamate per l’anteprima e 7 per Approva ed email, uguali con 5 e con 10 sottotask', async () => {
+    for (const n of [5, 10]) {
+      await svuota();
+      const finto = conSottotask(n);
+      const viste = conta(finto);
+      const m = await monta({ clickup: finto });
+      await elenco(m);
+      viste.length = 0;
+      expect(await anteprima(m)).toContain('Fase tre');
+      expect(viste, `anteprima, ${n}`).toEqual(['leggiTask', 'sottotaskDi', 'leggiTask']);
+      viste.length = 0;
+      expect((await approva(m)).json().email.esito).toBe('inviata');
+      expect(viste, `approva, ${n}`).toEqual(['leggiTask', 'sottotaskDi', 'leggiTask', 'creaTaskLetta', 'collegaProgetto', 'impostaCampo', 'impostaCampo']);
+      await m.app.close();
+    }
+  });
+
+  it('in ogni dubbio quella sottotask si rilegge da sola, con le stesse righe e gli stessi totali', async () => {
+    // Riferimento: la GET del progetto senza nipoti, cioè tutte le letture singole come prima.
+    const riferimento = conNipoteFinita(scenario());
+    const letteRif = conta(riferimento);
+    const r = await monta({ clickup: riferimento });
+    await elenco(r);
+    letteRif.length = 0;
+    const atteso = await anteprima(r);
+    expect(letteRif).not.toContain('sottotaskDi'); // livelli non provati
+    expect(letteRif.filter((x) => x === 'leggiTask')).toHaveLength(5); // progetto, s1, s2, s3, cliente
+    expect(atteso).toContain('Dettaglio A');
+    await r.app.close();
+
+    const casi: [string, (t: SottotaskLetta) => SottotaskLetta | undefined][] = [
+      ['assente', (t) => (t.id === 's1' ? undefined : t)],
+      ['campi vuoti', (t) => (t.id === 's1' ? { ...t, campi: {} } : t)],
+      ['importo diverso', (t) => (t.id === 's1' ? { ...t, campi: { 'f-firm': '301' } } : t)],
+      ['stato diverso', (t) => (t.id === 's1' ? { ...t, stato: { nome: 'to do', tipo: 'open' } } : t)],
+      ['senza descrizione', (t) => (t.id === 's1' ? { ...t, conDescrizione: false } : t)],
+      ['nipote in una sola fonte', (t) => (t.id === 'c1' ? undefined : t)],
+    ];
+    for (const [nome, altera] of casi) {
+      await svuota();
+      const finto = conNipoteFinita(conSottotask(3));
+      finto.alteraInsieme = altera;
+      const viste = conta(finto);
+      const m = await monta({ clickup: finto });
+      await elenco(m);
+      viste.length = 0;
+      expect(await anteprima(m), nome).toBe(atteso);
+      expect(viste, nome).toEqual(['leggiTask', 'sottotaskDi', 'leggiTask', 'leggiTask']); // progetto, insieme, s1 da sola, cliente
+      await m.app.close();
+    }
+  });
+
+  const portaleDi = (finto: ClickUpFinto) => creaStratoPortale(finto, { ttlMs: 1000, maxVecchioMs: 1000, maxElementi: 10, ricaricaCompletaMs: 1000 }).portale;
+
+  it('prova attiva riuscita: una volta per processo, due letture, nel log solo il codice', async () => {
+    const finto = conSottotask(3);
+    const portale = portaleDi(finto);
+    const viste = conta(finto);
+    const righe: object[] = [];
+    await portale.provaLivelli([LISTA], { info: (o) => righe.push(o) });
+    expect(portale.livelliProvati()).toBe(true);
+    await portale.provaLivelli([LISTA]);
+    expect(finto.campioneListaChiamate).toBe(1);
+    expect(viste.filter((x) => x === 'leggiTask')).toHaveLength(1);
+    expect(righe).toEqual([{ evento: 'proforma_livelli', esito: 'provati' }]);
+  });
+
+  it('prova attiva senza nipoti, senza il nipote nella risposta o in errore: resta il ripiego, si riprova dopo un’ora', async () => {
+    const senzaNipoti = scenario();
+    senzaNipoti.crm.set(LISTA, senzaNipoti.crm.get(LISTA)!.filter((t) => t.id !== 'c1'));
+    const nonContiene = scenario(); // la GET del nonno porta solo i figli
+    const inErrore = conSottotask(3);
+    inErrore.giu = true;
+    for (const [finto, esito] of [[senzaNipoti, 'senza_nipoti'], [nonContiene, 'non_contenuto'], [inErrore, 'errore']] as const) {
+      const portale = portaleDi(finto);
+      const righe: object[] = [];
+      const log = { info: (o: object) => righe.push(o) };
+      await portale.provaLivelli([LISTA], log);
+      await portale.provaLivelli([LISTA], log);
+      expect(portale.livelliProvati(), esito).toBe(false);
+      expect(righe, esito).toEqual([{ evento: 'proforma_livelli', esito }]);
+      const dopo = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3_600_001);
+      await portale.provaLivelli([LISTA], log);
+      dopo.mockRestore();
+      expect(righe, esito).toHaveLength(2);
+    }
+  });
+
+  it('dopo la prova riuscita, anteprima a 3 chiamate anche per un progetto senza nipoti', async () => {
+    const finto = scenario();
+    finto.discendentiNelGet = true;
+    finto.crm.set(LISTA, finto.crm.get(LISTA)!.filter((t) => t.id !== 'c1'));
+    // Il nipote sta in un altro progetto della stessa lista.
+    finto.aggiungiCrm(LISTA, { id: 'p9', nome: 'Altro', stato: CHIUSA, campi: {} });
+    finto.aggiungiCrm(LISTA, { id: 'f9', nome: 'Figlio', parent: 'p9', stato: CHIUSA, campi: {} });
+    finto.aggiungiCrm(LISTA, { id: 'n9', nome: 'Nipote', parent: 'f9', stato: CHIUSA, campi: {} });
+    const viste = conta(finto);
+    const m = await monta({ clickup: finto });
+    await elenco(m);
+    expect(finto.campioneListaChiamate).toBe(1);
+    viste.length = 0;
+    expect(await anteprima(m)).toContain('Fase tre');
+    expect(viste).toEqual(['leggiTask', 'sottotaskDi', 'leggiTask']);
     await m.app.close();
   });
 });

@@ -1,14 +1,14 @@
-// Flusso proforme P3 (#103, #105, #109, #110): approvazione e rifiuto di una proforma dal portale, note al cliente.
+// Flusso proforme P3 (#103, #105, #109, #110, #219): approvazione e rifiuto di una proforma dal portale.
 //
-// Approva = riserva del numero reale + PDF (Gotenberg) + task del documento in "proforme e fatture" + relazioni + pf-creata vero + casella proforma tolta + stato
-// 'creato'. Niente migrazioni e niente stati nuovi nel DB. Lo stato della task in ClickUp resta quello predefinito della lista: "pf inviata" lo imposta P4, quando
-// l'email parte davvero (STATO_PF_INVIATA).
+// Approva = riserva del numero reale + PDF (Gotenberg) + task del documento in "proforme e fatture" creata GIÀ "pf inviata" con le relazioni + pf-creata
+// vero + casella proforma tolta + stato 'creato'; subito dopo l'email (src/proforma-invio.ts, approvaEInvia). Niente migrazioni e niente stati nuovi nel DB.
 //
 // Passi nell'ordine, ognuno IDEMPOTENTE (si può ripetere dopo un crash o con ClickUp giù, sempre con lo stesso numero):
-//   1 controlli e letture senza cache (progetto, righe, scheda cliente, campi per nome): se qualcosa manca NON si consuma nessun numero (#4);
+//   1 controlli e letture senza cache (progetto, righe, scheda cliente, campi per nome, stato "pf inviata", impronta dell'anteprima): se qualcosa manca o è
+//     cambiato NON si consuma nessun numero (#4);
 //   2 riserva del numero (stessa ref `dashboard|pf-<task del progetto>|proforma`, audit nella stessa transazione);
-//   3 PDF in RAM cifrata (`<ref>|pf`); 4 task del documento: cercata per chiave `proforma|anno|numero` o creata;
-//   5 relazioni progetto-rif e cliente-rif sul documento, rel-ft-pf sul progetto; 6 pf-creata vero; 7 casella proforma falsa (per ultima); 8 stato 'creato'.
+//   3 PDF in RAM cifrata (`<ref>|pf`); 4 task del documento: cercata per chiave `proforma|anno|numero` o creata con stato e relazioni (quelle che la risposta
+//     non conferma si scrivono a parte); 5 rel-ft-pf sul progetto; 6 pf-creata vero; 7 casella proforma falsa (per ultima); 8 stato 'creato' con `invio: previsto`.
 // Se ClickUp o Gotenberg non rispondono dopo la riserva il documento resta 'riservato' con il suo numero e il clic successivo riprende da lì.
 // Dopo un annullo (src/proforma-annullo.ts, #122) lo stesso progetto si rifà con un ref nuovo (`|v2`, `|v3`...: refCorrente) e quindi con un numero nuovo; la task annullata resta.
 //
@@ -20,7 +20,7 @@
 import type pg from 'pg';
 import { scriviAudit } from './audit.js';
 import { mezzanotteRoma } from './api-crm.js';
-import { ErroreClickUp, chiaveDocumento, type CampoLista, type NuovaTask, type TaskDettaglio } from './clickup.js';
+import { ErroreClickUp, chiaveDocumento, type CampoLista, type NuovaTask, type TaskCrm, type TaskDettaglio } from './clickup.js';
 import { ErroreClickUpNonDisponibile, clickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
 import { businessDiAttivita, norm } from './business-clickup.js';
 import { TIPI_RELAZIONE, campiFacoltativiVerificati, campiNumerazioneAssenti, campoTipoDoc } from './clickup-campi.js';
@@ -32,7 +32,9 @@ import { emettiDaPortale, refPortale, type ContestoEmissione } from './emissione
 import { ErroreGotenberg, type ConvertiInPdf } from './gotenberg.js';
 import { conLockDocumento } from './lock-documento.js';
 import type { Notificatore } from './notifiche.js';
-import { DA_AVVISARE, MESSAGGI, ProblemaCliente, leggiCliente, leggiRighe } from './proforma-anteprima.js';
+import { DA_AVVISARE, MESSAGGI, ProblemaCliente, improntaAnteprima, leggiCliente, leggiRighe } from './proforma-anteprima.js';
+import type { FaseProforma } from './proforma-avanzamento.js';
+import { scriviInvio, ultimoInvio } from './proforma-email-stato.js';
 import { htmlProforma, type ClienteProforma, type RigaProforma, type TotaliProforma } from './proforma-html.js';
 import { ProblemaProforma } from './proforma-righe.js';
 import { campiAffidabili, scopriCampiProgetto, selezionaProgetti, vero, type CampiProgetto } from './proforme-da-approvare.js';
@@ -41,10 +43,7 @@ import type { ArchivioTransito } from './transito.js';
 import type { Ambito } from './sql.js';
 import type { ScelteBusiness } from './worker.js';
 
-/**
- * Stato della task del documento quando l'email è partita (come il nodo "Create a task" di n8n). NON si imposta in P3: la task nasce con lo stato predefinito
- * della lista. Lo imposterà P4 dopo l'invio riuscito dell'email (#110).
- */
+/** Stato in cui nasce la task del documento di una proforma approvata (come il nodo "Create a task" di n8n, #219): prima dell'email. */
 export const STATO_PF_INVIATA = 'pf inviata';
 
 /** Ref del documento di un progetto: lo stesso progetto dà sempre lo stesso ref, quindi lo stesso numero (#18). */
@@ -71,13 +70,11 @@ export async function refCorrente(db: Interrogabile, taskId: string): Promise<{ 
 export const refVocePf = (ref: string): string => `${ref}|pf`;
 export const numeroDocumento = (d: Pick<Documento, 'numero' | 'anno'>): string => `${d.numero}/${d.anno}`;
 
-/** PDF (base64) e note al cliente, in RAM cifrata: mai nel DB, mai su disco. Le note restano fino all'invio dell'email (P4), poi si cancellano. */
+/** PDF (base64) e note al cliente, in RAM cifrata: mai nel DB, mai su disco. Le note restano fino all'invio dell'email, poi si cancellano. */
 export interface VocePf {
   pdf?: string;
   nomeFile?: string;
   note?: string;
-  /** Vero se l'email è partita ma lo stato della task non si è aggiornato (P4): al clic successivo si aggiorna lo stato senza rimandare l'email. */
-  inviata?: boolean;
 }
 
 export interface DepsApprovazione {
@@ -90,7 +87,9 @@ export interface DepsApprovazione {
   /** HTML -> PDF (Gotenberg). */
   pdf: ConvertiInPdf;
   /** Solo codici e id: mai valori. */
-  log: { warn(o: object, msg: string): void; error(o: object, msg: string): void };
+  log: { warn(o: object, msg: string): void; error(o: object, msg: string): void; info?(o: object, msg: string): void };
+  /** Il passo che comincia adesso, per chi guarda l'avanzamento. */
+  passo?: (fase: FaseProforma, numero?: string) => void;
 }
 
 /** Chi chiede, per il registro delle attività: solo il sub (mai nome o email, #76), i ruoli e la rete (si riduce al salvataggio). */
@@ -260,7 +259,7 @@ export async function leggiDati(deps: DepsApprovazione, p: ProgettoLetto, taskId
   const clienteId = p.progetto.relazioni[p.campi.ids.cliente!]?.[0]?.id;
   if (!clienteId) throw ko(422, 'cliente_non_leggibile', MESSAGGI.cliente_non_leggibile.testo);
   try {
-    const { righe, totali } = await leggiRighe(deps.portale, p.progetto, p.campi);
+    const { righe, totali } = await leggiRighe(deps.portale, p.progetto, p.campi, deps.log);
     const { cliente, email } = await leggiCliente(deps.portale, deps.cfg.crm, clienteId, { conEmail: o.conEmail });
     if (!cliente.ragioneSociale) throw new ProblemaCliente('cliente_non_leggibile');
     return { righe, totali, cliente, clienteId, email: email.trim() };
@@ -324,113 +323,212 @@ const eMigrazione007Mancante = (e: unknown): boolean => {
 
 // ---------------------------------------------------------------- approva
 
-/**
- * Approva la proforma di un progetto. Vedi l'intestazione del file per i passi. `taskId` è l'id del progetto in ClickUp.
- * I controlli prima della riserva non consumano numeri; dopo, ogni guasto si riprende con lo stesso numero.
- */
-export async function approvaProforma(deps: DepsApprovazione, taskId: string, chi: Richiedente): Promise<EsitoApprovazione> {
-  const cu = flussoAttivo(deps);
-  // Versione corrente (#122): dopo un annullo la proforma del progetto si rifà con un ref nuovo e quindi un numero nuovo.
-  const { ref, versione } = await refCorrente(deps.pool, taskId);
-  return conLockDocumento(deps.pool, ref, async () => {
-    const studio = await datiStudio(deps);
-    const p = await leggiProgetto(deps, taskId);
-    const { portale } = deps;
-
-    let d = await perRef(deps.pool, ref);
-    // Annullata mentre si aspettava il lock (#122): la versione corrente è cambiata, un nuovo clic prende il numero nuovo. Nessun numero consumato.
-    if (d?.stato === 'annullato') throw ko(409, 'proforma_annullata', 'Questa proforma è stata annullata un attimo fa: riprova, la nuova versione prende un numero nuovo.');
-
-    // Già tutto fatto (clic ripetuto): il documento è 'creato' e il progetto non è più da approvare. Nessuna scrittura.
-    const fatto = vero(p.progetto.campi[p.campi.ids.pfCreata!]) && !vero(p.progetto.campi[p.campi.ids.proforma!]);
-    if (d?.stato === 'creato' && d.clickup_task_id && fatto) return esito(d, true, true, deps);
-
-    // Un progetto nuovo deve avere ancora la casella vera e pf-creata falsa; con un documento già riservato si riprende comunque (i passi sono ripetibili).
-    if (!d && !selezionaProgetti([p.progetto], p.campi.ids)[0]) throw ko(409, 'non_piu_da_approvare', MESSAGGI.non_piu_da_approvare.testo);
-
-    // Campi collegati per nome, PRIMA della riserva: senza non si approva (fail closed) e nessun numero si consuma.
-    const campiDoc = await portale.campiLista(cu.listId.proforma);
-    // Id configurati contro i campi veri della lista (#192): senza quelli della numerazione non si approva, gli altri si ripiegano o si saltano con un avviso.
-    const assenti = campiNumerazioneAssenti(campiDoc, cu.campi, ['proforma']);
-    if (assenti.length) {
-      deps.notif.anomalia('clickup_campi_numerazione_mancanti', { task: taskId, dettaglio: assenti.join(', '), azione: 'controllare i campi della lista dei documenti e gli id CLICKUP_CAMPO_*' });
-      throw ko(422, 'campi_numerazione_mancanti', `In "proforme e fatture" non si trovano i campi ${assenti.join(', ')}: controllali in ClickUp. Nessun numero consumato.`, { mancanti: assenti });
-    }
-    const verificati = campiFacoltativiVerificati(campiDoc, cu.campi, ['t-proforma', 'd-documento', 'ragione', 'progetto-rif', 'cliente-rif']);
-    const sostituiti = [...verificati.ripiegati, ...verificati.saltati];
-    if (sostituiti.length) deps.notif.anomalia('clickup_campo_configurato_mancante', { dettaglio: sostituiti.join(', '), azione: 'controllare gli id CLICKUP_CAMPO_*' });
-    const rel = scopriRelazioni(campiDoc, p.campiLista, verificati.campi);
-    if (rel.mancanti.length) {
-      deps.notif.anomalia('proforma_approvazione_bloccata', { codice: 'relazioni_mancanti', task: taskId, attivita: p.lista.attivita });
-      throw ko(422, 'relazioni_mancanti', `Mancano nelle liste i campi collegati ${rel.mancanti.join(', ')} (o sono doppi o di tipo diverso da una relazione): controlla i campi in ClickUp. Nessun numero consumato.`, { mancanti: rel.mancanti });
-    }
-
-    const dati = await leggiDati(deps, p, taskId, { conEmail: !d });
-    // Senza email del cliente la proforma non si potrebbe inviare (P4): non si consuma un numero (#44).
-    if (!d && !EMAIL_VALIDA.test(dati.email)) throw ko(422, 'email_cliente_mancante', 'Nella scheda del cliente manca l’email di lavoro (o non è valida): compilala in ClickUp. Senza, la proforma non si potrebbe inviare e non si consuma nessun numero.');
-    const totale = dati.totali.totale; // valorepf del progetto, già positivo (#193): la stessa cifra va nel PDF, nel DB e in t-proforma
-    if (d && Number(d.totale).toFixed(2) !== totale.toFixed(2)) {
-      throw ko(409, 'totale_cambiato', `Il totale del progetto è cambiato dopo l'assegnazione del numero ${numeroDocumento(d)}: riporta «valorepf» com'era, oppure annulla quella proforma dal portale. Il PDF usa i valori del progetto, anche se il totale è stato modificato a mano.`);
-    }
-
-    // Attività del Business sulla task: se manca il campo o la voce la task nasce lo stesso e si avvisa (come il worker).
-    const b = await businessDiAttivita(portale, campiDoc, p.lista.attivita);
-    if (!b.ok) deps.notif.anomalia(b.motivo === 'campo_mancante' ? 'clickup_campo_business_mancante' : 'clickup_business_voce_mancante', { attivita: p.lista.attivita, azione: 'aggiungere il campo o la voce Business alla lista dei documenti' });
-
-    // tipo-doc = "proforma" sulle task nuove (#132): se il campo manca o non ha la voce non si blocca, si avvisa soltanto.
-    const tipoDoc = campoTipoDoc(campiDoc, 'proforma');
-    if (!tipoDoc) deps.notif.anomalia('documento_tipo_doc_non_scritto', { task: taskId, documento: 'proforma', azione: 'aggiungere alla lista "proforme e fatture" il campo tipo-doc con le voci proforma, fattura e nota-credito' });
-
-    const nuovo = !d;
-    // Prima del numero: con il servizio dei PDF giù non si riserva nulla. La ripresa di un numero già assegnato non passa di qui.
-    if (!d) {
-      try {
-        await deps.pdf.pronto();
-      } catch (e) {
-        if (!(e instanceof ErroreGotenberg)) throw e;
-        deps.log.warn({ evento: 'proforma_pdf_non_disponibile', motivo: e.motivo }, 'proforma: il servizio dei PDF non risponde');
-        throw ko(502, 'pdf_non_disponibile', 'Il servizio dei PDF non risponde: riprova tra poco. Nessun numero consumato.');
-      }
-    }
-    if (!d) d = await riserva(deps, chi, p, taskId, ref, versione, dati, totale, rel);
-    const numero = numeroDocumento(d);
-
-    try {
-      // PDF: dal documento riservato (numero reale e data della riserva), in RAM.
-      const nomeFile = nomeFilePdf(dati.cliente.ragioneSociale, d);
-      conservaPdf(deps, ref, await deps.pdf(htmlDefinitivo(studio, d, dati)), nomeFile);
-
-      // Task del documento: già nota (worker), oppure cercata per chiave, oppure creata. Appena riservato non può esistere: niente ricerca.
-      let docId = d.clickup_task_id ?? undefined;
-      if (!docId && !nuovo) {
-        const trovate = await portale.cercaPerChiave(cu.listId.proforma, chiaveDocumento('proforma', d.anno, d.numero));
-        if (trovate.length > 1) {
-          deps.notif.anomalia('clickup_task_doppie', { chiave: chiaveDocumento('proforma', d.anno, d.numero), task: trovate.join(',') });
-          throw ko(409, 'task_doppie', `In "proforme e fatture" ci sono più task con la chiave di ${numero}: sistemale a mano in ClickUp e riprova.`, { numero, numero_riservato: true });
-        }
-        docId = trovate[0];
-      }
-      docId ??= await portale.crea(cu.listId.proforma, taskDocumento(d, p.progetto.nome, dati.cliente.ragioneSociale, rel.documento, b.ok ? { campoId: b.campoId, opzioneId: b.opzioneId } : undefined, tipoDoc));
-
-      // Relazioni (aggiungere due volte lo stesso collegamento non fa danni).
-      await portale.collegaRelazione(docId, cu.listId.proforma, rel.documento.progettoRif!, taskId);
-      await portale.collegaRelazione(docId, cu.listId.proforma, rel.documento.clienteRif!, dati.clienteId);
-      await scriviPubTrackId(deps, p, docId, rel.documento, cu.listId.proforma);
-      await portale.collegaRelazione(taskId, p.lista.lista, rel.relFtPf!, docId);
-      await portale.impostaCampo(taskId, p.lista.lista, p.campi.ids.pfCreata!, true);
-      // La casella proforma si toglie per ultima: finché c'è, il progetto è ancora "da approvare" e un nuovo clic riprende da qui.
-      await portale.impostaCampo(taskId, p.lista.lista, p.campi.ids.proforma!, false);
-
-      if (d.stato === 'riservato') d = await cambiaStato(deps.pool, ref, 'creato', { clickupTaskId: docId, dettaglio: { da: 'dashboard', clickup_task_id: docId } });
-      deps.contesto.transito.togli(ref); // fine procedura: cliente e righe del documento spariscono dalla RAM (restano `<ref>|pf`, PDF e note)
-      return esito(d, !nuovo, false, deps);
-    } catch (e) {
-      throw dopoRiserva(deps, e, numero, taskId);
-    }
-  });
+/** Ciò che spetta a chi invia l'email (src/proforma-invio.ts): impronta vista, controlli prima del numero, task che c'era già. */
+export interface OpzioniApprova {
+  /** Impronta dell'anteprima vista (se è stata aperta): se i dati sono cambiati, nessun numero. */
+  impronta?: string;
+  /** Controlli senza effetti prima del numero (l'email si compone?). Lancia se non si può procedere. */
+  primaDelNumero?: (l: LettureProforma) => void;
+  /** La task del documento c'era già (ripresa): la porta a "pf inviata" se è ancora bozza e dice se l'email è da mandare. */
+  taskEsistente: (docId: string, d: Documento) => Promise<boolean>;
 }
 
-function esito(d: Documento, ripresa: boolean, giaCompleta: boolean, deps: DepsApprovazione): EsitoApprovazione {
+export interface Approvata {
+  esito: EsitoApprovazione;
+  d: Documento;
+  /** Le letture di Approva, per l'email (assenti se non c'era più niente da fare). */
+  letture?: LettureProforma;
+  /** Falso: la task è già pagata, finita o annullata (o già inviata col flusso di prima): nessuna email da qui. */
+  inviabile: boolean;
+}
+
+/**
+ * Approva la proforma di un progetto SENZA prendere il lock del documento: lo tiene chi chiama (`ref` e `versione` vengono da `refCorrente`).
+ * `taskId` è l'id del progetto in ClickUp. I controlli prima della riserva non consumano numeri; dopo, ogni guasto si riprende con lo stesso numero.
+ */
+export async function approvaSenzaLock(deps: DepsApprovazione, taskId: string, chi: Richiedente, ref: string, versione: number, o: OpzioniApprova): Promise<Approvata> {
+  const gia = await perRef(deps.pool, ref);
+  try {
+    return await passiApprovazione(deps, taskId, chi, ref, versione, o);
+  } catch (e) {
+    // Ripresa di un numero già riservato: nessun errore può dire che non se n'è consumato uno.
+    if (!gia || gia.stato === 'annullato') throw e;
+    const numero = numeroDocumento(gia);
+    // Anche un guasto di ClickUp nelle letture iniziali deve dire che il numero c'è già.
+    if (e instanceof ErroreClickUp || e instanceof ErroreClickUpNonDisponibile) throw dopoRiserva(deps, e, numero, taskId);
+    if (!(e instanceof ErroreCrm) || e.extra?.numero_riservato) throw e;
+    const testo = e.message.replace(/ Nessun numero consumato\./, '').replace(/ e non si consuma nessun numero/, '');
+    throw new ErroreCrm(e.codice, `${testo} Il numero ${numero} è già assegnato: riprendendo resta quello.`, { ...e.extra, numero, numero_riservato: true });
+  }
+}
+
+async function passiApprovazione(deps: DepsApprovazione, taskId: string, chi: Richiedente, ref: string, versione: number, o: OpzioniApprova): Promise<Approvata> {
+  const cu = flussoAttivo(deps);
+  deps.passo?.('letture');
+  const studio = await datiStudio(deps);
+  const p = await leggiProgetto(deps, taskId);
+  const { portale } = deps;
+
+  let d = await perRef(deps.pool, ref);
+  // Annullata mentre si aspettava il lock (#122): la versione corrente è cambiata, un nuovo clic prende il numero nuovo. Nessun numero consumato.
+  if (d?.stato === 'annullato') throw ko(409, 'proforma_annullata', 'Questa proforma è stata annullata un attimo fa: riprova, la nuova versione prende un numero nuovo.');
+
+  // Già tutto fatto (clic ripetuto): il documento è 'creato' e il progetto non è più da approvare. Nessuna scrittura.
+  const fatto = vero(p.progetto.campi[p.campi.ids.pfCreata!]) && !vero(p.progetto.campi[p.campi.ids.proforma!]);
+  if (d?.stato === 'creato' && d.clickup_task_id && fatto) {
+    // Solo se l'email è ancora da mandare si guarda la task: finita, pagata o annullata non si invia.
+    const daInviare = (await ultimoInvio(deps.pool, d.id))?.stato === 'previsto';
+    return { esito: esito(d, true, true, deps), d, inviabile: daInviare ? await o.taskEsistente(d.clickup_task_id, d) : false };
+  }
+
+  // Un progetto nuovo deve avere ancora la casella vera e pf-creata falsa; con un documento già riservato si riprende comunque (i passi sono ripetibili).
+  if (!d && !selezionaProgetti([p.progetto], p.campi.ids)[0]) throw ko(409, 'non_piu_da_approvare', MESSAGGI.non_piu_da_approvare.testo);
+
+  // Campi collegati per nome, PRIMA della riserva: senza non si approva (fail closed) e nessun numero si consuma.
+  const campiDoc = await portale.campiLista(cu.listId.proforma);
+  // Id configurati contro i campi veri della lista (#192): senza quelli della numerazione non si approva, gli altri si ripiegano o si saltano con un avviso.
+  const assenti = campiNumerazioneAssenti(campiDoc, cu.campi, ['proforma']);
+  if (assenti.length) {
+    deps.notif.anomalia('clickup_campi_numerazione_mancanti', { task: taskId, dettaglio: assenti.join(', '), azione: 'controllare i campi della lista dei documenti e gli id CLICKUP_CAMPO_*' });
+    throw ko(422, 'campi_numerazione_mancanti', `In "proforme e fatture" non si trovano i campi ${assenti.join(', ')}: controllali in ClickUp. Nessun numero consumato.`, { mancanti: assenti });
+  }
+  const verificati = campiFacoltativiVerificati(campiDoc, cu.campi, ['t-proforma', 'd-documento', 'ragione', 'progetto-rif', 'cliente-rif']);
+  const sostituiti = [...verificati.ripiegati, ...verificati.saltati];
+  if (sostituiti.length) deps.notif.anomalia('clickup_campo_configurato_mancante', { dettaglio: sostituiti.join(', '), azione: 'controllare gli id CLICKUP_CAMPO_*' });
+  const rel = scopriRelazioni(campiDoc, p.campiLista, verificati.campi);
+  if (rel.mancanti.length) {
+    deps.notif.anomalia('proforma_approvazione_bloccata', { codice: 'relazioni_mancanti', task: taskId, attivita: p.lista.attivita });
+    throw ko(422, 'relazioni_mancanti', `Mancano nelle liste i campi collegati ${rel.mancanti.join(', ')} (o sono doppi o di tipo diverso da una relazione): controlla i campi in ClickUp. Nessun numero consumato.`, { mancanti: rel.mancanti });
+  }
+  // Lo stato in cui nasce la task, col nome che la lista ha davvero: senza, niente numero.
+  const statoInviata = (await portale.statiLista(cu.listId.proforma)).find((s) => norm(s.nome) === norm(STATO_PF_INVIATA))?.nome;
+  if (statoInviata === undefined) {
+    deps.notif.anomalia('proforma_stato_pf_inviata_mancante', { task: taskId, azione: 'aggiungere alla lista "proforme e fatture" lo stato pf inviata' });
+    throw ko(422, 'stato_pf_inviata_mancante', `Nella lista "proforme e fatture" manca lo stato «${STATO_PF_INVIATA}»: aggiungilo in ClickUp. Nessun numero consumato.`);
+  }
+
+  const dati = await leggiDati(deps, p, taskId, { conEmail: true });
+  // Senza email del cliente la proforma non si potrebbe inviare: non si consuma un numero (#44). Con il numero già preso si completa comunque.
+  if (!d && !EMAIL_VALIDA.test(dati.email)) throw ko(422, 'email_cliente_mancante', 'Nella scheda del cliente manca l’email di lavoro (o non è valida): compilala in ClickUp. Senza, la proforma non si potrebbe inviare e non si consuma nessun numero.');
+  const totale = dati.totali.totale; // valorepf del progetto, già positivo (#193): la stessa cifra va nel PDF, nel DB e in t-proforma
+  if (d && Number(d.totale).toFixed(2) !== totale.toFixed(2)) {
+    throw ko(409, 'totale_cambiato', `Il totale del progetto è cambiato dopo l'assegnazione del numero ${numeroDocumento(d)}: riporta «valorepf» com'era, oppure annulla quella proforma dal portale. Il PDF usa i valori del progetto, anche se il totale è stato modificato a mano.`);
+  }
+  // Si approva ciò che si è visto: se i dati dell'anteprima non sono più questi, nessun numero.
+  if (o.impronta !== undefined && o.impronta !== improntaAnteprima(deps.contesto.chiave, studio, dati.cliente, dati.righe, dati.totali)) {
+    throw ko(409, 'cambiata_dopo_anteprima', 'Il progetto è cambiato: riapri l’anteprima.');
+  }
+  const letture: LettureProforma = { studio, p, dati };
+  if (!d) o.primaDelNumero?.(letture);
+
+  // Attività del Business sulla task: se manca il campo o la voce la task nasce lo stesso e si avvisa (come il worker).
+  const b = await businessDiAttivita(portale, campiDoc, p.lista.attivita);
+  if (!b.ok) deps.notif.anomalia(b.motivo === 'campo_mancante' ? 'clickup_campo_business_mancante' : 'clickup_business_voce_mancante', { attivita: p.lista.attivita, azione: 'aggiungere il campo o la voce Business alla lista dei documenti' });
+
+  // tipo-doc = "proforma" sulle task nuove (#132): se il campo manca o non ha la voce non si blocca, si avvisa soltanto.
+  const tipoDoc = campoTipoDoc(campiDoc, 'proforma');
+  if (!tipoDoc) deps.notif.anomalia('documento_tipo_doc_non_scritto', { task: taskId, documento: 'proforma', azione: 'aggiungere alla lista "proforme e fatture" il campo tipo-doc con le voci proforma, fattura e nota-credito' });
+
+  const nuovo = !d;
+  // Prima del numero: con il servizio dei PDF giù non si riserva nulla. La ripresa di un numero già assegnato non passa di qui.
+  if (!d) {
+    try {
+      await deps.pdf.pronto();
+    } catch (e) {
+      if (!(e instanceof ErroreGotenberg)) throw e;
+      deps.log.warn({ evento: 'proforma_pdf_non_disponibile', motivo: e.motivo }, 'proforma: il servizio dei PDF non risponde');
+      throw ko(502, 'pdf_non_disponibile', 'Il servizio dei PDF non risponde: riprova tra poco. Nessun numero consumato.');
+    }
+  }
+  if (!d) {
+    deps.passo?.('numero');
+    d = await riserva(deps, chi, p, taskId, ref, versione, dati, totale, rel);
+  }
+  const numero = numeroDocumento(d);
+
+  try {
+    // PDF: dal documento riservato (numero reale e data della riserva), in RAM.
+    deps.passo?.('pdf', numero);
+    const nomeFile = nomeFilePdf(dati.cliente.ragioneSociale, d);
+    conservaPdf(deps, ref, await deps.pdf(htmlDefinitivo(studio, d, dati)), nomeFile);
+
+    // Task del documento: già nota (worker), oppure cercata per chiave, oppure creata. Appena riservato non può esistere: niente ricerca.
+    deps.passo?.('task', numero);
+    let docId = d.clickup_task_id ?? undefined;
+    const chiave = chiaveDocumento('proforma', d.anno, d.numero);
+    const cerca = async (): Promise<string | undefined> => {
+      const trovate = await portale.cercaPerChiave(cu.listId.proforma, chiave);
+      if (trovate.length > 1) {
+        deps.notif.anomalia('clickup_task_doppie', { chiave, task: trovate.join(',') });
+        throw ko(409, 'task_doppie', `In "proforme e fatture" ci sono più task con la chiave di ${numero}: sistemale a mano in ClickUp e riprova.`, { numero, numero_riservato: true });
+      }
+      return trovate[0];
+    };
+    if (!docId && !nuovo) docId = await cerca();
+    let creata: TaskCrm | undefined;
+    if (!docId) {
+      const base = taskDocumento(d, p.progetto.nome, dati.cliente.ragioneSociale, rel.documento, b.ok ? { campoId: b.campoId, opzioneId: b.opzioneId } : undefined, tipoDoc);
+      const r = await creaTaskDocumento(deps, cu.listId.proforma, { ...base, stato: statoInviata }, extraCreazione(p, taskId, dati, rel.documento), cerca);
+      creata = r.creata;
+      docId = r.id;
+    }
+    // Task che c'era già (worker, tentativo di prima): il suo stato si guarda, non si impone.
+    const inviabile = creata ? true : await o.taskEsistente(docId, d);
+
+    // Ciò che la creazione non ha confermato si scrive come sempre (aggiungere due volte lo stesso collegamento non fa danni).
+    deps.passo?.('collegamenti', numero);
+    const collegata = (campo: string, id: string) => Boolean(creata?.relazioni[campo]?.some((x) => x.id === id));
+    if (!collegata(rel.documento.progettoRif!, taskId)) await portale.collegaRelazione(docId, cu.listId.proforma, rel.documento.progettoRif!, taskId);
+    if (!collegata(rel.documento.clienteRif!, dati.clienteId)) await portale.collegaRelazione(docId, cu.listId.proforma, rel.documento.clienteRif!, dati.clienteId);
+    const pub = pubTrackIdDi(p, rel.documento);
+    if (pub && creata?.campi[pub.campo] !== pub.valore) await scriviPubTrackId(deps, docId, pub, cu.listId.proforma);
+    if (creata && norm(creata.stato.nome) !== norm(statoInviata)) await portale.aggiorna(docId, cu.listId.proforma, { stato: statoInviata });
+    await portale.collegaRelazione(taskId, p.lista.lista, rel.relFtPf!, docId);
+    await portale.impostaCampo(taskId, p.lista.lista, p.campi.ids.pfCreata!, true);
+    // La casella proforma si toglie per ultima: finché c'è, il progetto è ancora "da approvare" e un nuovo clic riprende da qui.
+    await portale.impostaCampo(taskId, p.lista.lista, p.campi.ids.proforma!, false);
+
+    if (d.stato === 'riservato') d = await cambiaStato(deps.pool, ref, 'creato', { clickupTaskId: docId, dettaglio: { da: 'dashboard', clickup_task_id: docId, ...(inviabile ? { invio: 'previsto' } : {}) } });
+    else if (inviabile && !(await ultimoInvio(deps.pool, d.id))) await scriviInvio(deps.pool, d.id, 'previsto');
+    deps.contesto.transito.togli(ref); // fine procedura: cliente e righe del documento spariscono dalla RAM (restano `<ref>|pf`, PDF e note)
+    return { esito: esito(d, !nuovo, false, deps), d, letture, inviabile };
+  } catch (e) {
+    throw dopoRiserva(deps, e, numero, taskId);
+  }
+}
+
+/** Il pubTrackId del progetto e il campo del documento in cui copiarlo, se c'è l'uno e l'altro. */
+function pubTrackIdDi(p: ProgettoLetto, c: CampiDocumento): { campo: string; valore: string } | undefined {
+  const campo = c.pubTrackIdRif;
+  const valore = p.progetto.campi[p.campi.ids.pubTrackId!];
+  return campo?.testo && typeof valore === 'string' && valore.trim() !== '' ? { campo: campo.id, valore: valore.trim() } : undefined;
+}
+
+/** Relazioni e pubTrackId che si provano a scrivere già nella creazione: meno chiamate. */
+function extraCreazione(p: ProgettoLetto, taskId: string, dati: DatiProforma, c: CampiDocumento): NuovaTask['campi'] {
+  const pub = pubTrackIdDi(p, c);
+  return [{ id: c.progettoRif!, value: { add: [taskId] } }, { id: c.clienteRif!, value: { add: [dati.clienteId] } }, ...(pub ? [{ id: pub.campo, value: pub.valore }] : [])];
+}
+
+/**
+ * Crea la task del documento con relazioni e pubTrackId. Se ClickUp rifiuta la richiesta (400) si cerca per chiave e, se non c'è, si riprova UNA volta
+ * senza quei campi in più. Dopo un timeout non si riprova: la ripresa cerca per chiave.
+ */
+async function creaTaskDocumento(deps: DepsApprovazione, lista: string, base: NuovaTask, extra: NuovaTask['campi'], cerca: () => Promise<string | undefined>): Promise<{ id: string; creata?: TaskCrm }> {
+  try {
+    const creata = await deps.portale.creaLetta(lista, { ...base, campi: [...base.campi, ...extra] });
+    return { id: creata.id, creata };
+  } catch (e) {
+    if (!(e instanceof ErroreClickUp) || e.status !== 400) throw e;
+    deps.log.warn({ evento: 'proforma_creazione_con_relazioni_rifiutata', status: e.status }, 'proforma: ClickUp ha rifiutato la creazione, si riprova senza relazioni');
+    const trovata = await cerca();
+    if (trovata) return { id: trovata };
+    const creata = await deps.portale.creaLetta(lista, base);
+    return { id: creata.id, creata };
+  }
+}
+
+export function esito(d: Documento, ripresa: boolean, giaCompleta: boolean, deps: DepsApprovazione): EsitoApprovazione {
   return { numero: numeroDocumento(d), anno: d.anno, task_id: d.clickup_task_id ?? '', stato: 'creato', ripresa, gia_completa: giaCompleta, pdf_pronto: deps.contesto.transito.ha(refVocePf(d.ref)) };
 }
 
@@ -471,12 +569,9 @@ async function riserva(deps: DepsApprovazione, chi: Richiedente, p: ProgettoLett
   return d;
 }
 
-async function scriviPubTrackId(deps: DepsApprovazione, p: ProgettoLetto, docId: string, c: CampiDocumento, listaDoc: string): Promise<void> {
-  const campo = c.pubTrackIdRif;
-  const valore = p.progetto.campi[p.campi.ids.pubTrackId!];
-  if (!campo?.testo || typeof valore !== 'string' || valore.trim() === '') return;
+async function scriviPubTrackId(deps: DepsApprovazione, docId: string, pub: { campo: string; valore: string }, listaDoc: string): Promise<void> {
   try {
-    await deps.portale.impostaCampo(docId, listaDoc, campo.id, valore.trim());
+    await deps.portale.impostaCampo(docId, listaDoc, pub.campo, pub.valore);
   } catch (e) {
     // Facoltativo: un rifiuto di ClickUp su questo campo non blocca la proforma; un guasto vero risale (si riprova).
     if (e instanceof ErroreClickUp && e.status >= 400 && e.status < 500 && !clickUpNonDisponibile(e)) {
@@ -512,39 +607,26 @@ export async function rifiutaProforma(deps: DepsApprovazione, taskId: string, ch
   });
 }
 
-// ---------------------------------------------------------------- note e PDF per l'invio (P4)
+// ---------------------------------------------------------------- note e PDF per l'invio
 
 /** Testo delle note: al massimo 2000 caratteri, niente caratteri di controllo tranne a capo e tabulazione. */
 export const NOTE_MAX = 2000;
 export const noteValide = (t: string): boolean => t.length <= NOTE_MAX && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029]/.test(t);
 
 /**
- * Note al cliente (facoltative, dopo l'approvazione): solo in RAM cifrata, vanno nel corpo dell'email e mai nel PDF (#109). Solo per una proforma già approvata
- * (documento 'creato'). Se la voce è scaduta o il servizio si è riavviato si perdono, senza bloccare nulla. Testo vuoto = nessuna nota.
+ * Note al cliente (facoltative): solo in RAM cifrata, vanno nel corpo dell'email e mai nel PDF (#109). Restano per "Riprova email" finché l'email non parte;
+ * se la voce è scaduta o il servizio si è riavviato si perdono. Testo assente = restano quelle di prima; testo vuoto = nota cancellata. Sotto il lock del documento.
  */
-export async function salvaNote(deps: DepsApprovazione, taskId: string, testo: string): Promise<{ salvate: true; caratteri: number }> {
-  flussoAttivo(deps);
-  if (!noteValide(testo)) throw ko(400, 'note_non_valide', 'Le note sono troppo lunghe o contengono caratteri non ammessi.');
-  // Sotto il lock del documento: non può sovrascrivere la voce in RAM mentre l'invio dell'email la aggiorna (flag `inviata`, P4).
-  const { ref } = await refCorrente(deps.pool, taskId);
-  return conLockDocumento(deps.pool, ref, () => salvaNoteSenzaLock(deps, taskId, testo));
-}
-
-/** Come `salvaNote` ma SENZA lock: per chi il lock del documento lo ha già (l'invio dell'email, P4); un lock annidato sullo stesso ref resterebbe in attesa di sé stesso. */
-export async function salvaNoteSenzaLock(deps: DepsApprovazione, taskId: string, testo: string): Promise<{ salvate: true; caratteri: number }> {
-  flussoAttivo(deps);
-  if (!noteValide(testo)) throw ko(400, 'note_non_valide', 'Le note sono troppo lunghe o contengono caratteri non ammessi.');
-  const documento = await perRef(deps.pool, (await refCorrente(deps.pool, taskId)).ref);
-  if (!documento || documento.stato !== 'creato') throw ko(409, 'non_approvata', 'La proforma non è ancora stata approvata: le note si aggiungono dopo l’approvazione.');
-  const t = deps.contesto.transito;
-  const voce = t.leggi<VocePf>(refVocePf(documento.ref)) ?? {};
+export function conservaNote(deps: DepsApprovazione, ref: string, testo: string | undefined): void {
+  if (testo === undefined) return;
   const nota = testo.trim();
-  const { note: _vecchie, ...resto } = voce;
-  t.metti<VocePf>(refVocePf(documento.ref), nota ? { ...resto, note: nota } : resto);
-  return { salvate: true, caratteri: nota.length };
+  const t = deps.contesto.transito;
+  const prima = t.leggi<VocePf>(refVocePf(ref));
+  if (!nota && prima?.note === undefined) return;
+  t.metti<VocePf>(refVocePf(ref), { ...(prima ?? {}), note: nota || undefined });
 }
 
-/** Dati già letti da chi chiama (P4), per non rileggerli da ClickUp se il PDF va rigenerato. */
+/** Letture di Approva, riusate per l'email (nessuna seconda lettura da ClickUp). */
 export interface LettureProforma {
   studio: StudioLetto;
   p: ProgettoLetto;

@@ -119,6 +119,14 @@ export function osservaScritture(
           return id;
         };
       }
+      if (nome === 'creaTaskLetta') {
+        return async (...[lista, task]: Parameters<ClickUpApi['creaTaskLetta']>) => {
+          const creata = await t.creaTaskLetta(lista, task);
+          scritto(creata.id, creata.stato?.nome || (task.stato ?? null), lista);
+          scrivendo?.(creata.id)?.();
+          return creata;
+        };
+      }
       if (nome === 'aggiornaTask') {
         return async (...[id, mod]: Parameters<ClickUpApi['aggiornaTask']>) => {
           const finita = scrivendo?.(id);

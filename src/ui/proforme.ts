@@ -1,14 +1,14 @@
 // Proforme da approvare (flusso proforme P1 e P2, #103, #105, solo owner): voce di menu con il numero in attesa, pagina #/proforme con la tabella dei progetti
 // che hanno la casella "proforma" vera in ClickUp (B#, progetto, cliente, totale, attività, problemi). Anteprima (P2): apre una finestra con il documento
-// generato dal servizio in un iframe con sandbox vuoto (nessuno script, nessun accesso alla pagina del portale). P3 (#110): Approva (conferma, poi il numero
-// assegnato e il riquadro delle note facoltative con "Invia email") e Rifiuta (conferma, nessun numero consumato). P4 (#106, #109): sotto la tabella la sezione
-// "Approvate da inviare" (proforme con numero reale la cui task non è ancora "pf inviata") e "Invia email": scrive le note, invia con Brevo e porta la task a
-// "pf inviata"; un secondo clic non rimanda l'email.
+// generato dal servizio in un iframe con sandbox vuoto (nessuno script, nessun accesso alla pagina del portale). Approva (#219): una finestra con totale e note
+// facoltative; "Approva e invia" assegna il numero e manda l'email in una richiesta sola, mostrando i passi veri (GET .../avanzamento) e i secondi.
+// Rifiuta: conferma, nessun numero consumato. Sotto, "Email da riprovare" (solo se c'è qualcosa): approvate la cui email non è partita o è incerta; con esito
+// incerto si riprova solo confermando di aver controllato.
 // "Bozze da creare": sotto la tabella delle da approvare, i progetti con lo stato ClickUp "da creare pf" (anche se di tipo done) con i dati per il controllo e il
 // pulsante "Crea proforma" (conferma, poi casella proforma vera e proforma subito tra le da approvare; nessun numero consumato). Spento l'interruttore del flusso
 // il pulsante è disattivato e la pagina dice perché (n8n è ancora acceso).
-// I dati si leggono da ClickUp a ogni apertura e non si salvano in nessun posto del browser (#65): le note restano solo nel riquadro finché non si salvano
-// nel servizio (RAM cifrata) e si perdono se si chiude la finestra senza salvarle.
+// Le proforme da approvare si leggono da ClickUp a ogni apertura; bozze e email da riprovare vengono dalla cache salvo "Aggiorna". Niente si salva nel browser
+// (#65): le note restano nel riquadro e partono con la richiesta.
 // Convenzioni: prefisso pf_, nessun backtick né "${" (è String.raw), DOM solo con E/T, niente stili in linea (docs/portale-convenzioni.md).
 // Accessibilità (docs/accessibilita.md): tabella con caption e th scope, i problemi sono scritti a parole (mai solo un colore), i pulsanti disattivati
 // spiegano il perché con aria-describedby, la tabella scorre in orizzontale su schermi stretti in una regione raggiungibile da tastiera. La finestra
@@ -22,7 +22,10 @@ var PF_CAMPI={pubTrackId:'pubTrackId',proforma:'proforma',pfCreata:'pf-creata',c
 var PF_PROBLEMI={email_mancante:'Email mancante',totale_zero:'valorepf mancante',business_non_riconosciuto:'Business non riconosciuto'};
 var PF_PROBLEMI_BOZZA={email_mancante:'Email mancante',totale_zero:'valorepf mancante',business_non_riconosciuto:'Business non riconosciuto',cliente_mancante:'Cliente non collegato',pubtrackid_mancante:'pubTrackId mancante'};
 var PF_STATO_BOZZA={gia_richiesta:'Già tra le proforme da approvare',gia_creata:'Proforma già creata'};
-var PF_NOTA='Approva assegna il numero, che non si toglie.';
+var PF_NOTA='Approva assegna il numero e invia l’email.';
+var PF_PASSI={letture:'Lettura da ClickUp',numero:'Assegnazione del numero',pdf:'Creazione del PDF',task:'Task in ClickUp',collegamenti:'Collegamenti in ClickUp',email:'Invio dell’email'};
+var PF_EMAIL={non_partita:'Non partita',fallita:'Rifiutata: non partita',incerta:'Forse partita: controlla su Brevo',vecchia:'Approvata col flusso di prima',non_verificato:'Non verificata: ClickUp non risponde'};
+var PF_SENZA_EMAIL='Le email non sono configurate: servono «@BREVO_API_KEY@» e «@EMAIL_MITTENTE@» in Impostazioni > Variabili.';
 var PF_NOTE_MAX=2000;
 function pf_campi(l){return (l||[]).map(function(k){return PF_CAMPI[k]||k;}).join(', ');}
 /** Testo accessibile del numero in attesa. */
@@ -70,11 +73,29 @@ function pf_anteprima_apri(p){
   var stato=E('p',{class:'mut',role:'status',text:'Caricamento dell’anteprima…'});
   var fr=E('iframe',{class:'pf-fr',src:url,sandbox:true,title:'Anteprima della proforma '+p.numero,tabindex:'0',referrerpolicy:'no-referrer'});
   var avv=E('p',{class:'pf-er',role:'status'});
+  var sec=E('span',{class:'mut'}),caricata=false,dal=Date.now();
+  function conta(){
+    var s=Math.round((Date.now()-dal)/1000);
+    if(caricata||s>180||pf_persa(stato))return;
+    sec.textContent='Leggo da ClickUp… '+s+' s';
+    setTimeout(conta,1000);
+  }
   fr.addEventListener('load',function(){
+    caricata=true;sec.textContent='';
+    api('/proforme/'+enc(p.task_id)+'/avanzamento',undefined,{sfondo:true}).then(function(r){
+      var a=r&&r.avanzamento;
+      if(a&&a.tipo==='anteprima'&&a.esito&&!a.esito.ok)stato.textContent='Anteprima non riuscita: il motivo è nel riquadro. Chiudi e riprova.';
+    }).catch(function(){});
     stato.textContent='Caricamento terminato: nel riquadro c’è l’anteprima, oppure il motivo per cui non è disponibile.';
-    api('/proforme/'+enc(p.task_id)+'/anteprima/avviso',undefined,{sfondo:true}).then(function(r){avv.textContent=r&&r.avviso?r.avviso:'';}).catch(function(){});
+    api('/proforme/'+enc(p.task_id)+'/anteprima/avviso',undefined,{sfondo:true}).then(function(r){
+      avv.textContent=r&&r.avviso?r.avviso:'';
+      // L'impronta di ciò che si è visto: Approva la rimanda e, se il progetto è cambiato, non assegna il numero.
+      var viste=S.pfImpronta||(S.pfImpronta={});
+      if(r&&r.impronta)viste[p.task_id]=r.impronta;else delete viste[p.task_id];
+    }).catch(function(){});
   });
-  modale('Anteprima proforma '+p.numero,E('div',{class:'col'},[E('p',{class:'mut',text:'Il numero è un segnaposto.'}),stato,avv,fr]),[{testo:'Chiudi'}]);
+  modale('Anteprima proforma '+p.numero,E('div',{class:'col'},[E('p',{class:'mut',text:'Il numero è un segnaposto.'}),stato,sec,avv,fr]),[{testo:'Chiudi'}]);
+  conta();
   var dlg=$('#modale .sc2');
   if(dlg)dlg.classList.add('pf-ant');
 }
@@ -110,69 +131,171 @@ function pf_conferma(titolo,testo,okTesto,vai,dopo){
   modale(titolo,E('div',{class:'col'},[E('p',{text:testo}),st,er,E('div',{class:'row w'},[no,ok])]),[]);
   no.focus(); // modale() senza azioni non sa dove mettere il fuoco: parte dal pulsante meno rischioso
 }
-/**
- * Finestra delle note e dell'invio, dopo Approva o dalla sezione "Approvate da inviare": le note sono facoltative, vanno solo nel corpo dell'email (mai nel PDF) e
- * restano nella memoria del servizio finché l'email non parte. "Invia email" manda la proforma (PDF in allegato) all'email di lavoro della scheda cliente e porta
- * la task a "pf inviata". Un solo invio alla volta: durante l'attesa i pulsanti sono spenti; se l'email è partita e lo stato non si aggiorna il pulsante riprova
- * solo lo stato (il servizio non rimanda l'email).
- */
-function pf_invio(taskId,numero,intro,o){
+/** La finestra di chi ha fatto la richiesta non è più a video (chiusa, o un'altra al suo posto): si parla con un avviso, senza chiudere quella degli altri. */
+function pf_persa(nodo){var m=$('#modale');return nodo.isConnected===false||Boolean(m&&m.hidden);}
+/** Area delle note: facoltative, solo nel corpo dell'email. */
+function pf_note(valore,salvate,riprova){
+  var area=E('textarea',{id:'pf-note',rows:'5',maxlength:String(PF_NOTE_MAX),'aria-describedby':'pf-note-h'});
+  if(valore)area.value=valore;
+  return {area:area,el:[campo('Note per il cliente (facoltative)',area,'l'),E('p',{class:'mut',id:'pf-note-h',text:'Le note vanno solo nell’email, non nel PDF.'+(!riprova||valore?'':salvate?' Vuoto: restano quelle di prima.':' Nessuna nota salvata.')})]};
+}
+/** I passi di Approva con il loro stato: fatto, in corso, da fare. La fase 'fine' = tutti fatti. */
+function pf_passi(lista,fase){
+  var ordine=Object.keys(PF_PASSI),i=fase==='fine'?ordine.length:ordine.indexOf(fase);
+  lista.textContent='';lista.hidden=false;
+  ordine.forEach(function(k,j){lista.appendChild(E('li',{class:j===i?'':'mut',text:PF_PASSI[k]+': '+(j<i?'fatto':j===i?'in corso':'da fare')}));});
+}
+/** Passi e secondi, ogni 1,5 secondi, finché non si chiama ferma. Il lettore di schermo sente solo il cambio di passo. Dopo una connessione persa
+ *  attendi(dopo) continua a leggere finché c'è un esito (dopo(null) se il servizio non sta facendo nulla o non risponde per 10 minuti). */
+function pf_segui(taskId,st,sec,lista){
+  var vivo=true,dal=Date.now(),ultimo='',dopo=null,vuoti=0;
+  pf_passi(lista,'letture');
+  function chiudi(esito){vivo=false;sec.textContent='';if(dopo)dopo(esito);}
+  function giro(){
+    if(!vivo)return;
+    sec.textContent=Math.round((Date.now()-dal)/1000)+' s';
+    api('/proforme/'+enc(taskId)+'/avanzamento',undefined,{sfondo:true}).then(function(r){
+      var a=r&&r.avanzamento;
+      if(!vivo)return;
+      if(!a||a.tipo!=='approva'){if(dopo&&++vuoti>=3)chiudi(null);return;}
+      vuoti=0;
+      if(a.fase==='fine'){if(dopo){if(a.esito&&a.esito.ok)pf_passi(lista,'fine');chiudi(a.esito||null);}return;}
+      pf_passi(lista,a.fase);
+      var t=(a.numero?'Numero '+a.numero+'. ':'')+(PF_PASSI[a.fase]||'Operazione in corso')+'…';
+      if(t!==ultimo){ultimo=t;st.textContent=t;}
+    }).catch(function(){}).then(function(){
+      if(!vivo)return;
+      if(dopo&&Date.now()-dal>600000){chiudi(null);return;}
+      setTimeout(giro,1500);
+    });
+  }
+  setTimeout(giro,1500);
+  return {ferma:function(){vivo=false;sec.textContent='';},attendi:function(f){dopo=f;}};
+}
+/** Esito di Approva: con l'email partita basta un avviso, altrimenti resta una finestra con "Riprova email". */
+function pf_esito(taskId,r,note,nodo){
+  var persa=pf_persa(nodo),chiudi=function(){if(!persa)chiudiModale();};
+  var testa='Proforma '+r.numero+' approvata';
+  var m=r.email||{};
+  if(m.esito==='inviata'){chiudi();avviso(testa+'. Email inviata.');return;}
+  if(m.esito==='gia_inviata'){chiudi();avviso(testa+'. L’email risultava già inviata.');return;}
+  if(m.esito==='non_prevista'){chiudi();avviso(testa+'. Nessuna email da qui: in ClickUp è già avanti.');return;}
+  var testo=m.esito==='incerta'?testa+', ma l’email potrebbe essere partita: controlla su Brevo prima di riprovare.':testa+', email non partita: '+(m.messaggio||'riprova tra poco.');
+  if(persa){avviso(testo,true);return;}
+  var no=E('button',{type:'button',class:'btn',text:'Chiudi',on:{click:function(){chiudiModale();}}});
+  var si=E('button',{type:'button',class:'btn pri',text:'Riprova email',on:{click:function(){pf_riprova({task_id:taskId,numero:r.numero,esito:m.esito==='incerta'?'incerta':'non_partita',ultimo:m.ultimo||null,note_salvate:Boolean(note)},note);}}});
+  modale(testa,E('div',{class:'col'},[E('p',{role:'alert',text:testo}),E('div',{class:'row w'},[no,si])]),[]);
+  no.focus();
+}
+/** Approva e invia in un passo: totale, note facoltative, avanzamento vero. */
+function pf_approva(p){
+  var emailOk=S.pfEmailOk!==false,corso=false;
+  var impronta=S.pfImpronta?S.pfImpronta[p.task_id]:null;
+  var bozze=S.pfNote||(S.pfNote={}),mandate=S.pfNoteMandate||(S.pfNoteMandate={});
+  var n=pf_note(bozze[p.task_id]||'',false);
+  var passi=E('ul',{class:'pf-passi',hidden:true});
+  var st=E('p',{class:'pf-st mut',id:'pf-st',role:'status','aria-live':'polite',tabindex:'-1'});
+  var sec=E('span',{class:'mut'});
+  var er=E('p',{class:'pf-er',id:'pf-er',role:'alert'});
+  var no=E('button',{type:'button',class:'btn',text:'Annulla',on:{click:function(){if(!corso)chiudiModale();}}});
+  var ok=E('button',{type:'button',class:'btn pri',text:'Approva e invia'});
+  var apri=impronta?null:E('div',{class:'row w'},[E('span',{class:'mut',text:'Anteprima non aperta.'}),E('button',{type:'button',class:'btn sm',text:'Apri anteprima',on:{click:function(){if(corso)return;bozze[p.task_id]=n.area.value;chiudiModale();pf_anteprima(p);}}})]);
+  if(!emailOk){ok.disabled=true;ok.setAttribute('aria-describedby','pf-email-h');}
+  ok.addEventListener('click',function(){
+    if(corso||ok.disabled||!emailOk)return;
+    corso=true;ok.disabled=true;no.disabled=true;er.textContent='';st.textContent='Operazione in corso…';st.focus();
+    var note=n.area.value.trim()?n.area.value:'';
+    var corpo={};
+    // Vuoto dopo averle mandate = note cancellate: si dice al servizio, che le aveva tenute.
+    if(note){corpo.note=note;mandate[p.task_id]=true;}else if(mandate[p.task_id])corpo.note='';
+    bozze[p.task_id]=n.area.value;
+    if(impronta)corpo.impronta=impronta;
+    var seguito=pf_segui(p.task_id,st,sec,passi);
+    function fine(){seguito.ferma();corso=false;ok.disabled=false;no.disabled=false;st.textContent='';}
+    function mostra(testo){
+      if(pf_persa(er)){avviso(testo,true);return;} // finestra chiusa durante l'attesa: mai in silenzio
+      er.textContent=testo;ok.focus();
+    }
+    function dimentica(){delete bozze[p.task_id];delete mandate[p.task_id];}
+    chiama('POST','/proforme/'+enc(p.task_id)+'/approva',corpo).then(function(r){
+      fine();if(S.pfImpronta)delete S.pfImpronta[p.task_id];
+      dimentica();pf_passi(passi,'fine');carica();pf_esito(p.task_id,r,note,er);
+    },function(e){
+      if(e&&!e.status){
+        // Connessione persa: la richiesta può essere andata avanti. Si continua a chiedere al servizio finché c'è un esito.
+        corso=false;no.disabled=false;
+        st.textContent='Connessione persa: continuo a controllare…';
+        seguito.attendi(function(x){
+          st.textContent='';carica();
+          if(x&&x.ok){dimentica();mostra('La proforma '+x.numero+' risulta approvata'+(x.email==='inviata'?' e l’email è partita.':': controlla “Email da riprovare”.'));return;}
+          ok.disabled=false;
+          mostra((x?'Approvazione non riuscita':'Esito non disponibile')+': controlla l’elenco prima di riprovare.');
+        });
+        return;
+      }
+      fine();
+      if(e&&e.dati&&e.dati.rifai_login){fallita(e);return;}
+      if(e.dati&&e.dati.numero_riservato)ok.textContent='Riprova';
+      if(e.dati&&e.dati.codice==='cambiata_dopo_anteprima'){
+        impronta=null;if(S.pfImpronta)delete S.pfImpronta[p.task_id];
+        er.textContent='';
+        if(pf_persa(er)){avviso(pf_msg(e),true);return;}
+        er.appendChild(T(pf_msg(e)+' '));
+        er.appendChild(E('button',{type:'button',class:'btn sm',text:'Apri anteprima',on:{click:function(){bozze[p.task_id]=n.area.value;chiudiModale();pf_anteprima(p);}}}));
+        return;
+      }
+      mostra(pf_msg(e));
+      if(e.status===409)carica(); // il progetto non è più com'era: l'elenco si aggiorna dietro la finestra
+    });
+  });
+  modale('Approva la proforma '+p.numero,E('div',{class:'col'},[
+    E('p',{text:'Totale: '+euro2(p.totale)+'. Assegna il numero, che poi non si toglie, e invia l’email al cliente con il PDF, copia all’amministrazione.'}),
+    apri
+  ].concat(n.el).concat([emailOk?null:E('p',{class:'pf-er',id:'pf-email-h',text:PF_SENZA_EMAIL}),st,sec,passi,er,E('div',{class:'row w'},[no,ok])])),[]);
+  no.focus(); // si parte dal pulsante meno rischioso
+}
+/** "Riprova email" di una proforma già approvata. Con l'esito incerto serve confermare di aver controllato che non sia partita. */
+function pf_riprova(x,note){
+  var emailOk=S.pfEmailOk!==false,corso=false,ultimo=x.ultimo,serve=x.esito==='incerta'||x.esito==='vecchia';
+  var n=pf_note(note,x.note_salvate,true),mandata=Boolean(note);
+  var cb=E('input',{type:'checkbox',id:'pf-conf'});
+  var conf=E('div',{hidden:!serve},E('label',{class:'row w'},[cb,T('Ho controllato su Brevo: l’email non è partita.')]));
   var st=E('p',{class:'pf-st mut',id:'pf-nst',role:'status','aria-live':'polite',tabindex:'-1'});
   var er=E('p',{class:'pf-er',id:'pf-ner',role:'alert'});
-  var area=E('textarea',{id:'pf-note',rows:'6',maxlength:String(PF_NOTE_MAX),'aria-describedby':'pf-note-h pf-nst pf-ner'});
-  var corso=false;
-  var salva=E('button',{type:'button',class:'btn',text:'Salva note'});
-  var invia=E('button',{type:'button',class:'btn pri',text:'Invia email'});
-  var chiudi=E('button',{type:'button',class:'btn',on:{click:function(){if(!corso)chiudiModale();}},text:'Chiudi'});
-  function blocca(si){corso=si;salva.disabled=si;invia.disabled=si;chiudi.disabled=si;}
-  if(!o.emailOk){invia.disabled=true;invia.setAttribute('aria-describedby','pf-email-h');}
-  salva.addEventListener('click',function(){
-    if(corso)return;
-    blocca(true);er.textContent='';st.textContent='Salvataggio…';
-    chiama('POST','/proforme/'+enc(taskId)+'/note',{testo:area.value}).then(function(){blocca(false);if(!o.emailOk)invia.disabled=true;st.textContent=area.value.trim()?'Note salvate.':'Nessuna nota.';},function(e){
-      blocca(false);if(!o.emailOk)invia.disabled=true;st.textContent='';
-      if(e&&e.dati&&e.dati.rifai_login){fallita(e);return;}
-      er.textContent=pf_msg(e);
-    });
-  });
-  invia.addEventListener('click',function(){
-    if(corso)return;
-    blocca(true);er.textContent='';st.textContent='Invio dell’email in corso… può richiedere qualche secondo.';st.focus();
-    chiama('POST','/proforme/'+enc(taskId)+'/invia',area.value.trim()?{note:area.value}:{}).then(function(r){
-      blocca(false);st.textContent='';
-      chiudiModale();
-      avviso(r.gia_inviata?'La proforma '+r.numero+' risultava già inviata: nessuna email nuova.':(r.solo_stato?'Stato della proforma '+r.numero+' aggiornato a "pf inviata" (l’email era già partita).':'Email inviata: la proforma '+r.numero+' è ora "pf inviata".'));
+  var no=E('button',{type:'button',class:'btn',text:'Chiudi',on:{click:function(){if(!corso)chiudiModale();}}});
+  var ok=E('button',{type:'button',class:'btn pri',text:'Riprova email'});
+  if(!emailOk){ok.disabled=true;ok.setAttribute('aria-describedby','pf-email-h');}
+  function mostra(testo){
+    if(pf_persa(er)){avviso(testo,true);return;}
+    er.textContent=testo;ok.focus();
+  }
+  ok.addEventListener('click',function(){
+    if(corso||!emailOk)return;
+    er.textContent='';
+    if(serve&&!cb.checked){er.textContent='Prima conferma di aver controllato.';cb.focus();return;}
+    corso=true;ok.disabled=true;no.disabled=true;st.textContent='Invio dell’email in corso…';st.focus();
+    var corpo={ultimo:ultimo};
+    // Campo precompilato e svuotato: nota cancellata.
+    if(n.area.value.trim()){corpo.note=n.area.value;mandata=true;}else if(mandata)corpo.note='';
+    if(serve)corpo.conferma_incerto=true;
+    chiama('POST','/proforme/'+enc(x.task_id)+'/riprova-email',corpo).then(function(r){
+      corso=false;ok.disabled=false;no.disabled=false;st.textContent='';
+      var m=r.email||{},persa=pf_persa(er),chiudi=function(){if(!persa)chiudiModale();};
       carica();
+      if(m.esito==='inviata'){chiudi();avviso('Email inviata: proforma '+r.numero+'.');return;}
+      if(m.esito==='gia_inviata'){chiudi();avviso('La proforma '+r.numero+' risultava già inviata: nessuna email nuova.');return;}
+      ultimo=m.ultimo||null;serve=m.esito==='incerta';cb.checked=false;conf.hidden=!serve;
+      mostra(m.messaggio||'L’email non è partita.');
     },function(e){
-      blocca(false);st.textContent='';
+      corso=false;ok.disabled=false;no.disabled=false;st.textContent='';
       if(e&&e.dati&&e.dati.rifai_login){fallita(e);return;}
-      var chiusa=$('#modale');
-      if(chiusa&&chiusa.hidden){avviso(pf_msg(e),true);carica();return;} // finestra chiusa con Esc durante l'invio: l'errore si dice con un avviso, mai in silenzio, e l'elenco si aggiorna
-      er.textContent=pf_msg(e);
-      if(e&&e.dati&&e.dati.email_inviata)invia.textContent='Aggiorna lo stato';
-      if(e&&e.status===409)carica();
-      invia.focus();
+      if(e&&e.dati&&e.dati.codice==='conferma_richiesta'){serve=true;conf.hidden=false;}
+      mostra(e&&!e.status?'Connessione persa: controlla l’elenco prima di riprovare.':pf_msg(e));
+      if(!e||!e.status||e.status===409)carica();
     });
   });
-  var corpo=E('div',{class:'col'},[
-    E('p',{text:intro}),
-    campo('Note per il cliente (facoltative)',area,'l'),
-    E('p',{class:'mut',id:'pf-note-h',text:'Le note vanno solo nell’email, non nel PDF.'+(o.noteSalvate?' Vuoto: restano quelle salvate.':'')+' Se chiudi senza salvare si perdono.'}),
-    st,er,
-    E('div',{class:'row w'},[salva,invia,E('span',{class:'sp'}),chiudi]),
-    E('p',{class:'mut',id:'pf-email-h',text:o.emailOk?'L’email parte al cliente con il PDF, copia all’amministrazione.':'Le email non sono configurate: servono «@BREVO_API_KEY@» e «@EMAIL_MITTENTE@» in Impostazioni > Variabili.'})
-  ]);
-  modale(o.titolo||'Invia la proforma '+numero,corpo,[]);
-  area.focus();
-}
-/** Dopo Approva: il numero assegnato e subito le note e l'invio. */
-function pf_approvata(p,r){
-  pf_invio(p.task_id,r.numero,(r.gia_completa?'Questa proforma era già stata approvata. ':'Proforma approvata. ')+'Numero assegnato: '+r.numero+'. Inviala ora o più tardi da "Approvate da inviare".',{emailOk:S.pfEmailOk!==false,noteSalvate:false,titolo:'Proforma '+r.numero+' approvata'});
-}
-function pf_approva(p){
-  pf_conferma('Approva la proforma '+p.numero,'Assegna il numero, che poi non si toglie. Totale: '+euro2(p.totale)+'.','Approva',
-    function(){return chiama('POST','/proforme/'+enc(p.task_id)+'/approva',{});},
-    function(r){pf_approvata(p,r);carica();});
+  modale('Email della proforma '+x.numero,E('div',{class:'col'},n.el.concat([conf,emailOk?null:E('p',{class:'pf-er',id:'pf-email-h',text:PF_SENZA_EMAIL}),st,er,E('div',{class:'row w'},[no,ok])])),[]);
+  n.area.focus();
 }
 function pf_rifiuta(p){
   pf_conferma('Rifiuta la proforma '+p.numero,'La casella proforma del progetto viene tolta in ClickUp. Non si consuma nessun numero e non si crea nessun documento.','Rifiuta',
@@ -196,39 +319,32 @@ function pf_riga(p){
     E('td',null,az)
   ]);
 }
-/** Sezione "Approvate da inviare": proforme con il numero già assegnato la cui email non è ancora partita (task non "pf inviata"). */
-function pf_riga_inviare(x,emailOk){
-  var az=E('button',{type:'button',class:'btn sm pri','aria-label':'Invia email della proforma '+x.numero,'aria-haspopup':'dialog',on:{click:function(){
-    pf_invio(x.task_id,x.numero,'Proforma '+x.numero+' già approvata, da inviare al cliente. Totale: '+euro2(x.totale)+'.',{emailOk:emailOk,noteSalvate:x.note_salvate});
-  }},text:'Invia email'});
+/** Riga di "Email da riprovare": proforma con il numero già assegnato la cui email non risulta partita. */
+function pf_riga_email(x){
+  var az=x.esito==='non_verificato'?E('span',{class:'mut',text:'Riprova più tardi'}):E('button',{type:'button',class:'btn sm','aria-label':'Riprova email della proforma '+x.numero,'aria-haspopup':'dialog',on:{click:function(){pf_riprova(x,'');}},text:'Riprova email'});
   return E('tr',{'data-id':x.task_id},[
     E('td',{class:'nb'},E('b',{text:x.numero})),
-    E('td',{text:x.documento}),
-    E('td',null,x.cliente?T(x.cliente):E('span',{class:'mut',text:'vedi ClickUp'})),
-    E('td',{class:'n num',text:euro2(x.totale)}),
-    E('td',null,[puntoBiz(x.attivita),x.attivita_nome||nomeBiz(x.attivita)]),
     E('td',{text:giorno(x.data)}),
+    E('td',null,[puntoBiz(x.attivita),nomeBiz(x.attivita)]),
+    E('td',{class:'n num',text:euro2(x.totale)}),
+    E('td',null,tag(PF_EMAIL[x.esito]||x.esito,'ambra')),
     E('td',null,az)
   ]);
 }
-function pf_disegna_inviare(pg,d){
+/** La sezione compare solo se c'è qualcosa da riprovare. */
+function pf_disegna_email(pg,d){
   S.pfEmailOk=d.email_configurata;
-  if(!d.attivo||!d.configurato)return;
-  var titolo=E('h2',{class:'pf-h2',text:'Approvate da inviare'});
-  if(!d.documenti.length){
-    pg.appendChild(E('div',{class:'card sp0'},[E('div',{class:'h'},[titolo]),E('p',{class:'mut pf-nota',text:'Nessuna proforma approvata aspetta l’email.'})]));
-    return;
-  }
+  if(!d.attivo||!d.configurato||!d.documenti.length)return;
   var tab=E('table',{class:'tbl pf-t'},[
-    E('caption',{class:'sr',text:'Proforme approvate da inviare'}),
-    E('thead',null,E('tr',null,['N.','Documento','Cliente'].map(function(h){return E('th',{scope:'col',text:h});}).concat([E('th',{scope:'col',class:'n',text:'Totale'})]).concat(['Attività','Data','Azioni'].map(function(h){return E('th',{scope:'col',text:h});})))),
-    E('tbody',null,d.documenti.map(function(x){return pf_riga_inviare(x,d.email_configurata);}))
+    E('caption',{class:'sr',text:'Email di proforme da riprovare'}),
+    E('thead',null,E('tr',null,[['N.',0],['Data',0],['Attività',0],['Totale',1],['Email',0],['Azioni',0]].map(function(h){return E('th',{scope:'col',class:h[1]?'n':'',text:h[0]});}))),
+    E('tbody',null,d.documenti.map(pf_riga_email))
   ]);
-  var avv=d.email_configurata?[]:[E('div',{class:'err',role:'alert'},[I('allarme'),E('span',null,[E('b',{text:'Email non configurate. '}),'Servono «@BREVO_API_KEY@» e «@EMAIL_MITTENTE@» in Impostazioni > Variabili.'])])];
+  var avv=d.email_configurata?[]:[E('div',{class:'err',role:'alert'},[I('allarme'),E('span',null,[E('b',{text:'Email non configurate. '}),PF_SENZA_EMAIL])])];
   pg.appendChild(E('div',{class:'card sp0'},[
-    E('div',{class:'h'},[titolo,E('span',{class:'sp'}),E('span',{class:'mut',text:d.documenti.length===1?'1 da inviare':d.documenti.length+' da inviare'})])
+    E('div',{class:'h'},[E('h2',{class:'pf-h2',text:'Email da riprovare'}),E('span',{class:'sp'}),E('span',{class:'mut',text:String(d.documenti.length)})])
   ].concat(avv).concat([
-    E('div',{class:'scroll pf-scorri',role:'region','aria-label':'Tabella delle proforme approvate da inviare',tabindex:'0'},tab)
+    E('div',{class:'scroll pf-scorri',role:'region','aria-label':'Tabella delle email da riprovare',tabindex:'0'},tab)
   ])));
 }
 function pf_disegna_approvare(pg,d){
@@ -300,20 +416,22 @@ function pf_disegna_bozze(pg,b,avvisiListe){
   pg.appendChild(E('div',{class:'card sp0'},[testa].concat(avv).concat([nota,E('div',{class:'scroll pf-scorri',role:'region','aria-label':'Tabella delle bozze da creare',tabindex:'0'},tab)])));
 }
 function pf_disegna(d,di,bz){
-  var pg=pagina('Proforme da approvare',[btn('Aggiorna',function(){carica();},'','riapri','Aggiorna')]);
+  var pg=pagina('Proforme da approvare',[btn('Aggiorna',function(){S.pfFresco=true;carica();},'','riapri','Aggiorna')]);
   pf_disegna_approvare(pg,d);
   pf_disegna_bozze(pg,bz,!d.attivo);
-  if(di)pf_disegna_inviare(pg,di);
-  else{var c=E('div');pg.appendChild(c);pf_errore(c,{message:'Le proforme approvate da inviare non si leggono.'},function(){carica();});}
+  if(di)pf_disegna_email(pg,di);
+  else{var c=E('div');pg.appendChild(c);pf_errore(c,{message:'Le email da riprovare non si leggono.'},function(){carica();});}
 }
 function proformePagina(){
   if(!puo('proforme')){var p0=pagina('Proforme da approvare');p0.appendChild(vuoto('Non disponibile per il tuo ruolo','','lucchetto'));return Promise.resolve();}
+  // Solo le proforme da approvare si rileggono sempre da ClickUp; il resto viene dalla cache, salvo dopo "Aggiorna".
+  var altre=S.pfFresco?{fresco:'1'}:{};
+  S.pfFresco=false;
   return api('/proforme/da-approvare',{fresco:'1'}).then(function(d){
     S.badge.proforme=d.attivo&&d.configurato?d.totale:0;
-    // Le approvate da inviare: un guasto qui non toglie la tabella delle proforme da approvare (si dice sotto, con "Riprova").
-    // Le bozze da creare: stessa regola, un guasto qui non toglie le altre tabelle.
-    return api('/proforme/bozze',{fresco:'1'}).catch(function(e){if(e&&e.status===401)throw e;return null;}).then(function(bz){
-      return api('/proforme/da-inviare',{fresco:'1'}).catch(function(e){if(e&&e.status===401)throw e;return null;}).then(function(di){
+    // Bozze ed email da riprovare: un guasto lì non toglie la tabella delle proforme da approvare (si dice sotto, con "Riprova").
+    return api('/proforme/bozze',altre).catch(function(e){if(e&&e.status===401)throw e;return null;}).then(function(bz){
+      return api('/proforme/email-da-riprovare',altre).catch(function(e){if(e&&e.status===401)throw e;return null;}).then(function(di){
         pf_disegna(d,di,bz);
         menu();
         sdi_approvate(); // fattura (#111.1): sotto l'elenco, le proforme approvate da incassare e fatturare (modulo sdi_, src/ui/fattura-sdi.ts)

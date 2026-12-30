@@ -5,11 +5,12 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import type pg from 'pg';
 import { ErroreClickUp, type CampoLista } from '../src/clickup.js';
 import { firma } from '../src/dashboard-auth.js';
+import { creaClienteEmailFinto } from '../src/email-brevo.js';
 import { provaLockDocumento } from '../src/lock-documento.js';
 import { CODICI_MOTIVO_ANNULLO, MOTIVI_ANNULLO } from '../src/proforma-annullo.js';
 import { refProforma, refProformaVersione } from '../src/proforma-approvazione.js';
 import { FATTURA_SDI } from '../src/ui/fattura-sdi.js';
-import { AUTH, ClickUpFinto, admin, bustaClickup, cfgConListe, cfgTest, costruisci, logCatturato, poolApp, svuota, conConfigurati } from './helpers.js';
+import { AUTH, ClickUpFinto, STATI_DOCUMENTI, admin, bustaClickup, cfgConListe, cfgTest, costruisci, logCatturato, poolApp, svuota, conConfigurati } from './helpers.js';
 
 const pool = poolApp();
 afterAll(async () => {
@@ -35,6 +36,8 @@ const ENV = {
   CLICKUP_LIST_ID_PROFORMA: DOC,
   CLICKUP_LIST_ID_CLIENTI: CLIENTI,
   PROFORME_FLUSSO_ATTIVO: 'true',
+  BREVO_API_KEY: 'chiave-brevo-di-prova',
+  EMAIL_MITTENTE: 'fatture@studio-prova.example',
 };
 const adesso = () => Math.floor(Date.now() / 1000);
 /** Cookie di sessione firmato. `authTime`: undefined = login di 30 secondi fa; null = nessun auth_time; un numero = quell'istante. */
@@ -94,6 +97,7 @@ async function salvaStudio() {
 
 function scenario(o: { senzaRel?: boolean; senzaCliente?: boolean; senzaPub?: boolean } = {}) {
   const finto = new ClickUpFinto();
+  finto.statiPerLista.set(DOC, STATI_DOCUMENTI);
   finto.campiPerLista.set(LISTA, CAMPI(o));
   finto.campiPerLista.set(CLIENTI, CAMPI_CLIENTI());
   finto.campiPerLista.set(DOC, conConfigurati(CAMPI_DOC(o)));
@@ -138,8 +142,9 @@ async function monta(o: { clickup?: ClickUpFinto; env?: Record<string, string | 
   if (o.salvaStudio !== false) await salvaStudio();
   const finto = o.clickup ?? scenario();
   const g = gotenbergFinto();
-  const r = await costruisci({ pool: o.pool ?? pool, cfg: cfgConListe({ ...ENV, ...o.env }, LISTE), clickup: finto, sbloccato: o.sbloccato, logger: o.logger, dashboard: { gotenbergFetch: g.fetchFn } });
-  return { ...r, finto, g, cfg: cfgConListe({ ...ENV, ...o.env }, LISTE) };
+  const email = creaClienteEmailFinto();
+  const r = await costruisci({ pool: o.pool ?? pool, cfg: cfgConListe({ ...ENV, ...o.env }, LISTE), clickup: finto, sbloccato: o.sbloccato, logger: o.logger, dashboard: { gotenbergFetch: g.fetchFn, email } });
+  return { ...r, finto, g, email, cfg: cfgConListe({ ...ENV, ...o.env }, LISTE) };
 }
 type Montato = Awaited<ReturnType<typeof monta>>;
 const contatore = async () => (await admin.query(`SELECT ultimo FROM contatori`)).rows[0]?.ultimo;
@@ -459,17 +464,16 @@ describe('rifare la proforma dopo l\'annullo (#122, #43)', () => {
     expect(await contatore()).toBe(2);
   });
 
-  it('note, invio e "da inviare" lavorano sulla versione corrente; la proforma annullata non compare', async () => {
+  it('invio e "email da riprovare" lavorano sulla versione corrente; la proforma annullata non compare', async () => {
     const { m, d } = await approvata();
     await annulla(m, d.ref);
     await inviapf(m);
+    m.email.fallisci('rifiutata');
     expect((await approva(m)).statusCode).toBe(200);
-    const n = await m.app.inject({ method: 'POST', url: `${P}/p1/note`, headers: OWNER, payload: { testo: 'Una nota' } });
-    expect(n.statusCode).toBe(200);
-    const l = await m.app.inject({ method: 'GET', url: `${P}/da-inviare`, headers: OWNER });
+    const l = await m.app.inject({ method: 'GET', url: `${P}/email-da-riprovare`, headers: OWNER });
     expect(l.statusCode).toBe(200);
-    const doc = l.json().documenti as { task_id: string; numero: string; note_salvate: boolean }[];
-    expect(doc.map((x) => [x.task_id, x.numero, x.note_salvate])).toEqual([['p1', `2/${d.anno}`, true]]);
+    const doc = l.json().documenti as { task_id: string; numero: string; esito: string }[];
+    expect(doc.map((x) => [x.task_id, x.numero, x.esito])).toEqual([['p1', `2/${d.anno}`, 'fallita']]);
   });
 
   it('più rifacimenti di fila: v2 annullata, poi v3 con il numero seguente; i numeri annullati non si riusano mai (#43, #9)', async () => {
@@ -568,7 +572,7 @@ describe('interfaccia', () => {
 
   it('il blocco si vede solo all\'owner, su una proforma approvata senza fattura (o annullata con task per riprovare ClickUp)', () => {
     const E = (tag: string, a: unknown, k?: unknown) => ({ tag, a, k });
-    const f = new Function('puo', 'E', 'sdi_annulla', `${estrai(FATTURA_SDI, 'sdi_annullo')}\nreturn sdi_annullo;`) as (puo: (n: string) => boolean, e: typeof E, a: unknown) => (d: unknown) => unknown;
+    const f = new Function('puo', 'E', 'sdi_annulla', `${estrai(FATTURA_SDI, 'sdi_annullabile')}\n${estrai(FATTURA_SDI, 'sdi_annullo')}\nreturn sdi_annullo;`) as (puo: (n: string) => boolean, e: typeof E, a: unknown) => (d: unknown) => unknown;
     const owner = f((n) => n === 'proforme', E, () => undefined);
     const altro = f(() => false, E, () => undefined);
     const pf = { tipo: 'proforma', stato: 'creato', numero: 1, anno: 2026, clickup_task_id: 't1', fattura_collegata: null };

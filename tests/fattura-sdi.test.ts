@@ -1033,14 +1033,27 @@ describe('interfaccia', () => {
     expect(FATTURA_SDI).toContain('/segna-sdi');
   });
 
-  it('su una proforma in bozza non si offre "Pagata" (il servizio la rifiuta), "Inviata SDI" resta', async () => {
+  it('su una proforma in bozza non si offre "Segna come pagata" (il servizio la rifiuta), "Inviata SDI" resta', async () => {
     const { FATTURA_SDI } = await import('../src/ui/fattura-sdi.js');
     const i = FATTURA_SDI.indexOf('function sdi_pulsanti(');
     const codice = FATTURA_SDI.slice(i, FATTURA_SDI.indexOf('\n}\n', i) + 2);
     const f = new Function('puo', 'E', 'sdi_inCorso', `${codice}\nreturn sdi_pulsanti;`)(() => true, (_t: string, a: { text: string }) => a.text, () => false) as (d: unknown) => string[];
     expect(f({ numero: 1, anno: 2026, gruppo: 'bozza' })).toEqual(['Inviata SDI']);
-    expect(f({ numero: 1, anno: 2026, gruppo: 'da_pagare' })).toEqual(['Pagata', 'Inviata SDI']);
-    expect(f({ numero: 1, anno: 2026, gruppo: null })).toEqual(['Pagata', 'Inviata SDI']);
+    expect(f({ numero: 1, anno: 2026, gruppo: 'da_pagare' })).toEqual(['Segna come pagata', 'Inviata SDI']);
+    expect(f({ numero: 1, anno: 2026, gruppo: null })).toEqual(['Segna come pagata', 'Inviata SDI']);
+  });
+
+  it('nell’elenco delle approvate un passo alla volta: da incassare "Annulla" e "Segna come pagata", pagata "Inviata SDI" (#219)', async () => {
+    const { FATTURA_SDI } = await import('../src/ui/fattura-sdi.js');
+    const estrai = (nome: string) => {
+      const i = FATTURA_SDI.indexOf(`function ${nome}(`);
+      return FATTURA_SDI.slice(i, FATTURA_SDI.indexOf('\n}\n', i) + 2);
+    };
+    const f = new Function('puo', 'E', 'sdi_inCorso', `${estrai('sdi_annullabile')}\n${estrai('sdi_pulsanti')}\nreturn sdi_pulsanti;`)(() => true, (_t: string, a: { text: string }) => a.text, () => false) as (d: unknown, inElenco: boolean) => string[];
+    const d = { numero: 1, anno: 2026, tipo: 'proforma', stato: 'creato', fattura_collegata: null };
+    expect(f({ ...d, gruppo: 'da_pagare' }, true)).toEqual(['Annulla', 'Segna come pagata']);
+    expect(f({ ...d, gruppo: 'bozza' }, true)).toEqual(['Annulla']);
+    expect(f({ ...d, gruppo: 'pagato' }, true)).toEqual(['Inviata SDI']);
   });
 });
 

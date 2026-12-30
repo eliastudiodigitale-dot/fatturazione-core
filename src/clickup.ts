@@ -18,7 +18,8 @@ export type ValoreCampo = string | number | boolean;
 export interface NuovaTask {
   nome: string;
   descrizione: string;
-  campi: { id: string; value: ValoreCampo; value_options?: { time: boolean } }[];
+  /** `{ add: [...] }` è il valore di un campo relazione scritto alla creazione (solo con `creaTaskLetta`). */
+  campi: { id: string; value: ValoreCampo | { add: string[] }; value_options?: { time: boolean } }[];
   /** ID della task madre: la nuova task diventa un subtask (POST /list/{id}/task con `parent`). */
   parent?: string;
   /** Nome dello stato iniziale (`status`); senza, ClickUp usa lo stato predefinito della lista. */
@@ -155,6 +156,12 @@ export interface CampoLista {
   options: { id: string; name: string }[];
 }
 
+/** Sottotask della lettura d'insieme. `conDescrizione`: la risposta porta la proprietà `markdown_description` (anche vuota). */
+export interface SottotaskLetta extends TaskCrm {
+  descrizione: string;
+  conDescrizione: boolean;
+}
+
 /** Ciò che il servizio usa di ClickUp. Nei test si sostituisce con un finto. */
 export interface ClickUpApi {
   /** Gli id dei campi configurati con cui il client legge numeri e chiavi: il controllo all'avvio li confronta con i campi veri della lista (#192). Assente nei finti. */
@@ -163,6 +170,18 @@ export interface ClickUpApi {
   nomeLista?(listId: string): Promise<string>;
   cercaPerChiave(listId: string, chiave: string): Promise<string[]>;
   creaTask(listId: string, t: NuovaTask): Promise<string>;
+  /**
+   * Come `creaTask` ma restituisce la task com'è nella risposta di ClickUp (campi, relazioni, stato): chi la crea controlla che cosa è stato scritto davvero.
+   * Si ritenta solo su un 429: dopo un timeout o un 5xx la task potrebbe esistere già (la ripresa la cerca per chiave).
+   */
+  creaTaskLetta(listId: string, t: NuovaTask): Promise<TaskCrm>;
+  /**
+   * Tutte le sottotask di un progetto in una lettura d'insieme (GET /team/{id}/task?parent=…), per le descrizioni della proforma. Mai in cache.
+   * Una risposta di forma inattesa è un errore 4xx (chi chiama ripiega sulle letture singole).
+   */
+  sottotaskDi(progettoId: string): Promise<SottotaskLetta[]>;
+  /** Le prime task di una lista (al massimo 3 pagine, sottotask e chiuse comprese), per la prova dei livelli. Si ritenta solo su un 429. */
+  campioneLista(listId: string): Promise<TaskCrm[]>;
   collegaProgetto(taskId: string, campoRelationshipId: string, taskProgettoId: string): Promise<void>;
   elencaTask(listId: string, filtri?: FiltriTask): Promise<TaskInfo[]>;
   /** Campi della lista con le opzioni dei menu a tendina (per scrivere AREA e metodo di pagamento per nome). */
@@ -592,7 +611,7 @@ export function creaClickUp(o: {
     }
   }
 
-  async function una(pri: Priorita, metodo: string, path: string, body?: unknown): Promise<unknown> {
+  async function una(pri: Priorita, metodo: string, path: string, body?: unknown, solo429 = false): Promise<unknown> {
     // Nel log e negli errori solo il percorso senza query: la query può contenere il valore cercato (email, P.IVA).
     const percorso = path.split('?')[0]!;
     const inizio = Date.now();
@@ -614,7 +633,7 @@ export function creaClickUp(o: {
         o.log?.debug({ evento: 'clickup', corsia: pri, metodo, percorso, status: res.status, tentativi: tentativo + 1, ms: Date.now() - inizio }, 'richiesta ClickUp');
         return res.status === 204 ? null : res.json();
       }
-      const ritentabile = !res || res.status === 429 || res.status >= 500;
+      const ritentabile = solo429 ? res?.status === 429 : !res || res.status === 429 || res.status >= 500;
       if (!ritentabile || tentativo >= RITENTATIVI[pri]) {
         o.log?.warn({ evento: 'clickup', corsia: pri, metodo, percorso, status: res?.status ?? 0, tentativi: tentativo + 1, ms: Date.now() - inizio }, 'richiesta ClickUp fallita');
         throw new ErroreClickUp(res?.status ?? 0, `ClickUp ${metodo} ${percorso} -> ${res?.status ?? 'rete'}`);
@@ -667,7 +686,7 @@ export function creaClickUp(o: {
       pompa();
     });
   }
-  function richiesta(pri: Priorita, metodo: string, path: string, body?: unknown): Promise<unknown> {
+  function richiesta(pri: Priorita, metodo: string, path: string, body?: unknown, solo429 = false): Promise<unknown> {
     // Sola lettura (#148): niente rete, niente gettoni, niente coda. Il confronto è sul metodo normalizzato: "get", " GET" e simili non sfuggono.
     if (o.soloLettura === true && metodo.trim().toUpperCase() !== 'GET') return Promise.reject(new ErroreClickUpSolaLettura());
     return new Promise((ok, ko) => {
@@ -678,7 +697,7 @@ export function creaClickUp(o: {
       }
       code[pri].push(async () => {
         try {
-          ok(await una(pri, metodo, path, body));
+          ok(await una(pri, metodo, path, body, solo429));
         } catch (e) {
           ko(e);
         }
@@ -695,10 +714,22 @@ export function creaClickUp(o: {
   const cacheListeSpazio = new Map<string, { v: ListaSpazio[]; fino: number }>();
   let cacheMembri: { v: MembroClickUp[]; fino: number } | undefined;
   let cacheElencoSpazi: { v: SpazioClickUp[]; fino: number } | undefined;
+  /** Id del workspace per la lettura d'insieme delle sottotask: non cambia, vale per tutto il processo. */
+  let idWorkspace: string | undefined;
   const corsie = {} as Record<Priorita, ClickUpApi>;
 
   function costruisci(pri: Priorita): ClickUpApi {
     const rich = (metodo: string, path: string, body?: unknown) => richiesta(pri, metodo, path, body);
+    const corpoTask = (t: NuovaTask) => ({
+      name: t.nome,
+      markdown_description: t.descrizione,
+      custom_fields: t.campi,
+      ...(t.parent ? { parent: t.parent } : {}),
+      ...(t.stato ? { status: t.stato } : {}),
+      ...(t.priorita !== undefined ? { priority: t.priorita } : {}),
+      ...(t.assegnatari?.length ? { assignees: t.assegnatari.map(Number) } : {}),
+    });
+    const formaInattesa = () => new ErroreClickUp(422, 'ClickUp: risposta di forma inattesa sulle sottotask');
 
     async function pagine(listId: string, extra: string, archiviate = true, campi?: FiltroCampo[], soloPadri = false): Promise<RawTask[]> {
       const out: RawTask[] = [];
@@ -726,16 +757,44 @@ export function creaClickUp(o: {
         return tasks.filter((t) => contieneChiave(infoTask(t, o.campi).chiave, chiave)).map((t) => t.id);
       },
       async creaTask(listId, t) {
-        const r = (await rich('POST', `/list/${encodeURIComponent(listId)}/task`, {
-          name: t.nome,
-          markdown_description: t.descrizione,
-          custom_fields: t.campi,
-          ...(t.parent ? { parent: t.parent } : {}),
-          ...(t.stato ? { status: t.stato } : {}),
-          ...(t.priorita !== undefined ? { priority: t.priorita } : {}),
-          ...(t.assegnatari?.length ? { assignees: t.assegnatari.map(Number) } : {}),
-        })) as { id: string };
+        const r = (await rich('POST', `/list/${encodeURIComponent(listId)}/task`, corpoTask(t))) as { id: string };
         return r.id;
+      },
+      async creaTaskLetta(listId, t) {
+        const r = (await richiesta(pri, 'POST', `/list/${encodeURIComponent(listId)}/task`, corpoTask(t), true)) as RawTaskCrm;
+        return taskCrm(r);
+      },
+      async campioneLista(listId) {
+        const out: TaskCrm[] = [];
+        for (let page = 0; page < 3; page++) {
+          const r = (await richiesta(pri, 'GET', `/list/${encodeURIComponent(listId)}/task?include_closed=true&subtasks=true&archived=false&page=${page}`, undefined, true)) as { tasks: RawTaskCrm[]; last_page?: boolean };
+          out.push(...r.tasks.map(taskCrm));
+          if (r.last_page !== false || r.tasks.length === 0) break;
+        }
+        return out;
+      },
+      async sottotaskDi(progettoId) {
+        if (idWorkspace === undefined) {
+          const r = (await rich('GET', '/team')) as { teams?: { id?: string | number }[] };
+          // Con più workspace non si sa quale sia: niente lettura d'insieme.
+          const id = r.teams?.length === 1 ? r.teams[0]!.id : undefined;
+          if (id === undefined || id === null || String(id) === '') throw formaInattesa();
+          idWorkspace = String(id);
+        }
+        const out: SottotaskLetta[] = [];
+        // Tre pagine bastano (le sottotask di 2° livello sono al massimo 30); ciò che resta fuori si legge una per una.
+        for (let page = 0; page < 3; page++) {
+          const r = (await rich(
+            'GET',
+            `/team/${encodeURIComponent(idWorkspace)}/task?parent=${encodeURIComponent(progettoId)}&subtasks=true&include_closed=true&include_markdown_description=true&page=${page}`,
+          )) as { tasks?: RawTaskDettaglio[]; last_page?: boolean };
+          if (!Array.isArray(r?.tasks)) throw formaInattesa();
+          // Una task senza madre tra i risultati vuol dire che il filtro `parent` è stato ignorato: non ci si fida di niente.
+          if (r.tasks.some((x) => !x?.parent)) throw formaInattesa();
+          for (const x of r.tasks) out.push({ ...taskCrm(x), descrizione: x.markdown_description || x.description || x.text_content || '', conDescrizione: 'markdown_description' in x });
+          if (r.last_page === true || r.tasks.length === 0 || (r.last_page === undefined && r.tasks.length < 100)) break;
+        }
+        return out;
       },
       async elencaTaskCrm(listId, opz = {}) {
         return ((await pagine(listId, parametriFiltri(opz), opz.archiviate !== false, opz.campi, opz.soloPadri === true)) as RawTaskCrm[]).map(taskCrm);

@@ -38,6 +38,17 @@ export async function provaLockDocumento(pool: pg.Pool, ref: string): Promise<Lo
   };
 }
 
+/** Tra i ref dati, quelli con un lavoro in corso (lock preso, anche da un altro pod). Guarda `pg_locks`: non prende nessun lock, quindi non intralcia nessuno. */
+export async function documentiInLavorazione(pool: pg.Pool, refs: string[]): Promise<Set<string>> {
+  const r = await pool.query<{ ref: string }>(
+    `SELECT x.ref FROM unnest($2::text[]) AS x(ref)
+      WHERE EXISTS (SELECT 1 FROM pg_locks l WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 2 AND l.classid = $1::int::oid
+        AND l.objid = ((hashtext(x.ref)::bigint & 4294967295)::text)::oid AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()))`,
+    [LOCK_DOCUMENTO, refs],
+  );
+  return new Set(r.rows.map((x) => x.ref));
+}
+
 /** Code in-process per ref: ogni voce è la fine dell'ultimo lavoro in fila. */
 const code = new Map<string, Promise<void>>();
 

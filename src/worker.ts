@@ -265,6 +265,17 @@ async function statoCompletato(deps: DepsWorker, lista: string): Promise<string 
   return nome;
 }
 
+/** Proforme approvate dal portale (anche i rifacimenti `|vN`): la loro task nasce "pf inviata" e l'email resta da mandare a mano (#219). */
+const RE_PROFORMA_PORTALE = /^dashboard\|pf-[A-Za-z0-9_-]{1,64}\|proforma(\|v\d{1,2})?$/;
+const proformaPortale = (d: Documento) => d.tipo === 'proforma' && RE_PROFORMA_PORTALE.test(d.ref);
+
+/** Il nome che la lista ha davvero per "pf inviata"; undefined, con un avviso, se manca (la task nasce senza stato). */
+async function statoPfInviata(deps: DepsWorker, lista: string): Promise<string | undefined> {
+  const nome = (await deps.api.statiLista(lista)).find((s) => norm(s.nome) === norm('pf inviata'))?.nome;
+  if (nome === undefined && unaVolta(deps.notif, `stato_pf_inviata|${lista}`)) deps.notif.anomalia('proforma_stato_pf_inviata_mancante', { lista, azione: 'aggiungere alla lista lo stato pf inviata' });
+  return nome;
+}
+
 /** Tentativo precedente interrotto: la task si porta a "complete" solo da uno stato non concluso, mai se annullata (o concluso-cash). */
 async function completaRitrovata(deps: DepsWorker, lista: string, taskId: string): Promise<void> {
   const attuale = significato((await deps.api.leggiTask(taskId)).stato);
@@ -317,7 +328,8 @@ export async function assicuraTask(deps: DepsWorker, d: Documento): Promise<stri
     dati = letto.dati;
     const business = await sceltaBusiness(deps, lista, d, campiLista);
     if (!dati) deps.notif.anomalia('documento_task_minima', { ref: d.ref, motivo: letto.motivo ?? 'dati_non_piu_disponibili', azione: 'la task non ha cliente né righe: completarla a mano in ClickUp' });
-    const stato = giaIncassata(d) ? await statoCompletato(deps, lista) : undefined;
+    // Solo per un documento ancora da creare: una task rigenerata più tardi non torna "pf inviata".
+    const stato = giaIncassata(d) ? await statoCompletato(deps, lista) : proformaPortale(d) && d.stato === 'riservato' ? await statoPfInviata(deps, lista) : undefined;
     id = await deps.api.creaTask(lista, taskDaDocumento(d, cfg, { campiLista, dati, business, stato }));
   }
   const ck = (d.payload.dati_fonte as { clickup?: { task_progetto_id?: string; campo_relationship_id?: string } } | undefined)?.clickup;
@@ -362,7 +374,8 @@ export async function giroWorker(deps: DepsWorker, fonti: string[], attesaClicku
         const id = await assicuraTask(deps, d);
         if (!id) continue;
         if (d.fonte === 'clickup' && attesaClickupMin > 0) deps.notif.anomalia('clickup_task_dal_servizio', { ref: d.ref, azione: 'il workflow n8n non ha confermato: controllare che la proforma sia stata inviata' });
-        await cambiaStato(deps.pool, d.ref, 'creato', { clickupTaskId: id, dettaglio: { clickup_task_id: id } });
+        // Il worker non manda mai email: segna solo che è da mandare (Proforme da approvare, "Email da riprovare").
+        await cambiaStato(deps.pool, d.ref, 'creato', { clickupTaskId: id, dettaglio: { clickup_task_id: id, ...(proformaPortale(d) ? { invio: 'previsto' } : {}) } });
         (deps.transito ?? transitoProcesso).togli(d.ref); // fine procedura: cliente e righe spariscono dalla RAM (#75, #78)
         creati++;
       } catch (e) {

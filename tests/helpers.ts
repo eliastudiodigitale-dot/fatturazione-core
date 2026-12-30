@@ -8,7 +8,7 @@ import { creaApp, opzioniLogger, type DepsApp } from '../src/app.js';
 import { creaEventi, type Elaboratore } from '../src/eventi.js';
 import type { Notificatore } from '../src/notifiche.js';
 import type { ClienteEmail } from '../src/email-brevo.js';
-import { ErroreClickUp, chiaviIn, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type MembroClickUp, type ModificaTask, type NuovaTask, type Priorita, type ListaSpazio, type SpazioClickUp, type StatoLista, type TaskCrm, type TaskDettaglio, type TaskInfo } from '../src/clickup.js';
+import { ErroreClickUp, chiaviIn, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type MembroClickUp, type ModificaTask, type NuovaTask, type Priorita, type ListaSpazio, type SpazioClickUp, type StatoLista, type TaskCrm, type SottotaskLetta, type TaskDettaglio, type TaskInfo } from '../src/clickup.js';
 import type { StripeApi } from '../src/stripe.js';
 import { creaStratoPortale } from '../src/clickup-cache.js';
 import { transitoProcesso } from '../src/transito.js';
@@ -147,6 +147,9 @@ export const CAMPI_CONFIGURATI: CampoLista[] = Object.entries(ENV_TEST)
 export const conConfigurati = (campi: CampoLista[]): CampoLista[] => [...campi, ...CAMPI_CONFIGURATI.filter((c) => !campi.some((x) => x.id === c.id))];
 
 /** ClickUp finto in memoria, con guasti simulabili. */
+/** Stati della lista dei documenti: l'approvazione pretende "pf inviata" (#219); il primo resta quello con cui nasce una task senza stato. */
+export const STATI_DOCUMENTI: StatoLista[] = [{ nome: 'to do', tipo: 'open', ordine: 0, colore: null }, { nome: 'pf inviata', tipo: 'custom', ordine: 1, colore: null }];
+
 export class ClickUpFinto implements ClickUpApi {
   task = new Map<string, { lista: string; chiave: string | null; t?: NuovaTask; creata?: Date; collegati: string[]; numeri?: { tipo: 'fattura' | 'proforma'; anno: number; numero: number }[] }>();
   giu = false;
@@ -207,13 +210,68 @@ export class ClickUpFinto implements ClickUpApi {
     if (this.rifiutaLista.has(listId)) throw new ErroreClickUp(400, 'lista non valida');
     const id = `t${++this.seq}`;
     const chiave = String(t.campi.find((c) => c.id === 'campo-chiave')?.value ?? '');
-    this.task.set(id, { lista: listId, chiave, t, collegati: [], creata: new Date() });
+    // I campi relazione scritti alla creazione ({ add: [...] }) diventano collegamenti, come in ClickUp.
+    const relazioni = t.campi.filter((c) => typeof c.value === 'object' && c.value !== null && 'add' in c.value);
+    this.task.set(id, { lista: listId, chiave, t: { ...t, campi: t.campi.filter((c) => !relazioni.includes(c)) }, collegati: [], creata: new Date() });
+    for (const c of this.ignoraRelazioniAllaCreazione ? [] : relazioni) {
+      for (const target of (c.value as { add: string[] }).add) {
+        this.task.get(id)!.collegati.push(target);
+        this.collegamenti.push({ taskId: id, campoId: c.id, target });
+        const r = this.relazioniCreate.get(id) ?? {};
+        this.relazioniCreate.set(id, { ...r, [c.id]: [...(r[c.id] ?? []), { id: target }] });
+      }
+    }
     if (t.parent) this.parentDi.set(id, t.parent);
     if (this.crashDopoCreazione) {
       this.crashDopoCreazione = false;
       throw new Error('processo interrotto');
     }
     return id;
+  }
+  /** ClickUp che accetta la creazione ma non scrive (e non conferma) i campi relazione. */
+  ignoraRelazioniAllaCreazione = false;
+  creazioniLette = 0;
+  async creaTaskLetta(listId: string, t: NuovaTask): Promise<TaskCrm> {
+    this.creazioniLette++;
+    const id = await this.creaTask(listId, t);
+    return this.tutteCrm(listId).find((x) => x.id === id)!;
+  }
+  /** La GET di una task porta anche le nipoti (come il ClickUp vero con include_subtasks), non solo le figlie. */
+  discendentiNelGet = false;
+  private discendenti(progettoId: string): TaskCrm[] {
+    const tutte = [...new Set([...this.crm.keys(), ...[...this.task.values()].map((v) => v.lista)])].flatMap((l) => this.tutteCrm(l));
+    const visti = new Set([progettoId]);
+    const out: TaskCrm[] = [];
+    for (let cresce = true; cresce; ) {
+      cresce = false;
+      for (const x of tutte) {
+        const madre = x.parent ?? this.parentDi.get(x.id);
+        if (!visti.has(x.id) && madre && visti.has(madre)) {
+          visti.add(x.id);
+          out.push({ ...x, parent: madre });
+          cresce = true;
+        }
+      }
+    }
+    return out;
+  }
+  campioneListaChiamate = 0;
+  async campioneLista(listId: string): Promise<TaskCrm[]> {
+    this.check();
+    this.campioneListaChiamate++;
+    return this.tutteCrm(listId);
+  }
+  sottotaskDiChiamate = 0;
+  /** Ciò che la lettura d'insieme rende diverso dalla GET singola (per i ripieghi). */
+  alteraInsieme: ((t: SottotaskLetta) => SottotaskLetta | undefined) | undefined;
+  async sottotaskDi(progettoId: string): Promise<SottotaskLetta[]> {
+    this.check();
+    this.sottotaskDiChiamate++;
+    return this.discendenti(progettoId).flatMap((t) => {
+      const x: SottotaskLetta = { ...t, descrizione: t.descrizione ?? '', conDescrizione: true };
+      const y = this.alteraInsieme ? this.alteraInsieme(x) : x;
+      return y ? [y] : [];
+    });
   }
   /** Collegamenti scritti con `collegaProgetto`, per campo relazione (P3: progetto-rif, cliente-rif, rel-ft-pf). */
   collegamenti: { taskId: string; campoId: string; target: string }[] = [];
@@ -251,7 +309,8 @@ export class ClickUpFinto implements ClickUpApi {
     return (listId !== undefined ? this.campiPerLista.get(listId) : undefined) ?? this.opzioni;
   }
   /** Stati di una lista (id lista -> stati, in ordine di colonna): servono alle pipeline del CRM. Le liste senza voce non hanno stati. */
-  statiPerLista = new Map<string, StatoLista[]>();
+  /** La lista dei documenti ha di partenza gli stati che l'approvazione pretende (#219): il primo resta quello con cui nasce una task senza stato. */
+  statiPerLista = new Map<string, StatoLista[]>([['lista-proforme', STATI_DOCUMENTI]]);
   statiListaChiamate = 0;
   async statiLista(listId: string): Promise<StatoLista[]> {
     this.check();
@@ -353,7 +412,7 @@ export class ClickUpFinto implements ClickUpApi {
       const tutte = this.tutteCrm(lista);
       const t = tutte.find((x) => x.id === taskId);
       if (t) {
-        return { ...t, descrizione: t.descrizione ?? '', parent: t.parent ?? this.parentDi.get(taskId) ?? null, lista, archiviata: this.archiviate.has(taskId), sottotask: tutte.filter((x) => x.parent === taskId || this.parentDi.get(x.id) === taskId) };
+        return { ...t, descrizione: t.descrizione ?? '', parent: t.parent ?? this.parentDi.get(taskId) ?? null, lista, archiviata: this.archiviate.has(taskId), sottotask: this.discendentiNelGet ? this.discendenti(taskId) : tutte.filter((x) => x.parent === taskId || this.parentDi.get(x.id) === taskId) };
       }
     }
     throw new ErroreClickUp(404, 'task non trovata');

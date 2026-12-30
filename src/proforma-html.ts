@@ -162,7 +162,8 @@ const CSS = `
 `;
 
 const riga = (r: RigaProforma): string => {
-  const importo = r.importo !== 0 ? escapeHtml(euro(r.importo)) : '&mdash;';
+  // La riga del progetto è l'intestazione: nessun importo nella sua cella (#217). Il valore resta in `r.importo` per l'avviso sulla somma.
+  const importo = r.tipo === 'progetto' ? '' : r.importo !== 0 ? escapeHtml(euro(r.importo)) : '&mdash;';
   const classeRiga = r.tipo === 'sottotask' ? 'subrow' : r.tipo === 'subsottotask' ? 'subsubrow' : '';
   const classeTitolo = r.tipo === 'sottotask' ? 'prest-title sub' : r.tipo === 'subsottotask' ? 'prest-title subsub' : 'prest-title parent';
   const titolo = r.tipo === 'progetto' ? `<div class="${classeTitolo}">${escapeHtml(r.titolo)}</div>` : `<div class="${classeTitolo}"><span class="marker">${escapeHtml('↳')}</span>${escapeHtml(r.titolo)}</div>`;

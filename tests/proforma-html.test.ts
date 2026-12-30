@@ -31,6 +31,12 @@ const modello = (o: Partial<ModelloProforma> = {}): ModelloProforma => ({
 });
 
 describe('htmlProforma', () => {
+  it('la riga del progetto non ha importo, le sottotask sì (#217)', () => {
+    const h = htmlProforma(modello({ righe: [{ tipo: 'progetto', titolo: 'Progetto uno', descrizione: '', importo: 1000 }, { tipo: 'sottotask', titolo: 'Fase', descrizione: '', importo: 300 }] as never }));
+    const importi = [...h.matchAll(/<td class="imp">(.*?)<\/td>/g)].map((m) => m[1]);
+    expect(importi).toEqual(['', escapeHtml(euro(300))]);
+  });
+
   it('struttura del documento: intestazione con logo, Spett.le, titolo con luogo e data, prestazioni, totali, note, bonifico, piede fiscale', () => {
     const h = htmlProforma(modello());
     expect(h).toContain('<img class="avatar" src="data:image/png;base64,');

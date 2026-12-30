@@ -276,9 +276,9 @@ export async function dettaglioDocumento(pool: Interrogabile, ambito: Ambito, re
   const d = r.rows[0] as Record<string, unknown> | undefined;
   if (!d) return undefined;
   const [storico, pagamenti] = await Promise.all([
-    // Le annotazioni dell'allineamento che non cambiano lo stato (data, totale, incasso letti in ClickUp) non sono passaggi.
+    // Le annotazioni dell'allineamento (data, totale, incasso letti in ClickUp) e dell'email (#219) che non cambiano lo stato non sono passaggi.
     pool.query(`SELECT s.quando, s.da_stato, s.a_stato FROM storico s JOIN documenti d ON d.id = s.documento_id
-      WHERE d.ref = $1 AND (s.dettaglio->>'da' IS DISTINCT FROM 'clickup' OR s.da_stato IS DISTINCT FROM s.a_stato) ORDER BY s.id`, [ref]),
+      WHERE d.ref = $1 AND ((s.dettaglio->>'da' IS DISTINCT FROM 'clickup' AND s.dettaglio->>'da' IS DISTINCT FROM 'email') OR s.da_stato IS DISTINCT FROM s.a_stato) ORDER BY s.id`, [ref]),
     // Gli incassi registrati (restano anche dopo che lo stato pagata è stato tolto: la tabella è append-only). `registrato_da` è un sub, non un nome.
     pool.query(
       `SELECT p.importo, to_char(p.data, 'YYYY-MM-DD') AS data, p.metodo, p.registrato_da, p.creato_il FROM pagamenti p JOIN documenti d ON d.id = p.documento_id WHERE d.ref = $1 ORDER BY p.id`,

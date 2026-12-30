@@ -1,6 +1,6 @@
 // Cache in memoria dei dati letti da ClickUp (#59): pochi minuti, mai su disco, mai nei log.
 // ClickUp è l'unica fonte dei dati personali: qui si tiene solo una copia breve per non superare il limite di richieste.
-import { ErroreClickUp, type StatoLista, type ListaSpazio, type SpazioClickUp, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type MembroClickUp, type ModificaTask, type NuovaTask, type TaskCrm, type TaskDettaglio, type ValoreCampo } from './clickup.js';
+import { ErroreClickUp, type StatoLista, type ListaSpazio, type SpazioClickUp, type CampoLista, type ClickUpApi, type Commento, type FiltriTask, type MembroClickUp, type ModificaTask, type NuovaTask, type SottotaskLetta, type TaskCrm, type TaskDettaglio, type ValoreCampo } from './clickup.js';
 
 /**
  * ClickUp non risponde (rete, timeout, 429, 5xx, coda piena) e non c'è un dato in cache ancora utilizzabile.
@@ -259,7 +259,45 @@ export function creaPortaleClickUp(api: ClickUpApi, cache: CacheClickUp) {
     const p = padre ?? cache.sbircia<TaskDettaglio>(kTask(id))?.parent ?? null;
     return { esatte: [kTask(id), ...extra, ...(p ? [kTask(p)] : [])], prefissi: lista ? [kLista(lista)] : [] };
   };
+  // Livelli di GET /task: provati = in questo processo si è visto che la risposta porta anche i nipoti (vale per tutte le letture dopo).
+  let livelli = false;
+  let provaInCorso = false;
+  let prossimaProva = 0;
+  /** Cerca nella lista un nipote e lo ritrova con la GET del nonno. Corsia di sfondo; al primo candidato si decide. */
+  const provaNipote = async (liste: string[]): Promise<'provati' | 'senza_nipoti' | 'non_contenuto'> => {
+    for (const lista of liste) {
+      const perId = new Map((await api.campioneLista(lista)).map((t) => [t.id, t]));
+      for (const a of perId.values()) {
+        const b = a.parent ? perId.get(a.parent) : undefined;
+        const c = b?.parent ? perId.get(b.parent) : undefined;
+        if (!b || !c) continue;
+        return (await api.leggiTask(c.id)).sottotask.some((t) => t.id === a.id && t.parent === b.id) ? 'provati' : 'non_contenuto';
+      }
+    }
+    return 'senza_nipoti';
+  };
   return {
+    livelliProvati: (): boolean => livelli,
+    segnaLivelliProvati: (): void => void (livelli = true),
+    /**
+     * Prova attiva dei livelli, una volta per processo: chi la chiama non aspetta. Se non riesce (nessun nipote, risposta che non lo contiene, errore) si
+     * riprova non prima di un'ora e intanto vale il ripiego delle letture singole. Nel log solo il codice dell'esito.
+     */
+    provaLivelli: async (liste: string[], log?: { info?(o: object, msg: string): void }): Promise<void> => {
+      if (livelli || provaInCorso || liste.length === 0 || Date.now() < prossimaProva) return;
+      provaInCorso = true;
+      let esito: string;
+      try {
+        esito = await provaNipote(liste);
+      } catch {
+        esito = 'errore';
+      } finally {
+        provaInCorso = false;
+      }
+      if (esito === 'provati') livelli = true;
+      else prossimaProva = Date.now() + 3_600_000;
+      log?.info?.({ evento: 'proforma_livelli', esito }, 'proforme: prova dei livelli delle sottotask');
+    },
     task: (id: string): Promise<Letto<TaskDettaglio>> => cache.leggi(kTask(id), () => ia.leggiTask(id)),
     /** Task riletta da ClickUp senza passare dal dato in cache (che si butta): serve prima di scrivere, per decidere su valori attuali (ambito, attività). */
     /**
@@ -271,6 +309,8 @@ export function creaPortaleClickUp(api: ClickUpApi, cache: CacheClickUp) {
       cache.invalida(kTask(id));
       return cache.leggi(kTask(id), () => ia.leggiTask(id));
     },
+    /** Lettura d'insieme delle sottotask di un progetto (proforme): mai in cache, solo l'errore 502 chiaro. */
+    sottotaskDi: (progettoId: string): Promise<SottotaskLetta[]> => chiaro(() => ia.sottotaskDi(progettoId)),
     commenti: (id: string): Promise<Letto<Commento[]>> => cache.leggi(kCommenti(id), () => ia.commenti(id)),
     /**
      * Elenco di una lista (task non archiviate), incrementale. Una task tolta o archiviata direttamente in ClickUp sparisce
@@ -325,6 +365,8 @@ export function creaPortaleClickUp(api: ClickUpApi, cache: CacheClickUp) {
     impostaCampo: (id: string, lista: string, campoId: string, valore: ValoreCampo | ValoreCampo[] | null, padre?: string | null, opzioni?: { time: boolean }) =>
       cache.scrivi(tocca(id, lista, [], padre), () => ia.impostaCampo(id, campoId, valore, opzioni)),
     crea: (lista: string, t: NuovaTask) => cache.scrivi({ esatte: t.parent ? [kTask(t.parent)] : [], prefissi: [kLista(lista)] }, () => ia.creaTask(lista, t)),
+    /** Come `crea`, con la task riletta dalla risposta: per sapere che cosa ClickUp ha scritto davvero. */
+    creaLetta: (lista: string, t: NuovaTask): Promise<TaskCrm> => cache.scrivi({ esatte: t.parent ? [kTask(t.parent)] : [], prefissi: [kLista(lista)] }, () => ia.creaTaskLetta(lista, t)),
     /**
      * Collega una task a un'altra con un campo relazione (aggiunge, non toglie: ripetere è innocuo). Invalida la task e gli elenchi della sua lista, come ogni
      * scrittura del portale, così un progetto appena lavorato sparisce subito dagli elenchi filtrati.
