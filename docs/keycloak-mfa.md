@@ -383,7 +383,7 @@ Sostituisce il riquadro con la pagina di Keycloak (#188). Il portale mostra un p
 Tutto lo fa `scripts/vps/keycloak-otp/installa.sh`, dal pacchetto del rilascio, **dopo** il rilascio del portale (VPS, root):
 
 ```bash
-bash /root/fatturazione/0.2.6/keycloak-otp/installa.sh
+bash /root/fatturazione/0.2.7/keycloak-otp/installa.sh
 ```
 
 Nel solo realm `p-gestione`:
@@ -398,11 +398,11 @@ Lo script scrive nel Secret `fatturazione-api-secrets` due voci facoltative, `KE
 Solo controllo (nessuna modifica) e ritorno (toglie le due voci, riavvia il portale, elimina client e flusso, rimette le intestazioni), VPS, root:
 
 ```bash
-bash /root/fatturazione/0.2.6/keycloak-otp/installa.sh verifica
+bash /root/fatturazione/0.2.7/keycloak-otp/installa.sh verifica
 ```
 
 ```bash
-bash /root/fatturazione/0.2.6/keycloak-otp/installa.sh ritorna
+bash /root/fatturazione/0.2.7/keycloak-otp/installa.sh ritorna
 ```
 
 Utente da togliere subito: si **disabilita** in Keycloak (il codice viene rifiutato, è fuori entro 5 minuti). Ruoli e attività cambiati valgono dal successivo accesso completo.
@@ -412,5 +412,5 @@ Utente da togliere subito: si **disabilita** in Keycloak (il codice viene rifiut
 `scripts/vps/keycloak-tema/installa.sh` dà alle pagine di accesso di `p-gestione` l'aspetto del portale, in italiano. Non va rilanciato per il popup: un tema cambiato fa riavviare Keycloak per **tutti**. Serve solo se Keycloak viene reinstallato o il suo manifest riapplicato (il volume del tema sparisce), o dopo un aggiornamento di Keycloak. Chiede `INSTALLA` e le credenziali dell'amministratore di `master`; `ritorna` rimette i valori di prima del realm (`/root/keycloak-tema-stato/realm-prima.json`) e toglie il tema, `verifica` non modifica nulla. VPS, root:
 
 ```bash
-bash /root/fatturazione/0.2.6/keycloak-tema/installa.sh
+bash /root/fatturazione/0.2.7/keycloak-tema/installa.sh
 ```

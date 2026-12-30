@@ -4,9 +4,9 @@
 # pagine di accesso (serviva al riquadro di prima). Lo lancia ELIA sul VPS, da una sessione già aperta come root (#208): niente sudo.
 #
 # Arriva sul VPS dentro il pacchetto del rilascio (scripts/rilascio/mac.sh). Si lancia DOPO il rilascio del portale, con UN comando:
-#   bash /root/fatturazione/0.2.6/keycloak-otp/installa.sh
-# Per tornare indietro:  bash /root/fatturazione/0.2.6/keycloak-otp/installa.sh ritorna
-# Solo controllo:        bash /root/fatturazione/0.2.6/keycloak-otp/installa.sh verifica
+#   bash /root/fatturazione/0.2.7/keycloak-otp/installa.sh
+# Per tornare indietro:  bash /root/fatturazione/0.2.7/keycloak-otp/installa.sh ritorna
+# Solo controllo:        bash /root/fatturazione/0.2.7/keycloak-otp/installa.sh verifica
 #
 # Keycloak non si riavvia mai. Il tema di accesso, gli altri realm, il client p-gestione e i flussi di accesso esistenti non si toccano (#179).
 # Ogni passo rilegge ciò che ha scritto; al primo dubbio si ferma e toglie ciò che ha creato. Si può rilanciare.

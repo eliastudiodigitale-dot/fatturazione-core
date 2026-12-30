@@ -74,6 +74,7 @@ function imp_var_errore(v,raw){
     if(s==='')return 'Scegli un valore';
     return ok.indexOf(s)>=0?'':'Valori ammessi: '+ok.join(', ');
   }
+  if(v.tipo==='attivita')return s===''?'Scegli un valore':'';
   if(s==='')return 'Il valore non può essere vuoto: per tornare a quello del server usa «Ripristina»';
   var mx=v.lunghezza_max||5000;
   if(s.length>mx)return 'Valore troppo lungo (al massimo '+mx+' caratteri)';
@@ -173,6 +174,14 @@ function imp_var_controllo(v,cambio,fermo,motivo){
     ctrl=sel(idc,(v.valori||[]).map(function(x){return [x,x];}),v.impostata?v.valore:v.valore_in_uso,'Nessun valore nel portale');
     ctrl.setAttribute('aria-labelledby',lab);
     nodo=E('label',{class:'f'},[E('span',{id:idl,text:'Valore'}),ctrl]);
+    leggi=function(){return ctrl.value;};iniz=ctrl.value;
+  }else if(v.tipo==='attivita'){
+    // Menu con i nomi delle attività, si salva l'id. Un valore che non è un'attività si mostra com'è e non si cambia da solo.
+    var att=v.impostata?v.valore:v.valore_in_uso,op=(v.opzioni||[]).map(function(x){return [x.valore,x.nome];});
+    if(att!=null&&att!==''&&!op.some(function(x){return x[0]===att;}))op.push([att,att+' (non è un’attività del portale)']);
+    ctrl=sel(idc,op,att,'Nessun valore nel portale');
+    ctrl.setAttribute('aria-labelledby',lab);
+    nodo=E('label',{class:'f'},[E('span',{id:idl,text:'Attività'}),ctrl]);
     leggi=function(){return ctrl.value;};iniz=ctrl.value;
   }else{
     var ex={'aria-labelledby':lab,autocomplete:'off',spellcheck:'false'};

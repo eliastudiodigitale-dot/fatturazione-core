@@ -519,6 +519,33 @@ describe('audit', () => {
   });
 });
 
+describe('le due voci dell’attività sono un menu', () => {
+  const RETI = '901510121735';
+  const VECCHIA = '900000000009';
+  it('GET: opzioni con le attività attive (con ClickUp assente il nome è l’id); PUT solo un’attività attiva; la (i) della mappa le elenca', async () => {
+    const { app } = await portale();
+    await admin.query(`INSERT INTO business (id, stato) VALUES ($1, 'attivo'), ($2, 'archiviato') ON CONFLICT (id) DO UPDATE SET stato = EXCLUDED.stato`, [RETI, VECCHIA]);
+    const voci = (await app.inject({ method: 'GET', url: P, headers: OWNER })).json().voci as Record<string, any>[];
+    const v = (k: string) => voci.find((x) => x.chiave === k)!;
+    for (const k of ['STRIPE_BUSINESS_PREDEFINITO', 'GC_BUSINESS_PREDEFINITO']) {
+      expect(v(k).tipo).toBe('attivita');
+      expect(v(k).opzioni).toContainEqual({ valore: RETI, nome: RETI });
+      expect(v(k).opzioni.map((o: { valore: string }) => o.valore)).not.toContain(VECCHIA);
+      expect(v(k).guida.dove).toBe('Si sceglie qui.');
+    }
+    expect(v('STRIPE_BUSINESS_PER_ACCOUNT').guida.note.join(' ')).toContain(`${RETI} = ${RETI}`);
+    const put = (k: string, valore: string) => app.inject({ method: 'PUT', url: `${P}/${k}`, headers: { ...OWNER, ...scrive }, payload: { valore } });
+    for (const k of ['STRIPE_BUSINESS_PREDEFINITO', 'GC_BUSINESS_PREDEFINITO']) {
+      for (const no of [VECCHIA, '123456789012', 'reti.example.org']) {
+        const r = await put(k, no);
+        expect([r.statusCode, r.json().errore], no).toEqual([400, expect.stringContaining('non è un’attività attiva')]);
+      }
+      expect((await put(k, RETI)).json()).toMatchObject({ valore: RETI, opzioni: expect.arrayContaining([{ valore: RETI, nome: RETI }]) });
+    }
+    await app.close();
+  });
+});
+
 describe('impostazioni non segrete', () => {
   it('PUT salva in chiaro, GET mostra il valore con chi e quando; i tipi sono controllati', async () => {
     const { app } = await portale();

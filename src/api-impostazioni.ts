@@ -11,8 +11,10 @@ import { consenti, ctx, obj, type Guardie } from './api-comune.js';
 import { ConfigStore, ErroreConfig, creaConfigStore, validaValore, type Attore, type MetaSegreto, type ValoreImpostazione, type VoceCatalogo } from './config-store.js';
 import { KEYCLOAK_EVENTI_CLIENT_ID_DEFAULT, LISTA_LEAD_OUTREACH_DEFAULT, LISTA_PACCHETTI_DEFAULT, LISTA_PRECLIENTI_B2B_DEFAULT, LISTA_TICKET_DEFAULT } from './config.js';
 import { richiediAccessoRecente } from './dashboard-auth.js';
-import { erroreFormato, nomeVoce, presentazione } from './variabili-guida.js';
+import { erroreFormato, nomeVoce, presentazione, type Attivita } from './variabili-guida.js';
 import { origineDi } from './variabili-attive.js';
+import { businessAttivi } from './business.js';
+import { nomiVisibiliAttivita } from './business-clickup.js';
 
 const MINUTI_ACCESSO_RECENTE = 15;
 const P = '/dashboard/api/impostazioni/variabili';
@@ -41,16 +43,17 @@ function attoreDi(req: FastifyRequest): Attore {
 type Meta = MetaSegreto & { revocata: boolean };
 
 /** Una voce del catalogo con il suo stato. Per i segreti mai il valore: solo chi/quando. */
-function vista(v: VoceCatalogo, valore: ValoreImpostazione | undefined, meta: Meta | undefined, cifraturaPronta = true, uso: Record<string, unknown> = {}, urlPubblico?: string) {
+function vista(v: VoceCatalogo, valore: ValoreImpostazione | undefined, meta: Meta | undefined, cifraturaPronta = true, uso: Record<string, unknown> = {}, urlPubblico?: string, attivita: Attivita[] = []) {
   const base = {
     ...uso,
-    ...presentazione(v.chiave, urlPubblico),
+    ...presentazione(v.chiave, urlPubblico, attivita),
     chiave: v.chiave,
     descrizione: v.descrizione,
     gruppo: v.gruppo,
     segreta: v.segreto,
     tipo: v.tipo,
     ...(v.valori ? { valori: v.valori } : {}),
+    ...(v.tipo === 'attivita' ? { opzioni: attivita } : {}),
     ...(v.min !== undefined ? { min: v.min, max: v.max } : {}),
     // Limiti di lunghezza che il servizio applica davvero, perché l'interfaccia controlli prima di inviare (mai il valore).
     ...(v.segreto ? { lunghezza_min: v.minLen ?? 8 } : {}),
@@ -105,9 +108,15 @@ export function registraImpostazioni(app: FastifyInstance, deps: DepsOperativo, 
     const def = PREDEFINITI_INTERRUTTORI[v.chiave] ?? PREDEFINITI_TESTI[v.chiave];
     return def !== undefined ? { valore_in_uso: def, predefinita: true } : {};
   };
+  /** Le attività attive con il nome che si vede nel portale (con ClickUp giù, l'id). */
+  const attivitaPortale = async (): Promise<Attivita[]> => {
+    const ids = await businessAttivi(deps.pool);
+    const nomi = await nomiVisibiliAttivita(deps.clickup, ids);
+    return ids.map((id) => ({ valore: id, nome: nomi[id] ?? id }));
+  };
   const una = async (chiave: string) => {
     const v = store.voce(chiave)!;
-    return vista(v, v.segreto ? undefined : await store.dettaglio(chiave), v.segreto && store.pronta ? await store.metaDi(chiave) : undefined, store.pronta, uso(v, await store.versioni()), deps.cfg.dashboard?.urlBase);
+    return vista(v, v.segreto ? undefined : await store.dettaglio(chiave), v.segreto && store.pronta ? await store.metaDi(chiave) : undefined, store.pronta, uso(v, await store.versioni()), deps.cfg.dashboard?.urlBase, await attivitaPortale());
   };
   /** Dopo una scrittura riuscita: pianifica il riavvio (i valori nuovi si leggono all'avvio, #91). Senza riavvio cablato (prove) non fa nulla. */
   const dopoScrittura = async (chiave: string) => {
@@ -121,8 +130,9 @@ export function registraImpostazioni(app: FastifyInstance, deps: DepsOperativo, 
       accesso(req);
       const meta = new Map((store.pronta ? await store.elenco() : []).map((m) => [m.chiave, m]));
       const versioni = await store.versioni();
+      const attivita = await attivitaPortale();
       const voci = [];
-      for (const v of store.catalogo) voci.push(vista(v, v.segreto ? undefined : await store.dettaglio(v.chiave), meta.get(v.chiave), store.pronta, uso(v, versioni), deps.cfg.dashboard?.urlBase));
+      for (const v of store.catalogo) voci.push(vista(v, v.segreto ? undefined : await store.dettaglio(v.chiave), meta.get(v.chiave), store.pronta, uso(v, versioni), deps.cfg.dashboard?.urlBase, attivita));
       const st = deps.statoVariabili;
       return {
         cifratura: store.pronta,
@@ -150,6 +160,8 @@ export function registraImpostazioni(app: FastifyInstance, deps: DepsOperativo, 
         // Formato delle chiavi (#210): solo qui, al salvataggio; il messaggio non ripete mai il valore.
         const formato = voce.segreto ? erroreFormato(chiave, String(valido)) : undefined;
         if (formato) throw new ErroreConfig(400, `${nomeVoce(chiave)}: ${formato}`);
+        // Solo un'attività attiva del portale: un valore vecchio già in uso non si tocca, ma non se ne salvano di nuovi sbagliati.
+        if (voce.tipo === 'attivita' && !(await businessAttivi(deps.pool)).includes(String(valido))) throw new ErroreConfig(400, `${nomeVoce(chiave)}: non è un’attività attiva del portale`);
         serveCifratura(voce);
         const recente = richiediAccessoRecente(req.sessione!, MINUTI_ACCESSO_RECENTE);
         if (recente) return reply.code(recente.stato).send(recente.corpo);

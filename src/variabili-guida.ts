@@ -31,12 +31,18 @@ export interface Guida {
   pagina?: string;
 }
 
+/** Un'attività del portale: l'id dello spazio ClickUp e il nome che si vede. */
+export interface Attivita {
+  valore: string;
+  nome: string;
+}
+
 /** Nome e guida sono obbligatori per il tipo: una voce del catalogo senza di loro la trovano le prove. */
 export interface VoceGuida {
   chiave: string;
   nome: string;
   formato?: Formato;
-  guida: (urlPubblico: string | undefined) => Guida;
+  guida: (urlPubblico: string | undefined, attivita: Attivita[]) => Guida;
 }
 export interface VoceInVista extends VoceGuida {
   sezione: string;
@@ -248,7 +254,7 @@ export const IN_VISTA: readonly VoceInVista[] = [
 ];
 
 const DOVE_ATTIVITA = 'È l’id dello spazio ClickUp: in Impostazioni > Business > Modifica, riga «Identificativo».';
-const ESEMPIO_ATTIVITA = '000000000000';
+const ESEMPIO_ATTIVITA = 'Il nome di un’attività del portale.';
 
 const lista = (chiave: string, nome: string, serve: string, vuota: string): VoceGuida => ({
   chiave,
@@ -299,7 +305,7 @@ export const IN_AVANZATE: readonly VoceGuida[] = [
     nome: 'Attività di riserva per Stripe',
     guida: () => ({
       serve: 'Dice l’attività di un pagamento quando non la dicono né gli account né i dati di Stripe.',
-      dove: DOVE_ATTIVITA,
+      dove: 'Si sceglie qui.',
       esempio: ESEMPIO_ATTIVITA,
       vuota: `È normale. ${DEL_SERVER} ${SENZA} un pagamento senza attività non crea il documento e parte un avviso.`,
     }),
@@ -307,12 +313,16 @@ export const IN_AVANZATE: readonly VoceGuida[] = [
   {
     chiave: 'STRIPE_BUSINESS_PER_ACCOUNT',
     nome: 'Attività di ogni account Stripe',
-    guida: () => ({
+    guida: (_url, attivita) => ({
       serve: 'Dice a quale attività appartiene ogni account Stripe.',
-      dove: `L’id acct_ è nelle impostazioni dell’account Stripe. Per l’attività: ${DOVE_ATTIVITA}`,
+      dove: `L’id acct_ è nelle impostazioni dell’account Stripe. ${attivita.length ? 'Gli id delle attività sono scritti qui sotto.' : `Per l’attività: ${DOVE_ATTIVITA}`}`,
       esempio: 'acct_…=000000000000, acct_…=111111111111',
       vuota: `${DEL_SERVER} ${SENZA} l’attività si legge dai dati di Stripe (metadata.business), poi dalla voce «Attività di riserva per Stripe».`,
-      note: ['Se l’elenco c’è e un account non è dentro, il pagamento non crea il documento e parte un avviso.', 'Di norma è già impostata sul server: non si tocca.'],
+      note: [
+        ...(attivita.length ? [`Attività: ${attivita.map((a) => `${a.nome} = ${a.valore}`).join(', ')}.`] : []),
+        'Se l’elenco c’è e un account non è dentro, il pagamento non crea il documento e parte un avviso.',
+        'Di norma è già impostata sul server: non si tocca.',
+      ],
       pagina: 'https://docs.stripe.com/get-started/account',
     }),
   },
@@ -344,7 +354,7 @@ export const IN_AVANZATE: readonly VoceGuida[] = [
     nome: 'Attività di GoCardless',
     guida: () => ({
       serve: 'Dice l’attività dei pagamenti GoCardless che non la indicano.',
-      dove: DOVE_ATTIVITA,
+      dove: 'Si sceglie qui.',
       esempio: ESEMPIO_ATTIVITA,
       vuota: `${DEL_SERVER} ${SENZA} un pagamento senza attività non crea il documento e parte un avviso.`,
     }),
@@ -372,9 +382,9 @@ export const IN_AVANZATE: readonly VoceGuida[] = [
   campo('CLICKUP_CAMPO_CLIENTE_ID', 'Campo ClickUp: cliente', 'Il campo di ClickUp che collega il documento alla scheda del cliente.',
     `${SENZA} l’approvazione cerca per nome solo cliente-rif, pagamenti e copia di cortesia anche Cliente o Clienti; le altre task nuove non si collegano al cliente.`),
   campo('CLICKUP_CAMPO_PAGATA_ID', 'Campo ClickUp: pagata', 'La casella di ClickUp che segna il documento pagato.',
-    `${SENZA} Pagata, Inviata SDI e Modifica la trovano per nome (pagata); le fatture create dai pagamenti non la spuntano.`),
+    `${SENZA} Segna come pagata, Inviata SDI e Modifica la trovano per nome (pagata); le fatture create dai pagamenti non la spuntano.`),
   campo('CLICKUP_CAMPO_DATA_INCASSO_ID', 'Campo ClickUp: data incasso', 'Il campo di ClickUp con la data dell’incasso.',
-    `${SENZA} Pagata, Inviata SDI e Modifica trovano d-incasso per nome; le fatture create dai pagamenti non lo compilano.`),
+    `${SENZA} Segna come pagata, Inviata SDI e Modifica trovano d-incasso per nome; le fatture create dai pagamenti non lo compilano.`),
   campo('CLICKUP_CAMPO_METODO_ID', 'Campo ClickUp: metodo di pagamento', 'Il campo di ClickUp con il metodo di pagamento.', `${SENZA} le task nuove non compilano il metodo di pagamento.`),
   {
     chiave: 'B2_EXPORT_KEY_ID',
@@ -459,10 +469,10 @@ export const ERRORE_EMAIL_NON_CONFIGURATA = `Brevo non è configurato («${nomeV
 export const ERRORE_MITTENTE_MANCANTE = `Manca «${nomeVoce('EMAIL_MITTENTE')}» in Impostazioni > Variabili: l’email non si può inviare.`;
 
 /** Ciò che la pagina riceve per una voce: nome e istruzioni; `in_vista`, sezione e posizione solo per quelle fuori da «Avanzate». */
-export function presentazione(chiave: string, urlPubblico: string | undefined): Record<string, unknown> {
+export function presentazione(chiave: string, urlPubblico: string | undefined, attivita: Attivita[] = []): Record<string, unknown> {
   const v = PER_CHIAVE.get(chiave);
   if (!v) return {};
-  return { nome: v.nome, ...(v.posizione !== undefined ? { in_vista: true, sezione: v.sezione, posizione: v.posizione } : {}), ...(v.formato ? { formato: v.formato } : {}), guida: v.guida(urlPubblico) };
+  return { nome: v.nome, ...(v.posizione !== undefined ? { in_vista: true, sezione: v.sezione, posizione: v.posizione } : {}), ...(v.formato ? { formato: v.formato } : {}), guida: v.guida(urlPubblico, attivita) };
 }
 
 /** Il messaggio se il valore non ha il formato di quella chiave (mai il valore), altrimenti undefined. */

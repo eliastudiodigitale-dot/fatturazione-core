@@ -239,14 +239,20 @@ Puoi rilanciare  bash $PKG/rilascio.sh  oppure tornare indietro con:  $comando_r
     echo "Fotografia dopo non riuscita: il rilascio è comunque fatto. Confrontala dal Mac con scripts/rilascio/documenti.sh."
   fi
 
-  esito "ESITO: OK rilascio $TAG: servizio pronto, login raggiungibile.
-Ritorno alla versione di prima (solo se serve):  $comando_ritorno
+  # Il popup OTP si installa dalla 0.2.6: lo si chiede solo a chi parte da prima ($v è la versione di partenza salvata).
+  local popup=""
+  if minore "$v" 0.2.6; then
+    popup="
 Adesso, da root, per PRIMA cosa il popup OTP (finché non lo lanci, ogni 5 minuti si rifà l'accesso completo):
-  popup OTP:            bash $PKG/keycloak-otp/installa.sh
+  popup OTP:            bash $PKG/keycloak-otp/installa.sh"
+  fi
+
+  esito "ESITO: OK rilascio $TAG: servizio pronto, login raggiungibile.
+Ritorno alla versione di prima (solo se serve):  $comando_ritorno$popup
 Poi, quando vuoi:
   chiavi dal server:    bash $PKG/togli-chiavi-server.sh
-  togliere le prove:    bash $PKG/togli-prova.sh <anno> <numero proforma> [numero fattura]
-I passi dopo, in ordine: docs/guida-dopo-0.2.6.md (nel repo sul Mac)." 0
+  togliere le prove:    bash $PKG/togli-prova.sh <anno> <proforma> [fattura] [nota]
+I passi dopo, in ordine: docs/guida-dopo-0.2.7.md (nel repo sul Mac)." 0
 }
 fotografa_confronto() {
   local ultima

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Rilascio, parte del Mac (#23, #208). Un comando:
-#   cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/mac.sh 0.2.6
+#   cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/mac.sh 0.2.7
 # Controlla il commit, fa test e build, costruisce l'immagine e carica sul VPS (utente elia, senza sudo) in una sola cartella immagine, script,
 # verifiche e manifest con le impronte SHA-256. NON cambia nulla di ciò che gira. Alla fine stampa il comando da lanciare sul VPS da root.
 # Si usano solo i file del commit HEAD, che deve essere uguale a origin/main.
-#   scripts/rilascio/mac.sh 0.2.6 invia    solo se è caduto il caricamento: ricarica il pacchetto con l'immagine già costruita da HEAD, senza test
+#   scripts/rilascio/mac.sh 0.2.7 invia    solo se è caduto il caricamento: ricarica il pacchetto con l'immagine già costruita da HEAD, senza test
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 TAG="${1:-}"

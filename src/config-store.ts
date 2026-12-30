@@ -20,7 +20,8 @@ export class ErroreConfig extends Error {
   }
 }
 
-export type TipoVoce = 'testo' | 'intero' | 'booleano' | 'enum' | 'url';
+/** `attivita`: id di un'attività del portale, scelto da un menu; qui si controlla solo il formato, che sia attiva lo controlla la rotta che salva. */
+export type TipoVoce = 'testo' | 'intero' | 'booleano' | 'enum' | 'url' | 'attivita';
 
 export interface VoceCatalogo {
   chiave: string;
@@ -28,7 +29,7 @@ export interface VoceCatalogo {
   gruppo: string;
   segreto: boolean;
   tipo: TipoVoce;
-  /** testo: lunghezza massima (default 500); segreti: lunghezza minima in `minLen` (default 8), massima 4096. */
+  /** testo e attivita: lunghezza massima (default 500); segreti: lunghezza minima in `minLen` (default 8), massima 4096. */
   maxLen?: number;
   minLen?: number;
   /** intero: estremi inclusi. */
@@ -85,14 +86,14 @@ export function catalogoVariabili(): VoceCatalogo[] {
     segreto('STRIPE_API_KEY', 'Stripe', 'Chiave API di Stripe (di organizzazione, solo lettura se possibile)', { minLen: 16 }),
     segreto('STRIPE_WEBHOOK_SECRET', 'Stripe', 'Segreto di firma del webhook Stripe', { minLen: 8 }),
     { chiave: 'STRIPE_LIVEMODE', gruppo: 'Stripe', descrizione: 'Eventi di produzione (sì) o di prova (no)', segreto: false, tipo: 'booleano' },
-    testo('STRIPE_BUSINESS_PREDEFINITO', 'Stripe', 'Attività di ripiego se l’account Stripe non è in mappa', { controllo: businessCtl, maxLen: 64 }),
+    testo('STRIPE_BUSINESS_PREDEFINITO', 'Stripe', 'Attività di ripiego se l’account Stripe non è in mappa', { tipo: 'attivita', controllo: businessCtl, maxLen: 64 }),
     testo('STRIPE_BUSINESS_PER_ACCOUNT', 'Stripe', 'Mappa account Stripe → attività (acct_…=attività, separati da virgola)', { controllo: coppie(/^acct_[A-Za-z0-9]+=[a-z0-9][a-z0-9._-]{0,63}$/, 'acct_…=attività'), maxLen: 2000 }),
     { chiave: 'PAGAMENTI_TIPO_DOCUMENTO', gruppo: 'Pagamenti', descrizione: 'Documento generato dai pagamenti Stripe e GoCardless', segreto: false, tipo: 'enum', valori: ['fattura', 'proforma'] },
     // GoCardless
     segreto('GC_API_TOKEN', 'GoCardless', 'Token API di GoCardless'),
     segreto('GC_WEBHOOK_SECRET', 'GoCardless', 'Segreto di firma del webhook GoCardless'),
     { chiave: 'GC_TRIGGER_ACTION', gruppo: 'GoCardless', descrizione: 'Quando nasce la fattura (confirmed o paid_out)', segreto: false, tipo: 'enum', valori: ['confirmed', 'paid_out'] },
-    testo('GC_BUSINESS_PREDEFINITO', 'GoCardless', 'Attività servita da GoCardless', { controllo: businessCtl, maxLen: 64 }),
+    testo('GC_BUSINESS_PREDEFINITO', 'GoCardless', 'Attività servita da GoCardless', { tipo: 'attivita', controllo: businessCtl, maxLen: 64 }),
     // Telegram
     segreto('TELEGRAM_BOT_TOKEN', 'Telegram', 'Token del bot degli avvisi'),
     testo('TELEGRAM_CHAT_ID', 'Telegram', 'Chat degli avvisi', { maxLen: 40, controllo: (x) => (/^(-?\d{1,20}|@[A-Za-z0-9_]{5,32})$/.test(x) ? undefined : 'identificativo di chat non valido') }),
@@ -169,6 +170,7 @@ export function validaValore(voce: VoceCatalogo, valore: unknown): string | numb
     case 'enum':
       return typeof valore === 'string' && voce.valori?.includes(valore) ? valore : errore(`valori ammessi: ${voce.valori?.join(', ')}`);
     case 'url':
+    case 'attivita':
     case 'testo': {
       if (typeof valore !== 'string') return errore('il valore deve essere un testo');
       const s = valore.trim();

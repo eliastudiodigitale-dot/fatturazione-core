@@ -2,7 +2,7 @@
 # Toglie dal server la copia delle chiavi che sono già salvate nel portale (#210). Si lancia sul VPS da una sessione root (#208), dopo il rilascio.
 # Arriva sul VPS dentro il pacchetto del rilascio (scripts/rilascio/mac.sh). Nella sessione root, UN comando
 # (mostra l'elenco togliere / tenere e perché, chiede conferma, toglie, riavvia e riprova):
-#      bash /root/fatturazione/0.2.6/togli-chiavi-server.sh
+#      bash /root/fatturazione/0.2.7/togli-chiavi-server.sh
 # Per tornare indietro, sempre da root (il nome esatto del file di copia lo stampa il comando sopra; lo script si copia da solo lì accanto):
 #      bash /root/fatturazione-chiavi/togli-chiavi-server.sh ripristina /root/fatturazione-chiavi/<file di copia>
 # Tocca solo il Secret fatturazione-api-secrets e solo le chiavi dell'elenco CHIAVI. Mai la chiave di cifratura, il DB, Keycloak o i token di n8n.
@@ -91,7 +91,7 @@ if [ "${1:-}" = ripristina ]; then
   [ "$R" = RIPRISTINA ] || { echo "annullato"; exit 1; }
   rimetti "$FILE" || { echo "ESITO: KO ripristino non confermato. Incolla questo output."; exit 1; }
   echo "ESITO: OK Secret ripristinato e servizio pronto."
-  echo "Se la copia è di prima del popup OTP, il popup torna non configurato: rilancia  bash /root/fatturazione/0.2.6/keycloak-otp/installa.sh"
+  echo "Se la copia è di prima del popup OTP, il popup torna non configurato: rilancia  bash /root/fatturazione/0.2.7/keycloak-otp/installa.sh"
   exit 0
 fi
 [ -z "${1:-}" ] || { echo "uso: togli-chiavi-server.sh | togli-chiavi-server.sh ripristina <file>"; exit 1; }

@@ -1318,3 +1318,34 @@ describe('Impostazioni > Variabili: voci in vista, «Avanzate» e istruzioni (#2
     expect(t.toast.join(' ')).not.toContain(coda);
   });
 });
+
+describe('Impostazioni > Variabili: voci dell’attività', () => {
+  const voce = (extra: Partial<Voce> & Record<string, unknown>) =>
+    ({ ...base, origine: 'env', chiave: 'GC_BUSINESS_PREDEFINITO', nome: 'Attività di GoCardless', gruppo: 'GoCardless', tipo: 'attivita', impostata: false, opzioni: [{ valore: '111', nome: 'reti' }, { valore: '222', nome: 'visual' }], ...extra }) as unknown as Voce;
+  const opzioni = (c: Nodo) => tutti(c, (n) => n.tagName === 'option').map((n) => [n.value || n.getAttribute('value'), n.textContent]);
+
+  it('menu con i nomi; si salva l’id', async () => {
+    const t = monta([voce({ valore_in_uso: '111' })]);
+    await t.pronto;
+    const r = riga(t.corpo, 'GC_BUSINESS_PREDEFINITO');
+    const c = ctrlDi(r, 'GC_BUSINESS_PREDEFINITO');
+    expect(c.tagName).toBe('select');
+    expect(opzioni(c).map((o) => o[1])).toEqual(['Nessun valore nel portale', 'reti', 'visual']);
+    expect(c.value).toBe('111');
+    scrivi(c, '222');
+    bottone(r, 'Salva').dispatch('click');
+    await flush();
+    expect(t.richieste.filter((x) => x.metodo === 'PUT').map((x) => x.corpo)).toEqual([{ valore: '222' }]);
+  });
+
+  it('un valore che non è un’attività si mostra com’è e non si cambia da solo', async () => {
+    const t = monta([voce({ valore_in_uso: 'reti.example.org' })]);
+    await t.pronto;
+    const r = riga(t.corpo, 'GC_BUSINESS_PREDEFINITO');
+    const c = ctrlDi(r, 'GC_BUSINESS_PREDEFINITO');
+    expect(c.value).toBe('reti.example.org');
+    expect(opzioni(c).map((o) => o[1])).toContain('reti.example.org (non è un’attività del portale)');
+    expect(bottone(r, 'Salva').disabled).toBe(true);
+    expect(t.richieste.filter((x) => x.metodo !== 'GET')).toEqual([]);
+  });
+});
