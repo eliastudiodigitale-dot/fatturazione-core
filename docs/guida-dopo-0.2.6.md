@@ -15,8 +15,6 @@ I comandi «VPS, da root» si incollano nella sessione root aperta come scritto 
 
 **Attenzione all'anno.** La proforma, la fattura e l'eventuale nota di credito della prova devono avere lo stesso anno: lo script che le toglie accetta un anno solo. Una proforma del 2026 con una fattura o una nota del 2027 non si toglie più. Fai la parte 5 tutta di seguito, meglio il 30 dicembre; il 31 funziona ancora, prima di mezzanotte. Se non ce la fai, rimandala a gennaio, dopo gli addebiti di inizio mese. Se resti a metà, vedi il punto 5.7.
 
-**Entro il 31 dicembre** premi «Inviata SDI» sulle fatture vere che devono avere data 2026: dal 1 gennaio il portale rifiuta una data dell'anno prima.
-
 ---
 
 ## Parte 1. Popup OTP ed «Esci»
@@ -116,7 +114,7 @@ Non usare eventi falliti, mai consegnati, o di pagamenti che hai fatturato a man
 
 **Perché il numero non cambia.** Il portale registra il codice di ogni evento prima di rispondere 200 o 204. Se lo stesso codice torna, risponde ma non lo elabora. C'è anche una seconda barriera: lo stesso pagamento ritrova la sua fattura, non ne crea un'altra.
 
-**Un evento di prova non è meglio.** Quelli di Stripe in modalità di prova sono firmati con un altro segreto, quindi non provano la chiave vera. In GoCardless non usare «Send test webhook»: crea un evento nuovo, non uno già elaborato.
+**Un evento di prova non è meglio.** Quelli di Stripe in modalità di prova sono firmati con un altro segreto, quindi non provano la chiave vera. In GoCardless «Send test webhook» crea un evento nuovo, non uno già elaborato: usalo solo come scritto in `docs/webhook-stripe-gocardless.md`, con risorsa `mandates` e azione `created`, che non emette nulla. **Mai** `payments` con `paid_out`.
 
 ### Prima di cominciare
 
@@ -239,6 +237,8 @@ Fino alla fine: non approvare altre proforme, non premere «Inviata SDI» o «ft
 
 ### 5.2 Il cliente finto, in ClickUp
 
+Il progetto `CAIO` e il cliente `Charles Prova` restano in ClickUp come dati di test: puoi riusarli al posto di quelli nuovi descritti qui. Finché `CAIO` è tra le proforme da approvare, «Approva» usa un numero di proforma vero.
+
 Lista CLIENTI, task nuova:
 
 | Campo | Valore | Se manca |
@@ -284,7 +284,7 @@ Lo stato deve chiamarsi proprio «done»: «completo» non vale. Le righe buone 
 2. Premi «Crea proforma», poi di nuovo «Crea proforma» nella finestra. Il progetto passa subito in alto, tra quelle da approvare, con un numero provvisorio tipo B1. In ClickUp la casella «proforma» è spuntata. Può arrivarti un avviso Telegram.
 3. Premi «Anteprima». Devi vedere: il cliente, i tuoi dati, il testo fiscale, il totale uguale a valorepf, la riga del progetto (100) e sotto le due righe fatte (60 e 40). `PROVA riga non fatta` non deve esserci. Premi «Chiudi».
 
-   **Ultimo punto senza conseguenze.** Per smettere qui: «Rifiuta», conferma con «Rifiuta», poi cancella progetto e cliente finti in ClickUp.
+   **Ultimo punto senza conseguenze.** Per smettere qui: «Rifiuta», conferma con «Rifiuta», poi togli la spunta della casella «proforma» in ClickUp, se è rimasta. Progetto e cliente di prova si tengono.
 4. Premi «Approva», poi «Approva» nella finestra. Compare «Proforma 18/2026 approvata». **Scrivi il numero.** Da ora non toccare più gli importi del progetto.
 5. In ClickUp, lista «proforme e fatture», c'è `F-PROVA progetto-2026` in stato «bozza», con nr-proforma, t-proforma, cliente e progetto collegati. Sul progetto «pf-creata» è spuntata e «proforma» no.
 6. Nella finestra del portale scrivi una nota, se vuoi, e premi «Invia email». Se l'hai chiusa: «Approvate da inviare» > «Invia email».
@@ -335,7 +335,7 @@ Lo script `togli-prova.sh` che sta in `/root/fatturazione/0.2.6` è quello vecch
    cd /root && bash /root/fatturazione/togli-prova/togli-prova.sh esito
    ```
 
-7. In ClickUp cancella `PROVA progetto` con le sue subtask e `PROVA cliente`. Il cliente ha la tua email: un pagamento futuro con quella email verrebbe collegato a lui.
+7. Il progetto e il cliente di prova si tengono: dopo ogni prova si tolgono solo i documenti, con `togli-prova.sh`. Il cliente finto ha la tua email: un pagamento futuro con la stessa email verrebbe collegato a lui.
 8. Riaccendi «Numero alle fatture da ClickUp», se era acceso.
 9. In Fatturazione i documenti finti non ci sono più. Restano solo nei backup, fino alla loro scadenza.
 
@@ -346,16 +346,16 @@ Lo script `togli-prova.sh` che sta in `/root/fatturazione/0.2.6` è quello vecch
 - L'anno è uno solo per tutti i documenti: la nota va emessa nello stesso anno degli altri.
 - Lo script non controlla le note di credito scritte a mano in ClickUp.
 
-**Il progetto finto è di nuovo tra le proforme da approvare?** Non premere «Approva». Togli la spunta della casella «proforma» in ClickUp, oppure cancella il progetto. Nessun numero si consuma.
+**Il progetto finto è di nuovo tra le proforme da approvare?** Non premere «Approva». Togli la spunta della casella «proforma» in ClickUp. Nessun numero si consuma.
 
 ### 5.7 Se ti fermi a metà, anche a cavallo dell'anno
 
 | Ultimo passo fatto | Per chiudere |
 |---|---|
-| «Crea proforma» | «Rifiuta», poi cancella progetto e cliente. Nessun numero usato, va bene in qualunque giorno |
-| «Approva», «Invia email» o «Pagata» | cancella la task `F-…`, comando con la **sola proforma**, poi cancella progetto e cliente |
-| «Inviata SDI» | cancella la task `F-…`, comando con **tutti e due i numeri**, poi cancella progetto e cliente |
-| Nota di credito | cancella la task `F-…` e quella della nota, comando con **tutti e tre i numeri**, poi cancella progetto e cliente |
+| «Crea proforma» | «Rifiuta». Nessun numero usato, va bene in qualunque giorno |
+| «Approva», «Invia email» o «Pagata» | cancella la task `F-…`, comando con la **sola proforma** |
+| «Inviata SDI» | cancella la task `F-…`, comando con **tutti e due i numeri** |
+| Nota di credito | cancella la task `F-…` e quella della nota, comando con **tutti e tre i numeri** |
 
 - **Tra il 30 e il 31** non cambia niente: puoi anche riprendere il 31 da dove eri.
 - **Dal 1 gennaio non premere «Inviata SDI» sulla proforma di prova del 2026.** La fattura prenderebbe un numero del 2027 e nessuna delle due si potrebbe più togliere. Chiudi con la sola proforma, come in tabella: il comando funziona anche a gennaio.
