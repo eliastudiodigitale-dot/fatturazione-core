@@ -10,10 +10,10 @@ I comandi «VPS, da root» si incollano nella sessione root aperta come scritto 
 | 2 | Salvare le chiavi mancanti | dopo la 1 |
 | 3 | Controllare le due chiavi webhook | subito dopo averle salvate |
 | 4 | Togliere le chiavi dal server | solo con la 2 e la 3 a posto |
-| 5 | Prova completa delle proforme | entro il 30 dicembre, oppure a gennaio |
+| 5 | Prova completa delle proforme | il 30 dicembre; al più tardi il 31, prima di mezzanotte. Altrimenti a gennaio |
 | 6 | Controllo dei documenti | quando vuoi, non durante la parte 5 |
 
-**Attenzione all'anno.** La proforma e la fattura della prova devono avere lo stesso anno: lo script che le toglie accetta un anno solo. Una proforma del 2026 con una fattura del 2027 non si toglie più. Fai la parte 5 tutta nello stesso giorno, entro il 30 dicembre. Se non ce la fai, rimandala a gennaio, dopo gli addebiti di inizio mese.
+**Attenzione all'anno.** La proforma e la fattura della prova devono avere lo stesso anno: lo script che le toglie accetta un anno solo. Una proforma del 2026 con una fattura del 2027 non si toglie più. Fai la parte 5 tutta di seguito, meglio il 30 dicembre; il 31 funziona ancora, prima di mezzanotte. Se non ce la fai, rimandala a gennaio, dopo gli addebiti di inizio mese. Se resti a metà, vedi il punto 5.7.
 
 **Entro il 31 dicembre** premi «Inviata SDI» sulle fatture vere che devono avere data 2026: dal 1 gennaio il portale rifiuta una data dell'anno prima.
 
@@ -211,124 +211,176 @@ Cosa perdi: il ripristino qui sopra e il ritorno alla 0.2.4, che senza la chiave
 
 ## Parte 5. Prova completa delle proforme
 
-Fa tutto davvero, tranne l'invio allo SDI: «Inviata SDI» segna solo data, numero e stato. Alla fine i documenti finti si tolgono e i numeri tornano indietro.
+La prova fa tutto davvero, tranne l'invio allo SDI: «Inviata SDI» segna solo numero, data e stato. Alla fine i documenti finti si tolgono e i numeri tornano indietro. Non è mai stata fatta con ClickUp, PDF ed email veri: se vedi qualcosa di diverso da quanto scritto qui, fermati e scrivimelo.
+
+### 5.0 Quando, e dove ti puoi fermare
+
+- **Falla oggi, 30 dicembre, tutta di seguito.** Il 31 il portale la permette ancora, con gli stessi numeri del 2026: il 30 è solo prudenza. Il limite vero è la mezzanotte del 31.
+- **L'ultimo punto senza conseguenze è prima di «Approva».** Fino a lì nessun numero è usato.
+- Da «Approva» in poi si può ancora tornare indietro, ma serve il comando del punto 5.6.
+- **Il tratto delicato va da «Inviata SDI» a `TOGLI`: fallo senza pause.** Se lì in mezzo nasce una fattura vera (per esempio un pagamento Stripe o GoCardless), quella finta non si può più togliere.
+- Le fatture vere da segnare «Inviata SDI» entro il 31: falle prima della prova o dopo averla tolta, mai in mezzo.
 
 ### 5.1 Prima di iniziare
 
-1. Nessun addebito Stripe o GoCardless atteso oggi. Se ne arriva uno durante la prova prende il numero dopo, e **la fattura finta non si può più togliere**.
-2. n8n: «auto_pro-forma» spento e nessuna esecuzione in attesa. Non caricare PDF nel campo doc-allegati: «auto_invia copia fattura» è attivo.
-3. Portale > Avvisi: nessun pagamento in sospeso o in errore. Il portale li ritenta da solo e potrebbero prendere un numero durante la prova.
-4. Impostazioni > Variabili, gli interruttori:
-   - «Proforme dal portale»: acceso;
-   - «Numero alle fatture da ClickUp»: **spegnilo per la prova**. Se resta acceso può numerare una fattura vera nel mezzo. Lo riaccendi alla fine.
+1. Nessun addebito Stripe o GoCardless atteso oggi.
+2. n8n: «auto_pro-forma» spento e nessuna esecuzione in attesa.
+3. Portale > Avvisi: nessun pagamento in sospeso o in errore. Il portale li ritenta da solo e possono prendere un numero.
+4. Impostazioni > Variabili, i due interruttori. Dopo «Salva» il servizio si riavvia: aspetta «Servizio riavviato».
+   - «Proforme dal portale»: deve essere «Acceso».
+   - «Numero alle fatture da ClickUp»: spegnilo per la prova. Serve solo ai clic fatti in ClickUp: «Inviata SDI» dal portale dà il numero lo stesso. Se era acceso, segnatelo.
 5. Impostazioni > Fatturazione: compilati ragione sociale, partita IVA, codice fiscale, indirizzo, città, IBAN e testo fiscale.
 6. Impostazioni > Proforme: per visual è scelta la lista «3d e Rendering».
-7. Fatturazione: segna l'ultima proforma e l'ultima fattura del 2026. Al rilascio 0.2.5 erano 17 e 9, quindi la prova dovrebbe prendere 18 e 10. Contano i numeri che vedi tu.
+7. Fatturazione, anno 2026: scrivi l'ultimo numero di proforma e l'ultimo di fattura. Se sono ancora 17 e 9, la prova prenderà 18 e 10. Contano quelli che vedi tu.
 
-**Fino alla fine della prova:** non approvare altre proforme, non premere «Inviata SDI» o «ft-inviata» su altri documenti, non emettere note di credito.
+Ogni 5 minuti compare «Codice OTP»: scrivi il codice e premi «Conferma», l'operazione riprende da sola. Se premi «Annulla» non viene eseguita: ripeti il clic.
+
+Fino alla fine: non approvare altre proforme, non premere «Inviata SDI» o «ft-inviata» su altri documenti, niente note di credito.
 
 ### 5.2 Il cliente finto, in ClickUp
 
-Nella lista CLIENTI crea una task:
+Lista CLIENTI, task nuova:
 
-| Campo | Cosa mettere |
-|---|---|
-| Titolo | `PROVA cliente` |
-| Azienda | `PROVA cliente` |
-| email lavoro | una **tua** email: ci arriva la proforma. Obbligatoria |
-| Business | visual |
-| P.iva, C.F., Indirizzo, pec, sdi, telefono | vuoti, o valori finti |
+| Campo | Valore | Se manca |
+|---|---|---|
+| Titolo | `PROVA cliente` | obbligatorio |
+| Azienda | `PROVA cliente` | si usa il titolo |
+| email lavoro | una **tua** email | «Approva» si ferma, nessun numero usato |
+| Business | visual | non blocca la prova |
+| P.iva, C.F., Indirizzo, pec, sdi, telefono | vuoti | non bloccano |
 
 ### 5.3 Il progetto finto, in ClickUp
 
-Nella lista «3d e Rendering» crea una task principale, non una subtask:
+Lista «3d e Rendering», task principale (non una subtask):
 
-| Campo | Cosa mettere |
-|---|---|
-| Titolo | `PROVA progetto` |
-| cliente | collega `PROVA cliente` |
-| Firmato per | `100` |
-| valorepf | si calcola da solo: deve risultare maggiore di zero `[DA VERIFICARE]` |
-| pubTrackId | `PROVA`, se non si compila da solo. Non può restare vuoto |
-| Business | visual |
-| Sconto appl., Extra, spese | vuoti |
-| proforma, pf-creata | **non** spuntati |
+| Campo | Valore | Se manca |
+|---|---|---|
+| Titolo | `PROVA progetto` | obbligatorio |
+| cliente | collega `PROVA cliente` | «Crea proforma» è spento |
+| pubTrackId | `PROVA`, se è vuoto | «Crea proforma» è spento |
+| Firmato per | `100` | niente anteprima né approvazione |
+| valorepf | si calcola da solo: deve essere maggiore di 0. È il totale della proforma | niente anteprima né approvazione |
+| Business | visual | non blocca la prova |
+| Preventivo, sconto appl., extra, spese | vuoti | valgono 0 |
+| proforma, pf-creata | **non** spuntati | |
 
-Aggiungi due subtask, per provare le righe:
+Se valorepf resta vuoto o a 0, fermati e dimmi che cosa vedi: è una formula di ClickUp.
 
-- `PROVA riga fatta`: Firmato per `100`, stato `done`. Deve comparire nella proforma;
-- `PROVA riga non fatta`: Firmato per `50`, stato diverso da `done`. Non deve comparire.
+Poi aggiungi al progetto:
 
-Per ultimo metti il progetto nello stato «da creare pf».
+| Task | Firmato per | Stato | Nella proforma |
+|---|---|---|---|
+| subtask `PROVA riga fatta` | `60` | done | sì |
+| subtask `PROVA riga non fatta` | `50` | in corso | no |
+| sotto-subtask di `PROVA riga fatta`: `PROVA dettaglio` | `40` | done | sì |
+
+Lo stato deve chiamarsi proprio «done»: «completo» non vale. Le righe buone fanno 60 + 40 = 100, come il progetto.
+
+**Per ultimo** metti `PROVA progetto` nello stato «da creare pf».
 
 ### 5.4 Dalla bozza all'email
 
-1. Portale > «Proforme da approvare» > «Bozze da creare». Su `PROVA progetto` premi «Crea proforma». Passa tra quelle da approvare. Nessun numero è ancora usato.
-2. Premi «Anteprima». Controlla cliente, importo, i tuoi dati, il testo fiscale, e che ci sia solo la riga fatta.
-3. Premi «Approva». **Qui si prende il numero della proforma**: segnalo.
-   - Se leggi che il numero è riservato ma qualcosa manca, ripremi: riprende con lo stesso numero.
-   - Da qui in poi non cambiare gli importi del progetto.
-4. Controlla in ClickUp, lista «proforme e fatture»: c'è una task `F-…` con Anno, nr-proforma, importo e collegamenti a progetto e cliente. Sul progetto «pf-creata» è spuntata e «proforma» no.
-5. Nella finestra scrivi una nota, se vuoi, e premi «Invia email».
-6. Controlla:
-   - ti arriva «Hai una nuova fattura proforma …» con il PDF, uguale all'anteprima. La nota è solo nel testo dell'email;
-   - arriva anche la copia all'amministrazione;
-   - in ClickUp la task è «pf inviata», nel portale «Da pagare».
+1. Portale > «Proforme da approvare» > «Aggiorna». In «Bozze da creare» c'è `PROVA progetto`.
+2. Premi «Crea proforma», poi di nuovo «Crea proforma» nella finestra. Il progetto passa subito in alto, tra quelle da approvare, con un numero provvisorio tipo B1. In ClickUp la casella «proforma» è spuntata. Può arrivarti un avviso Telegram.
+3. Premi «Anteprima». Devi vedere: il cliente, i tuoi dati, il testo fiscale, il totale uguale a valorepf, la riga del progetto (100) e sotto le due righe fatte (60 e 40). `PROVA riga non fatta` non deve esserci. Premi «Chiudi».
 
-   Se leggi che l'email potrebbe essere partita, guarda il registro di Brevo prima di riprovare.
+   **Ultimo punto senza conseguenze.** Per smettere qui: «Rifiuta», conferma con «Rifiuta», poi cancella progetto e cliente finti in ClickUp.
+4. Premi «Approva», poi «Approva» nella finestra. Compare «Proforma 18/2026 approvata». **Scrivi il numero.** Da ora non toccare più gli importi del progetto.
+5. In ClickUp, lista «proforme e fatture», c'è `F-PROVA progetto-2026` in stato «bozza», con nr-proforma, t-proforma, cliente e progetto collegati. Sul progetto «pf-creata» è spuntata e «proforma» no.
+6. Nella finestra del portale scrivi una nota, se vuoi, e premi «Invia email». Se l'hai chiusa: «Approvate da inviare» > «Invia email».
+7. Compare «Email inviata: la proforma 18/2026 è ora "pf inviata".» Controlla:
+   - ti arriva «Hai una nuova fattura proforma 18/2026» con il PDF; la nota è nell'email, non nel PDF;
+   - arriva la copia all'amministrazione, se è impostata;
+   - in ClickUp lo stato è «pf inviata», in Fatturazione «Da pagare».
 
 ### 5.5 Pagata e Inviata SDI
 
-1. In «Approvate, da incassare e fatturare» premi «Pagata» e lascia la data di oggi. In ClickUp: stato «pagata», «pagata» spuntata, d-incasso di oggi. Nel portale: «Pagato».
-2. Controlla ancora che in Fatturazione non sia arrivata una fattura nuova.
-3. Premi «Inviata SDI» e lascia la data di oggi. **Qui si prende il numero della fattura**: segnalo. Se si interrompe a metà usa «Riprendi».
-4. In ClickUp, **sulla stessa task**: stato «complete», nr-fattura, d-fattura e «fattura» spuntata; t-fattura uguale alla proforma. Nel portale: «Completo».
-5. Non usare «Invia copia di cortesia».
+1. Stessa pagina, premi «Aggiorna». In «Approvate, da incassare e fatturare», sulla riga della prova, premi «Pagata». «Data di incasso»: lascia oggi. Premi «Pagata».
+2. Compare «Proforma 18/2026 segnata pagata.» In ClickUp: stato «pagata», d-incasso di oggi, «pagata» spuntata. In Fatturazione: «Pagato».
+3. **Fermati un momento.** Apri la sessione root sul VPS (punto 5.6, passo 2) e controlla in Fatturazione che non sia arrivata una fattura nuova. Da qui in poi non fare pause.
+4. Premi «Inviata SDI». «Data della fattura»: lascia oggi. Premi «Inviata SDI».
+5. Compare «Fattura 10/2026 segnata inviata allo SDI.» **Scrivi il numero.**
+6. In ClickUp, **sulla stessa task**: stato «complete», nr-fattura 10, d-fattura di oggi, t-fattura uguale a t-proforma, «fattura» spuntata. In Fatturazione la fattura è «Completo».
+7. Non usare «Invia copia di cortesia» e non caricare file in doc-allegati. Passa subito al punto 5.6.
 
-Le automazioni di ClickUp sugli stessi campi potrebbero scrivere anche loro qualcosa `[DA VERIFICARE]`: se vedi un valore strano, segnalo prima di continuare.
+### 5.6 Togliere la prova
 
-### 5.6 Togliere la prova, subito dopo
+1. In ClickUp **cancella** `F-PROVA progetto-2026`. Archiviarla non basta. Non ripristinarla dal cestino.
+2. **Mac, con WireGuard acceso**, apre la sessione root sul VPS:
 
-1. In ClickUp **cancella** la task `F-…` in «proforme e fatture». Archiviarla non basta. Non ripristinarla dal cestino.
-2. **VPS, da root.** L'esempio vale per la proforma 18 e la fattura 10: metti i numeri che hai segnato, prima la proforma e poi la fattura.
+   ```
+   cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo -i'
+   ```
+
+3. **VPS, da root.** Prima il numero della proforma, poi quello della fattura. Cambia 18 e 10 se i tuoi sono diversi:
 
    ```
    cd /root && bash /root/fatturazione/0.2.6/togli-prova.sh 2026 18 10
    ```
 
-   Se ti sei fermato prima di «Inviata SDI» metti solo il numero della proforma:
+   Se «Inviata SDI» **non** l'hai premuto, solo la proforma:
 
    ```
    cd /root && bash /root/fatturazione/0.2.6/togli-prova.sh 2026 18
    ```
 
-3. Controlla che i documenti elencati siano quelli finti, poi scrivi `TOGLI`. Il servizio si ferma circa un minuto e lo script fa prima un backup.
-4. Deve finire con «ESITO: OK togli-prova», che dice anche quali saranno i prossimi numeri. Se cade il collegamento:
+4. Devi vedere le righe `DOC` con i documenti finti, `TASK assente` e `NUMERI liberi`. Se è così scrivi `TOGLI`. Qualunque altra risposta annulla. Lo script fa un backup e ferma il servizio per circa un minuto.
+5. Deve finire con «ESITO: OK togli-prova: tolta la proforma 18/2026 e la fattura 10/2026…». Se cade il collegamento, riapri la sessione root e lancia:
 
    ```
    cd /root && bash /root/fatturazione/0.2.6/togli-prova.sh esito
    ```
 
-5. In ClickUp cancella `PROVA progetto`, le sue subtask e `PROVA cliente`. Il cliente non va lasciato: ha la tua email e un pagamento futuro con quella email verrebbe collegato a lui.
-6. Riaccendi «Numero alle fatture da ClickUp», se prima era acceso.
-7. In Fatturazione i due documenti finti non ci sono più.
+6. In ClickUp cancella `PROVA progetto` con le sue subtask e `PROVA cliente`. Il cliente ha la tua email: un pagamento futuro con quella email verrebbe collegato a lui.
+7. Riaccendi «Numero alle fatture da ClickUp», se era acceso.
+8. In Fatturazione i due documenti finti non ci sono più. Restano solo nei backup, fino alla loro scadenza.
 
-I dati della prova restano nei backup fino alla loro scadenza.
+### 5.7 Se ti fermi a metà, anche a cavallo dell'anno
 
-### 5.7 Se lo script si rifiuta
-
-Con «ESITO: FERMO (prima di cambiare)» non ha tolto nulla. Non forzare e non correggere i numeri a mano.
-
-| Cosa dice | Cosa fare |
+| Ultimo passo fatto | Per chiudere |
 |---|---|
-| la task esiste ancora in ClickUp | cancellala davvero e rilancia |
-| ClickUp non dà una risposta certa, o il controllo nel pod non è riuscito | aspetta qualche minuto e rilancia |
-| un'altra task porta questi numeri o uno successivo | incollami l'output |
-| righe che iniziano con `NO` | incollami l'output |
-| «PARZIALE» o «FERMO PER LA NUMERAZIONE» | non rilanciare, incollami tutto |
-| «SCONOSCIUTO» | il portale può essere rimasto **fermo**, pagamenti compresi: incollami subito tutto |
+| «Crea proforma» | «Rifiuta», poi cancella progetto e cliente. Nessun numero usato, va bene in qualunque giorno |
+| «Approva», «Invia email» o «Pagata» | cancella la task `F-…`, comando con la **sola proforma**, poi cancella progetto e cliente |
+| «Inviata SDI» | cancella la task `F-…`, comando con **tutti e due i numeri**, poi cancella progetto e cliente |
 
-Se nel frattempo è nata una fattura vera, quella finta resta e il suo numero è usato. In quel caso non improvvisare: ci fermiamo e decidiamo insieme, sentendo il commercialista.
+- **Tra il 30 e il 31** non cambia niente: puoi anche riprendere il 31 da dove eri.
+- **Dal 1 gennaio non premere «Inviata SDI» sulla proforma di prova del 2026.** La fattura prenderebbe un numero del 2027 e nessuna delle due si potrebbe più togliere. Chiudi con la sola proforma, come in tabella: il comando funziona anche a gennaio.
+- Se «Inviata SDI» è andato a buon fine entro il 31, anche il comando con i due numeri funziona a gennaio, sempre con `2026`.
+- Se «Approva» o «Inviata SDI» si è interrotto con il numero già riservato, **prima finiscilo** («Approva» di nuovo, oppure «Riprendi»), poi cancella la task. Senza questo passo il comando si rifiuta.
+- «Riprendi» dopo la mezzanotte del 31: scegli tu la data 31/12/2026, quella proposta verrebbe rifiutata.
+- Il 31 non premere «Inviata SDI» a ridosso di mezzanotte.
+
+### 5.8 Se qualcosa si blocca
+
+| Che cosa leggi | Che cosa fare |
+|---|---|
+| «Crea proforma» è spento | mancano il cliente collegato o pubTrackId |
+| il progetto non è tra le bozze | stato «da creare pf», task principale, poi «Aggiorna» |
+| «Firmato per» vuoto o zero, «valorepf» vuoto o zero | correggi in ClickUp e riprova |
+| la somma delle righe non coincide | è solo un avviso: ricontrolla 60 e 40 |
+| manca l'email di lavoro | compila «email lavoro» sul cliente. Nessun numero usato |
+| mancano nelle liste i campi collegati | incollami il messaggio. Nessun numero usato |
+| il servizio dei PDF non risponde | aspetta e riprova. Nessun numero usato |
+| il numero … è riservato | premi «Riprova»: usa lo stesso numero. Se la finestra è chiusa, di nuovo «Approva», o «Riprendi» per la fattura |
+| il totale del progetto è cambiato | rimetti gli importi com'erano |
+| l'email **potrebbe essere partita** | guarda il registro delle email transazionali in Brevo. Se c'è, non ripremere e scrivimi. Se non c'è, riprova |
+| l'email è stata inviata, ma lo stato non si è aggiornato | premi «Aggiorna lo stato»: non manda un'altra email |
+| si segna pagata solo una proforma "pf inviata" | prima va inviata l'email. Se è già partita, controlla lo stato in ClickUp |
+| in ClickUp c'è già una fattura con un numero più alto | fermati e incollami il messaggio. Nessun numero usato |
+| la task ha già un numero di fattura | l'ha scritto qualcun altro, forse un'automazione di ClickUp: fermati e scrivimi |
+| «Accedi di nuovo» | entra nella scheda nuova, torna qui: l'operazione riprende. Se sono passati più di 15 minuti, ripeti il clic |
+
+Risposte di `togli-prova.sh`:
+
+| Che cosa dice | Che cosa fare |
+|---|---|
+| FERMO: la task esiste ancora | cancellala davvero e rilancia |
+| FERMO: ClickUp non dà una risposta certa, o il controllo nel pod non è riuscito | aspetta qualche minuto e rilancia |
+| FERMO con righe `NO` o `NUMERO` | non forzare, incollami tutto |
+| PARZIALE o FERMO PER LA NUMERAZIONE | non rilanciare, incollami tutto |
+| SCONOSCIUTO | il portale può essere rimasto **fermo**, pagamenti compresi: incollami subito tutto |
+
+Con «FERMO (prima di cambiare)» non è stato tolto nulla. Non correggere mai i numeri a mano. Se nel frattempo è nata una fattura vera, quella finta resta: ci fermiamo e decidiamo insieme, sentendo il commercialista.
 
 ---
 
