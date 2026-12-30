@@ -13,7 +13,7 @@ I comandi «VPS, da root» si incollano nella sessione root aperta come scritto 
 | 5 | Prova completa delle proforme | il 30 dicembre; al più tardi il 31, prima di mezzanotte. Altrimenti a gennaio |
 | 6 | Controllo dei documenti | quando vuoi, non durante la parte 5 |
 
-**Attenzione all'anno.** La proforma e la fattura della prova devono avere lo stesso anno: lo script che le toglie accetta un anno solo. Una proforma del 2026 con una fattura del 2027 non si toglie più. Fai la parte 5 tutta di seguito, meglio il 30 dicembre; il 31 funziona ancora, prima di mezzanotte. Se non ce la fai, rimandala a gennaio, dopo gli addebiti di inizio mese. Se resti a metà, vedi il punto 5.7.
+**Attenzione all'anno.** La proforma, la fattura e l'eventuale nota di credito della prova devono avere lo stesso anno: lo script che le toglie accetta un anno solo. Una proforma del 2026 con una fattura o una nota del 2027 non si toglie più. Fai la parte 5 tutta di seguito, meglio il 30 dicembre; il 31 funziona ancora, prima di mezzanotte. Se non ce la fai, rimandala a gennaio, dopo gli addebiti di inizio mese. Se resti a metà, vedi il punto 5.7.
 
 **Entro il 31 dicembre** premi «Inviata SDI» sulle fatture vere che devono avere data 2026: dal 1 gennaio il portale rifiuta una data dell'anno prima.
 
@@ -235,7 +235,7 @@ La prova fa tutto davvero, tranne l'invio allo SDI: «Inviata SDI» segna solo n
 
 Ogni 5 minuti compare «Codice OTP»: scrivi il codice e premi «Conferma», l'operazione riprende da sola. Se premi «Annulla» non viene eseguita: ripeti il clic.
 
-Fino alla fine: non approvare altre proforme, non premere «Inviata SDI» o «ft-inviata» su altri documenti, niente note di credito.
+Fino alla fine: non approvare altre proforme, non premere «Inviata SDI» o «ft-inviata» su altri documenti, niente note di credito su documenti veri.
 
 ### 5.2 Il cliente finto, in ClickUp
 
@@ -305,35 +305,48 @@ Lo stato deve chiamarsi proprio «done»: «completo» non vale. Le righe buone 
 
 ### 5.6 Togliere la prova
 
-1. In ClickUp **cancella** `F-PROVA progetto-2026`. Archiviarla non basta. Non ripristinarla dal cestino.
-2. **Mac, con WireGuard acceso**, apre la sessione root sul VPS:
+Lo script `togli-prova.sh` che sta in `/root/fatturazione/0.2.6` è quello vecchio: con una nota di credito emessa si rifiuta, senza cambiare nulla. Usa quello nuovo, in `/root/fatturazione/togli-prova`.
+
+1. **Mac, con WireGuard acceso.** Carica sul VPS solo lo script, senza rilascio:
+
+   ```
+   cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/mac-togli-prova.sh
+   ```
+
+2. **VPS, da root.** Incolla il comando di copia che il Mac stampa alla fine, al suo punto 1). Deve rispondere «OK copia controllata». Se non hai già la sessione root, **dal Mac**:
 
    ```
    cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo -i'
    ```
 
-3. **VPS, da root.** Prima il numero della proforma, poi quello della fattura. Cambia 18 e 10 se i tuoi sono diversi:
+3. In ClickUp **cancella** la task `F-PROVA progetto-2026` (è la stessa per proforma e fattura) e la task della nota di credito, se l'hai emessa. Archiviarle non basta. Non ripristinarle dal cestino.
+4. **VPS, da root.** L'ordine è: anno, proforma, fattura, nota di credito. Per la prova del 30 dicembre 2026, con la nota:
 
    ```
-   cd /root && bash /root/fatturazione/0.2.6/togli-prova.sh 2026 18 10
+   cd /root && bash /root/fatturazione/togli-prova/togli-prova.sh 2026 18 10 1
    ```
 
-   Se «Inviata SDI» **non** l'hai premuto, solo la proforma:
+   Senza nota di credito togli l'ultimo numero (`2026 18 10`). Se non hai premuto «Inviata SDI», solo la proforma (`2026 18`).
+
+5. Controlla le righe `DOC` con i documenti finti, `TASK assente` e `NUMERI liberi`. Se è tutto così scrivi `TOGLI`. Qualunque altra risposta annulla. Lo script fa un backup e ferma il servizio per circa un minuto.
+6. Deve finire con «ESITO: OK togli-prova: …» e l'elenco di ciò che ha tolto. Se cade il collegamento, riapri la sessione root e lancia:
 
    ```
-   cd /root && bash /root/fatturazione/0.2.6/togli-prova.sh 2026 18
+   cd /root && bash /root/fatturazione/togli-prova/togli-prova.sh esito
    ```
 
-4. Devi vedere le righe `DOC` con i documenti finti, `TASK assente` e `NUMERI liberi`. Se è così scrivi `TOGLI`. Qualunque altra risposta annulla. Lo script fa un backup e ferma il servizio per circa un minuto.
-5. Deve finire con «ESITO: OK togli-prova: tolta la proforma 18/2026 e la fattura 10/2026…». Se cade il collegamento, riapri la sessione root e lancia:
+7. In ClickUp cancella `PROVA progetto` con le sue subtask e `PROVA cliente`. Il cliente ha la tua email: un pagamento futuro con quella email verrebbe collegato a lui.
+8. Riaccendi «Numero alle fatture da ClickUp», se era acceso.
+9. In Fatturazione i documenti finti non ci sono più. Restano solo nei backup, fino alla loro scadenza.
 
-   ```
-   cd /root && bash /root/fatturazione/0.2.6/togli-prova.sh esito
-   ```
+**Limiti.**
 
-6. In ClickUp cancella `PROVA progetto` con le sue subtask e `PROVA cliente`. Il cliente ha la tua email: un pagamento futuro con quella email verrebbe collegato a lui.
-7. Riaccendi «Numero alle fatture da ClickUp», se era acceso.
-8. In Fatturazione i due documenti finti non ci sono più. Restano solo nei backup, fino alla loro scadenza.
+- I numeri da togliere devono essere gli ultimi assegnati.
+- Se un pagamento Stripe o GoCardless ha preso la fattura successiva, la prova non si può più togliere.
+- L'anno è uno solo per tutti i documenti: la nota va emessa nello stesso anno degli altri.
+- Lo script non controlla le note di credito scritte a mano in ClickUp.
+
+**Il progetto finto è di nuovo tra le proforme da approvare?** Non premere «Approva». Togli la spunta della casella «proforma» in ClickUp, oppure cancella il progetto. Nessun numero si consuma.
 
 ### 5.7 Se ti fermi a metà, anche a cavallo dell'anno
 
@@ -342,10 +355,11 @@ Lo stato deve chiamarsi proprio «done»: «completo» non vale. Le righe buone 
 | «Crea proforma» | «Rifiuta», poi cancella progetto e cliente. Nessun numero usato, va bene in qualunque giorno |
 | «Approva», «Invia email» o «Pagata» | cancella la task `F-…`, comando con la **sola proforma**, poi cancella progetto e cliente |
 | «Inviata SDI» | cancella la task `F-…`, comando con **tutti e due i numeri**, poi cancella progetto e cliente |
+| Nota di credito | cancella la task `F-…` e quella della nota, comando con **tutti e tre i numeri**, poi cancella progetto e cliente |
 
 - **Tra il 30 e il 31** non cambia niente: puoi anche riprendere il 31 da dove eri.
 - **Dal 1 gennaio non premere «Inviata SDI» sulla proforma di prova del 2026.** La fattura prenderebbe un numero del 2027 e nessuna delle due si potrebbe più togliere. Chiudi con la sola proforma, come in tabella: il comando funziona anche a gennaio.
-- Se «Inviata SDI» è andato a buon fine entro il 31, anche il comando con i due numeri funziona a gennaio, sempre con `2026`.
+- Se «Inviata SDI» è andato a buon fine entro il 31, anche il comando con i due numeri funziona a gennaio, sempre con `2026`. Lo stesso con la nota di credito, se emessa nel 2026.
 - Se «Approva» o «Inviata SDI» si è interrotto con il numero già riservato, **prima finiscilo** («Approva» di nuovo, oppure «Riprendi»), poi cancella la task. Senza questo passo il comando si rifiuta.
 - «Riprendi» dopo la mezzanotte del 31: scegli tu la data 31/12/2026, quella proposta verrebbe rifiutata.
 - Il 31 non premere «Inviata SDI» a ridosso di mezzanotte.
@@ -374,7 +388,7 @@ Risposte di `togli-prova.sh`:
 
 | Che cosa dice | Che cosa fare |
 |---|---|
-| FERMO: la task esiste ancora | cancellala davvero e rilancia |
+| FERMO: la task esiste ancora | cancellala davvero (quella di proforma e fattura, o quella della nota) e rilancia |
 | FERMO: ClickUp non dà una risposta certa, o il controllo nel pod non è riuscito | aspetta qualche minuto e rilancia |
 | FERMO con righe `NO` o `NUMERO` | non forzare, incollami tutto |
 | PARZIALE o FERMO PER LA NUMERAZIONE | non rilanciare, incollami tutto |
