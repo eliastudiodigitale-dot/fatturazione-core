@@ -420,12 +420,12 @@ describe('sessione', () => {
     await app.close();
   });
 
-  it('uscita: azzera il cookie e rimanda al logout di Keycloak', async () => {
+  it('uscita: azzera il cookie e manda alla pagina «Sei uscito»', async () => {
     const { app, kc } = await costruisciDash();
     const a = await accedi(app, kc, (n) => claimsBase({}, n));
     const r = await app.inject({ method: 'POST', url: '/dashboard/logout', headers: { cookie: a.sessione!, 'x-richiesta': 'portale' } });
     expect(r.statusCode).toBe(200);
-    expect(String(r.json().url)).toContain(`${ISSUER}/protocol/openid-connect/logout`);
+    expect(r.json()).toEqual({ url: '/dashboard/uscito' });
     expect(cookieDa(r, '__Host-dash_sess')).toMatch(/Max-Age=0/);
     await app.close();
   });
@@ -490,13 +490,13 @@ describe('browser: intestazioni, cookie e uscita (#158)', () => {
     await app.close();
   });
 
-  it('uscita: Clear-Site-Data (cache, storage; mai cookies) e indirizzo di uscita di Keycloak intatto', async () => {
+  it('uscita: Clear-Site-Data (solo storage; mai cookies) e cookie Secure', async () => {
     const { app, kc } = await costruisciDash();
     const a = await accedi(app, kc, (n) => claimsBase({}, n));
     const r = await app.inject({ method: 'POST', url: '/dashboard/logout', headers: { cookie: a.sessione!, 'x-richiesta': 'portale' } });
     expect(r.statusCode).toBe(200);
-    expect(r.headers['clear-site-data']).toBe('"cache", "storage"');
-    expect(String(r.json().url)).toContain(`${ISSUER}/protocol/openid-connect/logout`);
+    expect(r.headers['clear-site-data']).toBe('"storage"');
+    expect(r.json()).toEqual({ url: '/dashboard/uscito' });
     const c = cookieDa(r, '__Host-dash_sess')!;
     expect(c).toMatch(/Max-Age=0/);
     expect(c).toMatch(/Secure/);
@@ -508,7 +508,7 @@ describe('browser: intestazioni, cookie e uscita (#158)', () => {
     const a = await accedi(app, kc, (n) => claimsBase({}, n));
     const no = await app.inject({ method: 'GET', url: '/dashboard/api/me' });
     expect(no.statusCode).toBe(401);
-    expect(no.headers['clear-site-data']).toBe('"cache", "storage"');
+    expect(no.headers['clear-site-data']).toBe('"storage"');
     const si = await app.inject({ method: 'GET', url: '/dashboard/api/me', headers: { cookie: a.sessione! } });
     expect(si.statusCode).toBe(200);
     expect(si.headers['clear-site-data']).toBeUndefined();

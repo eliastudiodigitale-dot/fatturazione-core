@@ -254,11 +254,11 @@ describe('rotta /dashboard/api/otp', () => {
     await p.app.close();
   });
 
-  it('dopo il logout quella famiglia non si rinnova (403 uscita), senza chiamate', async () => {
+  it('dopo il logout quella famiglia non si rinnova (401), senza chiamate', async () => {
     const p = await portale();
     const c = cookie();
     await p.app.inject({ method: 'POST', url: '/dashboard/logout', headers: { cookie: c, 'x-richiesta': 'portale' } });
-    expect((await invia(p.app, c)).json()).toMatchObject({ motivo: 'uscita' });
+    expect((await invia(p.app, c)).statusCode).toBe(401);
     expect(p.kc.password()).toEqual([]);
     expect((await invia(p.app, cookie({ origine: 'famiglia-2' }))).statusCode).toBe(200);
     await p.app.close();
@@ -603,37 +603,46 @@ describe('servizio: cornici e indirizzo breve', () => {
 // ------------------------------------------------------------------ la pagina
 const S = _perTest.SCRIPT;
 
-/** La richiesta che manda davvero «Esci»: il blocco `esci` eseguito con un fetch che la registra. */
+/** La richiesta che manda davvero «Esci»: il blocco `esci` eseguito con un fetch che la registra, su un DOM finto. */
 async function richiestaEsci(risposta: () => Promise<unknown>) {
   const mandate: { url: string; o: { method: string; headers: Record<string, string>; body?: string } }[] = [];
-  const location = { href: '' };
-  const avviso = vi.fn();
-  const esci = new Function('fetch', 'location', 'avviso', `${blocco('esci')}\nreturn esci;`)((url: string, o: never) => (mandate.push({ url, o }), risposta()), location, avviso) as () => Promise<void>;
-  await esci();
-  return { mandate, location, avviso };
+  const location = { replace: vi.fn() };
+  const body = new Nodo('body');
+  const sotto = body.appendChild(new Nodo('div'));
+  const document = { body, activeElement: sotto, createElement: (t: string) => new Nodo(t), createTextNode: (t: string) => Object.assign(new Nodo('#t'), { testo: t }) };
+  const esci = new Function('fetch', 'location', 'document', 'chiudiPop', `${['T', 'add', 'E', 'esci'].map(blocco).join('\n')}\nreturn esci;`)(
+    (url: string, o: never) => (mandate.push({ url, o }), risposta()), location, document, () => undefined,
+  ) as () => Promise<void>;
+  const fine = esci();
+  const subito = body.textContent;
+  const doppio = esci();
+  expect(doppio).toBe(fine);
+  await fine;
+  return { mandate, location, body, sotto, subito, esci };
 }
 
 describe('«Esci»', () => {
-  const bene = () => Promise.resolve({ ok: true, json: () => Promise.resolve({ url: `${ISSUER}/protocol/openid-connect/logout?x=1` }) });
+  const bene = () => Promise.resolve({ ok: true, json: () => Promise.resolve({ url: '/dashboard/uscito' }) });
 
-  it('la richiesta della pagina azzera i cookie, dà l’indirizzo di Keycloak e la famiglia non si rinnova più', async () => {
-    const { mandate, location } = await richiestaEsci(bene);
+  it('un clic: pagina coperta subito, una sola richiesta, niente rinvio a Keycloak; il cookie vecchio riceve 401', async () => {
+    const { mandate, location, sotto, subito } = await richiestaEsci(bene);
     expect(mandate).toHaveLength(1);
+    expect(subito).toContain('Uscita in corso…');
+    expect(sotto.getAttribute('inert')).toBe('');
     const { url, o } = mandate[0]!;
     expect([url, o.method, o.body, o.headers['X-Richiesta'], o.headers['Content-Type']]).toEqual(['/dashboard/logout', 'POST', undefined, 'portale', undefined]);
-    expect(location.href).toContain('/protocol/openid-connect/logout');
+    expect(location.replace).toHaveBeenCalledWith('/dashboard/uscito');
     expect(S).toContain("{testo:'Esci',icona:'esci',fn:function(){esci();}}");
     expect(S).not.toContain("action:'/dashboard/logout'");
+    expect(S).toContain("window.addEventListener('pageshow',function(ev){if(ev.persisted)location.reload();});");
 
     const p = await portale();
     const c = cookie();
     const r = await p.app.inject({ method: 'POST', url, headers: { ...o.headers, cookie: c, origin: URL_BASE } });
     expect(r.statusCode).toBe(200);
-    const uscita = new URL(r.json().url);
-    expect(uscita.origin + uscita.pathname).toBe(`${ISSUER}/protocol/openid-connect/logout`);
-    expect(uscita.searchParams.get('post_logout_redirect_uri')).toBe(`${URL_BASE}/dashboard/login`);
+    expect(r.json()).toEqual({ url: '/dashboard/uscito' });
     for (const nome of ['__Host-dash_sess', '__Host-dash_oidc']) expect(cookieDa(r, nome)).toContain('Max-Age=0');
-    expect((await invia(p.app, c)).json()).toMatchObject({ motivo: 'uscita' });
+    expect((await invia(p.app, c)).statusCode).toBe(401);
     await p.app.close();
   });
 
@@ -658,14 +667,47 @@ describe('«Esci»', () => {
     await p.app.close();
   });
 
+  it('senza risposta entro 10 secondi: «Uscita non riuscita» con Riprova', async () => {
+    vi.useFakeTimers();
+    try {
+      let segnale: AbortSignal | undefined;
+      const body = new Nodo('body');
+      const location = { replace: vi.fn() };
+      const document = { body, activeElement: null, createElement: (t: string) => new Nodo(t), createTextNode: (t: string) => Object.assign(new Nodo('#t'), { testo: t }) };
+      const esci = new Function('fetch', 'location', 'document', 'chiudiPop', `${['T', 'add', 'E', 'esci'].map(blocco).join('\n')}\nreturn esci;`)(
+        (_u: string, o: { signal: AbortSignal }) => new Promise((_ok, ko) => ((segnale = o.signal), o.signal.addEventListener('abort', () => ko(new Error('interrotta'))))),
+        location, document, () => undefined,
+      ) as () => Promise<void>;
+      const fine = esci();
+      await vi.advanceTimersByTimeAsync(9999);
+      expect(segnale!.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await fine;
+      expect(body.textContent).toContain('Uscita non riuscita');
+      expect(body.textContent).toContain('Riprova');
+      expect(location.replace).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ['rete giù', () => Promise.reject(new Error('rete'))],
     ['risposta di errore', () => Promise.resolve({ ok: false, json: () => Promise.resolve({}) })],
     ['risposta senza indirizzo', () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) })],
-  ] as const)('%s: lo dice e non finge l’uscita', async (_n, r) => {
-    const { location, avviso } = await richiestaEsci(r);
-    expect(location.href).toBe('');
-    expect(avviso).toHaveBeenCalledWith('Uscita non riuscita: sei ancora dentro. Riprova.', true);
+  ] as const)('%s: lo dice, con Riprova, e non finge l’uscita', async (_n, r) => {
+    const { location, mandate, body, sotto } = await richiestaEsci(r);
+    expect(location.replace).not.toHaveBeenCalled();
+    expect(body.textContent).toContain('Uscita non riuscita: sei ancora dentro.');
+    const [chiudi, riprova] = body.tutti('button');
+    riprova!.click();
+    await scorri();
+    expect(mandate).toHaveLength(2);
+    expect(body.textContent).toContain('sei ancora dentro');
+    body.tutti('button')[0]!.click();
+    expect(chiudi).toBeDefined();
+    expect(sotto.getAttribute('inert')).toBeNull();
+    expect(body.textContent).not.toContain('Uscita');
   });
 });
 const blocco = (nome: string): string => {
@@ -767,7 +809,7 @@ function pagina() {
   const body = new Nodo('body');
   body.figli = [app, modale, otp, annuncio];
   const document = { hidden: false, activeElement: scritto, body, createElement: (t: string) => new Nodo(t), createTextNode: (t: string) => Object.assign(new Nodo('#t'), { testo: t }), addEventListener: ascolta };
-  const location = { href: '', hash: '#/impostazioni', reload: vi.fn() };
+  const location = { href: '', hash: '#/impostazioni', reload: vi.fn(), replace: vi.fn() };
   const memoria = { getItem: vi.fn(() => null), setItem: vi.fn(), removeItem: vi.fn() };
   const fetchFinto = vi.fn((url: string, o: { method: string; body?: string }) => {
     const percorso = url.replace('/dashboard/api', '');
@@ -1197,7 +1239,7 @@ describe('pagina: sessione finita', () => {
     expect(p.otp.hidden).toBe(true);
   });
 
-  it('popup aperto sul codice, /me o l’invio rispondono 401: passa alla variante; «Esci» va al login', async () => {
+  it('popup aperto sul codice, /me o l’invio rispondono 401: passa alla variante; «Esci» esce', async () => {
     for (const come of ['me', 'invio']) {
       const p = pagina();
       void rifiuto(p.chiama(...SALVA));
@@ -1210,7 +1252,7 @@ describe('pagina: sessione finita', () => {
       p.bottone('Esci').click();
       await scorri();
       expect(p.richieste).toContain('POST /dashboard/logout');
-      expect(p.location.href).toBe('/dashboard/login');
+      expect(p.location.replace).toHaveBeenCalledWith('/dashboard/login');
     }
   });
 

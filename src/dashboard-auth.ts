@@ -104,6 +104,8 @@ export function apri<T extends { exp: number }>(valore: string | undefined, segr
 /** Nomi di base dei cookie del portale. Il nome vero lo dà `nomeCookie` (con https ha il prefisso `__Host-`). */
 export const COOKIE_SESSIONE = 'dash_sess';
 export const COOKIE_LOGIN = 'dash_oidc';
+/** Segno di «Esci», senza dati: finché c'è, /dashboard/login chiede password e OTP; lo toglie il primo accesso riuscito. */
+export const COOKIE_USCITO = 'dash_uscito';
 
 /**
  * Nome del cookie. Con https (produzione) ha il prefisso `__Host-`: il browser lo accetta solo con Secure, Path=/ e senza Domain, e lo rifiuta se lo imposta
@@ -216,14 +218,18 @@ export const TEMPO_CHIUSURA_MS = 3_000;
 export interface Oidc {
   /** `completa`: prompt=login&max_age=0, per far rifare tutto l'accesso (password e OTP): ogni riautenticazione via Keycloak. */
   urlLogin(p: { stato: string; nonce: string; challenge: string; redirectUri: string; completa?: boolean }): Promise<string>;
-  /** Scambia il codice e restituisce la sessione già verificata. `riautentica`: l'accesso deve essere appena rifatto (auth_time di pochi istanti fa, #112). */
-  completaLogin(p: { code: string; verifier: string; nonce: string; redirectUri: string; riautentica?: boolean }): Promise<Sessione>;
+  /**
+   * Scambia il codice e restituisce la sessione già verificata. `riautentica`: l'accesso deve essere appena rifatto (auth_time di pochi istanti fa, #112).
+   * `refresh` (se Keycloak lo dà) serve solo a chiudere la sessione con «Esci»: resta nel servizio, mai in cookie, log o risposte.
+   */
+  completaLogin(p: { code: string; verifier: string; nonce: string; redirectUri: string; riautentica?: boolean }): Promise<{ sessione: Sessione; refresh?: string }>;
   /**
    * Prova un codice OTP con il client riservato del popup (direct grant: utente e OTP, senza password), controlla che la persona sia `sub` e chiude
    * subito la sessione Keycloak appena nata (`nonChiusa` se non ci riesce). I token non escono mai da qui.
    */
   verificaOtp(p: { utente: string; sub: string; codice: string; nonChiusa?: () => void }): Promise<EsitoOtp>;
-  urlLogout(): Promise<string | undefined>;
+  /** Chiude su Keycloak, col client del portale, la sessione di quel refresh token: un solo tentativo. Falso se non riesce; non lancia mai. */
+  chiudiAccesso(refresh: string): Promise<boolean>;
 }
 
 const aggiungiPrefisso = (a: string[]) => a.map((x) => x.trim().toLowerCase()).filter((x) => /^[a-z0-9][a-z0-9._-]{0,63}$/.test(x));
@@ -363,7 +369,7 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
     };
   }
 
-  /** Chiude la sessione nata con il codice OTP: un tentativo, 204 atteso. Falso se non riesce. */
+  /** Chiude una sessione di Keycloak col suo refresh token (codice OTP, «Esci»): un tentativo, 204 atteso. Falso se non riesce. */
   async function chiudiSessione(x: { fine: string | undefined; refresh: string | undefined }, intestazioni: Record<string, string>): Promise<boolean> {
     const { fine, refresh } = x;
     if (!fine || !refresh || !(fine.startsWith('https://') || fine.startsWith('http://localhost'))) return false;
@@ -410,13 +416,14 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
       const s = await scopri();
       const corpo = new URLSearchParams({ grant_type: 'authorization_code', code: p.code, redirect_uri: p.redirectUri, code_verifier: p.verifier });
       const base = Buffer.from(`${encodeURIComponent(cfg.clientId)}:${encodeURIComponent(cfg.clientSecret)}`).toString('base64');
-      const r = await json<{ id_token?: string }>(s.token_endpoint, {
+      const r = await json<{ id_token?: string; refresh_token?: unknown }>(s.token_endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: `Basic ${base}` },
         body: corpo,
       });
       if (!r.id_token) throw new ErroreLogin('Keycloak non ha restituito un ID token');
-      return sessioneDaClaims(await verificaIdToken(r.id_token, p.nonce), p.riautentica === true);
+      const sessione = sessioneDaClaims(await verificaIdToken(r.id_token, p.nonce), p.riautentica === true);
+      return { sessione, ...(typeof r.refresh_token === 'string' && r.refresh_token ? { refresh: r.refresh_token } : {}) };
     },
     async verificaOtp(p) {
       const otp = cfg.otp;
@@ -470,10 +477,14 @@ export function creaOidc(cfg: DashboardConfig, o: { fetchFn?: typeof fetch; ora?
         if (emessa && !(await chiudiSessione(emessa, intestazioni))) p.nonChiusa?.();
       }
     },
-    async urlLogout() {
-      const s = await scopri();
-      if (!s.end_session_endpoint) return undefined;
-      return `${s.end_session_endpoint}?${new URLSearchParams({ client_id: cfg.clientId, post_logout_redirect_uri: `${cfg.urlBase}/dashboard/login` })}`;
+    async chiudiAccesso(refresh) {
+      try {
+        const s = await scopri();
+        const base = Buffer.from(`${encodeURIComponent(cfg.clientId)}:${encodeURIComponent(cfg.clientSecret)}`).toString('base64');
+        return await chiudiSessione({ fine: s.end_session_endpoint, refresh }, { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: `Basic ${base}` });
+      } catch {
+        return false;
+      }
     },
   };
 }

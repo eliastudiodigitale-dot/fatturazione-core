@@ -70,7 +70,7 @@ function otp_completo(motivo){
   A.stato=E('p',{class:'pf-er',role:'status'});
   var via=E('a',{class:'btn pri',href:OTP_ACCEDI,target:'_blank',rel:'noopener'},'Accedi di nuovo');
   var fatto=E('button',{type:'button',class:'btn',text:'Ho fatto l’accesso',on:{click:function(){otp_verifica(false);}}});
-  var no=E('button',{type:'button',class:'btn',text:finita?'Esci':'Annulla',on:{click:function(){if(finita)esci(function(t){A.stato.textContent=t;});else otp_fine(false);}}});
+  var no=E('button',{type:'button',class:'btn',text:finita?'Esci':'Annulla',on:{click:function(){if(finita)esci();else otp_fine(false);}}});
   A.corpo.textContent='';
   A.corpo.appendChild(E('p',{text:OTP_MOTIVI[motivo]||OTP_MOTIVI.mfa_mancante}));
   A.corpo.appendChild(A.stato);

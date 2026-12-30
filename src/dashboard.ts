@@ -19,8 +19,9 @@ import { creaServizioPipeline } from './crm-pipeline.js';
 import { creaServizioEmailCrm } from './crm-email.js';
 import { creaClientiDuplicati } from './clienti-duplicati.js';
 import { creaClientiDocumenti } from './clienti-documenti.js';
-import { COOKIE_LOGIN, COOKIE_SESSIONE, DURATA_SESSIONE_S, ambitoDiSessione, permessiDiSessione, apri, creaOidc, ErroreLogin, ErroreServizioLogin, firma, impostaCookie, leggiCookie, nuovoTentativo, richiediOtpRecente, statoOtp, uguali, URL_RIAUTENTICAZIONE, type EsitoOtp, type Oidc, type Sessione } from './dashboard-auth.js';
+import { COOKIE_LOGIN, COOKIE_SESSIONE, COOKIE_USCITO, DURATA_SESSIONE_S, ambitoDiSessione, permessiDiSessione, apri, creaOidc, ErroreLogin, ErroreServizioLogin, firma, impostaCookie, leggiCookie, nuovoTentativo, richiediOtpRecente, statoOtp, uguali, URL_RIAUTENTICAZIONE, type EsitoOtp, type Oidc, type Sessione } from './dashboard-auth.js';
 import { paginaDashboard } from './dashboard-ui.js';
+import { ArchivioTransito } from './transito.js';
 
 export interface DepsDashboard {
   pool: pg.Pool;
@@ -77,8 +78,8 @@ export const ROTTE_SENZA_OTP: ReadonlySet<string> = new Set([
   '/dashboard/api/otp',
 ]);
 
-/** Valore di Clear-Site-Data a uscita o sessione scaduta (#158). Senza "cookies": cancellerebbe i cookie di tutto gazzolaelia.it (anche la sessione Keycloak su auth.) e romperebbe logout SSO e login in altre schede; il cookie di sessione si azzera con Max-Age=0. */
-export const CLEAR_SITE_DATA = '"cache", "storage"';
+/** Valore di Clear-Site-Data a uscita o sessione scaduta (#158). Senza "cache" (le risposte sono già `no-store`) e senza "cookies": cancellerebbe i cookie di tutto gazzolaelia.it (anche la sessione Keycloak su auth.) e romperebbe logout SSO e login in altre schede; il cookie di sessione si azzera con Max-Age=0. */
+export const CLEAR_SITE_DATA = '"storage"';
 
 /**
  * Contenuto del cookie di login firmato. `r`: è una riautenticazione; `u`: sub della sessione d'origine, che resta anche se la sessione manca o scade
@@ -93,6 +94,8 @@ interface TentativoLogin {
   u?: string;
   o?: number;
   scheda?: number;
+  /** Primo accesso dopo «Esci»: password e OTP rifatti adesso, controllato al ritorno (auth_time). */
+  f?: number;
 }
 
 // Cookie di sessione e cookie di login sono firmati con la stessa chiave: ognuno si accetta solo se ha i campi del suo tipo, mai quelli dell'altro.
@@ -106,6 +109,12 @@ const pagina = (titolo: string, corpo: string) =>
 
 /** Dove finisce l'accesso completo aperto in una scheda nuova dal popup dell'OTP (#213). */
 const PERCORSO_ACCESSO_FATTO = '/dashboard/accesso-fatto';
+
+/** Pagina di arrivo dopo «Esci». */
+const PERCORSO_USCITO = '/dashboard/uscito';
+
+/** Quanti refresh token si tengono al massimo (uno per accesso): oltre, il più vecchio si scarta. */
+const MAX_ACCESSI_APERTI = 200;
 
 /** Sotto questo residuo l'OTP della sessione si considera da rinnovare. */
 const RESIDUO_MINIMO_S = 30;
@@ -130,12 +139,20 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
   // Popup OTP (#213): limite di richieste a parte, per persona, e tentativi per persona e per famiglia di sessioni, in memoria.
   const limiteOtp = creaRateLimit(20, ora);
   const tentativi = creaTentativiOtp({ ora });
+  // Refresh token di Keycloak (serve solo a «Esci»): archivio a parte, in RAM e cifrato, per famiglia di sessioni (`origine`). Dopo un riavvio non c'è più.
+  const accessi = new ArchivioTransito({ ttlMs: DURATA_SESSIONE_S * 1000, max: MAX_ACCESSI_APERTI, ora });
+  app.addHook('onClose', async () => accessi.chiudi());
   if (!cfg.otp) {
     const perche = cfg.otpScartato ? 'nome del client in KEYCLOAK_OTP_CLIENT_ID non valido o uguale a quello del portale' : 'mancano KEYCLOAK_OTP_CLIENT_ID e KEYCLOAK_OTP_CLIENT_SECRET (servono entrambe)';
     app.log.warn({ evento: 'otp_non_configurato' }, `popup OTP non configurato: ${perche}: si chiede l’accesso completo`);
   }
 
-  const sessioneDa = (req: FastifyRequest) => eSessione(apri<Sessione>(leggiCookie(req.headers.cookie, COOKIE_SESSIONE, sicuro), cfg.sessionSecret, ora()));
+  // Dopo «Esci» anche una copia del cookie non vale più, su nessuna rotta (finché il processo vive).
+  const sessioneDa = (req: FastifyRequest) => {
+    const s = eSessione(apri<Sessione>(leggiCookie(req.headers.cookie, COOKIE_SESSIONE, sicuro), cfg.sessionSecret, ora()));
+    return typeof s?.origine === 'string' && tentativi.uscita(s.origine) ? undefined : s;
+  };
+  const uscito = (req: FastifyRequest) => leggiCookie(req.headers.cookie, COOKIE_USCITO, sicuro) !== undefined;
   const tentativoDa = (req: FastifyRequest) => eTentativo(apri<TentativoLogin>(leggiCookie(req.headers.cookie, COOKIE_LOGIN, sicuro), cfg.sessionSecret, ora()));
 
   const richiediSessione = async (req: FastifyRequest, reply: FastifyReply) => {
@@ -180,6 +197,11 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
     reply.type('text/html; charset=utf-8').send(pagina('Accesso riuscito', '<p>Accesso riuscito. Torna alla scheda di prima: l’operazione riprende da sola. Puoi chiudere questa.</p>')),
   );
 
+  // Pagina statica senza script né dati.
+  app.get(PERCORSO_USCITO, async (_req, reply) =>
+    reply.type('text/html; charset=utf-8').send(pagina('Sei uscito', '<p>Sei uscito dal portale.</p><p><a href="/dashboard/login">Accedi</a></p>')),
+  );
+
   app.get('/dashboard', async (req, reply) => {
     if (!sessioneDa(req)) return reply.redirect('/dashboard/login');
     const nonce = randomBytes(16).toString('base64');
@@ -197,9 +219,11 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
     const riautentica = req.query.riautentica !== undefined;
     const sessione = riautentica ? sessioneDa(req) : undefined;
     const t = nuovoTentativo();
+    // Dopo «Esci» si rientra solo con password e OTP, anche se la sessione di Keycloak fosse rimasta aperta.
+    const dopoUscita = uscito(req);
     let url: string;
     try {
-      url = await oidc.urlLogin({ stato: t.stato, nonce: t.nonce, challenge: t.challenge, redirectUri, completa: riautentica });
+      url = await oidc.urlLogin({ stato: t.stato, nonce: t.nonce, challenge: t.challenge, redirectUri, completa: riautentica || dopoUscita });
     } catch (e) {
       req.log.error({ err: (e as Error).message }, 'login dashboard: Keycloak non raggiungibile');
       return reply.code(502).type('text/html').send(pagina('Accesso non disponibile', '<p>Il servizio di accesso non risponde. Riprova più tardi.</p>'));
@@ -208,6 +232,7 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
       s: t.stato, n: t.nonce, v: t.verifier, exp: t.exp,
       ...(riautentica ? { r: 1, ...(sessione ? { u: sessione.sub, o: 1 } : {}) } : {}),
       ...(riautentica && req.query.scheda === '1' ? { scheda: 1 } : {}),
+      ...(dopoUscita ? { f: 1 } : {}),
     };
     reply.header('Set-Cookie', impostaCookie(COOKIE_LOGIN, firma(tentativo, cfg.sessionSecret), { maxAgeS: 600, sicuro }));
     return reply.redirect(url);
@@ -239,8 +264,9 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
     const precedente = riautentica ? sessioneDa(req) : undefined;
     const attesi = riautentica ? [tentativo.u, precedente?.sub].filter((x) => x !== undefined) : [];
     let s: Sessione;
+    let refresh: string | undefined;
     try {
-      s = await oidc.completaLogin({ code, verifier: tentativo.v, nonce: tentativo.n, redirectUri, riautentica });
+      ({ sessione: s, refresh } = await oidc.completaLogin({ code, verifier: tentativo.v, nonce: tentativo.n, redirectUri, riautentica: riautentica || tentativo.f === 1 }));
       if (attesi.some((sub) => sub !== s.sub)) return negato(403, 'Accesso non consentito per questo utente.', 'riautenticazione_altro_utente', { sub: s.sub });
       // Chi entra diventa assegnabile (ticket e attività): si salvano solo sub, ruoli e attività, mai nome ed email (#76). Un errore qui non deve impedire l'accesso.
       await registraUtente(d.pool, s).catch((e: Error) => req.log.warn({ err: e.message }, 'registrazione utente dashboard non riuscita'));
@@ -257,7 +283,19 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
       if (err.codice) d.notif.accesso?.({ motivo: err.codice, sub: err.soggetto?.sub, ruolo: err.soggetto?.ruolo, ip: req.ip });
       return negato(403, 'Accesso non consentito per questo utente.', err.codice ?? err.message, { sub: err.soggetto?.sub, ruolo: err.soggetto?.ruolo });
     }
-    reply.header('Set-Cookie', [impostaCookie(COOKIE_LOGIN, '', { maxAgeS: 0, sicuro }), impostaCookie(COOKIE_SESSIONE, firma(s, cfg.sessionSecret), { maxAgeS: DURATA_SESSIONE_S, sicuro })]);
+    // Il nuovo accesso prende il posto di quello del cookie che aveva il browser.
+    // La sua famiglia è revocata: una copia del cookie vecchio non vale più. Le altre schede del browser ricevono il cookie nuovo.
+    const sostituita = sessioneDa(req);
+    if (typeof sostituita?.origine === 'string' && sostituita.origine !== s.origine) {
+      tentativi.esci(sostituita.origine, sostituita.exp);
+      accessi.togli(sostituita.origine);
+    }
+    if (refresh && s.origine) accessi.metti(s.origine, { refresh });
+    reply.header('Set-Cookie', [
+      impostaCookie(COOKIE_LOGIN, '', { maxAgeS: 0, sicuro }),
+      impostaCookie(COOKIE_SESSIONE, firma(s, cfg.sessionSecret), { maxAgeS: DURATA_SESSIONE_S, sicuro }),
+      ...(uscito(req) ? [impostaCookie(COOKIE_USCITO, '', { maxAgeS: 0, sicuro })] : []),
+    ]);
     // Solo identificativo, ruoli e metodi: niente email né token.
     req.log.info({ evento: 'login', esito: 'ok', sub: s.sub, ruoli: s.ruoli, acr: s.acr, amr: s.amr, rete, ...(riautentica ? { otp_rifatto: true } : {}) }, 'login dashboard');
     // Un accesso rifatto in una sessione ancora aperta non è un nuovo accesso: niente nuovo avviso "login owner". Senza sessione d'origine valida
@@ -267,19 +305,31 @@ export async function registraDashboard(app: FastifyInstance, d: DepsDashboard):
     return reply.redirect(tentativo.scheda === 1 ? PERCORSO_ACCESSO_FATTO : '/dashboard');
   });
 
-  // «Esci»: la pagina manda una fetch senza corpo con X-Richiesta (un form darebbe 415, e `form-action 'self'` fermerebbe il rinvio a Keycloak).
-  // Non chiede la sessione: anche a sessione scaduta i cookie si azzerano. L'indirizzo di uscita lo costruisce il server e ci va la pagina.
+  // «Esci»: la pagina manda una fetch senza corpo con X-Richiesta (un form darebbe 415). Non chiede la sessione: anche a sessione scaduta i cookie si
+  // azzerano. Risponde subito; la sessione di Keycloak si chiude dopo, dal server, senza far aspettare il browser e senza passare da Keycloak.
   app.post('/dashboard/logout', { preHandler: [creaCsrf(cfg.urlBase)] }, async (req, reply) => {
-    // Prima di azzerare il cookie: la sua famiglia non si rinnova più col popup, nemmeno con una copia del cookie.
+    // Prima di azzerare il cookie: la sua famiglia non vale più, nemmeno con una copia del cookie.
     const uscente = sessioneDa(req);
-    if (typeof uscente?.origine === 'string') tentativi.esci(uscente.origine, uscente.exp);
-    req.log.info({ evento: 'logout', sub: uscente?.sub ?? null }, 'logout dashboard');
-    // Clear-Site-Data: il browser butta cache, cookie e dati locali del portale prima di andare a Keycloak.
+    let refresh: string | undefined;
+    if (typeof uscente?.origine === 'string') {
+      tentativi.esci(uscente.origine, uscente.exp);
+      refresh = accessi.leggi<{ refresh: string }>(uscente.origine)?.refresh;
+      accessi.togli(uscente.origine);
+    }
+    const sub = uscente?.sub ?? null;
+    req.log.info({ evento: 'logout', sub }, 'logout dashboard');
     reply.header('Clear-Site-Data', CLEAR_SITE_DATA);
     // Anche il cookie di login: un tentativo rimasto a metà non deve lasciare la sua sessione d'origine a chi entra dopo l'uscita.
-    reply.header('Set-Cookie', [impostaCookie(COOKIE_SESSIONE, '', { maxAgeS: 0, sicuro }), impostaCookie(COOKIE_LOGIN, '', { maxAgeS: 0, sicuro })]);
-    const url = await oidc.urlLogout().catch(() => undefined);
-    return { url: url ?? '/dashboard/login' };
+    reply.header('Set-Cookie', [
+      impostaCookie(COOKIE_SESSIONE, '', { maxAgeS: 0, sicuro }),
+      impostaCookie(COOKIE_LOGIN, '', { maxAgeS: 0, sicuro }),
+      impostaCookie(COOKIE_USCITO, '1', { maxAgeS: DURATA_SESSIONE_S, sicuro }),
+    ]);
+    // Solo l'esito nel log. Senza refresh token (riavvio, client che non lo dà) resta il cookie di «uscito»: per rientrare servono password e OTP.
+    if (refresh)
+      void oidc.chiudiAccesso(refresh).then((chiusa) => req.log[chiusa ? 'info' : 'warn']({ evento: 'logout_keycloak', esito: chiusa ? 'chiusa' : 'non_chiusa', sub }, 'logout: sessione di Keycloak'));
+    else if (uscente) req.log.info({ evento: 'logout_keycloak', esito: 'senza_token', sub }, 'logout: sessione di Keycloak');
+    return { url: PERCORSO_USCITO };
   });
 
   const motivoOtp = (s: Sessione): MotivoAccesso | undefined => (otpAttivo ? motivoAccessoCompleto(s, cfg, tentativi, ora()) : 'non_configurato');

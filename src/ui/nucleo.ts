@@ -517,19 +517,52 @@ function menuUtente(ancora){
     {testo:'Esci',icona:'esci',fn:function(){esci();}}
   ]),{sopra:true});
 }
-/** «Esci»: richiesta senza corpo; il servizio azzera i cookie e dice dove andare. Se non riesce lo dice (ko, o un avviso) e non finge l'uscita. */
-function esci(ko){
-  return fetch('/dashboard/logout',{method:'POST',credentials:'same-origin',headers:{Accept:'application/json','X-Richiesta':'portale'}}).then(function(r){
+/**
+ * «Esci»: al clic la pagina si copre subito e parte una sola richiesta, senza corpo; il servizio dice dove andare. Se non riesce lo dice, con
+ * «Riprova», e non finge l'uscita.
+ */
+function esci(){
+  if(esci.attesa)return esci.attesa;
+  var v=esci.velo||(esci.velo=E('div',{class:'uscita',role:'alertdialog','aria-modal':'true','aria-labelledby':'uscita-t'}));
+  if(!esci.aperto){
+    chiudiPop();
+    var a=esci.aperto={origine:document.activeElement,inerti:[]};
+    Array.prototype.slice.call(document.body.children).forEach(function(n){
+      if(n.getAttribute('inert')===null){n.setAttribute('inert','');a.inerti.push(n);}
+    });
+    document.body.appendChild(v);
+  }
+  function mostra(testo,ruolo,azioni){
+    var t=E('p',{id:'uscita-t',tabindex:'-1',role:ruolo,text:testo});
+    v.textContent='';v.appendChild(t);
+    if(azioni)v.appendChild(E('div',{class:'az'},azioni));else t.focus();
+  }
+  function chiudi(){
+    var a=esci.aperto;esci.aperto=null;
+    document.body.removeChild(v);
+    a.inerti.forEach(function(n){n.removeAttribute('inert');});
+    if(a.origine&&a.origine.focus)a.origine.focus();
+  }
+  mostra('Uscita in corso…','status');
+  var ferma=new AbortController(),scadenza=setTimeout(function(){ferma.abort();},10000); // senza risposta entro 10 s si può riprovare
+  esci.attesa=fetch('/dashboard/logout',{method:'POST',signal:ferma.signal,credentials:'same-origin',headers:{Accept:'application/json','X-Richiesta':'portale'}}).then(function(r){
     if(!r.ok)throw new Error('uscita');
     return r.json();
   }).then(function(j){
     if(!j||!j.url)throw new Error('uscita');
-    location.href=j.url;
+    clearTimeout(scadenza);
+    location.replace(j.url);
   }).catch(function(){
-    var t='Uscita non riuscita: sei ancora dentro. Riprova.';
-    if(ko)ko(t);else avviso(t,true);
+    clearTimeout(scadenza);
+    esci.attesa=null;
+    var su=E('button',{type:'button',class:'btn pri',text:'Riprova',on:{click:function(){esci();}}});
+    mostra('Uscita non riuscita: sei ancora dentro.','alert',[E('button',{type:'button',class:'btn',text:'Chiudi',on:{click:chiudi}}),su]);
+    su.focus();
   });
+  return esci.attesa;
 }
+// Tasto Indietro: una pagina ripresa dalla memoria del browser si ricarica, e senza sessione va al login.
+window.addEventListener('pageshow',function(ev){if(ev.persisted)location.reload();});
 function menu(){
   var R=rotta(),l=$('#lato'),fa=document.activeElement,chiave=fa&&l.contains(fa)?fa.getAttribute('data-nav'):null;
   var pa=popAperto&&popAperto.ancora&&l.contains(popAperto.ancora)?popAperto:null,chPop=pa?pa.ancora.getAttribute('data-nav'):null;
@@ -676,6 +709,7 @@ function aiuto(){
 document.addEventListener('keydown',function(ev){
   // con il popup dell'OTP aperto la pagina dietro non riceve tasti: Esc chiude solo il popup
   if(otp_aperto()){if(ev.key==='Escape'){ev.preventDefault();ev.stopPropagation();otp_esc();}return;}
+  if(esci.aperto)return; // uscita in corso: la pagina coperta non riceve tasti
   var el=ev.target,tipo=el&&el.tagName;
   var scrive=tipo==='INPUT'||tipo==='TEXTAREA'||tipo==='SELECT'||(el&&el.isContentEditable);
   if((ev.metaKey||ev.ctrlKey)&&(ev.key==='k'||ev.key==='K')){ev.preventDefault();paletta();return;}
