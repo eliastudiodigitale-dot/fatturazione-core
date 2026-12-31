@@ -101,3 +101,4 @@ Formato: #N | sostituita il AAAA-MM-GG da #M | decisione originale (breve) | mot
 #110 | sostituita in parte il 2026-12-30 da #218 | punto 1: approvazione in due passi, Approva (numero, PDF, task) e poi riquadro note facoltative e "Invia email" | Elia: l'invio dell'email "dovrebbe essere automatica quando clicco su approva"
 #222 | sostituita in parte il 2026-12-31 da #225 | proposta tecnica per le email dei ticket non confermata; niente codice prima dell'ok di Elia | Elia approva il piano
 #126 | sostituita in parte il 2026-12-31 da #225 e #228 | prima versione: ticket solo da portale e ClickUp, risposte come commenti interni | email dei ticket confermata
+#225 | precisata in parte il 2026-12-31 da #236 | server SMTP tra le impostazioni; invio dalla casella (SMTP) o da Brevo non deciso | invio con le API di Brevo, niente SMTP

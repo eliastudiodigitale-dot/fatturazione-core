@@ -12,10 +12,12 @@ Le email originali restano nella casella su VHosting per 30 giorni; testo e alle
 
 | Tema | Decisione (2026-12-31) |
 |---|---|
-| Casella | `assistenza@gazzolaelia.it`, già creata. IMAP `mx3.vhostingcloud.com` 993, SMTP stesso server 465, solo TLS con certificato verificato |
-| Impostazioni | indirizzo, server e porte dal portale, mai nel codice (#192); password come segreto cifrato |
+| Casella | `assistenza@gazzolaelia.it`, già creata. IMAP `mx3.vhostingcloud.com` 993, solo TLS con certificato verificato |
+| Invio | API di Brevo già impostate, mittente `assistenza@gazzolaelia.it`, autorizzato da Elia in Brevo [riferito da Elia] (#236) |
+| Impostazioni | indirizzo, server e porta dal portale, mai nel codice (#192); password come segreto cifrato |
 | Mittenti | solo clienti; gli altri nello spam e mai nel portale |
-| Allegati | ammessi, letti e mostrati nel portale |
+| Allegati | ammessi, letti e mostrati nel portale: PDF, immagini, Office senza macro, TXT/CSV, DWG/DXF; niente ZIP (#238) |
+| Risposta a un ticket finito | «risolto» torna «in lavorazione», «chiuso» apre un ticket nuovo (#237) |
 | Cliente che scrive senza rispondere a un ticket | si apre da solo un ticket nuovo |
 
 **Da precisare in `decisions.md` (archivista):** #126 (non più solo commenti interni, né ticket solo da portale e ClickUp) e #222 (ora confermata). **Nessun conflitto con #130:** riguardava il PDF delle fatture, qui si tratta di file mandati dal cliente.
@@ -43,7 +45,7 @@ Si applica la prima riga che corrisponde.
 - **Elenco clienti completo:** si carica solo se c'è posta, fresco in quel giro, poi si scarta (#65). `pagine()` in `src/clickup.ts` si ferma se `last_page` manca **[codice]**: qui una pagina da 100 senza `last_page` è un errore, altrimenti clienti veri finirebbero nello spam.
 - **Autenticazione:** si legge solo la prima `Authentication-Results`, e solo se il nome del server coincide con quello atteso (impostazione): le altre può averle scritte il mittente **[doc: RFC 8601]**. Che VHosting la scriva è **[DA VERIFICARE]** nel pezzo 1. **Se manca sempre, ci si ferma e si decide:** tutto finirebbe in «Da smistare».
 - **Automatiche:** `Auto-Submitted` diverso da `no`, `Return-Path: <>`, `List-Id`, `Precedence: bulk/list/junk`, `multipart/report`. Il portale non risponde mai da solo.
-- **Stati:** ticket «in attesa cliente» → «in lavorazione». «Risolto» e «chiuso»: domanda 2. Le scadenze SLA scritte non si ricalcolano (#145).
+- **Stati:** ticket «in attesa cliente» → «in lavorazione». «Risolto» → «in lavorazione»; «chiuso» → ticket nuovo che cita il vecchio (#237). Le scadenze SLA scritte non si ricalcolano (#145).
 - **Ticket nuovo:** stato «aperto», SLA dalla creazione (#145), attività dal Business del cliente. Se è vuoto: ticket senza Business, senza SLA, visibile solo all'owner (#90), con avviso. `crea` oggi pretende il Business **[codice]**: serve un ingresso interno separato, non una rotta più permissiva.
 
 ### Cartelle della casella (nessun dato nel DB)
@@ -119,20 +121,12 @@ Si applica la prima riga che corrisponde.
 - **Il rischio più grave è una nota interna spedita per errore:** riquadri distinti, si apre sempre su «Nota interna», destinatario visibile, rotta separata. `messaggi` non invia mai.
 - Un commento che inizia con le nostre diciture («Ricevuta dal cliente», «Inviata al cliente») è rifiutato dalla rotta delle note.
 
-### Brevo o SMTP della casella (domanda 1: il piano resta Brevo finché Elia non sceglie)
+### Brevo (#236)
 
-| | Brevo (oggi) | SMTP di VHosting |
-|---|---|---|
-| Limite | 300 al giorno **[ricerca]**, in comune con proforme e copie | 60 l'ora **[doc]**, separato |
-| Chi vede i messaggi | un fornitore in più | solo chi ha già la casella |
-| Risposte agganciate | intestazioni standard non ammesse **[doc]** | `Message-ID` e `In-Reply-To` nostri **[DA VERIFICARE]** |
-| DNS | niente da cambiare | VHosting dichiara SPF, DKIM e DMARC automatici **[doc]**; nel DNS del dominio **[DA VERIFICARE]**. SPF resta un solo record con entrambi |
-| Recapito | servizio specializzato | IP condivisi dell'hosting **[supposto]**: si prova con Gmail e Outlook |
-| Libreria | nessuna | `nodemailer` 11.4.1, MIT-0, nessuna dipendenza **[doc]**; correzioni di sicurezza recenti, quindi da tenere aggiornata; mai configurarla con un URL |
-| Rete | 443, già aperta | 465 da aprire |
-| Log | registro e anteprime da limitare (#106) | log del fornitore; nessuna copia in «Inviati» se non la scriviamo noi |
-
-**Raccomandazione:** SMTP della casella **solo per i ticket**; proforme e copie restano su Brevo.
+Le risposte partono con le API di Brevo già impostate: niente SMTP, niente `nodemailer`, nessuna porta nuova in uscita. La lettura resta IMAP su VHosting.
+- Limite del piano gratuito: 300 al giorno **[ricerca]**, in comune con proforme e copie (A).
+- Brevo non ammette le intestazioni standard di risposta **[doc]**: le risposte del cliente si agganciano col codice nell'oggetto, con `replyTo` sulla casella (A).
+- Il mittente autorizzato in Brevo si prova col pezzo 5 **[DA VERIFICARE]**. Log e anteprime da limitare (#106).
 
 **Resend, in una riga per Elia:** farebbe lo stesso lavoro con un fornitore USA in più e 100 email al giorno comprese quelle ricevute; ci si passa solo se la prova mostra che il portale non riesce a leggere la casella.
 
@@ -144,7 +138,7 @@ Si applica la prima riga che corrisponde.
 |---|---|
 | `imapflow` 2.15.3 | MIT, Node ≥ 20, 8 dipendenze, uscita il 29/12/2026 **[doc]**. **Approvata col piano.** Versione esatta e `npm audit` |
 | `postal-mime` 4.3.1 | MIT-0, nessuna dipendenza, mantenuta **[doc]**. **Non serve:** `imapflow` dà struttura, singole parti e testo decodificato; `postal-mime` lavora sull'email intera, quindi più RAM |
-| Connessione | si apre e si chiude a ogni giro; porte ammesse solo 993 e 465; `rejectUnauthorized` sempre vero; log della libreria spento |
+| Connessione | si apre e si chiude a ogni giro; porta ammessa solo 993; `rejectUnauthorized` sempre vero; log della libreria spento |
 | Password rifiutata | ci si ferma subito con un avviso, fino a un nuovo salvataggio: evita il blocco della casella |
 
 **Richieste a ClickUp** (40 al minuto, #29; corsia in secondo piano):
@@ -164,7 +158,6 @@ Massimo 10 email a giro; le altre aspettano nella casella.
 | Nome | Valore |
 |---|---|
 | `POSTA_INDIRIZZO`, `POSTA_IMAP_HOST`, `POSTA_IMAP_PORTA` | senza valori predefiniti nel codice |
-| `POSTA_SMTP_HOST`, `POSTA_SMTP_PORTA` | solo con la scelta SMTP |
 | `POSTA_PASSWORD` | segreto |
 | `POSTA_SERVER_AUTENTICAZIONE` | nome del server atteso in `Authentication-Results` |
 | `POSTA_RICEZIONE`, `POSTA_INVIO` | `spenta` (predefinito), `prova`, `attiva`: due interruttori distinti |
@@ -180,7 +173,7 @@ Uno per volta, ognuno con verdetto del revisore. Test sempre con casella e Click
 | 2 | **Regole pure.** `src/posta-regole.ts` (mittente, autenticazione, automatiche, codice, testo, citazioni, impronta), `src/posta-allegati.ts` (tipi e nomi) | un test per ogni riga della sezione 2 e per ogni tipo rifiutato; intestazione falsa sotto quella vera; codice di un altro cliente; HTML con script; testo sotto la citazione non perso |
 | 3 | **Ricezione.** `src/posta-ricezione.ts`, `src/clickup.ts` (carica allegato, commento senza ritentativi, elenco completo, descrizione semplice), `src/ticket-clickup.ts` (ingresso interno), `src/index.ts` (giro ogni 2 minuti) | riavvio simulato dopo **ogni** passo della sezione 3: un solo ticket, un solo commento, nessun allegato doppio. ClickUp giù o pagina mancante: nessuna email spostata. Casella giù: numerazione, proforme e avvio non toccati. In `prova` le altre email restano intatte |
 | 4 | **Portale.** `src/api-ticket-ops.ts`, `src/ui/ticket.ts`: conversazione con tre tipi di messaggio, allegati, «Da smistare», avviso di nuova risposta | allegato di un ticket fuori ambito: 404; HTML e SVG mai mostrati; «Da smistare» solo owner; tastiera e lettore di schermo come nel resto |
-| 5 | **Invio.** `src/ticket-email.ts`, `src/email-brevo.ts` (e `src/email-smtp.ts` se Elia sceglie SMTP), rotta separata | due clic = una email; `messaggi` non invia mai; in `prova` parte solo verso l'indirizzo di prova; esito incerto non rimandato |
+| 5 | **Invio.** `src/ticket-email.ts`, `src/email-brevo.ts`, rotta separata | due clic = una email; `messaggi` non invia mai; in `prova` parte solo verso l'indirizzo di prova; esito incerto non rimandato |
 | 6 | **Allegati in uscita**, solo se Elia lo vuole | da progettare |
 
 **Pattern da seguire:** `src/crm-email.ts` (ordine dei controlli, esito incerto, registro), `src/fattura-copia.ts` (doppi invii, file solo in RAM), `src/clienti-pagamenti.ts` (campi affidabili, cliente ambiguo), `src/api-proforme.ts` (anteprima isolata), `pianificatore.ogni` in `src/index.ts`.
@@ -193,23 +186,23 @@ Uno per volta, ognuno con verdetto del revisore. Test sempre con casella e Click
 
 ## 9. Cosa fa Elia
 
-1. Rilascio con la regola di rete per la porta 993 (e 465 se sceglie SMTP).
+1. Rilascio con la regola di rete per la porta 993.
 2. In Impostazioni > Variabili: indirizzo, server, porta e password della casella. La password non va mandata in chat.
 3. Lancia la prova di lettura e riporta l'esito.
 4. In ClickUp, Security & Permissions > Advanced: accende i link privati degli allegati, poi controlla che n8n mandi ancora una copia fattura.
 5. Ricezione su `prova` con un proprio indirizzo messo nella scheda del cliente di test (#221): ticket nuovo, risposta, allegato buono, allegato rifiutato. Poi invio su `prova`. Solo dopo `attiva`, uno alla volta.
 6. Privacy (#71): ticket e allegati via email nel registro dei trattamenti e nell'informativa; DPA di VHosting. In fondo alle email: «Non inviare password né documenti d'identità».
 
-## 10. Domande per Elia
+## 10. Risposte di Elia (2026-12-31)
 
-1. **Le risposte ai ticket partono dalla casella stessa (SMTP) o da Brevo?** Consigliato: dalla casella, solo per i ticket. Comporta la libreria gratuita `nodemailer` e la porta 465 in uscita. Serve solo per il pezzo 5: gli altri possono partire.
-2. **Un cliente risponde a un ticket già finito: che si fa?** Consigliato: se è «risolto» torna «in lavorazione»; se è «chiuso» si apre un ticket nuovo che cita il vecchio. Effetto: anche un semplice «grazie» riapre un risolto, e se la scadenza è passata risulta in ritardo. Serve per il pezzo 3.
-3. **L'elenco dei file ammessi va bene?** Consigliato: sì, con DWG e DXF e senza ZIP, perché il contenuto di uno ZIP non viene controllato. Se i clienti di visual mandano spesso ZIP, dillo.
+1. Invio: con le API di Brevo (#236).
+2. Ticket finito: «risolto» torna «in lavorazione», «chiuso» apre un ticket nuovo (#237).
+3. File ammessi: l'elenco proposto, senza ZIP (#238).
 
 ## Fonti (2026-12-30 e 31)
 
 - **ClickUp:** [allegati](https://developer.clickup.com/docs/attachments), [caricamento](https://developer.clickup.com/reference/createtaskattachment), [lettura task](https://developer.clickup.com/reference/gettask), [prezzi](https://clickup.com/pricing), [link privati, changelog](https://feedback.clickup.com/changelog/private-attachments-now-available-on-all-plans), [staff sugli URL pubblici](https://feedback.clickup.com/feature-requests/p/security-attachments-are-completely-public-need-private-attachments); [guida ai link privati](https://help.clickup.com/hc/en-us/articles/29573846451991-Private-Attachment-Links) solo [ricerca], pagina non leggibile
-- **Librerie:** imapflow [client](https://imapflow.com/docs/api/imapflow-client), [lettura](https://imapflow.com/docs/guides/fetching-messages), [versioni](https://github.com/postalsys/imapflow/releases); [postal-mime](https://github.com/postalsys/postal-mime/releases); nodemailer [SMTP](https://nodemailer.com/smtp), [versioni](https://github.com/nodemailer/nodemailer/releases)
+- **Librerie:** imapflow [client](https://imapflow.com/docs/api/imapflow-client), [lettura](https://imapflow.com/docs/guides/fetching-messages), [versioni](https://github.com/postalsys/imapflow/releases); [postal-mime](https://github.com/postalsys/postal-mime/releases)
 - **VHosting:** [piano Professionale](https://www.vhosting.com/hosting-professionale/), [record DNS](https://www.vhosting.com/blog/record-dns-sicurezza-guida-dominio-ed-email/). Il piano di Elia può essere un altro **[DA VERIFICARE]**
 - **Brevo:** [invio](https://developers.brevo.com/reference/send-transac-email), [piano gratuito](https://help.brevo.com/hc/en-us/articles/208580669) [ricerca]. **Resend:** [prezzi](https://resend.com/pricing), [limiti](https://resend.com/docs/knowledge-base/account-quotas-and-limits), [GDPR](https://resend.com/security/gdpr)
 - **Standard:** [RFC 8601](https://www.rfc-editor.org/rfc/rfc8601.txt), [RFC 3834](https://www.rfc-editor.org/rfc/rfc3834.txt)
