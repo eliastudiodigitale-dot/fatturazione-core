@@ -131,8 +131,8 @@ describe('elenco', () => {
     const j = r.json();
     expect(j).toMatchObject({ attivo: true, configurato: true, totale: 2, vecchio: false });
     expect(j.bozze).toEqual([
-      { task_id: 'b2', progetto: 'Lavoro Verdi', cliente: 'Bianchi SRL', firmato_per: 500, valorepf: 480, totale: 480, attivita: VISUAL, attivita_nome: 'visual', stato: 'da_creare', creabile: true, problemi: ['email_mancante'] },
-      { task_id: 'b1', progetto: 'Render Villa Bianchi', cliente: 'Mario Rossi', firmato_per: 1000, valorepf: 970, totale: 970, attivita: VISUAL, attivita_nome: 'visual', stato: 'da_creare', creabile: true, problemi: [] },
+      { task_id: 'b2', progetto: 'Lavoro Verdi', cliente: 'Bianchi SRL', firmato_per: 500, valorepf: 480, totale: 480, attivita: VISUAL, attivita_nome: 'visual', problemi: ['email_mancante'] },
+      { task_id: 'b1', progetto: 'Render Villa Bianchi', cliente: 'Mario Rossi', firmato_per: 1000, valorepf: 970, totale: 970, attivita: VISUAL, attivita_nome: 'visual', problemi: [] },
     ]);
     expect(j.liste).toEqual([expect.objectContaining({ attivita: VISUAL, lista: LISTA, stato: 'ok', business: 'ok', trovate: 2 })]);
     expect(JSON.stringify(j)).not.toContain('cli-rossi'); // nessun id di cliente verso il browser
@@ -148,21 +148,62 @@ describe('elenco', () => {
     await m.app.close();
   });
 
-  it('casella già vera = già richiesta, pf-creata vera = già creata: in elenco ma senza pulsante; cliente o pubTrackId mancanti: non creabile', async () => {
-    const finto = scenario();
-    finto.aggiungiCrm(LISTA, { id: 'r1', nome: 'Già chiesta', stato: DA_CREARE, campi: { 'f-pf': 'true', 'f-pub': 'e', 'f-firm': '100' }, relazioni: { 'f-cli': [{ id: 'cli-x', nome: 'Cliente X' }] } });
-    finto.aggiungiCrm(LISTA, { id: 'r2', nome: 'Già creata', stato: DA_CREARE, campi: { 'f-pfc': 'true', 'f-pub': 'f', 'f-firm': '100' }, relazioni: { 'f-cli': [{ id: 'cli-x', nome: 'Cliente X' }] } });
-    finto.aggiungiCrm(LISTA, { id: 'r3', nome: 'Senza cliente', stato: DA_CREARE, campi: { 'f-pub': 'g', 'f-firm': '100' }, relazioni: {} });
-    finto.aggiungiCrm(LISTA, { id: 'r4', nome: 'Senza pubtrack', stato: DA_CREARE, campi: { 'f-firm': '100' }, relazioni: { 'f-cli': [{ id: 'cli-x', nome: 'Cliente X' }] } });
+  /** Una riga viva nel DB per il progetto, come dopo Approva. */
+  const conProforma = (taskId: string, o: { stato?: string; versione?: number; numero?: number } = {}) =>
+    admin.query(`INSERT INTO documenti (ref, tipo, anno, numero, stato, fonte, business, payload, totale) VALUES ($1, 'proforma', 2026, $2, $3, 'dashboard', $4, '{}', 100)`, [
+      `dashboard|pf-${taskId}|proforma${o.versione ? `|v${o.versione}` : ''}`,
+      o.numero ?? 7,
+      o.stato ?? 'creato',
+      VISUAL,
+    ]);
+  const progetto = (id: string, nome: string, campi: Record<string, string>, relazioni = true) => ({
+    id,
+    nome,
+    stato: DA_CREARE,
+    campi: { 'f-firm': '100', ...campi },
+    relazioni: relazioni ? { 'f-cli': [{ id: 'cli-x', nome: 'Cliente X' }] } : ({} as Record<string, { id: string; nome: string }[]>),
+  });
+  const leggi = async (finto: ClickUpFinto) => {
     const m = await monta({ clickup: finto });
     const j = (await bozze(m)).json();
-    const per = (id: string) => j.bozze.find((b: { task_id: string }) => b.task_id === id);
-    expect(per('r1')).toMatchObject({ stato: 'gia_richiesta', creabile: false });
-    expect(per('r2')).toMatchObject({ stato: 'gia_creata', creabile: false });
-    expect(per('r3')).toMatchObject({ stato: 'da_creare', creabile: false, problemi: expect.arrayContaining(['cliente_mancante']) });
-    expect(per('r4')).toMatchObject({ stato: 'da_creare', creabile: false, problemi: expect.arrayContaining(['pubtrackid_mancante']) });
-    expect(per('b1')).toMatchObject({ creabile: true });
     await m.app.close();
+    return j as { totale: number; bozze: { task_id: string }[]; note: { task_id: string; motivo: string; cosa: string }[] };
+  };
+
+  it('restano solo le bozze da creare: chi è già tra le da approvare o ha una proforma viva non compare', async () => {
+    const finto = scenario();
+    finto.aggiungiCrm(LISTA, progetto('r1', 'Già chiesta', { 'f-pf': 'true', 'f-pub': 'e' }));
+    finto.aggiungiCrm(LISTA, progetto('r2', 'Già creata', { 'f-pfc': 'true', 'f-pub': 'f' }));
+    finto.aggiungiCrm(LISTA, progetto('r5', 'Rifatta', { 'f-pfc': 'true', 'f-pub': 'i' }));
+    await conProforma('r2', { numero: 3 });
+    await conProforma('r5', { numero: 4, stato: 'annullato' });
+    await conProforma('r5', { numero: 5, versione: 2 });
+    const j = await leggi(finto);
+    expect(j.bozze.map((b) => b.task_id).sort()).toEqual(['b1', 'b2']);
+    expect(j.totale).toBe(2);
+    expect(j.note).toEqual([]);
+  });
+
+  it('niente sparisce in silenzio: spunte senza proforma, dati mancanti o proforma già presente vanno in nota con motivo e cosa fare', async () => {
+    const finto = scenario();
+    finto.aggiungiCrm(LISTA, progetto('r2', 'Creata altrove', { 'f-pfc': 'true', 'f-pub': 'f' }));
+    finto.aggiungiCrm(LISTA, progetto('r6', 'Solo annullata', { 'f-pfc': 'true', 'f-pub': 'l' }));
+    finto.aggiungiCrm(LISTA, progetto('r7', 'Chiesta a metà', { 'f-pf': 'true' }, false));
+    finto.aggiungiCrm(LISTA, progetto('r3', 'Senza cliente', { 'f-pub': 'g' }, false));
+    finto.aggiungiCrm(LISTA, progetto('r4', 'Senza pubtrack', {}));
+    finto.aggiungiCrm(LISTA, progetto('r8', 'Con proforma', { 'f-pub': 'm' }));
+    await conProforma('r6', { numero: 8, stato: 'annullato' });
+    await conProforma('r8', { numero: 9 });
+    const j = await leggi(finto);
+    expect(j.bozze.map((b) => b.task_id).sort()).toEqual(['b1', 'b2']);
+    expect(j.totale).toBe(2);
+    const per = (id: string) => j.note.find((n) => n.task_id === id)!;
+    expect(j.note).toHaveLength(6);
+    for (const id of ['r2', 'r6']) expect(per(id).cosa).toContain('togli la spunta «pf-creata»');
+    expect(per('r7').motivo).toBe('ha la casella «proforma» ma manca: cliente e pubTrackId');
+    expect(per('r3').motivo).toBe('manca: cliente');
+    expect(per('r4').motivo).toBe('manca: pubTrackId');
+    expect(per('r8').motivo).toBe('ha già la proforma 9/2026');
   });
 
   it('ambito: ogni lista è dell’attività configurata (id dello spazio) con il suo Business; una lista senza campi attesi non si legge', async () => {
@@ -216,7 +257,7 @@ describe('Crea proforma', () => {
     const m = await monta();
     // Letture prima del clic: le da approvare (vuote) e le bozze restano in cache; il clic le invalida.
     expect((await daApprovare(m)).json().totale).toBe(0);
-    expect((await bozze(m)).json().bozze.find((b: { task_id: string }) => b.task_id === 'b1').stato).toBe('da_creare');
+    expect((await bozze(m)).json().bozze.map((b: { task_id: string }) => b.task_id)).toContain('b1');
     const r = await crea(m, 'b1');
     expect(r.statusCode).toBe(200);
     expect(r.json()).toEqual({ esito: 'richiesta', in_elenco: true });
@@ -227,7 +268,8 @@ describe('Crea proforma', () => {
     expect(lista.totale).toBe(1);
     expect(lista.proforme[0]).toMatchObject({ task_id: 'b1', progetto: 'Render Villa Bianchi', totale: 970, problemi: [] });
     expect(lista.proforme[0].numero).toBe('B1'); // numero provvisorio di elenco, non un numero di documento
-    expect((await bozze(m)).json().bozze.find((b: { task_id: string }) => b.task_id === 'b1')).toMatchObject({ stato: 'gia_richiesta', creabile: false });
+    // Dopo il clic l’elenco si aggiorna: non è più una bozza, è tra le da approvare.
+    expect((await bozze(m)).json()).toMatchObject({ totale: 1, note: [] });
     // Nessun numero riservato (#44, #103): la riserva è dell'Approva.
     expect(await righeDb('documenti')).toBe(0);
     expect(await righeDb('contatori')).toBe(0);

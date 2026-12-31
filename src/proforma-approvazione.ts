@@ -28,11 +28,13 @@ import type { Config, ListaProgetti } from './config.js';
 import { ErroreCrm } from './crm-ops.js';
 import { inTransazione, type Interrogabile } from './db.js';
 import { cambiaStato, perRef, type Documento } from './documenti.js';
+import { insieme, presto } from './insieme.js';
+import { cronometra } from './tempi.js';
 import { emettiDaPortale, refPortale, type ContestoEmissione } from './emissione.js';
 import { ErroreGotenberg, type ConvertiInPdf } from './gotenberg.js';
 import { conLockDocumento } from './lock-documento.js';
 import type { Notificatore } from './notifiche.js';
-import { DA_AVVISARE, MESSAGGI, ProblemaCliente, improntaAnteprima, leggiCliente, leggiRighe } from './proforma-anteprima.js';
+import { DA_AVVISARE, MESSAGGI, ProblemaCliente, controllaProgetto, improntaAnteprima, leggiCliente, leggiRighe } from './proforma-anteprima.js';
 import type { FaseProforma } from './proforma-avanzamento.js';
 import { scriviInvio, ultimoInvio } from './proforma-email-stato.js';
 import { htmlProforma, type ClienteProforma, type RigaProforma, type TotaliProforma } from './proforma-html.js';
@@ -230,7 +232,7 @@ export function flussoAttivo(deps: DepsApprovazione): NonNullable<Config['clicku
 }
 
 /** Il progetto adesso (mai dalla cache), la sua lista tra quelle configurate e i suoi campi trovati per nome. */
-export async function leggiProgetto(deps: DepsApprovazione, taskId: string): Promise<ProgettoLetto> {
+export async function leggiProgetto(deps: DepsApprovazione, taskId: string, campiInArrivo?: { lista: string; campi: () => Promise<CampoLista[]> }): Promise<ProgettoLetto> {
   let progetto: TaskDettaglio;
   try {
     progetto = await deps.portale.taskDiretta(taskId);
@@ -240,7 +242,7 @@ export async function leggiProgetto(deps: DepsApprovazione, taskId: string): Pro
   }
   const lista = deps.cfg.proforme.liste.find((l) => l.lista === progetto.lista);
   if (!lista || progetto.parent || progetto.archiviata) throw ko(404, 'non_in_elenco', MESSAGGI.non_in_elenco.testo);
-  const campiLista = await deps.portale.campiLista(lista.lista);
+  const campiLista = await (campiInArrivo?.lista === lista.lista ? campiInArrivo.campi() : deps.portale.campiLista(lista.lista));
   const campi = scopriCampiProgetto(campiLista);
   if (!campiAffidabili(campi)) throw ko(409, 'campi_non_affidabili', 'La lista dei progetti non ha i campi attesi (o ce ne sono di doppi): controlla la lista in ClickUp.');
   return { progetto, lista, campiLista, campi };
@@ -259,8 +261,8 @@ export async function leggiDati(deps: DepsApprovazione, p: ProgettoLetto, taskId
   const clienteId = p.progetto.relazioni[p.campi.ids.cliente!]?.[0]?.id;
   if (!clienteId) throw ko(422, 'cliente_non_leggibile', MESSAGGI.cliente_non_leggibile.testo);
   try {
-    const { righe, totali } = await leggiRighe(deps.portale, p.progetto, p.campi, deps.log);
-    const { cliente, email } = await leggiCliente(deps.portale, deps.cfg.crm, clienteId, { conEmail: o.conEmail });
+    controllaProgetto(p.progetto, p.campi);
+    const [{ righe, totali }, { cliente, email }] = await insieme([leggiRighe(deps.portale, p.progetto, p.campi, deps.log), leggiCliente(deps.portale, deps.cfg.crm, clienteId, { conEmail: o.conEmail })]);
     if (!cliente.ragioneSociale) throw new ProblemaCliente('cliente_non_leggibile');
     return { righe, totali, cliente, clienteId, email: email.trim() };
   } catch (e) {
@@ -366,8 +368,13 @@ async function passiApprovazione(deps: DepsApprovazione, taskId: string, chi: Ri
   const cu = flussoAttivo(deps);
   deps.passo?.('letture');
   const studio = await datiStudio(deps);
-  const p = await leggiProgetto(deps, taskId);
   const { portale } = deps;
+  // Letture indipendenti dal progetto: partono subito, si aspettano dove servivano (l'ordine dei controlli non cambia).
+  const unica = deps.cfg.proforme.liste.length === 1 ? deps.cfg.proforme.liste[0]!.lista : undefined;
+  const campiProgetti = unica ? { lista: unica, campi: presto(portale.campiLista(unica)) } : undefined;
+  const lettiCampiDoc = presto(portale.campiLista(cu.listId.proforma));
+  const lettiStati = presto(portale.statiLista(cu.listId.proforma));
+  const p = await leggiProgetto(deps, taskId, campiProgetti);
 
   let d = await perRef(deps.pool, ref);
   // Annullata mentre si aspettava il lock (#122): la versione corrente è cambiata, un nuovo clic prende il numero nuovo. Nessun numero consumato.
@@ -385,7 +392,7 @@ async function passiApprovazione(deps: DepsApprovazione, taskId: string, chi: Ri
   if (!d && !selezionaProgetti([p.progetto], p.campi.ids)[0]) throw ko(409, 'non_piu_da_approvare', MESSAGGI.non_piu_da_approvare.testo);
 
   // Campi collegati per nome, PRIMA della riserva: senza non si approva (fail closed) e nessun numero si consuma.
-  const campiDoc = await portale.campiLista(cu.listId.proforma);
+  const campiDoc = await lettiCampiDoc();
   // Id configurati contro i campi veri della lista (#192): senza quelli della numerazione non si approva, gli altri si ripiegano o si saltano con un avviso.
   const assenti = campiNumerazioneAssenti(campiDoc, cu.campi, ['proforma']);
   if (assenti.length) {
@@ -401,13 +408,17 @@ async function passiApprovazione(deps: DepsApprovazione, taskId: string, chi: Ri
     throw ko(422, 'relazioni_mancanti', `Mancano nelle liste i campi collegati ${rel.mancanti.join(', ')} (o sono doppi o di tipo diverso da una relazione): controlla i campi in ClickUp. Nessun numero consumato.`, { mancanti: rel.mancanti });
   }
   // Lo stato in cui nasce la task, col nome che la lista ha davvero: senza, niente numero.
-  const statoInviata = (await portale.statiLista(cu.listId.proforma)).find((s) => norm(s.nome) === norm(STATO_PF_INVIATA))?.nome;
+  const statoInviata = (await lettiStati()).find((s) => norm(s.nome) === norm(STATO_PF_INVIATA))?.nome;
   if (statoInviata === undefined) {
     deps.notif.anomalia('proforma_stato_pf_inviata_mancante', { task: taskId, azione: 'aggiungere alla lista "proforme e fatture" lo stato pf inviata' });
     throw ko(422, 'stato_pf_inviata_mancante', `Nella lista "proforme e fatture" manca lo stato «${STATO_PF_INVIATA}»: aggiungilo in ClickUp. Nessun numero consumato.`);
   }
 
-  const dati = await leggiDati(deps, p, taskId, { conEmail: true });
+  // Intanto che si leggono righe e cliente: la voce Business e, se non c'è ancora un numero, il servizio dei PDF.
+  const lettiDati = presto(leggiDati(deps, p, taskId, { conEmail: true }));
+  const lettoBusiness = presto(businessDiAttivita(portale, campiDoc, p.lista.attivita));
+  const prontoPdf = d ? undefined : presto(cronometra('gotenbergMs', () => deps.pdf.pronto()));
+  const dati = await lettiDati();
   // Senza email del cliente la proforma non si potrebbe inviare: non si consuma un numero (#44). Con il numero già preso si completa comunque.
   if (!d && !EMAIL_VALIDA.test(dati.email)) throw ko(422, 'email_cliente_mancante', 'Nella scheda del cliente manca l’email di lavoro (o non è valida): compilala in ClickUp. Senza, la proforma non si potrebbe inviare e non si consuma nessun numero.');
   const totale = dati.totali.totale; // valorepf del progetto, già positivo (#193): la stessa cifra va nel PDF, nel DB e in t-proforma
@@ -422,7 +433,7 @@ async function passiApprovazione(deps: DepsApprovazione, taskId: string, chi: Ri
   if (!d) o.primaDelNumero?.(letture);
 
   // Attività del Business sulla task: se manca il campo o la voce la task nasce lo stesso e si avvisa (come il worker).
-  const b = await businessDiAttivita(portale, campiDoc, p.lista.attivita);
+  const b = await lettoBusiness();
   if (!b.ok) deps.notif.anomalia(b.motivo === 'campo_mancante' ? 'clickup_campo_business_mancante' : 'clickup_business_voce_mancante', { attivita: p.lista.attivita, azione: 'aggiungere il campo o la voce Business alla lista dei documenti' });
 
   // tipo-doc = "proforma" sulle task nuove (#132): se il campo manca o non ha la voce non si blocca, si avvisa soltanto.
@@ -433,7 +444,7 @@ async function passiApprovazione(deps: DepsApprovazione, taskId: string, chi: Ri
   // Prima del numero: con il servizio dei PDF giù non si riserva nulla. La ripresa di un numero già assegnato non passa di qui.
   if (!d) {
     try {
-      await deps.pdf.pronto();
+      await prontoPdf!();
     } catch (e) {
       if (!(e instanceof ErroreGotenberg)) throw e;
       deps.log.warn({ evento: 'proforma_pdf_non_disponibile', motivo: e.motivo }, 'proforma: il servizio dei PDF non risponde');
@@ -450,7 +461,8 @@ async function passiApprovazione(deps: DepsApprovazione, taskId: string, chi: Ri
     // PDF: dal documento riservato (numero reale e data della riserva), in RAM.
     deps.passo?.('pdf', numero);
     const nomeFile = nomeFilePdf(dati.cliente.ragioneSociale, d);
-    conservaPdf(deps, ref, await deps.pdf(htmlDefinitivo(studio, d, dati)), nomeFile);
+    const html = htmlDefinitivo(studio, d, dati);
+    conservaPdf(deps, ref, await cronometra('gotenbergMs', () => deps.pdf(html)), nomeFile);
 
     // Task del documento: già nota (worker), oppure cercata per chiave, oppure creata. Appena riservato non può esistere: niente ricerca.
     deps.passo?.('task', numero);
@@ -478,12 +490,17 @@ async function passiApprovazione(deps: DepsApprovazione, taskId: string, chi: Ri
     // Ciò che la creazione non ha confermato si scrive come sempre (aggiungere due volte lo stesso collegamento non fa danni).
     deps.passo?.('collegamenti', numero);
     const collegata = (campo: string, id: string) => Boolean(creata?.relazioni[campo]?.some((x) => x.id === id));
-    if (!collegata(rel.documento.progettoRif!, taskId)) await portale.collegaRelazione(docId, cu.listId.proforma, rel.documento.progettoRif!, taskId);
-    if (!collegata(rel.documento.clienteRif!, dati.clienteId)) await portale.collegaRelazione(docId, cu.listId.proforma, rel.documento.clienteRif!, dati.clienteId);
     const pub = pubTrackIdDi(p, rel.documento);
-    if (pub && creata?.campi[pub.campo] !== pub.valore) await scriviPubTrackId(deps, docId, pub, cu.listId.proforma);
-    if (creata && norm(creata.stato.nome) !== norm(statoInviata)) await portale.aggiorna(docId, cu.listId.proforma, { stato: statoInviata });
-    await portale.collegaRelazione(taskId, p.lista.lista, rel.relFtPf!, docId);
+    const task = docId;
+    // Scritture indipendenti tra loro: insieme. Se una fallisce si aspettano le altre e non si va avanti: il progetto resta da approvare.
+    await insieme([
+      collegata(rel.documento.progettoRif!, taskId) ? undefined : portale.collegaRelazione(task, cu.listId.proforma, rel.documento.progettoRif!, taskId),
+      collegata(rel.documento.clienteRif!, dati.clienteId) ? undefined : portale.collegaRelazione(task, cu.listId.proforma, rel.documento.clienteRif!, dati.clienteId),
+      pub && creata?.campi[pub.campo] !== pub.valore ? scriviPubTrackId(deps, task, pub, cu.listId.proforma) : undefined,
+      creata && norm(creata.stato.nome) !== norm(statoInviata) ? portale.aggiorna(task, cu.listId.proforma, { stato: statoInviata }) : undefined,
+      portale.collegaRelazione(taskId, p.lista.lista, rel.relFtPf!, task),
+    ]);
+    // pf-creata solo dopo i collegamenti: da sola nasconderebbe un progetto rimasto a metà.
     await portale.impostaCampo(taskId, p.lista.lista, p.campi.ids.pfCreata!, true);
     // La casella proforma si toglie per ultima: finché c'è, il progetto è ancora "da approvare" e un nuovo clic riprende da qui.
     await portale.impostaCampo(taskId, p.lista.lista, p.campi.ids.proforma!, false);
@@ -648,7 +665,8 @@ export async function preparaPdf(deps: DepsApprovazione, taskId: string, d: Docu
   const nomeFile = nomeFilePdf(dati.cliente.ragioneSociale, d);
   let pdf: Buffer;
   try {
-    pdf = await deps.pdf(htmlDefinitivo(studio, d, dati));
+    const html = htmlDefinitivo(studio, d, dati);
+    pdf = await cronometra('gotenbergMs', () => deps.pdf(html));
   } catch (e) {
     throw dopoRiserva(deps, e, numeroDocumento(d), taskId);
   }

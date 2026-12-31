@@ -145,7 +145,7 @@ describe('avviso Telegram e centro avvisi', () => {
     await a.flusso.giro();
     await a.notif.attendi!();
     await flush();
-    expect(a.inviati).toEqual(['Proforme da approvare: 2 proforme in attesa (2 nuove).\nApri il portale: voce Proforme da approvare (#/proforme).']);
+    expect(a.inviati).toEqual(['Gestione proforme: 2 proforme in attesa (2 nuove).\nApri il portale: voce Gestione proforme (#/proforme).']);
     const r = await avvisi();
     expect(r).toHaveLength(1);
     expect(r[0]).toMatchObject({ codice: 'proforme_da_approvare', gravita: 'normale' });
@@ -183,7 +183,7 @@ describe('avviso Telegram e centro avvisi', () => {
   });
 
   it('messaggioProforme: singolare e plurale, senza "nuove" se non ce ne sono', () => {
-    expect(messaggioProforme({ numero: 1, nuove: 1 })).toBe('Proforme da approvare: 1 proforma in attesa (1 nuova).\nApri il portale: voce Proforme da approvare (#/proforme).');
+    expect(messaggioProforme({ numero: 1, nuove: 1 })).toBe('Gestione proforme: 1 proforma in attesa (1 nuova).\nApri il portale: voce Gestione proforme (#/proforme).');
     expect(messaggioProforme({ numero: 3, nuove: 0 })).toContain('3 proforme in attesa.');
     expect(messageLen(messaggioTelegram('proforme_da_approvare', { numero: 3, nuove: 1, dettaglio: 'rilevate il 2026-12-12 11:35' }))).toBeLessThan(200);
   });

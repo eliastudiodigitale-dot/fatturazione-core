@@ -1,4 +1,5 @@
 import type { CampiClickUp, Tipo, TipoLista } from './config.js';
+import { tempiCorrenti } from './tempi.js';
 
 export interface NumeroDoc {
   tipo: Tipo;
@@ -500,6 +501,8 @@ export function attesaDaIntestazioni(h: Headers, adesso: number): number {
 
 /** Dopo quante richieste interattive consecutive si serve una richiesta in background, se ce n'è in attesa. */
 const INTERATTIVE_CONSECUTIVE_MAX = 3;
+/** Richieste interattive contemporanee; il background resta una alla volta e non occupa questi posti. */
+export const PARALLELE: Record<Priorita, number> = { interattiva: 3, background: 1 };
 /** Richieste interattive in attesa oltre le quali se ne rifiutano di nuove. */
 const CODA_INTERATTIVA_MAX = 50;
 
@@ -509,9 +512,9 @@ const RITENTATIVI: Record<Priorita, number> = { background: 4, interattiva: 2 };
 /** Richieste al minuto che il token ClickUp può fare in tutto (#29: quota condivisa con n8n e le altre app). */
 export const LIMITE_RICHIESTE_CONDIVISO = 100;
 /** Gettoni che il background non tocca mai: restano per una raffica dell'utente (ridotti se la capacità è piccola). */
-export const RISERVA_BACKGROUND = 2;
+export const RISERVA_BACKGROUND = 10;
 /** Raffica di partenza (CLICKUP_RAFFICA). */
-export const RAFFICA_DEFAULT = 8;
+export const RAFFICA_DEFAULT = 20;
 
 /** Durata della finestra mobile su cui si conta il tetto di richieste. */
 const FINESTRA_MS = 60_000;
@@ -535,8 +538,8 @@ export function massimoInFinestra(rpm: number): number {
 }
 
 /**
- * Client HTTP: una coda sola, una richiesta alla volta, con due controlli che valgono insieme:
- * 1) un secchiello di gettoni (token bucket): capacità = raffica (default 8, CLICKUP_RAFFICA), ricarica a `rpm` al minuto;
+ * Client HTTP: due corsie con fino a 3 richieste interattive e 1 di background in volo (`PARALLELE`), e due controlli che valgono insieme:
+ * 1) un secchiello di gettoni (token bucket): capacità = raffica (default 20, CLICKUP_RAFFICA), ricarica a `rpm` al minuto;
  * 2) una finestra mobile: al massimo `rpm` richieste avviate in qualunque finestra di 60 s (registro dei tempi di avvio).
  * Il secchiello dà la raffica subito e il ritmo a regime; la finestra è il tetto assoluto (`massimoInFinestra(rpm) <= rpm`),
  * quindi raffica + ricarica non possono mai fare più di `rpm` (#29: quota condivisa col token di altre app, il servizio ne usa 40).
@@ -544,9 +547,9 @@ export function massimoInFinestra(rpm: number): number {
  * (Il registro non ricorda le richieste del pod precedente: con due pod vivi insieme per un attimo, durante un rinnovo, la
  * quota si può sommare; con 1 gettone di partenza il rischio è di una richiesta in più, non di una raffica.)
  * Retry con backoff su 429, 5xx ed errori di rete; ogni tentativo consuma un gettone e un posto nella finestra; un 429 azzera il
- * secchiello e riparte da quell'istante (niente accredito del tempo trascorso).
+ * secchiello, riparte da quell'istante (niente accredito del tempo trascorso) e ferma TUTTE le partenze per il tempo chiesto.
  * Due corsie nella stessa coda: le interattive (portale, `interattivo()`) passano davanti e possono usare tutta la raffica;
- * il background prende un gettone alla volta e non porta mai il secchiello sotto la riserva di 2 gettoni, così l'utente trova
+ * il background non porta mai il secchiello sotto la riserva (10 gettoni, metà capacità se è piccola), così l'utente trova
  * sempre una raffica pronta. La quota anti-starvation (una background ogni 3 interattive di fila) può usare l'ultimo gettone.
  * L'API restituita è la corsia background.
  */
@@ -557,7 +560,7 @@ export function creaClickUp(o: {
   campi: CampiClickUp;
   fetchFn?: typeof fetch;
   log?: LogClickUp;
-  /** Raffica massima in richieste (default 8); la capacità effettiva è `capacitaRaffica(rpm, raffica)`. */
+  /** Raffica massima in richieste (default 20); la capacità effettiva è `capacitaRaffica(rpm, raffica)`. */
   raffica?: number;
   /** Solo per le prove: base del backoff (default 1000 ms). */
   backoffBaseMs?: number;
@@ -569,7 +572,7 @@ export function creaClickUp(o: {
   const f = o.fetchFn ?? fetch;
   const backoffBaseMs = o.backoffBaseMs ?? 1000;
   const capacita = capacitaRaffica(o.rpm, o.raffica);
-  const riserva = Math.min(RISERVA_BACKGROUND, capacita - 1);
+  const riserva = Math.min(RISERVA_BACKGROUND, Math.floor(capacita / 2));
   const tetto = massimoInFinestra(o.rpm);
   const perMs = o.rpm / FINESTRA_MS;
   // Tempi del limitatore: orologio monotono (performance.now), che non salta con le correzioni dell'ora di sistema.
@@ -580,7 +583,9 @@ export function creaClickUp(o: {
   const avvii: number[] = [];
   let interattiveDiFila = 0;
   const code: Record<Priorita, (() => Promise<void>)[]> = { interattiva: [], background: [] };
-  let inCorso = false;
+  const inVolo: Record<Priorita, number> = { interattiva: 0, background: 0 };
+  /** Dopo un 429 nessuna richiesta parte prima di questo istante. */
+  let fermoFino = 0;
   let sveglia: ReturnType<typeof setTimeout> | undefined;
 
   /**
@@ -596,14 +601,22 @@ export function creaClickUp(o: {
     // Finestra mobile: una richiesta avviata a `s` fa posto a una nuova solo da `s + 60 s` in poi.
     while (avvii.length > 0 && avvii[0]! <= ora - FINESTRA_MS) avvii.shift();
     const attesaFinestra = avvii.length < tetto ? 0 : Math.ceil(avvii[avvii.length - tetto]! + FINESTRA_MS - ora);
-    return Math.max(attesaSecchiello, attesaFinestra);
+    return Math.max(attesaSecchiello, attesaFinestra, Math.ceil(fermoFino - ora));
   }
   const prendiGettone = () => {
     gettoni = Math.max(0, gettoni - 1);
     avvii.push(adesso());
   };
+  /** Ritentativi di background in attesa del gettone: li serve `pompa`, con riserva e quota anti-starvation come i primi tentativi. */
+  const ritentiBackground: Array<() => void> = [];
   /** Per i tentativi successivi al primo (dentro il lavoro in corso): si aspetta il proprio gettone. */
   async function aspettaGettone(pri: Priorita): Promise<void> {
+    if (pri === 'background') {
+      return new Promise((ok) => {
+        ritentiBackground.push(ok);
+        pompa();
+      });
+    }
     for (;;) {
       const att = attesaGettone(pri, adesso());
       if (att <= 0) return prendiGettone();
@@ -634,57 +647,67 @@ export function creaClickUp(o: {
         return res.status === 204 ? null : res.json();
       }
       const ritentabile = solo429 ? res?.status === 429 : !res || res.status === 429 || res.status >= 500;
-      if (!ritentabile || tentativo >= RITENTATIVI[pri]) {
-        o.log?.warn({ evento: 'clickup', corsia: pri, metodo, percorso, status: res?.status ?? 0, tentativi: tentativo + 1, ms: Date.now() - inizio }, 'richiesta ClickUp fallita');
-        throw new ErroreClickUp(res?.status ?? 0, `ClickUp ${metodo} ${percorso} -> ${res?.status ?? 'rete'}`);
-      }
       let ms = backoffBaseMs * 2 ** tentativo;
+      // Il 429 vale per tutti, anche quando questa richiesta rinuncia.
       if (res?.status === 429) {
         gettoni = 0; // ClickUp dice che abbiamo esagerato: si riparte da zero, senza raffica...
         ultimoRifornimento = adesso(); // ...e senza accreditare il tempo già trascorso
         ms = Math.max(ms, attesaDaIntestazioni(res.headers, Date.now()));
+        fermoFino = Math.max(fermoFino, adesso() + Math.min(ms, 60_000));
+      }
+      if (!ritentabile || tentativo >= RITENTATIVI[pri]) {
+        o.log?.warn({ evento: 'clickup', corsia: pri, metodo, percorso, status: res?.status ?? 0, tentativi: tentativo + 1, ms: Date.now() - inizio }, 'richiesta ClickUp fallita');
+        throw new ErroreClickUp(res?.status ?? 0, `ClickUp ${metodo} ${percorso} -> ${res?.status ?? 'rete'}`);
       }
       await attendi(Math.min(ms, 60_000));
     }
   }
   /**
-   * Prossimo lavoro, quando c'è un gettone per lui. Prima la corsia interattiva, ma dopo 3 interattive di fila, se c'è del
-   * background in attesa, ne parte una di background (anche con l'ultimo gettone). Un lavoro alla volta.
-   * Se nessuna corsia può partire si programma una sveglia per quando arriva il gettone; una richiesta nuova la rimette in gioco.
+   * Fa partire tutto ciò che ha un posto libero e un gettone. Prima la corsia interattiva, ma dopo 3 interattive di fila, se c'è del background in attesa
+   * e il suo posto è libero, ne parte una di background (anche con l'ultimo gettone). Se nessuna può partire si programma una sveglia per quando arriva il
+   * gettone; una richiesta nuova o una finita la rimettono in gioco.
    */
   function pompa(): void {
-    if (inCorso) return;
     if (sveglia) {
       clearTimeout(sveglia);
       sveglia = undefined;
     }
-    const haI = code.interattiva.length > 0;
-    const haB = code.background.length > 0;
-    if (!haI && !haB) return;
-    const ora = adesso();
-    const quota = haB && interattiveDiFila >= INTERATTIVE_CONSECUTIVE_MAX;
-    const attI = haI ? attesaGettone('interattiva', ora) : Infinity;
-    const attB = haB ? attesaGettone('background', ora, quota) : Infinity;
-    let pri: Priorita | undefined;
-    if (quota && attB === 0) pri = 'background';
-    else if (attI === 0) pri = 'interattiva';
-    else if (attB === 0) pri = 'background';
-    if (!pri) {
-      sveglia = setTimeout(() => {
-        sveglia = undefined;
+    for (;;) {
+      const haI = code.interattiva.length > 0 && inVolo.interattiva < PARALLELE.interattiva;
+      // Un ritentativo in attesa ha già il suo posto in volo.
+      const haB = ritentiBackground.length > 0 || (code.background.length > 0 && inVolo.background < PARALLELE.background);
+      if (!haI && !haB) return;
+      const ora = adesso();
+      const quota = haB && interattiveDiFila >= INTERATTIVE_CONSECUTIVE_MAX;
+      const attI = haI ? attesaGettone('interattiva', ora) : Infinity;
+      const attB = haB ? attesaGettone('background', ora, quota) : Infinity;
+      let pri: Priorita | undefined;
+      if (quota && attB === 0) pri = 'background';
+      else if (attI === 0) pri = 'interattiva';
+      else if (attB === 0) pri = 'background';
+      if (!pri) {
+        sveglia = setTimeout(() => {
+          sveglia = undefined;
+          pompa();
+        }, Math.max(1, Math.min(attI, attB)));
+        sveglia.unref?.(); // la sveglia da sola non tiene vivo il processo
+        return;
+      }
+      prendiGettone();
+      interattiveDiFila = pri === 'interattiva' ? interattiveDiFila + 1 : 0;
+      const corsia = pri;
+      const ritento = corsia === 'background' ? ritentiBackground.shift() : undefined;
+      if (ritento) {
+        ritento();
+        continue;
+      }
+      const lavoro = code[corsia].shift()!;
+      inVolo[corsia]++;
+      void lavoro().finally(() => {
+        inVolo[corsia]--;
         pompa();
-      }, Math.max(1, Math.min(attI, attB)));
-      sveglia.unref?.(); // la sveglia da sola non tiene vivo il processo
-      return;
+      });
     }
-    prendiGettone();
-    interattiveDiFila = pri === 'interattiva' ? interattiveDiFila + 1 : 0;
-    const lavoro = code[pri].shift()!;
-    inCorso = true;
-    void lavoro().finally(() => {
-      inCorso = false;
-      pompa();
-    });
   }
   function richiesta(pri: Priorita, metodo: string, path: string, body?: unknown, solo429 = false): Promise<unknown> {
     // Sola lettura (#148): niente rete, niente gettoni, niente coda. Il confronto è sul metodo normalizzato: "get", " GET" e simili non sfuggono.
@@ -695,11 +718,19 @@ export function creaClickUp(o: {
         ko(new ErroreCodaClickUpPiena());
         return;
       }
+      // I tempi si prendono qui: il lavoro può partire da un contesto diverso da quello di chi l'ha chiesto.
+      const tempi = tempiCorrenti();
+      if (tempi) tempi.richieste++;
+      const chiesta = adesso();
       code[pri].push(async () => {
+        const partita = adesso();
+        if (tempi) tempi.attesaMs += partita - chiesta;
         try {
           ok(await una(pri, metodo, path, body, solo429));
         } catch (e) {
           ko(e);
+        } finally {
+          if (tempi) tempi.clickupMs += adesso() - partita;
         }
       });
       pompa();

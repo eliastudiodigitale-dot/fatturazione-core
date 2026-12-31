@@ -33,7 +33,7 @@ rotto() { case " $(cat "$F/rotto" 2>/dev/null) $ROTTO " in *" $1 "*) return 0 ;;
 echo "$*" >> "$F/argv"
 case "$1" in
   ctr) case "$*" in
-      *"images import"*) cat >/dev/null; rotto import && exit 1; echo "docker.io/library/fatturazione-core:0.2.7" >> "$F/immagini" ;;
+      *"images import"*) cat >/dev/null; rotto import && exit 1; echo "docker.io/library/fatturazione-core:0.2.8" >> "$F/immagini" ;;
       *"images ls"*) cat "$F/immagini" ;;
       *"images label"*) : ;;
     esac; exit 0 ;;
@@ -90,7 +90,7 @@ case "$C" in
       *app.yaml*) echo APPLY >> "$F/fatti"
         if rotto caduta; then kill -HUP 0; fi
         rotto apply && exit 1
-        echo fatturazione-core:0.2.7 > "$F/immagine"
+        echo fatturazione-core:0.2.8 > "$F/immagine"
         if rotto parte_fermo; then : > "$F/non-pronto"; fi ;;
       *) : ;;
     esac ;;
@@ -168,12 +168,12 @@ C="\${@: -1}"
 [ -z "$INVIO_ROTTO" ] || { cat >/dev/null; exit 255; }
 cd '${casa}' && HOME='${casa}' bash -c "$C"`,
   });
-  const argomenti = o.script ? [] : ['0.2.7', ...(o.fase ? [o.fase] : [])];
+  const argomenti = o.script ? [] : ['0.2.8', ...(o.fase ? [o.fase] : [])];
   const r = spawnSync('bash', [join(radice, 'repo/scripts/rilascio', script), ...argomenti], {
     encoding: 'utf8',
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: radice, SPORCO: o.sporco ?? ' M .DS_Store\\n?? a7.out\\n?? .claude/worktrees/\\n?? a7-shots.mjs\\n?? n8n/.DS_Store\\n', ORIGINE: o.origine ?? '', INVIO_ROTTO: o.invioRotto ? '1' : '', TEST_ROTTI: o.testRotti ? '1' : '' },
   });
-  return { ...r, casa, chiamate: readFileSync(chiamate, 'utf8'), pacchetto: join(casa, 'pacchetto-fatturazione', o.script ? 'togli-prova' : '0.2.7') };
+  return { ...r, casa, chiamate: readFileSync(chiamate, 'utf8'), pacchetto: join(casa, 'pacchetto-fatturazione', o.script ? 'togli-prova' : '0.2.8') };
 }
 
 /** Un "VPS": pacchetto vero fatto da mac.sh, stato del cluster in file. */
@@ -197,7 +197,7 @@ interface Vps {
 function vps(): Vps {
   const d = mkdtempSync(join(BASE_DIR, 'vps-'));
   const [f, bin, base, chiavi] = ['f', 'bin', 'root', 'chiavi'].map((x) => join(d, x)) as [string, string, string, string];
-  const pkg = join(base, '0.2.7'); // la copia di root: gli script girano solo da lì
+  const pkg = join(base, '0.2.8'); // la copia di root: gli script girano solo da lì
   scriviFinti(bin, FINTI);
   for (const x of [f, base, chiavi]) mkdirSync(x);
   expect(spawnSync('cp', ['-R', PACCHETTO, pkg]).status).toBe(0);
@@ -249,7 +249,7 @@ describe('script del pacchetto', () => {
 
 describe('mac.sh', () => {
   it('pacchetto completo con impronte che tornano, e un comando per il VPS', () => {
-    for (const f of ['IMPRONTE', 'VERSIONE', 'COMMIT', 'immagine.tar.gz', 'comune.sh', 'rilascio.sh', 'ritorno.sh', 'pulizia.sh', 'togli-prova.sh', 'lib-job.sh', 'backup.sh', 'confronta.sh', 'cm.yaml', 'togli-chiavi-server.sh', 'keycloak-tema/installa.sh', 'keycloak-otp/installa.sh', 'keycloak-tema/tema/login/theme.properties', 'k8s/app.yaml', 'k8s/migrazione-job.yaml', 'sql/voci-fuori-pagina.sql', 'sql/verifica_013.sql', 'sql/verifica_007.sql']) {
+    for (const f of ['IMPRONTE', 'VERSIONE', 'COMMIT', 'immagine.tar.gz', 'comune.sh', 'rilascio.sh', 'ritorno.sh', 'pulizia.sh', 'togli-prova.sh', 'tempi-proforme.sh', 'lib-job.sh', 'backup.sh', 'confronta.sh', 'cm.yaml', 'togli-chiavi-server.sh', 'keycloak-tema/installa.sh', 'keycloak-otp/installa.sh', 'keycloak-tema/tema/login/theme.properties', 'k8s/app.yaml', 'k8s/migrazione-job.yaml', 'sql/voci-fuori-pagina.sql', 'sql/verifica_013.sql', 'sql/verifica_007.sql']) {
       expect(existsSync(join(PACCHETTO, f)), f).toBe(true);
     }
     expect(spawnSync('sha256sum', ['-c', '--quiet', 'IMPRONTE'], { cwd: PACCHETTO }).status).toBe(0);
@@ -282,7 +282,7 @@ describe('mac.sh', () => {
   it.each([
     ['cartella non pulita', { sporco: ' M src/app.ts\\n' }, /la cartella non è pulita/],
     ['HEAD diverso da origin/main', { origine: 'zzz' }, /HEAD non è uguale a origin\/main/],
-    ['versione non coerente', { guasta: (s: string) => writeFileSync(join(s, 'k8s/app.yaml'), leggi('k8s/app.yaml').replace('fatturazione-core:0.2.7', 'fatturazione-core:0.2.5')) }, /app\.yaml non indica/],
+    ['versione non coerente', { guasta: (s: string) => writeFileSync(join(s, 'k8s/app.yaml'), leggi('k8s/app.yaml').replace('fatturazione-core:0.2.8', 'fatturazione-core:0.2.5')) }, /app\.yaml non indica/],
     ['test falliti', { testRotti: true }, /test o build falliti/],
   ])('%s: si ferma e non carica nulla', (_, o, atteso) => {
     const r = lanciaMac(o);
@@ -294,7 +294,7 @@ describe('mac.sh', () => {
   it('caricamento caduto: nessun pacchetto col nome buono e il comando per riprendere; "invia" non rifà i test', () => {
     const r = lanciaMac({ invioRotto: true });
     expect(r.status).toBe(1);
-    expect(r.stdout).toContain('scripts/rilascio/mac.sh 0.2.7 invia');
+    expect(r.stdout).toContain('scripts/rilascio/mac.sh 0.2.8 invia');
     expect(existsSync(r.pacchetto)).toBe(false);
     const di_nuovo = lanciaMac({ fase: 'invia' });
     expect(di_nuovo.status, di_nuovo.stdout + di_nuovo.stderr).toBe(0);
@@ -308,25 +308,25 @@ describe('rilascio.sh', () => {
     const comando = COMANDO_VPS.replaceAll('/root/fatturazione', v.base);
     const r = spawnSync('bash', ['-c', comando], { encoding: 'utf8', input: 'SI\n', env: v.env, timeout: 120_000 });
     expect(r.status, r.stdout + r.stderr).toBe(0);
-    expect(r.stdout).toContain('ESITO: OK rilascio 0.2.7');
+    expect(r.stdout).toContain('ESITO: OK rilascio 0.2.8');
     expect(r.stdout.match(/scrivi SI/g)).toHaveLength(1);
     expect(r.stdout).toContain('nessuna migrazione nuova');
     expect(r.stdout).not.toMatch(/APPROVI/);
     expect(file(v, 'job-nomi').split('\n').filter(Boolean)).toEqual(['fotografia.sql', 'voci_fuori_pagina.sql', 'verifica_013.sql', 'verifica_005.sql', 'verifica_007.sql', 'verifica_008.sql', 'verifica_010.sql', 'verifica_012.sql', 'fotografia.sql']);
     expect(r.stdout).toContain('contatori uguali a prima');
-    const prima = join(v.base, 'stato/0.2.7/prima');
+    const prima = join(v.base, 'stato/0.2.8/prima');
     expect(readFileSync(join(prima, 'deployment.yaml'), 'utf8')).toContain('fatturazione-core:0.2.5');
     expect(readFileSync(join(prima, 'deployment.yaml'), 'utf8')).not.toContain('resourceVersion');
     expect(libero(v)).toBe(true);
     expect(r.stdout).toContain('Ctrl-C non ferma il lavoro');
 
     // rilanciato: ricontrolla e non sovrascrive il salvataggio con la versione nuova
-    const due = spawnSync('bash', [join(v.base, '0.2.7/rilascio.sh')], { encoding: 'utf8', input: 'SI\n', env: v.env, timeout: 120_000 });
+    const due = spawnSync('bash', [join(v.base, '0.2.8/rilascio.sh')], { encoding: 'utf8', input: 'SI\n', env: v.env, timeout: 120_000 });
     expect(due.status, due.stdout + due.stderr).toBe(0);
     expect(due.stdout).toContain('la riuso');
     expect(readFileSync(join(prima, 'deployment.yaml'), 'utf8')).toContain('fatturazione-core:0.2.5');
-    const esito = spawnSync('bash', [join(v.base, '0.2.7/rilascio.sh'), 'esito'], { encoding: 'utf8', env: v.env });
-    expect(esito.stdout).toContain('ESITO: OK rilascio 0.2.7');
+    const esito = spawnSync('bash', [join(v.base, '0.2.8/rilascio.sh'), 'esito'], { encoding: 'utf8', env: v.env });
+    expect(esito.stdout).toContain('ESITO: OK rilascio 0.2.8');
   });
 
   it('impronta sbagliata: si ferma prima di tutto, sia nel comando stampato sia nello script', () => {
@@ -367,7 +367,7 @@ describe('rilascio.sh', () => {
   it('il popup OTP è il primo passo dopo il rilascio, poi chiavi e prove; niente tema', () => {
     const r = rilascia(vps());
     const fine = r.stdout.slice(r.stdout.indexOf('ESITO: OK rilascio'));
-    const posizioni = ['keycloak-otp/installa.sh', 'togli-chiavi-server.sh', 'togli-prova.sh', 'docs/guida-dopo-0.2.7.md'].map((x) => fine.indexOf(x));
+    const posizioni = ['keycloak-otp/installa.sh', 'togli-chiavi-server.sh', 'togli-prova.sh', 'docs/guida-dopo-0.2.8.md'].map((x) => fine.indexOf(x));
     expect(posizioni.every((p) => p >= 0)).toBe(true);
     expect(posizioni).toEqual([...posizioni].sort((a, b) => a - b));
     expect(fine).not.toContain('keycloak-tema');
@@ -380,7 +380,7 @@ describe('rilascio.sh', () => {
     writeFileSync(join(v.f, 'immagini'), 'docker.io/library/fatturazione-core:0.2.6\n');
     const r = rilascia(v);
     const fine = r.stdout.slice(r.stdout.indexOf('ESITO: OK rilascio'));
-    expect(fine).toContain('docs/guida-dopo-0.2.7.md');
+    expect(fine).toContain('docs/guida-dopo-0.2.8.md');
     expect(fine).not.toContain('popup OTP');
     expect(fine).not.toContain('keycloak-otp/installa.sh');
   });
@@ -469,11 +469,11 @@ describe('rilascio.sh', () => {
     figlio.stdin!.end('SI\n');
     const segnale = await new Promise<NodeJS.Signals | null>((ok) => figlio.on('exit', (_, s) => ok(s)));
     expect(segnale).toBe('SIGHUP');
-    const esito = join(v.base, 'stato/0.2.7/rilascio.esito');
+    const esito = join(v.base, 'stato/0.2.8/rilascio.esito');
     for (let i = 0; i < 600 && !(existsSync(esito) && libero(v)); i++) await new Promise((r) => setTimeout(r, 100));
-    expect(readFileSync(esito, 'utf8')).toContain('ESITO: OK rilascio 0.2.7');
+    expect(readFileSync(esito, 'utf8')).toContain('ESITO: OK rilascio 0.2.8');
     const r = lancia(v, 'rilascio.sh', { args: ['esito'] });
-    expect(r.stdout).toContain('ESITO: OK rilascio 0.2.7');
+    expect(r.stdout).toContain('ESITO: OK rilascio 0.2.8');
   });
 
   it('un’altra operazione in corso: non fa nulla; finita quella, si procede', async () => {
@@ -584,8 +584,8 @@ describe('ritorno.sh', () => {
     writeFileSync(join(v.f, 'servizio'), `${JSON.stringify({ level: 40, motivo: 'contatore 2026|proforma = 1 < massimo trovato 4', msg: 'modalità bloccata' })}\n`);
     const r = ritorna(v);
     expect(r.status, r.tutto).toBe(5);
-    expect(r.stdout).toContain('ESITO: FERMO PER LA NUMERAZIONE ritorno 0.2.7: NON torno alla 0.2.5');
-    expect(r.stdout).toContain('resta in funzione la 0.2.7');
+    expect(r.stdout).toContain('ESITO: FERMO PER LA NUMERAZIONE ritorno 0.2.8: NON torno alla 0.2.5');
+    expect(r.stdout).toContain('resta in funzione la 0.2.8');
     expect(r.stdout).toContain('riallinea.sh');
     expect(r.stdout).not.toContain('Il servizio è installato ma non assegna numeri');
     expect(file(v, 'fatti')).toBe('');
@@ -596,7 +596,7 @@ describe('ritorno.sh', () => {
     writeFileSync(join(v.f, 'servizio'), `${JSON.stringify({ level: 40, motivo: 'contatore 2026|proforma = 1 < massimo trovato 4', msg: 'modalità bloccata' })}\n`);
     const r = ritorna(v, { rotto: 'parte_fermo' });
     expect(r.status, r.tutto).toBe(5);
-    expect(r.stdout).toContain('ESITO: FERMO PER LA NUMERAZIONE ritorno 0.2.7: configurazione della 0.2.5 rimessa, in funzione la 0.2.5, ma la numerazione è ferma');
+    expect(r.stdout).toContain('ESITO: FERMO PER LA NUMERAZIONE ritorno 0.2.8: configurazione della 0.2.5 rimessa, in funzione la 0.2.5, ma la numerazione è ferma');
     expect(r.stdout).toContain('riallinea.sh 2026 proforma 4');
     expect(r.stdout).not.toContain('Il servizio è installato');
     expect(r.stdout).not.toContain('NON tornare');
@@ -605,8 +605,8 @@ describe('ritorno.sh', () => {
 
   it.each([
     ['senza salvataggio', () => vps(), /non c'è la configurazione salvata/],
-    ['salvataggio sotto la 0.2.4', () => { const v = rilasciato(); writeFileSync(join(v.base, 'stato/0.2.7/prima/deployment.yaml'), '      - image: fatturazione-core:0.2.3\n'); return v; }, /non si torna mai sotto la 0\.2\.4/],
-    ['immagine di prima sparita', () => { const v = rilasciato(); writeFileSync(join(v.f, 'immagini'), 'docker.io/library/fatturazione-core:0.2.7\n'); return v; }, /non c'è più in k3s/],
+    ['salvataggio sotto la 0.2.4', () => { const v = rilasciato(); writeFileSync(join(v.base, 'stato/0.2.8/prima/deployment.yaml'), '      - image: fatturazione-core:0.2.3\n'); return v; }, /non si torna mai sotto la 0\.2\.4/],
+    ['immagine di prima sparita', () => { const v = rilasciato(); writeFileSync(join(v.f, 'immagini'), 'docker.io/library/fatturazione-core:0.2.8\n'); return v; }, /non c'è più in k3s/],
   ] as [string, () => Vps, RegExp][])('%s: FERMO', (_, prepara, atteso) => {
     const v = prepara();
     const r = ritorna(v);
@@ -791,7 +791,7 @@ describe('togli-prova.sh', () => {
   }
   const CON_NOTA = { args: [String(ANNO), '2', '2', '1'] };
   const togli = (v: Vps, o: Parameters<typeof lancia>[2] = {}) => {
-    writeFileSync(join(v.f, 'immagine'), 'fatturazione-core:0.2.7\n');
+    writeFileSync(join(v.f, 'immagine'), 'fatturazione-core:0.2.8\n');
     if (!existsSync(join(v.f, 'pod'))) writeFileSync(join(v.f, 'pod'), POD);
     return lancia(v, 'togli-prova.sh', { args: [String(ANNO), '2', '2'], input: 'TOGLI\n', ...o });
   };
@@ -979,8 +979,8 @@ describe('togli-prova.sh', () => {
     const v = vps();
     const r = togli(v, { rotto });
     expect(r.status, r.tutto).toBe(3);
-    const esito = readFileSync(join(v.base, 'stato/0.2.7/togli-prova.esito'), 'utf8');
-    expect(esito).toMatch(/^ESITO: PARZIALE togli-prova 0\.2\.7: il servizio è FERMO/);
+    const esito = readFileSync(join(v.base, 'stato/0.2.8/togli-prova.esito'), 'utf8');
+    expect(esito).toMatch(/^ESITO: PARZIALE togli-prova 0\.2\.8: il servizio è FERMO/);
     expect(esito).toContain(ACCENDI);
     expect(esito).toMatch(atteso);
     expect(file(v, 'repliche')).toBe('0\n');
@@ -1253,6 +1253,51 @@ describe('togli-prova.sh', () => {
   });
 });
 
+describe('tempi-proforme.sh: sola lettura', () => {
+  const log = [
+    { time: 1798700000000, reqId: 'req-1', req: { method: 'GET', url: '/dashboard/api/proforme/86c0abc123/anteprima' }, msg: 'incoming request' },
+    { time: 1798700012000, reqId: 'req-1', res: { statusCode: 200 }, responseTime: 12034.7, msg: 'request completed' },
+    { time: 1798700020000, reqId: 'req-2', req: { method: 'GET', url: '/dashboard/api/clienti/segreto-42' }, msg: 'incoming request' },
+    { time: 1798700021000, reqId: 'req-2', res: { statusCode: 200 }, responseTime: 999, msg: 'request completed' },
+    { time: 1798700030000, evento: 'proforma_tempi', tipo: 'approva', esito: 'ok', memoria: false, ms: 8100, fasi: { letture: 2000, pdf: 3000, 'mario@rossi.example': 1 }, richieste: 9, attesa_ms: 10, clickup_ms: 4000, gotenberg_ms: 2500, brevo_ms: 800, cliente: 'Mario Rossi' },
+    { time: 1798700031000, evento: 'proforma_sottotask_singole', singole: { livelli_non_provati: 6 } },
+    { time: 1798700032000, evento: 'proforma_livelli', esito: 'provati' },
+    { time: 1798700033000, evento: 'altro', nome: 'Mario Rossi', totale: 970 },
+  ];
+  const prepara = () => {
+    const v = vps();
+    writeFileSync(join(v.f, 'servizio'), `riga non json\n${log.map((r) => JSON.stringify(r)).join('\n')}\n`);
+    return v;
+  };
+
+  it('stampa solo orari, durate, conteggi e fasi: mai id, indirizzi, nomi o importi; non cambia nulla', () => {
+    const v = prepara();
+    const r = lancia(v, 'tempi-proforme.sh');
+    expect(r.status, r.tutto).toBe(0);
+    expect(r.stdout).toContain('richiesta anteprima: 12034 ms (risposta 200)');
+    expect(r.stdout).toContain('approva ok  totale 8100 ms, 9 richieste ClickUp');
+    expect(r.stdout).toContain('fasi ms: letture=2000 pdf=3000 ?=1');
+    expect(r.stdout).toContain('sottotask rilette una per una: livelli_non_provati=6');
+    expect(r.stdout).toContain('prova dei livelli delle sottotask: provati');
+    expect(r.stdout).toContain('ESITO: OK tempi-proforme');
+    for (const s of ['86c0abc123', 'segreto-42', 'mario', 'Mario', '970', 'req-1', '999 ms']) expect(r.tutto, s).not.toContain(s);
+    expect(file(v, 'argv').trim().split('\n')).toEqual(['kubectl -n platform logs deployment/fatturazione-core --since=1440m']);
+    expect(file(v, 'fatti')).toBe('');
+  });
+
+  it('senza eventi lo dice; non root o ore non valide: non legge nulla', () => {
+    const v = vps();
+    writeFileSync(join(v.f, 'servizio'), '');
+    expect(lancia(v, 'tempi-proforme.sh', { args: ['2'] }).stdout).toContain('Nessuna anteprima o approvazione');
+    const no = lancia(v, 'tempi-proforme.sh', { env: { UTENTE: '1000' } });
+    expect(no.status).toBe(1);
+    expect(no.stdout).toContain('serve una sessione già aperta come root');
+    const male = lancia(prepara(), 'tempi-proforme.sh', { args: ['1; rm'] });
+    expect(male.status).toBe(1);
+    expect(male.stdout).toContain('ESITO: FERMO tempi-proforme');
+  });
+});
+
 describe('mac-togli-prova.sh: consegna senza rilascio', () => {
   const ANNO = Number(new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome', year: 'numeric' }).format(new Date()));
   const consegna = (v: Vps) => {
@@ -1283,14 +1328,14 @@ describe('mac-togli-prova.sh: consegna senza rilascio', () => {
     const c = esegui(v, comando);
     expect(c.status, c.stdout + c.stderr).toBe(0);
     expect(await righe('SELECT 1 FROM documenti')).toHaveLength(3); // la copia non toglie nulla
-    writeFileSync(join(v.f, 'immagine'), 'fatturazione-core:0.2.7\n');
+    writeFileSync(join(v.f, 'immagine'), 'fatturazione-core:0.2.8\n');
     writeFileSync(join(v.f, 'pod'), 'TASK assente\nNUMERI liberi\nFINE\n');
     const r = lancia({ ...v, pkg: join(v.base, 'togli-prova') }, 'togli-prova.sh', { args: [String(ANNO), '1', '1', '1'], input: 'TOGLI\n' });
     expect(r.status, r.tutto).toBe(0);
     expect(r.stdout).toContain('ESITO: OK togli-prova');
     expect(await righe('SELECT 1 FROM documenti')).toEqual([]);
     expect(readFileSync(join(v.base, 'stato/togli-prova/togli-prova.esito'), 'utf8')).toContain('ESITO: OK');
-    expect(readFileSync(join(v.base, '0.2.7/IMPRONTE'), 'utf8')).toBe(prima);
+    expect(readFileSync(join(v.base, '0.2.8/IMPRONTE'), 'utf8')).toBe(prima);
   });
 
   it('un file alterato viene rifiutato, sia dal comando di copia sia dallo script', () => {

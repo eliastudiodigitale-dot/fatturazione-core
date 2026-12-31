@@ -192,11 +192,11 @@ describe('configurazione ClickUp vero', () => {
   const variabili = envClickUpVero(ENV_TEST, TOKEN_PROVA);
   const cfg = caricaConfig(variabili);
 
-  it('quota 40 al minuto, raffica 8, liste e campi reali', () => {
+  it('quota 40 al minuto, raffica 20, liste e campi reali', () => {
     expect(cfg.clickup?.token).toBe(TOKEN_PROVA);
     expect(cfg.clickup?.apiUrl).toBe('https://api.clickup.com/api/v2');
     expect(cfg.clickup?.rpm).toBe(40);
-    expect(cfg.clickup?.raffica).toBe(8);
+    expect(cfg.clickup?.raffica).toBe(20);
     expect(cfg.clickup?.listId).toEqual({ fattura: '901518874514', proforma: '901518874514' });
     expect(cfg.crm?.clientiListId).toBe('901517949675');
     expect(variabili.PROFORME_LISTE).toBeUndefined(); // la lista dei progetti sta nelle impostazioni del DB locale, non nell'ambiente (#149)

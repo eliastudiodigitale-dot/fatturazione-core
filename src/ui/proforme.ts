@@ -1,11 +1,12 @@
-// Proforme da approvare (flusso proforme P1 e P2, #103, #105, solo owner): voce di menu con il numero in attesa, pagina #/proforme con la tabella dei progetti
+// Gestione proforme (flusso proforme P1 e P2, #103, #105, solo owner): voce di menu con il numero in attesa, pagina #/proforme con la tabella dei progetti
 // che hanno la casella "proforma" vera in ClickUp (B#, progetto, cliente, totale, attività, problemi). Anteprima (P2): apre una finestra con il documento
 // generato dal servizio in un iframe con sandbox vuoto (nessuno script, nessun accesso alla pagina del portale). Approva (#219): una finestra con totale e note
 // facoltative; "Approva e invia" assegna il numero e manda l'email in una richiesta sola, mostrando i passi veri (GET .../avanzamento) e i secondi.
 // Rifiuta: conferma, nessun numero consumato. Sotto, "Email da riprovare" (solo se c'è qualcosa): approvate la cui email non è partita o è incerta; con esito
 // incerto si riprova solo confermando di aver controllato.
 // "Bozze da creare": sotto la tabella delle da approvare, i progetti con lo stato ClickUp "da creare pf" (anche se di tipo done) con i dati per il controllo e il
-// pulsante "Crea proforma" (conferma, poi casella proforma vera e proforma subito tra le da approvare; nessun numero consumato). Spento l'interruttore del flusso
+// pulsante "Crea proforma" (conferma, poi casella proforma vera e proforma subito tra le da approvare; nessun numero consumato). Restano in tabella solo le
+// bozze da creare; ciò che è a metà sta sotto, con il motivo e cosa fare in ClickUp. Spento l'interruttore del flusso
 // il pulsante è disattivato e la pagina dice perché (n8n è ancora acceso).
 // Le proforme da approvare si leggono da ClickUp a ogni apertura; bozze e email da riprovare vengono dalla cache salvo "Aggiorna". Niente si salva nel browser
 // (#65): le note restano nel riquadro e partono con la richiesta.
@@ -17,11 +18,9 @@
 import { conNomi } from '../variabili-guida.js';
 
 export const PROFORME = conNomi(String.raw`
-// ---------------------------------------------------------------- Proforme da approvare
+// ---------------------------------------------------------------- Gestione proforme
 var PF_CAMPI={pubTrackId:'pubTrackId',proforma:'proforma',pfCreata:'pf-creata',cliente:'cliente',firmatoPer:'Firmato per'};
 var PF_PROBLEMI={email_mancante:'Email mancante',totale_zero:'valorepf mancante',business_non_riconosciuto:'Business non riconosciuto'};
-var PF_PROBLEMI_BOZZA={email_mancante:'Email mancante',totale_zero:'valorepf mancante',business_non_riconosciuto:'Business non riconosciuto',cliente_mancante:'Cliente non collegato',pubtrackid_mancante:'pubTrackId mancante'};
-var PF_STATO_BOZZA={gia_richiesta:'Già tra le proforme da approvare',gia_creata:'Proforma già creata'};
 var PF_NOTA='Approva assegna il numero e invia l’email.';
 var PF_PASSI={letture:'Lettura da ClickUp',numero:'Assegnazione del numero',pdf:'Creazione del PDF',task:'Task in ClickUp',collegamenti:'Collegamenti in ClickUp',email:'Invio dell’email'};
 var PF_EMAIL={non_partita:'Non partita',fallita:'Rifiutata: non partita',incerta:'Forse partita: controlla su Brevo',vecchia:'Approvata col flusso di prima',non_verificato:'Non verificata: ClickUp non risponde'};
@@ -63,12 +62,12 @@ function pf_avvisi_liste(d){
   return out;
 }
 /** Anteprima: il documento è una pagina del servizio (GET, solo owner) mostrata in un iframe senza permessi: i dati del cliente restano nel documento, mai nella pagina del portale. */
-function pf_anteprima(p){
+function pf_anteprima(p,torna){
   // L'iframe non sa gestire un 401 (#112): se per l'orologio della pagina l'OTP e' scaduto (S.otpFino, calcolato da /me), prima si chiede di inserirlo. Nessuna richiesta in piu'.
-  if(typeof S.otpFino==='number'&&Date.now()>=S.otpFino){riautentica({otp_richiesto:true,rifai_login:true}).then(function(ok){if(ok)pf_anteprima_apri(p);});return;}
-  pf_anteprima_apri(p);
+  if(typeof S.otpFino==='number'&&Date.now()>=S.otpFino){riautentica({otp_richiesto:true,rifai_login:true}).then(function(ok){if(ok)pf_anteprima_apri(p,torna);});return;}
+  pf_anteprima_apri(p,torna);
 }
-function pf_anteprima_apri(p){
+function pf_anteprima_apri(p,torna){
   var url='/dashboard/api/proforme/'+enc(p.task_id)+'/anteprima';
   var stato=E('p',{class:'mut',role:'status',text:'Caricamento dell’anteprima…'});
   var fr=E('iframe',{class:'pf-fr',src:url,sandbox:true,title:'Anteprima della proforma '+p.numero,tabindex:'0',referrerpolicy:'no-referrer'});
@@ -94,7 +93,7 @@ function pf_anteprima_apri(p){
       if(r&&r.impronta)viste[p.task_id]=r.impronta;else delete viste[p.task_id];
     }).catch(function(){});
   });
-  modale('Anteprima proforma '+p.numero,E('div',{class:'col'},[E('p',{class:'mut',text:'Il numero è un segnaposto.'}),stato,sec,avv,fr]),[{testo:'Chiudi'}]);
+  modale('Anteprima proforma '+p.numero,E('div',{class:'col'},[E('p',{class:'mut',text:'Il numero è un segnaposto.'}),stato,sec,avv,fr]),torna?[{testo:'Chiudi'},{testo:'Torna ad Approva',pri:true,fn:function(){chiudiModale();torna();}}]:[{testo:'Chiudi'}]);
   conta();
   var dlg=$('#modale .sc2');
   if(dlg)dlg.classList.add('pf-ant');
@@ -190,7 +189,7 @@ function pf_esito(taskId,r,note,nodo){
 /** Approva e invia in un passo: totale, note facoltative, avanzamento vero. */
 function pf_approva(p){
   var emailOk=S.pfEmailOk!==false,corso=false;
-  var impronta=S.pfImpronta?S.pfImpronta[p.task_id]:null;
+  function vista(){return S.pfImpronta?S.pfImpronta[p.task_id]:null;}
   var bozze=S.pfNote||(S.pfNote={}),mandate=S.pfNoteMandate||(S.pfNoteMandate={});
   var n=pf_note(bozze[p.task_id]||'',false);
   var passi=E('ul',{class:'pf-passi',hidden:true});
@@ -199,7 +198,9 @@ function pf_approva(p){
   var er=E('p',{class:'pf-er',id:'pf-er',role:'alert'});
   var no=E('button',{type:'button',class:'btn',text:'Annulla',on:{click:function(){if(!corso)chiudiModale();}}});
   var ok=E('button',{type:'button',class:'btn pri',text:'Approva e invia'});
-  var apri=impronta?null:E('div',{class:'row w'},[E('span',{class:'mut',text:'Anteprima non aperta.'}),E('button',{type:'button',class:'btn sm',text:'Apri anteprima',on:{click:function(){if(corso)return;bozze[p.task_id]=n.area.value;chiudiModale();pf_anteprima(p);}}})]);
+  // Dall'anteprima si torna qui: le note restano.
+  function anteprima(){if(corso)return;bozze[p.task_id]=n.area.value;chiudiModale();pf_anteprima(p,function(){pf_approva(p);});}
+  var apri=E('div',{class:'row w'},[vista()?null:E('span',{class:'mut',text:'Anteprima non aperta.'}),E('button',{type:'button',class:'btn sm',text:'Apri anteprima',on:{click:anteprima}})]);
   if(!emailOk){ok.disabled=true;ok.setAttribute('aria-describedby','pf-email-h');}
   ok.addEventListener('click',function(){
     if(corso||ok.disabled||!emailOk)return;
@@ -209,6 +210,7 @@ function pf_approva(p){
     // Vuoto dopo averle mandate = note cancellate: si dice al servizio, che le aveva tenute.
     if(note){corpo.note=note;mandate[p.task_id]=true;}else if(mandate[p.task_id])corpo.note='';
     bozze[p.task_id]=n.area.value;
+    var impronta=vista();
     if(impronta)corpo.impronta=impronta;
     var seguito=pf_segui(p.task_id,st,sec,passi);
     function fine(){seguito.ferma();corso=false;ok.disabled=false;no.disabled=false;st.textContent='';}
@@ -237,11 +239,11 @@ function pf_approva(p){
       if(e&&e.dati&&e.dati.rifai_login){fallita(e);return;}
       if(e.dati&&e.dati.numero_riservato)ok.textContent='Riprova';
       if(e.dati&&e.dati.codice==='cambiata_dopo_anteprima'){
-        impronta=null;if(S.pfImpronta)delete S.pfImpronta[p.task_id];
+        if(S.pfImpronta)delete S.pfImpronta[p.task_id];
         er.textContent='';
         if(pf_persa(er)){avviso(pf_msg(e),true);return;}
         er.appendChild(T(pf_msg(e)+' '));
-        er.appendChild(E('button',{type:'button',class:'btn sm',text:'Apri anteprima',on:{click:function(){bozze[p.task_id]=n.area.value;chiudiModale();pf_anteprima(p);}}}));
+        er.appendChild(E('button',{type:'button',class:'btn sm',text:'Apri anteprima',on:{click:anteprima}}));
         return;
       }
       mostra(pf_msg(e));
@@ -380,10 +382,9 @@ function pf_crea(b){
     function(r){chiudiModale();avviso(pf_crea_esito(r));carica();});
 }
 function pf_riga_bozza(b,spento){
-  var etichette=(b.problemi||[]).map(function(k){return PF_PROBLEMI_BOZZA[k]||k;});
-  var stato=PF_STATO_BOZZA[b.stato];
+  var etichette=(b.problemi||[]).map(function(k){return PF_PROBLEMI[k]||k;});
   var crea=E('button',{type:'button',class:'btn sm pri','aria-label':'Crea proforma di '+b.progetto,'aria-haspopup':'dialog',on:{click:function(){pf_crea(b);}},text:'Crea proforma'});
-  if(spento||!b.creabile){crea.disabled=true;crea.setAttribute('aria-describedby',spento?'pf-bozze-spento':'pf-bozze-nota');}
+  if(spento){crea.disabled=true;crea.setAttribute('aria-describedby','pf-bozze-spento');}
   return E('tr',{'data-id':b.task_id},[
     E('td',{text:b.progetto}),
     E('td',null,b.cliente?T(b.cliente):E('span',{class:'mut',text:'non letto da ClickUp'})),
@@ -391,9 +392,14 @@ function pf_riga_bozza(b,spento){
     E('td',{class:'n num'},b.valorepf===null||b.valorepf===undefined?E('span',{class:'mut',text:'mancante'}):T(euro2(b.valorepf))),
     E('td',{class:'n num',text:euro2(b.totale)}),
     E('td',null,[puntoBiz(b.attivita),b.attivita_nome||nomeBiz(b.attivita)]),
-    E('td',null,(stato||etichette.length)?E('div',{class:'row w'},(stato?[tag(stato,'verde')]:[]).concat(etichette.map(function(t){return tag(t,'ambra');}))):E('span',{class:'mut',text:'Nessuno'})),
+    E('td',null,etichette.length?E('div',{class:'row w'},etichette.map(function(t){return tag(t,'ambra');})):E('span',{class:'mut',text:'Nessuno'})),
     E('td',null,crea)
   ]);
+}
+/** Progetti "da creare pf" che da qui non si possono creare: nome, motivo e cosa fare in ClickUp. Nessun pulsante. */
+function pf_note_bozze(note){
+  if(!note.length)return [];
+  return [E('p',{class:'mut pf-nota',id:'pf-bozze-altri',text:'Da sistemare in ClickUp:'}),E('ul',{class:'mut pf-altri','aria-labelledby':'pf-bozze-altri'},note.map(function(x){return E('li',{text:x.progetto+': '+x.motivo+'. Cosa fare: '+x.cosa+'.'});}))];
 }
 /** Sezione "Bozze da creare": progetti nello stato "da creare pf" da controllare e avviare. b nullo = la lettura non è riuscita (si dice, con "Riprova"). */
 function pf_disegna_bozze(pg,b,avvisiListe){
@@ -405,25 +411,25 @@ function pf_disegna_bozze(pg,b,avvisiListe){
   var righe=b.bozze||[];
   var testa=E('div',{class:'h'},[titolo,E('span',{class:'sp'}),E('span',{class:'mut',text:righe.length===1?'1 bozza':righe.length+' bozze'})]);
   var avv=spento?[E('p',{class:'err',id:'pf-bozze-spento',role:'status'},[I('allarme'),E('span',null,[E('b',{text:'Flusso proforme spento. '}),'Spegni prima n8n, poi accendi da Impostazioni > Variabili, «@PROFORME_FLUSSO_ATTIVO@».'])])]:[];
-  var nota=E('p',{class:'mut pf-nota',id:'pf-bozze-nota',text:'Servono cliente collegato e pubTrackId.'});
-  if(!righe.length){pg.appendChild(E('div',{class:'card sp0'},[testa].concat(avv).concat([nota,E('p',{class:'mut pf-nota',text:'Nessun progetto è nello stato "da creare pf".'})])));return;}
+  var altri=pf_note_bozze(b.note||[]);
+  if(b.vecchio)avv.push(E('p',{class:'mut',role:'status',text:'ClickUp non risponde: i dati vengono dalla memoria e potrebbero non essere aggiornati.'}));
+  if(!righe.length){pg.appendChild(E('div',{class:'card sp0'},[testa].concat(avv).concat([E('p',{class:'mut pf-nota',text:'Nessuna bozza da creare.'})]).concat(altri)));return;}
   var tab=E('table',{class:'tbl pf-t'},[
     E('caption',{class:'sr',text:'Bozze di proforma da creare'}),
-    E('thead',null,E('tr',null,[['Progetto',0],['Cliente',0],['Firmato per',1],['valorepf',1],['Totale',1],['Attività',0],['Stato e problemi',0],['Azioni',0]].map(function(h){return E('th',{scope:'col',class:h[1]?'n':'',text:h[0]});}))),
+    E('thead',null,E('tr',null,[['Progetto',0],['Cliente',0],['Firmato per',1],['valorepf',1],['Totale',1],['Attività',0],['Problemi',0],['Azioni',0]].map(function(h){return E('th',{scope:'col',class:h[1]?'n':'',text:h[0]});}))),
     E('tbody',null,righe.map(function(x){return pf_riga_bozza(x,spento);}))
   ]);
-  if(b.vecchio)avv.push(E('p',{class:'mut',role:'status',text:'ClickUp non risponde: i dati vengono dalla memoria e potrebbero non essere aggiornati.'}));
-  pg.appendChild(E('div',{class:'card sp0'},[testa].concat(avv).concat([nota,E('div',{class:'scroll pf-scorri',role:'region','aria-label':'Tabella delle bozze da creare',tabindex:'0'},tab)])));
+  pg.appendChild(E('div',{class:'card sp0'},[testa].concat(avv).concat([E('div',{class:'scroll pf-scorri',role:'region','aria-label':'Tabella delle bozze da creare',tabindex:'0'},tab)]).concat(altri)));
 }
 function pf_disegna(d,di,bz){
-  var pg=pagina('Proforme da approvare',[btn('Aggiorna',function(){S.pfFresco=true;carica();},'','riapri','Aggiorna')]);
+  var pg=pagina('Gestione proforme',[btn('Aggiorna',function(){S.pfFresco=true;carica();},'','riapri','Aggiorna')]);
   pf_disegna_approvare(pg,d);
   pf_disegna_bozze(pg,bz,!d.attivo);
   if(di)pf_disegna_email(pg,di);
   else{var c=E('div');pg.appendChild(c);pf_errore(c,{message:'Le email da riprovare non si leggono.'},function(){carica();});}
 }
 function proformePagina(){
-  if(!puo('proforme')){var p0=pagina('Proforme da approvare');p0.appendChild(vuoto('Non disponibile per il tuo ruolo','','lucchetto'));return Promise.resolve();}
+  if(!puo('proforme')){var p0=pagina('Gestione proforme');p0.appendChild(vuoto('Non disponibile per il tuo ruolo','','lucchetto'));return Promise.resolve();}
   // Solo le proforme da approvare si rileggono sempre da ClickUp; il resto viene dalla cache, salvo dopo "Aggiorna".
   var altre=S.pfFresco?{fresco:'1'}:{};
   S.pfFresco=false;
@@ -439,7 +445,7 @@ function proformePagina(){
     });
   }).catch(function(e){
     if(e&&e.dati&&e.dati.rifai_login){riautentica(e.dati);return;} // OTP scaduto (#112): si apre la riautenticazione, non l'errore generico
-    var pg=pagina('Proforme da approvare');
+    var pg=pagina('Gestione proforme');
     var c=E('div');pg.appendChild(c);
     pf_errore(c,e,function(){carica();});
   });

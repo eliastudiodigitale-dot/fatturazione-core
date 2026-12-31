@@ -174,8 +174,8 @@ describe('sorgente', () => {
     expect(PROFORME).not.toMatch(/localStorage|sessionStorage|indexedDB|innerHTML|insertAdjacentHTML/);
   });
   it('è nello script del portale: voce di menu per il solo permesso proforme (con badge), rotta, titolo, comando della palette e badge ogni minuto', () => {
-    expect(S_).toContain("{id:'proforme',nome:'Proforme da approvare',ic:'documento',perm:'proforme',badge:'proforme'}");
-    expect(S_).toContain("proforme:'Proforme da approvare'");
+    expect(S_).toContain("{id:'proforme',nome:'Gestione proforme',ic:'documento',perm:'proforme',badge:'proforme'}");
+    expect(S_).toContain("proforme:'Gestione proforme'");
     expect(S_).toContain("else if(R.sez==='proforme')f=proformePagina;");
     expect(S_).toContain("if(puo('proforme'))p.push(pf_conteggio(opz));");
     expect(S_).toContain("vai('proforme')");
@@ -222,13 +222,13 @@ describe('badge del menu', () => {
   });
 });
 
-describe('pagina Proforme da approvare', () => {
+describe('pagina Gestione proforme', () => {
   it('tabella accessibile: caption, intestazioni di colonna, B#, progetto, cliente, totale, attività, problemi scritti a parole', async () => {
     const t = monta({ risposta: { ...BASE, totale: 2, proforme: [riga('B1'), riga('B2', { cliente: null, totale: 0, problemi: ['email_mancante', 'totale_zero', 'business_non_riconosciuto'] })] } });
     await t.f.proformePagina!();
     const r = t.radice();
     expect(t.richieste).toEqual(['/dashboard/api/proforme/da-approvare?fresco=1', '/dashboard/api/proforme/bozze', '/dashboard/api/proforme/email-da-riprovare']);
-    expect(perTag(r, 'h1')[0]!.textContent).toBe('Proforme da approvare');
+    expect(perTag(r, 'h1')[0]!.textContent).toBe('Gestione proforme');
     const tab = perTag(r, 'table')[0]!;
     expect(perTag(tab, 'caption')[0]!.textContent).toBe('Proforme da approvare');
     const th = perTag(tab, 'th');
@@ -504,6 +504,21 @@ describe('Approva e Rifiuta (P3)', () => {
     expect((perTag(t.finestre.at(-1)!.corpo, 'textarea')[0]! as unknown as { value: string }).value).toBe('Da non perdere');
   });
 
+  it('dall’anteprima aperta in Approva si torna ad Approva con le note; l’anteprima dalla tabella non ha quel pulsante', async () => {
+    const t = await apri('Approva');
+    (perTag(t.finestre[0]!.corpo, 'textarea')[0]! as unknown as { value: string }).value = 'Torno';
+    pulsante(t.finestre[0]!.corpo, 'Apri anteprima').ascolti.click![0]!();
+    const ant = t.finestre.at(-1)!;
+    expect(ant.azioni.map((a) => a.testo)).toEqual(['Chiudi', 'Torna ad Approva']);
+    ant.azioni[1]!.fn!();
+    const approva = t.finestre.at(-1)!;
+    expect(approva.titolo).toBe('Approva la proforma B1');
+    expect((perTag(approva.corpo, 'textarea')[0]! as unknown as { value: string }).value).toBe('Torno');
+    expect(t.chiamate).toEqual([]);
+    perTag(t.radice(), 'button').filter((b) => b.getAttribute('aria-label') === 'Anteprima proforma B1')[0]!.ascolti.click![0]!();
+    expect(t.finestre.at(-1)!.azioni.map((a) => a.testo)).toEqual(['Chiudi']);
+  });
+
   it('finestra sostituita da un’altra: l’esito si dice con un avviso, senza chiudere quella nuova', async () => {
     const t = await apri('Approva');
     t.stato.scrittura = { status: 200, corpo: { numero: '16/2026', email: { esito: 'inviata' } } };
@@ -685,7 +700,7 @@ describe('Email da riprovare (#219)', () => {
 describe('Bozze da creare (#123, #131)', () => {
   const bozza = (id: string, o: Record<string, unknown> = {}) => ({
     task_id: id, progetto: `Lavoro ${id}`, cliente: `Cliente ${id}`, firmato_per: 1000, valorepf: null, totale: 970, attivita: '90158195857', attivita_nome: 'visual',
-    stato: 'da_creare', creabile: true, problemi: [], ...o,
+    problemi: [], ...o,
   });
   const BOZZE = (bozze: unknown[], o: Record<string, unknown> = {}) => ({ ...BASE, totale: bozze.length, bozze, ...o });
   const pulsante = (n: Nodo, testo: string) => perTag(n, 'button').filter((b) => b.textContent === testo)[0]!;
@@ -704,7 +719,7 @@ describe('Bozze da creare (#123, #131)', () => {
     expect(reg.getAttribute('tabindex')).toBe('0');
     const tab = perTag(reg, 'table')[0]!;
     expect(perTag(tab, 'caption')[0]!.textContent).toBe('Bozze di proforma da creare');
-    expect(perTag(tab, 'th').map((x) => x.textContent)).toEqual(['Progetto', 'Cliente', 'Firmato per', 'valorepf', 'Totale', 'Attività', 'Stato e problemi', 'Azioni']);
+    expect(perTag(tab, 'th').map((x) => x.textContent)).toEqual(['Progetto', 'Cliente', 'Firmato per', 'valorepf', 'Totale', 'Attività', 'Problemi', 'Azioni']);
     expect(perTag(tab, 'th').every((x) => x.getAttribute('scope') === 'col')).toBe(true);
     expect(perTag(tab, 'tbody')[0]!.figli).toHaveLength(2);
     const riga1 = perTag(tab, 'tr')[1]!.textContent;
@@ -765,15 +780,19 @@ describe('Bozze da creare (#123, #131)', () => {
     expect(spiega.textContent).toContain('«Proforme dal portale»');
   });
 
-  it('bozza già richiesta o con problemi bloccanti: pulsante disattivato con la spiegazione, problemi scritti a parole', async () => {
-    const t = await apri({ bozze: BOZZE([bozza('b1', { stato: 'gia_richiesta', creabile: false }), bozza('b2', { creabile: false, problemi: ['cliente_mancante', 'pubtrackid_mancante'] })]) });
-    expect(crea(t, 'b1').disabled).toBe(true);
-    expect(crea(t, 'b1').getAttribute('aria-describedby')).toBe('pf-bozze-nota');
-    expect(crea(t, 'b2').disabled).toBe(true);
+  it('i progetti a metà stanno sotto la tabella, con motivo e cosa fare, senza righe né pulsanti; il conteggio conta solo le bozze', async () => {
+    const note = [{ task_id: 'r2', progetto: 'Lavoro r2', motivo: 'ha la spunta «pf-creata» ma qui non c’è una sua proforma', cosa: 'togli la spunta «pf-creata»' }];
+    const t = await apri({ bozze: BOZZE([bozza('b1')], { note }) });
     const testo = t.radice().textContent;
-    expect(testo).toContain('Già tra le proforme da approvare');
-    expect(testo).toContain('Cliente non collegato');
-    expect(testo).toContain('pubTrackId mancante');
+    expect(testo).toContain('1 bozza');
+    expect(testo).toContain('Da sistemare in ClickUp:');
+    expect(testo).toContain('Lavoro r2: ha la spunta «pf-creata» ma qui non c’è una sua proforma. Cosa fare: togli la spunta «pf-creata».');
+    expect(crea(t, 'r2')).toBeUndefined();
+    expect(perTag(t.radice(), 'button').filter((b) => b.textContent === 'Crea proforma')).toHaveLength(1);
+
+    const sole = await apri({ bozze: BOZZE([], { note }) });
+    expect(sole.radice().textContent).toContain('Nessuna bozza da creare.');
+    expect(sole.radice().textContent).toContain('Lavoro r2');
   });
 
   it('errori: OTP scaduto apre il popup; ClickUp giù resta nella finestra e si può riprovare; 409 aggiorna l’elenco', async () => {
@@ -808,7 +827,7 @@ describe('Bozze da creare (#123, #131)', () => {
 
   it('nessuna bozza: messaggio vuoto; lettura delle bozze non riuscita: errore con Riprova, le altre tabelle restano', async () => {
     const vuota = await apri({ bozze: BOZZE([]) });
-    expect(vuota.radice().textContent).toContain('Nessun progetto è nello stato "da creare pf"');
+    expect(vuota.radice().textContent).toContain('Nessuna bozza da creare.');
     expect(perTag(vuota.radice(), 'table')).toHaveLength(0);
     const guasta = monta({ risposta: { ...BASE, totale: 1, proforme: [riga('B1')] }, bozze: {}, statoBozze: 502 });
     await guasta.f.proformePagina!();

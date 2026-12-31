@@ -500,16 +500,42 @@ describe('ClickUp, cache, log e DB', () => {
     expect(righe.join('')).toContain('clickup_non_disponibile');
     await a.close();
   });
-  it('il progetto, le sottotask e la scheda cliente si leggono ogni volta (mai dalla cache) e non restano in cache; corsia interattiva', async () => {
+  it('la prima volta si legge tutto; riaprendo basta una lettura fresca del progetto; niente resta nella cache del portale; corsia interattiva', async () => {
     const finto = scenario();
     const lette = contaLetture(finto);
     const { app: a, cache } = await ok({ clickup: finto });
     await a.inject({ method: 'GET', url: ANT('p1'), headers: OWNER });
-    expect(lette).toEqual(['p1', 's1', 's2', 's3', 'cli-rossi']);
+    // Le letture indipendenti partono insieme: conta quali, non l'ordine.
+    expect([...lette].sort()).toEqual(['cli-rossi', 'p1', 's1', 's2', 's3']);
     await a.inject({ method: 'GET', url: ANT('p1'), headers: OWNER });
-    expect(lette).toHaveLength(10); // di nuovo: nessuna cache
+    expect(lette.slice(5)).toEqual(['p1']); // la copia: solo il controllo del progetto
+    modifica(finto, LISTA, 'p1', (t) => (t.nome = `${t.nome} bis`));
+    const dopo = await a.inject({ method: 'GET', url: ANT('p1'), headers: OWNER });
+    expect(dopo.statusCode).toBe(200);
+    expect(lette.slice(6).sort()).toEqual(['cli-rossi', 'p1', 's1', 's2', 's3']); // progetto cambiato: si rigenera
     for (const id of ['p1', 's1', 's3', 'c1', 'cli-rossi']) expect(cache!.sbircia(`task:${id}`), id).toBeUndefined();
     expect(finto.perCategoria.background).toBe(0);
+    await a.close();
+  });
+  it('la copia riaperta ha il nonce della risposta, mai quello di prima; il risultato è identico nel resto', async () => {
+    const lette: string[][] = [];
+    const finto = scenario();
+    const conta = contaLetture(finto);
+    const { app: a } = await ok({ clickup: finto });
+    const apri = async () => {
+      const r = await a.inject({ method: 'GET', url: ANT('p1'), headers: OWNER });
+      lette.push([...conta]);
+      const nonce = /style-src 'nonce-([^']+)'/.exec(String(r.headers['content-security-policy']))![1]!;
+      return { nonce, html: r.body };
+    };
+    const uno = await apri();
+    const due = await apri();
+    expect(lette[1]!.length - lette[0]!.length).toBe(1);
+    expect(due.nonce).not.toBe(uno.nonce);
+    expect(due.html).toContain(`nonce="${due.nonce}"`);
+    expect(due.html).not.toContain(uno.nonce);
+    expect(due.html).not.toContain('NONCE');
+    expect(due.html.replaceAll(due.nonce, uno.nonce)).toBe(uno.html);
     await a.close();
   });
   it('nessun dato del cliente nel DB, nei log o su Telegram, né per un’anteprima riuscita né per una rifiutata', async () => {

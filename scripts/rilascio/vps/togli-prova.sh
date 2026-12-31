@@ -14,6 +14,8 @@ SPENTO=0
 SCRIVENDO=0       # 1 = il Job che cancella è in ballo
 NON_RIACCENDERE=0 # 1 = quel Job può ancora cancellare: il servizio resta fermo
 
+DOPO="In ClickUp, sul progetto di test, togli «pf-creata» (e «proforma» se spuntata) e rimettilo in «da creare pf»."
+
 uso() { echo "uso: bash $0 <anno> <numero proforma> [numero fattura] [numero nota di credito, solo con la fattura]  |  bash $0 esito"; exit 1; }
 argomenti() {
   ANNO="${1:-}"
@@ -164,9 +166,11 @@ esegui() {
     esito "ESITO: PARZIALE $OP $TAG: documenti tolti e verificati, ma il servizio non risulta pronto. Controlla dal Mac con scripts/rilascio/verifica.sh." 3
   fi
   if [ "$NC" = 0 ]; then
-    esito "ESITO: OK togli-prova: tolta la proforma $PF/$ANNO$([ "$FT" = 0 ] || echo " e la fattura $FT/$ANNO"). La prossima proforma sarà la $PF$([ "$FT" = 0 ] || echo ", la prossima fattura la $FT")." 0
+    esito "ESITO: OK togli-prova: tolta la proforma $PF/$ANNO$([ "$FT" = 0 ] || echo " e la fattura $FT/$ANNO"). La prossima proforma sarà la $PF$([ "$FT" = 0 ] || echo ", la prossima fattura la $FT").
+$DOPO" 0
   fi
-  esito "ESITO: OK togli-prova: tolte la proforma $PF/$ANNO, la fattura $FT/$ANNO e la nota di credito $NC/$ANNO. La prossima proforma sarà la $PF, la prossima fattura la $FT, la prossima nota di credito la $NC." 0
+  esito "ESITO: OK togli-prova: tolte la proforma $PF/$ANNO, la fattura $FT/$ANNO e la nota di credito $NC/$ANNO. La prossima proforma sarà la $PF, la prossima fattura la $FT, la prossima nota di credito la $NC.
+$DOPO" 0
 }
 
 case "${1:-}" in

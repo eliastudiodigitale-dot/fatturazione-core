@@ -551,6 +551,46 @@ describe('guasti dopo la riserva: il numero resta e il clic successivo riprende'
     await m.app.close();
   });
 
+  it('scritture in parallelo: se un collegamento fallisce gli altri si aspettano, ma né «pf-creata» né la casella «proforma» si toccano', async () => {
+    const m = await monta();
+    m.finto.faiFallire = (op, a) => (op === 'collega' && a.campoId === 'f-rel' ? new ErroreClickUp(503, 'giù') : undefined);
+    expect((await approva(m)).statusCode).toBe(502);
+    expect(campiDi(m.finto, 'p1')).toEqual([]);
+    expect((await documenti())[0]!.stato).toBe('riservato');
+    m.finto.faiFallire = undefined;
+    expect((await approva(m)).statusCode).toBe(200);
+    // La casella proforma si toglie per ultima, dopo pf-creata.
+    expect(campiDi(m.finto, 'p1').map((x) => [x.campoId, x.valore])).toEqual([['f-pfc', true], ['f-pf', false]]);
+    expect(await contatore()).toBe(1);
+    await m.app.close();
+  });
+
+  it('se «pf-creata» fallisce la casella «proforma» resta: il progetto non sparisce e il clic dopo riprende con lo stesso numero', async () => {
+    const m = await monta();
+    m.finto.faiFallire = (op, a) => (op === 'campo' && a.campoId === 'f-pfc' ? new ErroreClickUp(503, 'giù') : undefined);
+    expect((await approva(m)).statusCode).toBe(502);
+    expect(campiDi(m.finto, 'p1')).toEqual([]);
+    await m.app.close();
+  });
+
+  it('nel log i tempi per passo di anteprima e Approva: solo fasi e conteggi, mai nomi, importi, email o id del cliente; dopo Approva la copia dell’anteprima è scartata', async () => {
+    const { logger, righe } = logCatturato();
+    const m = await monta({ logger });
+    const anteprima = () => m.app.inject({ method: 'GET', url: `${P}/p1/anteprima`, headers: OWNER });
+    const prima = transitoProcesso.dimensione;
+    expect((await anteprima()).statusCode).toBe(200);
+    expect(transitoProcesso.dimensione).toBe(prima + 1);
+    expect((await anteprima()).statusCode).toBe(200);
+    expect((await approva(m)).statusCode).toBe(200);
+    expect(transitoProcesso.leggi(`anteprima|p1|owner`)).toBeUndefined();
+    const tempi = righe.flatMap((r) => r.split('\n')).filter((r) => r.includes('"proforma_tempi"')).map((r) => JSON.parse(r) as Record<string, unknown>);
+    expect(tempi.map((t) => [t.tipo, t.esito, t.memoria])).toEqual([['anteprima', 'ok', false], ['anteprima', 'ok', true], ['approva', 'ok', false]]);
+    for (const t of tempi) for (const k of ['ms', 'richieste', 'attesa_ms', 'clickup_ms', 'gotenberg_ms', 'brevo_ms']) expect(typeof t[k], k).toBe('number');
+    expect(Object.keys(tempi[2]!.fasi as object)).toEqual(expect.arrayContaining(['letture', 'numero', 'pdf', 'task', 'collegamenti', 'email']));
+    for (const t of tempi) for (const s of SENSIBILI) expect(JSON.stringify(t), s).not.toContain(s);
+    await m.app.close();
+  });
+
   it('processo interrotto subito dopo la creazione della task (conferma persa): nessun doppione al clic successivo', async () => {
     const m = await monta();
     m.finto.crashDopoCreazione = true;
@@ -796,6 +836,47 @@ describe('nessun dato dei clienti fuori da ClickUp', () => {
     const tutto = [await tuttoIlDb(), righe.join('\n'), JSON.stringify(m.notif.lista)].join('\n');
     for (const s of SENSIBILI) expect(tutto, s).not.toContain(s);
     expect(righe.join('\n')).toContain('proforma_approvata');
+    await m.app.close();
+  });
+});
+
+describe('impronta dell’anteprima tenuta dal servizio (#105)', () => {
+  const anteprima = (m: Montato, headers: Record<string, string> = OWNER) => m.app.inject({ method: 'GET', url: `${P}/p1/anteprima`, headers });
+  const cambiaIndirizzo = (m: Montato) => {
+    m.finto.crm.get(CLIENTI)!.find((c) => c.id === 'cli-rossi')!.campi!['c-ind'] = 'Via Nuova 9, Milano';
+  };
+
+  it('Approva senza impronta dopo un’anteprima vista: vale quella vista da quell’utente per quel progetto', async () => {
+    const m = await monta();
+    expect((await anteprima(m)).statusCode).toBe(200);
+    cambiaIndirizzo(m);
+    const r = await approva(m);
+    expect(r.statusCode).toBe(409);
+    expect(r.json().codice).toBe('cambiata_dopo_anteprima');
+    expect(await contatore()).toBeUndefined();
+    // Chi non ha visto nessuna anteprima approva come prima (#224).
+    const altro = await approva(m, 'p1', cookie(['owner'], null, 'owner-2'));
+    expect(altro.statusCode, altro.body).toBe(200);
+    await m.app.close();
+  });
+
+  it('scheda cliente cambiata entro i 4 minuti: anteprima dalla copia, Approva 409 senza numero, copia scartata e riapertura rigenerata', async () => {
+    const m = await monta();
+    expect((await anteprima(m)).body).toContain('Via Rossi 7');
+    cambiaIndirizzo(m);
+    const dallaCopia = await anteprima(m);
+    expect(dallaCopia.body).toContain('Via Rossi 7');
+    const { impronta } = (await m.app.inject({ method: 'GET', url: `${P}/p1/anteprima/avviso`, headers: OWNER })).json();
+    const r = await m.app.inject({ method: 'POST', url: `${P}/p1/approva`, headers: OWNER, payload: { impronta } });
+    expect(r.statusCode).toBe(409);
+    expect(r.json().codice).toBe('cambiata_dopo_anteprima');
+    expect(await contatore()).toBeUndefined();
+    expect(await documenti()).toEqual([]);
+    const rigenerata = await anteprima(m);
+    expect(rigenerata.body).toContain('Via Nuova 9');
+    expect(rigenerata.body).not.toContain('Via Rossi 7');
+    const ok = await approva(m);
+    expect(ok.statusCode, ok.body).toBe(200);
     await m.app.close();
   });
 });

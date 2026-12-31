@@ -17,9 +17,11 @@ import { ErroreCodaClickUpPiena } from './clickup.js';
 import { guasto, testoDi } from './clienti-documenti.js';
 import type { ProformeConfig } from './config.js';
 import { leggiProformeDaApprovare, type EsitoLista, type FonteProforme, type ProformaDaApprovare } from './proforme-da-approvare.js';
-import { creaProformaDaBozza, leggiBozzeDaCreare, type BozzaProforma, type EsitoCreaProforma } from './proforme-bozze.js';
+import { creaProformaDaBozza, leggiBozzeDaCreare, proformeVive, type BozzaProforma, type NotaBozza, type EsitoCreaProforma } from './proforme-bozze.js';
 import { anteprimaProforma } from './proforma-anteprima.js';
 import { escapeHtml } from './proforma-html.js';
+import { MemoriaAnteprime } from './proforma-memoria.js';
+import { conTempi, nuoviTempi, riepilogoTempi, segnaFase, type Tempi } from './tempi.js';
 import { obj, testoOVuoto } from './api-comune.js';
 import { creaClienteEmail } from './email-brevo.js';
 import { approvaEInvia, elencaDaRiprovare, riprovaEmail, type EmailDaRiprovare, type RichiestaRiprova } from './proforma-invio.js';
@@ -104,6 +106,8 @@ export interface RispostaBozze {
   configurato: boolean;
   totale: number;
   bozze: BozzaProforma[];
+  /** Progetti "da creare pf" che da qui non si possono creare, con il perché e cosa fare. */
+  note: NotaBozza[];
   liste: EsitoLista[];
   vecchio: boolean;
 }
@@ -135,27 +139,33 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
   app.get(`${P}/bozze`, { preHandler: lettura }, async (req, reply): Promise<RispostaBozze> => {
     accesso(req);
     reply.header('Cache-Control', 'no-store');
-    if (!deps.clickup || cfg.liste.length === 0) return { attivo: cfg.attivo, configurato: false, totale: 0, bozze: [], liste: [], vecchio: false };
+    if (!deps.clickup || cfg.liste.length === 0) return { attivo: cfg.attivo, configurato: false, totale: 0, bozze: [], note: [], liste: [], vecchio: false };
     rinfresca(req, listeProgetti());
-    const r = await leggiBozzeDaCreare(fonteDaPortale(deps.clickup), cfg.liste, { verificaBusiness: true });
-    return { attivo: cfg.attivo, configurato: true, totale: r.bozze.length, bozze: r.bozze, liste: r.liste, vecchio: r.vecchio };
+    const r = await leggiBozzeDaCreare(fonteDaPortale(deps.clickup), cfg.liste, (ids) => proformeVive(deps.pool, ids), { verificaBusiness: true });
+    return { attivo: cfg.attivo, configurato: true, totale: r.bozze.length, bozze: r.bozze, note: r.note, liste: r.liste, vecchio: r.vecchio };
   });
 
   const ctxEmissione = contestoEmissione(deps.cfg, deps.transito);
   const avanzamento = creaAvanzamento();
-  // Dell'ultima anteprima, fuori dal documento (che resta identico al PDF): l'avviso non bloccante (#193) e l'impronta di ciò che si è visto. In RAM.
+  // Dell'ultima anteprima, fuori dal documento (che resta identico al PDF): l'avviso non bloccante (#193) e l'impronta di ciò che si è visto. In RAM,
+  // per utente e progetto: chi approva confronta ciò che ha visto lui.
   const viste = new Map<string, { avviso: string | null; impronta: string | null }>();
+  const chiaveVista = (sub: string, taskId: string) => `${sub}|${taskId}`;
+  const memoria = new MemoriaAnteprime(ctxEmissione.transito);
+  /** Tempi per passo: solo numeri e nomi delle fasi, mai nomi, importi, email o id del cliente. */
+  const logTempi = (req: Parameters<typeof ctx>[0], tipo: 'anteprima' | 'approva', t: Tempi, ok: boolean, daMemoria: boolean) =>
+    req.log.info({ evento: 'proforma_tempi', tipo, esito: ok ? 'ok' : 'errore', memoria: daMemoria, ...riepilogoTempi(t) }, 'proforma: tempi');
   app.get<{ Params: { taskId: string } }>(
     `${P}/:taskId/anteprima/avviso`,
     { preHandler: lettura, schema: { params: obj({ taskId: taskIdSchema }, ['taskId']) } },
     async (req, reply) => {
       accesso(req);
       reply.header('Cache-Control', 'no-store');
-      return viste.get(req.params.taskId) ?? { avviso: null, impronta: null };
+      return viste.get(chiaveVista(ctx(req).s.sub, req.params.taskId)) ?? { avviso: null, impronta: null };
     },
   );
 
-  // Anteprima (P2): lo stesso HTML del PDF, generato in RAM a ogni richiesta, mai salvato. GET senza effetti: serve come `src` dell'iframe. Solo task che risultano
+  // Anteprima (P2): lo stesso HTML del PDF, generato in RAM e riaperto dalla copia cifrata per pochi minuti, mai salvato. GET senza effetti: serve come `src` dell'iframe. Solo task che risultano
   // nell'elenco da approvare. Chi chiede JSON (Accept: application/json) riceve l'errore come JSON { errore, messaggio }, gli altri una pagina d'errore leggibile.
   app.get<{ Params: { taskId: string } }>(
     `${P}/:taskId/anteprima`,
@@ -170,16 +180,23 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
         if (json) return reply.code(stato).header('Cache-Control', 'no-store').send({ errore: codice, messaggio, ...(mancanti ? { mancanti } : {}) });
         return reply.code(stato).headers(intestazioni).send(paginaErrore(nonce, messaggio, codice, mancanti));
       };
-      viste.delete(req.params.taskId);
+      const sub = ctx(req).s.sub;
+      viste.delete(chiaveVista(sub, req.params.taskId));
       if (!deps.clickup) return fallimento(409, 'flusso_non_attivo', 'ClickUp non è configurato: il flusso proforme non può funzionare.');
       let esito;
       avanzamento.azzera(req.params.taskId);
       avanzamento.passo(req.params.taskId, 'anteprima', 'letture');
+      const tempi = nuoviTempi('letture');
+      const clickup = deps.clickup;
       try {
-        esito = await anteprimaProforma({ portale: deps.clickup, fonte: fonteDaPortale(deps.clickup, { conNomeCliente: false }), pool: deps.pool, cfg: deps.cfg, notif: deps.notif, chiave: ctxEmissione.chiave, log: req.log }, req.params.taskId, { nonce });
+        esito = await conTempi(tempi, () =>
+          anteprimaProforma({ portale: clickup, fonte: fonteDaPortale(clickup, { conNomeCliente: false }), pool: deps.pool, cfg: deps.cfg, notif: deps.notif, chiave: ctxEmissione.chiave, log: req.log, memoria }, req.params.taskId, { nonce, sub }),
+        );
+        logTempi(req, 'anteprima', tempi, esito.ok, esito.ok && esito.memoria === true);
         avanzamento.fine(req.params.taskId, 'anteprima', { ok: esito.ok, ...(esito.ok ? {} : { codice: esito.codice }) });
       } catch (e) {
         avanzamento.fine(req.params.taskId, 'anteprima', { ok: false, codice: 'errore' });
+        logTempi(req, 'anteprima', tempi, false, false);
         // ClickUp non risponde (502) o coda piena (503): lo stesso esito del resto del portale, ma leggibile dentro l'iframe.
         const stato = e instanceof ErroreClickUpNonDisponibile ? 502 : e instanceof ErroreCodaClickUpPiena ? 503 : 0;
         if (!stato) throw e;
@@ -188,7 +205,7 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
       }
       if (!esito.ok) return fallimento(esito.stato, esito.codice, esito.messaggio, esito.mancanti);
       if (viste.size >= 200) viste.clear();
-      viste.set(req.params.taskId, { avviso: esito.avviso ?? null, impronta: esito.impronta ?? null });
+      viste.set(chiaveVista(sub, req.params.taskId), { avviso: esito.avviso ?? null, impronta: esito.impronta ?? null });
       // Nel log solo il fatto (mai nomi, importi o id del cliente).
       req.log.info({ evento: 'proforma_anteprima' }, 'anteprima proforma generata');
       return reply.code(200).headers(intestazioni).send(esito.html);
@@ -255,18 +272,26 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
       let cominciato = false;
       let numeroVisto: string | undefined;
       avanzamento.azzera(id);
+      const tempi = nuoviTempi('letture');
       const passo: DepsApprovazione['passo'] = (fase, numero) => {
         cominciato = true;
         numeroVisto = numero ?? numeroVisto;
+        segnaFase(fase, tempi);
         avanzamento.passo(id, 'approva', fase, numero);
       };
       let r;
       try {
-        r = await approvaEInvia({ ...depsApprovazione(req), email: clienteEmail(req), passo }, id, richiedente(req), { note: req.body?.note, impronta: req.body?.impronta });
+        r = await conTempi(tempi, () => approvaEInvia({ ...depsApprovazione(req), email: clienteEmail(req), passo }, id, richiedente(req), { note: req.body?.note, impronta: req.body?.impronta ?? viste.get(chiaveVista(ctx(req).s.sub, id))?.impronta ?? undefined }));
       } catch (e) {
+        logTempi(req, 'approva', tempi, false, false);
+        // Il progetto non è più quello visto: la copia dell'anteprima non vale più.
+        if (e instanceof ErroreCrm && e.extra?.codice === 'cambiata_dopo_anteprima') memoria.togli(id);
         if (cominciato) avanzamento.fine(id, 'approva', { ok: false, ...(numeroVisto ? { numero: numeroVisto } : {}), codice: e instanceof ErroreCrm ? String(e.extra?.codice ?? 'errore') : 'errore' });
         throw e;
       }
+      memoria.togli(id);
+      viste.delete(chiaveVista(ctx(req).s.sub, id));
+      logTempi(req, 'approva', tempi, true, false);
       avanzamento.fine(id, 'approva', { ok: true, numero: r.numero, email: r.email.esito });
       // Nel log solo numero, anno ed esito (mai nomi, importi, email, note o id del cliente).
       req.log.info({ evento: 'proforma_approvata', numero: r.numero, ripresa: r.ripresa, email: r.email.esito }, 'proforma approvata dal portale');
@@ -293,6 +318,8 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
       const no = preparaScrittura(req, reply, 'rifiutare le proforme');
       if (no) return no;
       const r = await rifiutaProforma(depsApprovazione(req), req.params.taskId, richiedente(req));
+      memoria.togli(req.params.taskId);
+      viste.delete(chiaveVista(ctx(req).s.sub, req.params.taskId));
       req.log.info({ evento: 'proforma_rifiutata' }, 'proforma rifiutata dal portale');
       reply.header('Cache-Control', 'no-store');
       return r;

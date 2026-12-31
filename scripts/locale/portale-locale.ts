@@ -150,7 +150,7 @@ async function datiCruscotto() {
 // ------------------------------------------------------------------ avvio
 const seminato = await datiDiEsempio();
 const seminatoHome = await datiCruscotto();
-// ClickUp vero in sola lettura (#148): stesso client della produzione (quota 40/min, raffica 8) con `soloLettura`; Brevo e Gotenberg finti, nessun lavoro periodico.
+// ClickUp vero in sola lettura (#148): stesso client della produzione (quota 40/min, raffica 20) con `soloLettura`; Brevo e Gotenberg finti, nessun lavoro periodico.
 const clickupVero =
   CLICKUP_VERO && cfg.clickup
     ? creaClickUp({ token: cfg.clickup.token, apiUrl: cfg.clickup.apiUrl, rpm: cfg.clickup.rpm, raffica: cfg.clickup.raffica, campi: cfg.clickup.campi, soloLettura: true })

@@ -30,7 +30,7 @@ Il token:
 | PDF (Gotenberg) | finto: PDF segnaposto |
 | Login | locale, senza Keycloak (come `npm run locale`) |
 
-Liste e campi sono gli id reali della ConfigMap di `k8s/app.yaml` (un test li confronta). Quota ClickUp come in produzione: 40 richieste al minuto, raffica 8 (#29; il token è condiviso, tetto di 100 al minuto). Se la quota si esaurisce le schermate rallentano o danno 503 `clickup_coda_piena`.
+Liste e campi sono gli id reali della ConfigMap di `k8s/app.yaml` (un test li confronta). Quota ClickUp come in produzione: 40 richieste al minuto, raffica 20 (#29; il token è condiviso, tetto di 100 al minuto). Se la quota si esaurisce le schermate rallentano o danno 503 `clickup_coda_piena`.
 
 ## Cosa è bloccato
 

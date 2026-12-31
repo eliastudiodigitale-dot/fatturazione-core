@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Rilascio, parte del Mac (#23, #208). Un comando:
-#   cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/mac.sh 0.2.7
+#   cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/mac.sh 0.2.8
 # Controlla il commit, fa test e build, costruisce l'immagine e carica sul VPS (utente elia, senza sudo) in una sola cartella immagine, script,
 # verifiche e manifest con le impronte SHA-256. NON cambia nulla di ciò che gira. Alla fine stampa il comando da lanciare sul VPS da root.
 # Si usano solo i file del commit HEAD, che deve essere uguale a origin/main.
-#   scripts/rilascio/mac.sh 0.2.7 invia    solo se è caduto il caricamento: ricarica il pacchetto con l'immagine già costruita da HEAD, senza test
+#   scripts/rilascio/mac.sh 0.2.8 invia    solo se è caduto il caricamento: ricarica il pacchetto con l'immagine già costruita da HEAD, senza test
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 TAG="${1:-}"
@@ -71,7 +71,7 @@ F="$R/scripts/rilascio"
 mkdir "$P/sql" "$P/k8s"
 printf '%s\n' "$TAG" > "$P/VERSIONE"
 printf '%s\n' "$COMMIT" > "$P/COMMIT"
-cp "$F/vps/comune.sh" "$F/vps/rilascio.sh" "$F/vps/ritorno.sh" "$F/vps/pulizia.sh" "$F/vps/togli-prova.sh" "$P/"
+cp "$F/vps/comune.sh" "$F/vps/rilascio.sh" "$F/vps/ritorno.sh" "$F/vps/pulizia.sh" "$F/vps/togli-prova.sh" "$F/vps/tempi-proforme.sh" "$P/"
 cp "$R/scripts/vps/togli-chiavi-server.sh" "$P/"
 cp -R "$R/scripts/vps/keycloak-tema" "$P/keycloak-tema"
 cp -R "$R/scripts/vps/keycloak-otp" "$P/keycloak-otp"

@@ -2,14 +2,17 @@
 // Passi: (1) il progetto deve essere nell'elenco da approvare; (2) dati dello studio completi, altrimenti niente (fail closed, #4); (3) il progetto e le sue
 // sottotask si rileggono da ClickUp al momento, senza cache; (4) righe dalle sottotask "done" e totale da valorepf (#193), con fail closed (#105.4);
 // (5) i dati del cliente dalla scheda in CLIENTI, letta al momento; (6) htmlProforma.
-// Niente viene salvato: né nel DB, né nei log, né su disco, né in cache (#59, #74, #97). Nei log e negli avvisi finiscono solo codici di problema e id di
+// Niente viene salvato nel DB, nei log o su disco (#59, #74, #97): solo la copia cifrata in RAM per riaprire l'anteprima (src/proforma-memoria.ts). Nei log e negli avvisi finiscono solo codici di problema e id di
 // task, mai nomi, importi o altri dati del cliente. Il numero è quello provvisorio dell'elenco (B1, B2…): il numero reale lo assegna l'approvazione (P3).
 import { createHmac } from 'node:crypto';
 import type { Config } from './config.js';
 import type { Interrogabile } from './db.js';
 import type { Notificatore } from './notifiche.js';
+import { aGruppi, insieme, presto } from './insieme.js';
+import { firmaProgetto, firmaStudio, segnaposto, type MemoriaAnteprime } from './proforma-memoria.js';
+import { segnaFase } from './tempi.js';
 import { campiAffidabili as campiClienteAffidabili, scopriCampiCliente, type ChiaveCampoCliente } from './clickup-campi.js';
-import { ErroreClickUp, type SottotaskLetta, type TaskCrm, type TaskDettaglio } from './clickup.js';
+import { ErroreClickUp, PARALLELE, type SottotaskLetta, type TaskCrm, type TaskDettaglio } from './clickup.js';
 import { clickUpNonDisponibile, type PortaleClickUp } from './clickup-cache.js';
 import { htmlProforma, type ClienteProforma, type RigaProforma, type TotaliProforma } from './proforma-html.js';
 import { figliDiretti, ProblemaProforma, righeETotali, sottotaskSecondoLivello, totaliProgetto, MAX_SOTTOTASK_LIVELLO2, type CodiceProblemaProforma, type Livello2, type RisultatoRighe } from './proforma-righe.js';
@@ -26,7 +29,7 @@ export type CodiceAnteprima =
   | 'cliente_campi_non_affidabili';
 
 /** `avviso`: non blocca e non sta nel documento. */
-export type EsitoAnteprima = { ok: true; html: string; avviso?: string; /** Impronta di ciò che si vede (con `chiave`). */ impronta?: string } | { ok: false; stato: 404 | 409 | 422; codice: CodiceAnteprima; messaggio: string; mancanti?: string[] };
+export type EsitoAnteprima = { ok: true; html: string; avviso?: string; /** Impronta di ciò che si vede (con `chiave`). */ impronta?: string; /** Vero se è la copia già generata. */ memoria?: boolean } | { ok: false; stato: 404 | 409 | 422; codice: CodiceAnteprima; messaggio: string; mancanti?: string[] };
 
 export const MESSAGGI: Record<CodiceAnteprima, { stato: 404 | 409 | 422; testo: string }> = {
   flusso_non_attivo: { stato: 409, testo: 'Il flusso proforme è spento o non configurato (Impostazioni > Variabili).' },
@@ -59,6 +62,8 @@ export interface DepsAnteprima {
   chiave?: Buffer;
   /** Solo conteggi e codici: mai nomi o importi. */
   log?: LogRighe;
+  /** Copie cifrate delle anteprime per utente e progetto: senza, si rigenera sempre. Approva non le usa mai. */
+  memoria?: MemoriaAnteprime;
 }
 
 /**
@@ -99,11 +104,14 @@ export async function leggiCliente(portale: PortaleClickUp, crm: Config['crm'], 
   if (!crm?.clientiListId) throw new ProblemaCliente('cliente_non_leggibile');
   const voluti: ChiaveCampoCliente[] = opz.conEmail ? [...CAMPI_CLIENTE, 'email'] : CAMPI_CLIENTE;
   const necessari: ChiaveCampoCliente[] = opz.conEmail ? [...CAMPI_CLIENTE_NECESSARI, 'email'] : CAMPI_CLIENTE_NECESSARI;
-  const { ids, scartati } = campiClienteAffidabili(await scopriCampiCliente(portale, crm), voluti);
+  // Campi e scheda si leggono insieme; l'ordine degli errori resta quello di prima: prima i campi.
+  const lettiCampi = presto(scopriCampiCliente(portale, crm));
+  const lettaScheda = presto(portale.taskDiretta(clienteId));
+  const { ids, scartati } = campiClienteAffidabili(await lettiCampi(), voluti);
   if (scartati.some((s) => necessari.includes(s.campo))) throw new ProblemaCliente('cliente_campi_non_affidabili');
   let scheda: TaskDettaglio;
   try {
-    scheda = await portale.taskDiretta(clienteId);
+    scheda = await lettaScheda();
   } catch (e) {
     if (e instanceof ErroreClickUp && e.status >= 400 && e.status < 500 && e.status !== 429) throw new ProblemaCliente('cliente_non_leggibile');
     throw e;
@@ -160,40 +168,44 @@ function daInsieme(progetto: TaskDettaglio, c: TaskCrm, insieme: Map<string, Sot
   return { task: { ...c, descrizione: t!.descrizione, lista: progetto.lista, archiviata: false, sottotask: [] }, figli };
 }
 
+/** Ciò che si vede già dal progetto, prima di leggere altro (sottotask e cliente): totali leggibili e sottotask entro il tetto. */
+export function controllaProgetto(progetto: TaskDettaglio, { ids, doppi }: Pick<CampiProgetto, 'ids' | 'doppi'>): TaskCrm[] {
+  totaliProgetto(progetto, ids, doppi);
+  const sotto = sottotaskSecondoLivello(progetto);
+  if (sotto.length > MAX_SOTTOTASK_LIVELLO2) throw new ProblemaProforma('troppe_sottotask');
+  return sotto;
+}
+
 /**
  * Righe e totali del progetto. Le sottotask di 2° livello si prendono dalla lettura del progetto e da quella d'insieme (`sottotaskDi`); quando una
  * delle due non basta a fidarsi (mancanze o differenze, anche nei figli) quella sottotask si rilegge da sola, come sempre. Nessuna cache.
  * Lancia ProblemaProforma (fail closed, #105.4); i guasti di ClickUp risalgono come eccezioni.
  */
 export async function leggiRighe(portale: PortaleClickUp, progetto: TaskDettaglio, { ids, doppi }: Pick<CampiProgetto, 'ids' | 'doppi'>, log?: LogRighe): Promise<RisultatoRighe> {
-  totaliProgetto(progetto, ids, doppi);
-  const sotto = sottotaskSecondoLivello(progetto);
-  if (sotto.length > MAX_SOTTOTASK_LIVELLO2) throw new ProblemaProforma('troppe_sottotask');
+  const sotto = controllaProgetto(progetto, { ids, doppi });
   const idLivello2 = new Set(sotto.map((t) => t.id));
   if (progetto.sottotask.some((t) => t.parent !== null && idLivello2.has(t.parent))) portale.segnaLivelliProvati();
-  let insieme: Map<string, SottotaskLetta> | undefined;
+  let lettura: Map<string, SottotaskLetta> | undefined;
   let senza: MotivoSingola = 'livelli_non_provati';
   if (sotto.length > 0 && portale.livelliProvati()) {
     try {
-      insieme = new Map((await portale.sottotaskDi(progetto.id)).map((t) => [t.id, t]));
+      lettura = new Map((await portale.sottotaskDi(progetto.id)).map((t) => [t.id, t]));
     } catch (e) {
       // Un rifiuto o una forma inattesa: si legge tutto una per una. ClickUp che non risponde è un errore, non un ripiego.
       if (!(e instanceof ErroreClickUp) || clickUpNonDisponibile(e)) throw e;
       senza = 'insieme_non_leggibile';
     }
   }
-  const livello2: Livello2[] = [];
   const singole: Partial<Record<MotivoSingola, number>> = {};
-  for (const c of sotto) {
-    const r = insieme ? daInsieme(progetto, c, insieme, ids.firmatoPer) : senza;
-    if (typeof r !== 'string') {
-      livello2.push(r);
-      continue;
-    }
+  // Le riletture singole vanno a gruppi (quante ClickUp ne porta insieme), senza cambiare l'ordine delle righe.
+  const lette = await aGruppi(sotto, PARALLELE.interattiva, async (c): Promise<Livello2 | undefined> => {
+    const r = lettura ? daInsieme(progetto, c, lettura, ids.firmatoPer) : senza;
+    if (typeof r !== 'string') return r;
     singole[r] = (singole[r] ?? 0) + 1;
     const task = await portale.taskDiretta(c.id);
-    if (!task.archiviata) livello2.push({ task, figli: figliDiretti(progetto, task) });
-  }
+    return task.archiviata ? undefined : { task, figli: figliDiretti(progetto, task) };
+  });
+  const livello2 = lette.filter((x): x is Livello2 => x !== undefined);
   if (Object.keys(singole).length > 0) log?.info?.({ evento: 'proforma_sottotask_singole', singole }, 'proforma: sottotask rilette una per una');
   return righeETotali(progetto, livello2, ids, doppi);
 }
@@ -201,8 +213,9 @@ export async function leggiRighe(portale: PortaleClickUp, progetto: TaskDettagli
 /**
  * Genera l'HTML dell'anteprima. I guasti di ClickUp (502, coda piena) risalgono come eccezioni (li traduce il gestore degli errori del servizio); i problemi
  * dei dati tornano come esito con codice e messaggio, e quelli dei dati vanno anche nel centro avvisi.
+ * Con `memoria` e `sub` la stessa anteprima si riapre senza rigenerarla, dopo una sola lettura fresca del progetto.
  */
-export async function anteprimaProforma(deps: DepsAnteprima, taskId: string, o: { nonce?: string } = {}): Promise<EsitoAnteprima> {
+export async function anteprimaProforma(deps: DepsAnteprima, taskId: string, o: { nonce?: string; sub?: string } = {}): Promise<EsitoAnteprima> {
   const { portale, cfg } = deps;
   const ora = deps.ora ?? (() => new Date());
   if (!cfg.proforme.attivo || cfg.proforme.liste.length === 0) return rifiuta('flusso_non_attivo');
@@ -211,7 +224,34 @@ export async function anteprimaProforma(deps: DepsAnteprima, taskId: string, o: 
   const studio = await leggiStudio(deps.pool);
   if (!studio.completo) return rifiuta('studio_incompleto', studio.mancanti.map((k) => ETICHETTE_STUDIO[k]));
 
-  // 1. Deve essere nell'elenco da approvare (stessa lettura della pagina, dalla cache di 3 minuti).
+  // La copia vale solo con un nonce da rimettere in ogni risposta.
+  const memoria = o.sub && o.nonce ? deps.memoria : undefined;
+  const giorno = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome' }).format(ora());
+  const studioAdesso = memoria ? firmaStudio(studio) : '';
+  const conNonce = (html: string, segno: string) => html.replaceAll(segno, o.nonce!);
+  let giaLetto: TaskDettaglio | undefined;
+  const copia = memoria?.leggi(o.sub!, taskId);
+  if (memoria && copia) {
+    segnaFase('controllo_copia');
+    if (copia.studio === studioAdesso && copia.giorno === giorno) {
+      try {
+        giaLetto = await portale.taskDiretta(taskId);
+      } catch (e) {
+        // Un progetto che non si legge più (4xx) passa dai controlli normali; un guasto risale.
+        if (!(e instanceof ErroreClickUp) || e.status === 429 || e.status < 400 || e.status >= 500) throw e;
+      }
+      const p = giaLetto;
+      const ancora = p && cfg.proforme.liste.some((l) => l.lista === p.lista) && !p.parent && !p.archiviata && selezionaProgetti([p], copia.campi)[0] && firmaProgetto(p) === copia.progetto;
+      if (ancora) {
+        return { ok: true, memoria: true, html: conNonce(copia.html, copia.segno), ...(copia.avviso ? { avviso: copia.avviso } : {}), ...(copia.impronta ? { impronta: copia.impronta } : {}) };
+      }
+    }
+    memoria.togli(taskId, o.sub);
+  }
+
+  // 1. Deve essere nell'elenco da approvare (stessa lettura della pagina, dalla cache di 3 minuti). Il progetto si legge intanto.
+  segnaFase('elenco_progetto');
+  const lettoProgetto = presto(giaLetto ? Promise.resolve(giaLetto) : portale.taskDiretta(taskId));
   const elenco = await leggiProformeDaApprovare(deps.fonte, cfg.proforme.liste);
   const voce = elenco.proforme.find((p) => p.task_id === taskId);
   const lista = voce ? cfg.proforme.liste.find((l) => l.attivita === voce.attivita) : undefined;
@@ -225,18 +265,22 @@ export async function anteprimaProforma(deps: DepsAnteprima, taskId: string, o: 
   };
 
   // 2. Il progetto adesso, non dalla cache: la casella potrebbe essere stata tolta da pochi secondi.
-  const progetto = await portale.taskDiretta(taskId);
+  const progetto = await lettoProgetto();
   const ammesso = selezionaProgetti([progetto], ids)[0];
   if (!ammesso) return rifiuta('non_piu_da_approvare');
 
   try {
-    // 3. Sottotask di 2° livello, ciascuna riletta per intero; righe dalle "done", totale da valorepf.
-    const { righe, totali, sommaNonCoincide } = await leggiRighe(portale, progetto, campi, deps.log);
-    // 4. Il cliente dalla sua scheda.
-    const { cliente } = await leggiCliente(portale, cfg.crm, ammesso.clienteId);
-    const html = htmlProforma({ studio: studio.dati, logo: studio.logo, cliente, righe, totali, numero: voce.numero, anteprima: true, data: ora() }, { nonce: o.nonce });
+    // 3. Sottotask di 2° livello, righe dalle "done", totale da valorepf; 4. intanto il cliente dalla sua scheda.
+    segnaFase('righe_cliente');
+    controllaProgetto(progetto, campi);
+    const [{ righe, totali, sommaNonCoincide }, { cliente }] = await insieme([leggiRighe(portale, progetto, campi, deps.log), leggiCliente(portale, cfg.crm, ammesso.clienteId)]);
+    segnaFase('html');
+    const segno = memoria ? segnaposto() : '';
+    const html = htmlProforma({ studio: studio.dati, logo: studio.logo, cliente, righe, totali, numero: voce.numero, anteprima: true, data: ora() }, { nonce: memoria ? segno : o.nonce });
     const impronta = deps.chiave ? improntaAnteprima(deps.chiave, studio, cliente, righe, totali) : undefined;
-    return { ok: true, html, ...(sommaNonCoincide ? { avviso: AVVISO_SOMMA } : {}), ...(impronta ? { impronta } : {}) };
+    const avviso = sommaNonCoincide ? AVVISO_SOMMA : undefined;
+    memoria?.metti(o.sub!, taskId, { html, segno, avviso, impronta, progetto: firmaProgetto(progetto), studio: studioAdesso, giorno, campi: ids });
+    return { ok: true, html: memoria ? conNonce(html, segno) : html, ...(avviso ? { avviso } : {}), ...(impronta ? { impronta } : {}) };
   } catch (e) {
     if (e instanceof ProblemaProforma || e instanceof ProblemaCliente) return segnala(e.codice);
     throw e;

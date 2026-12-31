@@ -3,6 +3,7 @@
 import Fastify from 'fastify';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { attesaDaIntestazioni, capacitaRaffica, creaClickUp, elencaTaskListe, ErroreClickUp, ErroreCodaClickUpPiena, massimoInFinestra, RISERVA_BACKGROUND, type LogClickUp } from '../src/clickup.js';
+import { conTempi, nuoviTempi } from '../src/tempi.js';
 import { CacheClickUp, clickUpNonDisponibile, creaPortaleClickUp, ErroreClickUpNonDisponibile } from '../src/clickup-cache.js';
 import { ClickUpFinto, cfgTest, costruisci, logCatturato, poolApp } from './helpers.js';
 
@@ -112,11 +113,14 @@ describe('coda ClickUp: equità, tetto di profondità e backoff', () => {
       await cancello;
       return fetchFn(url, init);
     }) as unknown as typeof fetch;
-    const cu = client(lento, { rpm: 60_000 });
+    // rpm 40 e un minuto di riposo: 20 gettoni, così i 3 posti in volo si riempiono subito (orologio finto).
+    vi.useFakeTimers();
+    const cu = client(lento, { rpm: 40 });
+    vi.advanceTimersByTime(60_000);
     const ia = cu.interattivo();
-    const p = Array.from({ length: 52 }, (_, i) => ia.leggiTask(`t${i}`).then(() => null, (e: unknown) => e));
-    // La prima è già in volo, 50 in coda, la 52ª viene rifiutata subito.
-    const rifiutata = await p[51]!;
+    const p = Array.from({ length: 54 }, (_, i) => ia.leggiTask(`t${i}`).then(() => null, (e: unknown) => e));
+    // Tre sono già in volo, 50 in coda, la 54ª viene rifiutata subito.
+    const rifiutata = await p[53]!;
     expect(rifiutata).toBeInstanceOf(ErroreCodaClickUpPiena);
     expect(rifiutata).toBeInstanceOf(ErroreClickUp);
     expect((rifiutata as Error).message).toContain('coda ClickUp piena');
@@ -124,10 +128,12 @@ describe('coda ClickUp: equità, tetto di profondità e backoff', () => {
     // Il background non è toccato dal tetto.
     const bg = cu.leggiTask('bg');
     apri();
+    await vi.advanceTimersByTimeAsync(180_000);
     const esiti = await Promise.all(p);
     await bg;
+    vi.useRealTimers();
     expect(esiti.filter((e) => e !== null)).toHaveLength(1);
-    expect(chiamate).toHaveLength(52); // 51 interattive + 1 background
+    expect(chiamate).toHaveLength(54); // 53 interattive + 1 background
   });
 
   describe('backoff su 429', () => {
@@ -200,7 +206,7 @@ describe('secchiello di gettoni (token bucket)', () => {
   });
 
   /**
-   * Client con raffica 8 e rpm 60 (un gettone al secondo): i tempi sono simulati con i timer finti di vitest.
+   * Client con la raffica di partenza (20) e rpm 60 (un gettone al secondo): i tempi sono simulati con i timer finti di vitest.
    * Il client parte con 1 gettone (niente raffica dopo un riavvio): salvo `appenaAvviato`, si lasciano passare 60 secondi
    * simulati prima di partire, così il secchiello è pieno e il registro della finestra è vuoto. `t0` è dopo l'attesa.
    */
@@ -216,7 +222,7 @@ describe('secchiello di gettoni (token bucket)', () => {
   const avanza = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
   it('capacità e limite: il tetto in ogni finestra di 60 s è rpm, raffica compresa (#29)', () => {
-    expect(capacitaRaffica(40)).toBe(8); // configurazione del VPS: 40 al minuto
+    expect(capacitaRaffica(40)).toBe(20); // configurazione del VPS: 40 al minuto
     expect(massimoInFinestra(40)).toBe(40); // prima 48 (raffica + ricarica): troppo
     expect(capacitaRaffica(60, 8)).toBe(8);
     expect(capacitaRaffica(95, 8)).toBe(5);
@@ -226,46 +232,46 @@ describe('secchiello di gettoni (token bucket)', () => {
     expect(capacitaRaffica(10, 1000)).toBe(10); // la raffica non supera mai rpm
     expect(capacitaRaffica(3, 8)).toBe(3);
     for (const rpm of [1, 5, 40, 60, 95, 100, 6000]) expect(massimoInFinestra(rpm)).toBeLessThanOrEqual(rpm);
-    expect(RISERVA_BACKGROUND).toBe(2);
+    expect(RISERVA_BACKGROUND).toBe(10);
   });
 
-  it('la configurazione ha CLICKUP_RAFFICA, default 8', () => {
-    expect(cfgTest().clickup!.raffica).toBe(8);
+  it('la configurazione ha CLICKUP_RAFFICA, default 20', () => {
+    expect(cfgTest().clickup!.raffica).toBe(20);
     expect(cfgTest({ CLICKUP_RAFFICA: '5' }).clickup!.raffica).toBe(5);
     expect(() => cfgTest({ CLICKUP_RAFFICA: '0' })).toThrow();
   });
 
-  it('raffica da 8 immediata (corsia interattiva), poi al ritmo rpm: un gettone al secondo con rpm 60', async () => {
+  it('raffica da 20 immediata (corsia interattiva), poi al ritmo rpm: un gettone al secondo con rpm 60', async () => {
     const { cu, istanti } = bucket();
     const ia = cu.interattivo();
-    const p = Array.from({ length: 14 }, (_, i) => ia.leggiTask(`t${i}`));
+    const p = Array.from({ length: 26 }, (_, i) => ia.leggiTask(`t${i}`));
     await avanza(0);
-    expect(istanti()).toEqual(Array(8).fill(0)); // otto richieste senza attesa: aprire una pagina da 3-4 richieste non costa nulla
+    expect(istanti()).toEqual(Array(20).fill(0)); // venti richieste senza attesa
     await avanza(10_000);
     await Promise.all(p);
     const t = istanti();
-    for (let k = 0; k < 6; k++) expect(Math.abs(t[8 + k]! - 1000 * (k + 1))).toBeLessThanOrEqual(2);
+    for (let k = 0; k < 6; k++) expect(Math.abs(t[20 + k]! - 1000 * (k + 1))).toBeLessThanOrEqual(2);
   });
 
-  it('una pagina da 4 richieste interattive a bucket pieno parte tutta subito; con il background in corso restano comunque 2 gettoni pronti', async () => {
+  it('una pagina da 4 richieste interattive a bucket pieno parte tutta subito; con il background in corso restano comunque 10 gettoni pronti', async () => {
     const { cu, istanti } = bucket();
     const ia = cu.interattivo();
     const pagina = [1, 2, 3, 4].map((i) => ia.leggiTask(`ui${i}`));
     await avanza(0);
     await Promise.all(pagina);
-    expect(istanti()).toEqual([0, 0, 0, 0]); // prima: 4 intervalli da 600 ms o più
+    expect(istanti()).toEqual([0, 0, 0, 0]);
 
-    // Ora il background svuota il secchiello fino alla riserva: la raffica per l'utente è di 2, poi un gettone al secondo.
+    // Ora il background svuota il secchiello fino alla riserva: la raffica per l'utente è di 10, poi un gettone al secondo.
     const { cu: cu2, istanti: ist2 } = bucket();
-    for (let i = 0; i < 20; i++) void cu2.leggiTask(`bg${i}`);
+    for (let i = 0; i < 30; i++) void cu2.leggiTask(`bg${i}`);
     await avanza(0);
-    expect(ist2()).toHaveLength(8 - RISERVA_BACKGROUND);
-    const p2 = [1, 2, 3, 4].map((i) => cu2.interattivo().leggiTask(`ui${i}`));
+    expect(ist2()).toHaveLength(20 - RISERVA_BACKGROUND);
+    const p2 = Array.from({ length: 12 }, (_, i) => cu2.interattivo().leggiTask(`ui${i}`));
     await avanza(5000);
     await Promise.all(p2);
-    const t = ist2().slice(6, 9); // le interattive passano davanti al background rimasto in coda
-    expect(t.slice(0, 2)).toEqual([0, 0]);
-    expect(t[2]!).toBeGreaterThanOrEqual(900); // la terza aspetta il gettone successivo
+    const t = ist2().slice(10, 21); // le interattive passano davanti al background rimasto in coda
+    expect(t.slice(0, 10)).toEqual(Array(10).fill(0));
+    expect(t[10]!).toBeGreaterThanOrEqual(900); // l'undicesima aspetta il gettone successivo
   });
 
   it('in nessuna finestra di 60 secondi ci sono più di rpm richieste (finestra mobile, due corsie sature)', async () => {
@@ -281,7 +287,7 @@ describe('secchiello di gettoni (token bucket)', () => {
     }
     const t = istanti();
     expect(t.length).toBeGreaterThan(200); // le richieste sono davvero passate
-    const limite = massimoInFinestra(rpm); // 60: la raffica di 8 non si aggiunge al ritmo
+    const limite = massimoInFinestra(rpm); // 60: la raffica di 20 non si aggiunge al ritmo
     let massimo = 0;
     for (let i = 0; i < t.length; i++) {
       // finestra [t_i, t_i + 60000): conteggio delle richieste dentro
@@ -332,17 +338,17 @@ describe('secchiello di gettoni (token bucket)', () => {
     expect(t.filter((x) => x <= 4000).length).toBeLessThanOrEqual(3);
   });
 
-  it('il background non scende mai sotto la riserva di 2 gettoni: 6 subito, poi uno al secondo, e l\'utente trova sempre la raffica pronta', async () => {
+  it('il background non scende mai sotto la riserva di 10 gettoni: 10 subito, poi uno al secondo, e l\'utente trova sempre la raffica pronta', async () => {
     const { cu, istanti, t0 } = bucket();
-    for (let i = 0; i < 12; i++) void cu.leggiTask(`bg${i}`);
+    for (let i = 0; i < 20; i++) void cu.leggiTask(`bg${i}`);
     await avanza(0);
-    expect(istanti()).toEqual(Array(6).fill(0));
+    expect(istanti()).toEqual(Array(10).fill(0));
     await avanza(900);
-    expect(istanti()).toHaveLength(6); // con 2 gettoni il background aspetta
-    await avanza(200); // t = 1100 ms: è arrivato il terzo gettone
-    expect(istanti()).toHaveLength(7);
-    // Con altro background ancora in coda il secchiello resta a 2-3 gettoni: due interattive passano comunque subito.
-    for (let i = 12; i < 40; i++) void cu.leggiTask(`bg${i}`);
+    expect(istanti()).toHaveLength(10); // con 10 gettoni il background aspetta
+    await avanza(200); // t = 1100 ms: è arrivato l'undicesimo gettone
+    expect(istanti()).toHaveLength(11);
+    // Con altro background ancora in coda il secchiello resta a 10-11 gettoni: due interattive passano comunque subito.
+    for (let i = 20; i < 40; i++) void cu.leggiTask(`bg${i}`);
     await avanza(20_000);
     const prima = istanti().length;
     const adesso = Date.now() - t0;
@@ -351,6 +357,13 @@ describe('secchiello di gettoni (token bucket)', () => {
     await avanza(0);
     await Promise.all(u);
     expect(istanti().slice(prima, prima + 2)).toEqual([adesso, adesso]); // nessuna attesa
+  });
+
+  it('con una capacità piccola la riserva si riduce a metà: con raffica 4 il background ne lascia 2', async () => {
+    const { cu, istanti } = bucket({ raffica: 4 });
+    for (let i = 0; i < 6; i++) void cu.leggiTask(`bg${i}`);
+    await avanza(0);
+    expect(istanti()).toEqual([0, 0]);
   });
 
   it('la quota anti-starvation resta: dietro un paginatore interattivo il background parte entro 3 richieste, anche con la raffica già consumata', async () => {
@@ -1125,5 +1138,125 @@ describe('lettura d’insieme e creazione letta (#219)', () => {
     const guasto = fetchFinto(() => new Response('{}', { status: 500 }));
     await expect(client(guasto.fetchFn).campioneLista('L')).rejects.toMatchObject({ status: 500 });
     expect(guasto.chiamate).toHaveLength(1);
+  });
+});
+
+describe('richieste in parallelo', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  /** ClickUp lento: ogni richiesta resta in volo finché il test non la chiude; `inVolo` dice chi è partito e non è ancora tornato. */
+  function lento(rpm = 40) {
+    vi.useFakeTimers();
+    const partite: { id: string; t: number; chiudi: (status?: number, headers?: Record<string, string>) => void }[] = [];
+    const fetchFn = ((url: string) =>
+      new Promise<Response>((ok) => {
+        const id = url.split('/task/')[1]!.split('?')[0]!;
+        partite.push({ id, t: Date.now(), chiudi: (status = 200, headers) => ok(new Response(JSON.stringify({ id }), { status, headers })) });
+      })) as unknown as typeof fetch;
+    const cu = creaClickUp({ token: 't', apiUrl: 'https://cu.test/api/v2', rpm, campi: cfgTest().clickup!.campi, fetchFn, backoffBaseMs: 100 });
+    vi.advanceTimersByTime(60_000);
+    return { cu, partite, ids: () => partite.map((p) => p.id), avanza: (ms: number) => vi.advanceTimersByTimeAsync(ms) };
+  }
+
+  it('fino a 3 interattive insieme e 1 di background: il background lento non ferma il portale', async () => {
+    const { cu, partite, ids, avanza } = lento();
+    const ia = cu.interattivo();
+    const p = [cu.leggiTask('bg1'), cu.leggiTask('bg2'), ...[1, 2, 3, 4, 5].map((i) => ia.leggiTask(`i${i}`))];
+    await avanza(10);
+    expect(ids()).toEqual(['bg1', 'i1', 'i2', 'i3']);
+    partite[2]!.chiudi(); // i2 torna: il suo posto va alla prossima interattiva, non al background
+    await avanza(10);
+    expect(ids()).toEqual(['bg1', 'i1', 'i2', 'i3', 'i4']);
+    partite[0]!.chiudi(); // bg1 torna: la quota anti-starvation dà il posto di sfondo a bg2
+    await avanza(10);
+    expect(ids()).toEqual(['bg1', 'i1', 'i2', 'i3', 'i4', 'bg2']);
+    for (let k = 0; k < 5; k++) {
+      for (const x of partite) x.chiudi();
+      await avanza(10);
+    }
+    await Promise.all(p);
+    expect(ids()).toHaveLength(7);
+  });
+
+  it('con 3 in volo il tetto resta: mai più di rpm avvii in 60 secondi', async () => {
+    const { cu, partite, avanza } = lento(40);
+    const ia = cu.interattivo();
+    const tutte: Promise<unknown>[] = [];
+    for (let passo = 0; passo < 240; passo++) {
+      tutte.push(ia.leggiTask(`u${passo}`).catch(() => undefined), cu.leggiTask(`b${passo}`).catch(() => undefined));
+      await avanza(700);
+      for (const x of partite) x.chiudi();
+    }
+    const t = partite.map((x) => x.t);
+    expect(t.length).toBeGreaterThan(80);
+    for (let i = 0; i < t.length; i++) expect(t.filter((x) => x >= t[i]! && x < t[i]! + 60_000).length).toBeLessThanOrEqual(40);
+  });
+
+  it('dentro una richiesta cronometrata conta le chiamate, l’attesa in coda e il tempo di ClickUp', async () => {
+    const { cu, partite, avanza } = lento();
+    const t = nuoviTempi('letture');
+    const p = conTempi(t, () => Promise.all([1, 2, 3, 4].map((i) => cu.interattivo().leggiTask(`i${i}`))));
+    const fuori = cu.interattivo().leggiTask('fuori');
+    await avanza(1000);
+    for (let k = 0; k < 3; k++) {
+      for (const x of partite) x.chiudi();
+      await avanza(1000);
+    }
+    await Promise.all([p, fuori]);
+    expect(t.richieste).toBe(4);
+    expect(t.attesaMs).toBeGreaterThan(0);
+    expect(t.clickupMs).toBeGreaterThan(0);
+  });
+
+  it('anche il ritentativo di background ha la quota anti-starvation: con il portale sempre attivo non aspetta la riserva', async () => {
+    const { cu, partite, ids, avanza } = lento(40);
+    const bg = cu.leggiTask('bg');
+    await avanza(0);
+    const ia = cu.interattivo();
+    let n = 0;
+    const altre: Promise<unknown>[] = [];
+    const nuova = () => altre.push(ia.leggiTask(`i${n++}`).catch(() => null));
+    // Portale sempre attivo: c'è sempre qualche interattiva in coda e il secchiello non torna mai alla riserva.
+    for (let i = 0; i < 30; i++) nuova();
+    await avanza(0);
+    partite[0]!.chiudi(503); // bg fallisce: deve ritentare
+    const chiuse = new Set([0]);
+    for (let s = 0; s < 30 && ids().filter((x) => x === 'bg').length < 2; s++) {
+      partite.forEach((p, i) => {
+        if (p.id !== 'bg' && !chiuse.has(i)) {
+          chiuse.add(i);
+          p.chiudi();
+          nuova();
+        }
+      });
+      await avanza(1000);
+    }
+    expect(ids().filter((x) => x === 'bg')).toHaveLength(2);
+    // Il tetto resta: mai più di rpm avvii in 60 secondi.
+    for (const p of partite) expect(partite.filter((q) => q.t >= p.t && q.t < p.t + 60_000).length).toBeLessThanOrEqual(40);
+    partite.forEach((p, i) => {
+      if (!chiuse.has(i)) p.chiudi();
+    });
+    await bg;
+  });
+
+  it('un 429 con 3 in volo ferma tutte le partenze per il tempo chiesto, anche le altre corsie', async () => {
+    const { cu, partite, ids, avanza } = lento();
+    const ia = cu.interattivo();
+    const p = [1, 2, 3, 4].map((i) => ia.leggiTask(`i${i}`));
+    await avanza(10);
+    expect(ids()).toEqual(['i1', 'i2', 'i3']);
+    partite[0]!.chiudi(429, { 'retry-after': '5' });
+    await avanza(10);
+    partite[1]!.chiudi();
+    partite[2]!.chiudi(); // due posti liberi, ma nessuna partenza
+    const bg = cu.leggiTask('bg');
+    await avanza(4900);
+    expect(ids()).toHaveLength(3);
+    await avanza(2000);
+    expect(ids().slice(3).sort()).toEqual(['bg', 'i1', 'i4']);
+    for (const x of partite) x.chiudi();
+    await Promise.all([...p, bg]);
   });
 });

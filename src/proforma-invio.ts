@@ -42,6 +42,7 @@ import {
 } from './proforma-approvazione.js';
 import { esitoCerto, scriviEsitoInvio, scriviInvio, ultimoInvio, type UltimoInvio } from './proforma-email-stato.js';
 import type { Config } from './config.js';
+import { cronometra } from './tempi.js';
 import { ATTIVITA_DOC } from './sql.js';
 import { ERRORE_EMAIL_NON_CONFIGURATA, ERRORE_MITTENTE_MANCANTE } from './variabili-guida.js';
 
@@ -165,7 +166,8 @@ async function inviaSenzaLock(deps: DepsInvio, posta: Posta, taskId: string, d: 
     throw ko(503, 'invio_non_registrato', 'Non riesco a registrare l’invio: l’email non è partita. Riprova.');
   }
   try {
-    await posta.trasporto.inviaEmail({
+    const trasporto = posta.trasporto;
+    await cronometra('brevoMs', () => trasporto.inviaEmail({
       mittente: { email: posta.mittente, ...(l.studio.dati.ragione_sociale ? { nome: l.studio.dati.ragione_sociale } : {}) },
       a: [{ email: l.dati.email }],
       ...(posta.bcc ? { bcc: [{ email: posta.bcc }] } : {}),
@@ -173,7 +175,7 @@ async function inviaSenzaLock(deps: DepsInvio, posta: Posta, taskId: string, d: 
       html: email.html,
       testo: email.testo,
       allegati: [{ nome: nomeFile, base64: pdf.toString('base64') }],
-    });
+    }));
   } catch (e) {
     // Certo solo un rifiuto noto di Brevo; tutto il resto (timeout, rete, 5xx, errore imprevisto) è incerto.
     const codice = e instanceof ErroreEmail ? e.codice : 'errore_imprevisto';

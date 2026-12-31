@@ -244,7 +244,7 @@ describe('Telegram: solo i critici, con la soluzione e il comando', () => {
     await flush();
     expect(inviati).toHaveLength(8);
     expect(inviati.filter((m) => m.startsWith('CRITICO: '))).toHaveLength(7); // i critici portano ancora la soluzione completa
-    expect(inviati.filter((m) => !m.startsWith('CRITICO: '))).toEqual(['Proforme da approvare: 0 proforme in attesa.\nApri il portale: voce Proforme da approvare (#/proforme).']);
+    expect(inviati.filter((m) => !m.startsWith('CRITICO: '))).toEqual(['Gestione proforme: 0 proforme in attesa.\nApri il portale: voce Gestione proforme (#/proforme).']);
     // gli altri sono comunque nel DB, per gravità
     const r = await righe();
     expect(r).toHaveLength(Object.keys(CATALOGO).length + 1);

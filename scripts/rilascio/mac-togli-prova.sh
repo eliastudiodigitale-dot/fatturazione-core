@@ -64,4 +64,6 @@ install -d -m 700 /root/fatturazione && rm -rf /root/fatturazione/$NOME && cp -R
 cd /root && bash /root/fatturazione/$NOME/togli-prova.sh <anno> <proforma> <fattura> <nota>
 Prima di togliere mostra cosa trova e chiede di scrivere TOGLI. Per rileggere com'è andata:
 cd /root && bash /root/fatturazione/$NOME/togli-prova.sh esito
+
+4) In ClickUp, sul progetto di test, togli «pf-creata» (e «proforma» se spuntata) e rimettilo in «da creare pf».
 FINE

@@ -796,6 +796,7 @@ svg.ch.gx .hit[data-clic]{cursor:pointer}
 .pf-st{margin:0;min-height:22px;font-size:14px}
 .pf-st:focus{outline:none}
 .pf-passi{margin:0;padding-left:18px;font-size:14px}
+.pf-altri{margin:0;padding:8px 16px 12px 34px;font-size:14px}
 .pf-er{margin:0;font-size:14px;color:var(--redInk)}
 .pf-er:empty{display:none}
 #modale textarea#pf-note{width:100%;min-height:120px;resize:vertical}

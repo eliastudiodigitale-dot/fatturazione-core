@@ -374,7 +374,7 @@ export async function giroWorker(deps: DepsWorker, fonti: string[], attesaClicku
         const id = await assicuraTask(deps, d);
         if (!id) continue;
         if (d.fonte === 'clickup' && attesaClickupMin > 0) deps.notif.anomalia('clickup_task_dal_servizio', { ref: d.ref, azione: 'il workflow n8n non ha confermato: controllare che la proforma sia stata inviata' });
-        // Il worker non manda mai email: segna solo che è da mandare (Proforme da approvare, "Email da riprovare").
+        // Il worker non manda mai email: segna solo che è da mandare (Gestione proforme, "Email da riprovare").
         await cambiaStato(deps.pool, d.ref, 'creato', { clickupTaskId: id, dettaglio: { clickup_task_id: id, ...(proformaPortale(d) ? { invio: 'previsto' } : {}) } });
         (deps.transito ?? transitoProcesso).togli(d.ref); // fine procedura: cliente e righe spariscono dalla RAM (#75, #78)
         creati++;
