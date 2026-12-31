@@ -41,7 +41,7 @@ export const messaggioProforme = (d: Record<string, string | number | boolean | 
   const n = Number(d.numero) || 0;
   const nuove = Number(d.nuove) || 0;
   const quante = n === 1 ? '1 proforma in attesa' : `${n} proforme in attesa`;
-  return `Proforme da approvare: ${quante}${nuove > 0 ? ` (${nuove} ${nuove === 1 ? 'nuova' : 'nuove'})` : ''}.\nApri il portale: voce Proforme da approvare (#/proforme).`;
+  return `Gestione proforme: ${quante}${nuove > 0 ? ` (${nuove} ${nuove === 1 ? 'nuova' : 'nuove'})` : ''}.\nApri il portale: voce Gestione proforme (#/proforme).`;
 };
 
 /** contatore: il testo dice "contatore 2026|fattura = 5 < massimo trovato 9" (src/blocco.ts): anno, tipo e massimo vanno al riallineamento. */
@@ -207,6 +207,56 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
   gc_business_non_attivo: { gravita: 'errore', titolo: 'GoCardless: attività sconosciuta o archiviata, l’evento resta in coda' },
   gc_totale_non_calcolabile: { gravita: 'errore', titolo: 'GoCardless: importo non valido, nessun documento emesso' },
   gc_incasso_su_documento_annullato: { gravita: 'errore', titolo: 'Incasso GoCardless su un documento annullato: da guardare a mano' },
+  // Controllo giornaliero dei pagamenti incassati senza fattura (src/controllo-pagamenti.ts): solo nel portale, anche con la soluzione.
+  stripe_pagamenti_senza_fattura: {
+    gravita: 'errore',
+    titolo: 'Stripe: pagamenti incassati senza fattura',
+    soluzione: {
+      dove: 'portale',
+      passi: [
+        'Cerca ogni pagamento nel pannello Stripe dell’account di quell’attività, con l’id scritto nel dettaglio.',
+        'Prima di tutto controlla che la fattura non sia già stata fatta in altro modo (Fatturazione e ClickUp): rimandare l’evento ne creerebbe una seconda.',
+        'Se la fattura manca, nel pannello Stripe apri l’evento (id che inizia con evt_) e rimandalo alla destinazione del portale, entro 15 giorni. La fattura nasce con la data di oggi.',
+        'Se accanto all’id c’è «già ricevuto», rimandarlo non serve: il motivo è in un altro avviso o il caso va segnalato.',
+      ],
+    },
+  },
+  gc_pagamenti_senza_fattura: {
+    gravita: 'errore',
+    titolo: 'GoCardless: pagamenti incassati senza fattura',
+    soluzione: {
+      dove: 'portale',
+      passi: [
+        'Cerca ogni pagamento nel pannello GoCardless con l’id scritto nel dettaglio.',
+        'Prima di tutto controlla che la fattura non sia già stata fatta in altro modo (Fatturazione e ClickUp).',
+        'Se la fattura manca, in Developers cerca il webhook che contiene l’evento (id che inizia con EV) e rimandalo: un evento già ricevuto non crea doppioni. Se non c’è un webhook da rimandare, va fatta a mano.',
+        'Se accanto all’id c’è «già ricevuto», rimandarlo non serve: il motivo è in un altro avviso o il caso va segnalato.',
+      ],
+    },
+  },
+  controllo_pagamenti_permesso: {
+    gravita: 'errore',
+    titolo: 'Controllo dei pagamenti senza fattura non eseguito: la chiave API non ha il permesso di lettura',
+    soluzione: {
+      dove: 'portale',
+      passi: [
+        'Il dettaglio dice il servizio e il permesso che manca.',
+        'Nel pannello di quel servizio modifica i permessi della chiave e aggiungi la sola lettura indicata (per Stripe: Events). Se serve una chiave nuova, inseriscila in Impostazioni > Variabili.',
+        'Il controllo riprova il giorno dopo.',
+      ],
+    },
+  },
+  controllo_pagamenti_non_riuscito: {
+    gravita: 'errore',
+    titolo: 'Controllo dei pagamenti senza fattura non riuscito da almeno due giorni: non è possibile dire se manca qualche fattura',
+    soluzione: {
+      dove: 'portale',
+      passi: [
+        'Apri Impostazioni > Variabili e premi «Verifica» per il servizio indicato nel dettaglio.',
+        'Nel frattempo confronta a mano gli ultimi incassi nel pannello del servizio con Fatturazione.',
+      ],
+    },
+  },
   proforme_campi_non_affidabili: { gravita: 'errore', titolo: 'Proforme: la lista dei progetti non ha i campi attesi (o sono ambigui): la lista non si legge' },
   proforme_liste_variabile_obsoleta: { gravita: 'normale', titolo: 'PROFORME_LISTE non è più usata: le liste dei progetti si scelgono in Impostazioni > Proforme (togliere la variabile dall’ambiente)' },
   proforme_lista_rifiutata: { gravita: 'errore', titolo: 'Proforme: ClickUp ha rifiutato la lista dei progetti (id da controllare in Impostazioni > Proforme)' },
@@ -214,7 +264,7 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
   proforma_approvazione_bloccata: { gravita: 'errore', titolo: 'Proforma: approvazione bloccata, mancano campi collegati (progetto-rif, cliente-rif, rel-ft-pf) o dati nel progetto o nella scheda cliente; nessun numero consumato' },
   proforma_migrazione_007_mancante: { gravita: 'errore', titolo: 'Migrazione 007 mancante: le proforme non si possono approvare (nessun numero consumato)' },
   proforma_pdf_non_generato: { gravita: 'errore', titolo: 'Proforma: il PDF non si genera (Gotenberg non risponde o rifiuta), il numero resta riservato: si riprende con lo stesso numero' },
-  proforma_email_non_inviata: { gravita: 'errore', titolo: 'Proforma: approvata ma l’email al cliente non risulta partita (email del cliente mancante, Brevo che rifiuta) o l’esito è incerto (Brevo non ha risposto: controllare prima su Brevo). Si rimanda con «Riprova email» in Proforme da approvare' },
+  proforma_email_non_inviata: { gravita: 'errore', titolo: 'Proforma: approvata ma l’email al cliente non risulta partita (email del cliente mancante, Brevo che rifiuta) o l’esito è incerto (Brevo non ha risposto: controllare prima su Brevo). Si rimanda con «Riprova email» in Gestione proforme' },
   proforma_email_stato_non_aggiornato: { gravita: 'errore', titolo: 'Proforma: l’email è partita ma la task in ClickUp non è passata a "pf inviata": non rimandarla, cambiare lo stato a mano in ClickUp' },
   proforma_stato_pf_inviata_mancante: { gravita: 'errore', titolo: 'Proforma: nella lista "proforme e fatture" manca lo stato "pf inviata": aggiungerlo in ClickUp' },
   fattura_copia_non_inviata: { gravita: 'errore', titolo: 'Fattura: la copia di cortesia non è stata inviata (email del cliente mancante, cliente non collegato, campo invio-copia mancante, Brevo che rifiuta) o l’esito è incerto (Brevo non ha risposto: controllare il registro dei transazionali su Brevo prima di riprovare); invio-copia non segnato' },
@@ -264,7 +314,7 @@ export const CATALOGO: Readonly<Record<string, VoceCatalogo>> = {
   promemoria_incasso_10: { gravita: 'normale', titolo: 'Da incassare da 10 giorni' },
   promemoria_incasso_20: { gravita: 'normale', titolo: 'Da incassare da 20 giorni' },
   promemoria_sdi_10: { gravita: 'normale', titolo: 'Da inviare allo SDI' },
-  proforme_da_approvare: { gravita: 'normale', titolo: 'Proforme da approvare', telegram: { testo: messaggioProforme } },
+  proforme_da_approvare: { gravita: 'normale', titolo: 'Gestione proforme', telegram: { testo: messaggioProforme } },
 };
 
 const RE_CODICE = /^[a-z0-9_]{1,80}$/;

@@ -33,6 +33,33 @@ export interface StripeApi {
   paymentIntent(piId: string, ctx?: string): Promise<Obj>;
 }
 
+/** Riferimento del documento di un incasso Stripe (id della invoice o del payment intent): la stessa regola per il webhook e per il controllo giornaliero. */
+export const refStripe = (idOggetto: string, tipo: Tipo): string => `stripe|${idOggetto}|${tipo}`;
+
+/** Eventi da cui nasce un documento. */
+export const EVENTI_INCASSO = ['invoice.paid', 'payment_intent.succeeded'];
+
+/** La parte della regola che si decide dal solo oggetto dell'evento: invoice pagata di importo positivo, o pagamento senza invoice di importo positivo. */
+export function daFatturare(tipoEvento: string, o: Obj): boolean {
+  if (tipoEvento === 'invoice.paid') return o.status === 'paid' && (o.total ?? 0) > 0;
+  if (tipoEvento === 'payment_intent.succeeded') return !o.invoice && o.amount_received > 0;
+  return false;
+}
+
+export type EventoStripe = { id: string; type: string; created: number; livemode?: boolean; account?: string; data: { object: Obj } };
+/** Pagine da 100 eventi lette al massimo per account: oltre, il controllo non è riuscito. */
+export const MAX_PAGINE_EVENTI_STRIPE = 20;
+export class ErroreTetto extends Error {
+  constructor() {
+    super('troppi eventi: tetto di pagine superato');
+  }
+}
+
+/** Solo per il controllo giornaliero dei pagamenti senza fattura: lettura (GET) degli eventi di incasso, tra due istanti in secondi. */
+export interface StripeElenco {
+  eventiIncassi(dal: number, al: number, ctx?: string): Promise<EventoStripe[]>;
+}
+
 /** ID dei prodotti delle righe di una invoice (campo diverso tra versioni API). */
 export function prodottiRighe(righe: Obj[]): string[] {
   const ids = righe.map((l) => l.price?.product ?? l.pricing?.price_details?.product ?? l.plan?.product).map((p) => (typeof p === 'string' ? p : p?.id)).filter(Boolean);
@@ -76,13 +103,25 @@ export function clienteDaPagamento(ch: Obj, cust?: Obj | null) {
 
 const numeroOnullo = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
 
-export function creaStripe(apiKey: string, webhookSecret: string): StripeApi {
-  const s = new Stripe(apiKey, { maxNetworkRetries: 2, timeout: 15_000 });
+export function creaStripe(apiKey: string, webhookSecret: string, opzioni: Stripe.StripeConfig = {}): StripeApi & StripeElenco {
+  const s = new Stripe(apiKey, { maxNetworkRetries: 2, timeout: 15_000, ...opzioni });
   const opz = (ctx?: string) => (ctx ? { stripeContext: ctx } : {});
   return {
     async verifica(body, firma) {
       const ev = await s.webhooks.constructEventAsync(body, firma, webhookSecret);
       return ev as unknown as Awaited<ReturnType<StripeApi['verifica']>>;
+    },
+    async eventiIncassi(dal, al, ctx) {
+      const out: EventoStripe[] = [];
+      let dopo: string | undefined;
+      for (let i = 0; i < MAX_PAGINE_EVENTI_STRIPE; i++) {
+        const r = await s.events.list({ types: EVENTI_INCASSO, created: { gte: dal, lte: al }, limit: 100, ...(dopo ? { starting_after: dopo } : {}) }, opz(ctx));
+        out.push(...(r.data as unknown as EventoStripe[]));
+        if (!r.has_more) return out;
+        dopo = r.data.at(-1)?.id;
+        if (!dopo) break;
+      }
+      throw new ErroreTetto();
     },
     async piHaFattura(piId, ctx) {
       const r = await s.invoicePayments.list({ payment: { type: 'payment_intent', payment_intent: piId }, limit: 1 }, opz(ctx));
@@ -234,12 +273,11 @@ export function elaboratoreStripe(deps: {
       throw new Rifiuto('stripe_account_sconosciuto', { evento: ev.id, account: ctx, azione: 'aggiungere l\'account a STRIPE_BUSINESS_PER_ACCOUNT' });
 
     if (ev.type === 'invoice.paid') {
-      if (o.status !== 'paid') return 'fatto';
-      const totale: number = o.total ?? 0;
-      if (totale <= 0) {
-        deps.log.info({ evento: ev.id, invoice: o.id }, 'invoice a importo zero: nessun documento');
+      if (!daFatturare(ev.type, o)) {
+        if (o.status === 'paid') deps.log.info({ evento: ev.id, invoice: o.id }, 'invoice a importo zero: nessun documento');
         return 'fatto';
       }
+      const totale: number = o.total;
       if (String(o.currency).toLowerCase() !== 'eur') throw new Rifiuto('stripe_valuta_non_eur', { invoice: o.id });
       const iva = (o.tax ?? 0) + (o.total_taxes ?? []).reduce((s: number, t: Obj) => s + (t.amount ?? 0), 0);
       if (iva > 0) throw new Rifiuto('stripe_iva_presente', { invoice: o.id, azione: 'regime forfettario: togliere le tasse in Stripe' });
@@ -261,7 +299,7 @@ export function elaboratoreStripe(deps: {
 
       await riservaEIncassa(
         {
-          ref: `stripe|${o.id}|${deps.tipo}`,
+          ref: refStripe(o.id, deps.tipo),
           business,
           payload: { dati_fonte: { stripe: { invoice_id: o.id, numero_stripe: o.number ?? null, account: ctx ?? null } } },
           dati: datiDaInvoice(o, righe),
@@ -276,7 +314,7 @@ export function elaboratoreStripe(deps: {
       // Primo pagamento di un abbonamento: arrivano entrambi gli eventi; vale solo invoice.paid.
       if (o.invoice || (await deps.api.piHaFattura(o.id, ctx))) return 'fatto';
       if (String(o.currency).toLowerCase() !== 'eur') throw new Rifiuto('stripe_valuta_non_eur', { payment_intent: o.id });
-      if (!(o.amount_received > 0)) return 'fatto';
+      if (!daFatturare(ev.type, o)) return 'fatto';
       const business = perAccount ?? o.metadata?.business ?? deps.businessPredefinito ?? null;
       if (!business) throw new Rifiuto('stripe_business_mancante', { payment_intent: o.id, azione: 'aggiungere metadata.business o STRIPE_BUSINESS_PREDEFINITO' });
       const charge = typeof o.latest_charge === 'string' ? o.latest_charge : o.latest_charge?.id;
@@ -284,7 +322,7 @@ export function elaboratoreStripe(deps: {
       const cliente = await deps.api.clienteDaCharge(charge, ctx);
       await riservaEIncassa(
         {
-          ref: `stripe|${o.id}|${deps.tipo}`,
+          ref: refStripe(o.id, deps.tipo),
           business,
           payload: { dati_fonte: { stripe: { payment_intent_id: o.id, account: ctx ?? null } } },
           dati: datiDaPagamento(o, cliente),

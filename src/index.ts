@@ -19,6 +19,7 @@ import { creaClickUp } from './clickup.js';
 import { creaStratoPortale } from './clickup-cache.js';
 import { FONTI_ESTERNE, FONTI_INTERNE, giroWorker, type DepsWorker } from './worker.js';
 import { riconcilia } from './riconciliazione.js';
+import { creaControlloPagamenti } from './controllo-pagamenti.js';
 import { SlaStore } from './sla.js';
 import { INTERVALLO_ALLINEAMENTO_SEC, INTERVALLO_PRONTEZZA_SEC, creaAllineamento, osservaScritture } from './allineamento-clickup.js';
 import { INTERVALLO_PROFORME_SEC, creaFlussoProforme } from './proforme-flusso.js';
@@ -164,6 +165,17 @@ if (allineamento) {
   ogni(INTERVALLO_ALLINEAMENTO_SEC, 'aggiornamento da ClickUp', () => allineamento.giro());
   lavori.traccia(allineamento.giro());
 }
+// Pagamenti incassati senza fattura: solo lettura e avvisi, una volta al giorno dopo la riconciliazione (che può recuperare quelli GoCardless).
+const controlloPagamenti = cfg.pagamentiTipo
+  ? creaControlloPagamenti({
+      pool,
+      log: app.log,
+      archivio: archivioAvvisi,
+      tipo: cfg.pagamentiTipo,
+      stripe: stripe && cfg.stripe ? { api: stripe, ...cfg.stripe } : undefined,
+      gc: gc && cfg.gocardless ? { api: gc, trigger: cfg.gocardless.trigger, businessPredefinito: cfg.gocardless.businessPredefinito } : undefined,
+    })
+  : undefined;
 let ultimoGiorno = '';
 ogni(60, 'riconciliazione', async () => {
   const ora = new Intl.DateTimeFormat('it-IT', { timeZone: 'Europe/Rome', hour: 'numeric', hourCycle: 'h23' }).format(new Date());
@@ -177,7 +189,7 @@ ogni(60, 'riconciliazione', async () => {
     riservatoMaxOre: cfg.riconciliazione.riservatoMaxOre,
     clickup: depsWorker,
     gc: gc && cfg.gocardless && cfg.pagamentiTipo ? { api: gc, trigger: cfg.gocardless.trigger, tipo: cfg.pagamentiTipo, eventi } : undefined,
-  });
+  }).finally(() => controlloPagamenti?.giro());
 });
 
 // Arresto ordinato (SIGTERM, SIGINT e riavvio per le variabili): timer fermati, richieste e lavori in corso aspettati con un tetto, poi pool e uscita.

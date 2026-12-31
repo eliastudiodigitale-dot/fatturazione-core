@@ -22,6 +22,24 @@ export interface GcApi {
   pagamentiPerStato(stato: string, dal: Date): Promise<Obj[]>;
 }
 
+/** Risposta di errore di GoCardless: lo stato HTTP serve a riconoscere il permesso mancante (403). */
+export class ErroreGc extends Error {
+  constructor(
+    message: string,
+    readonly stato: number,
+  ) {
+    super(message);
+  }
+}
+
+/** Pagine da 500 eventi lette al massimo: oltre, il controllo non è riuscito. */
+export const MAX_PAGINE_EVENTI_GC = 20;
+
+/** Solo per il controllo giornaliero dei pagamenti senza fattura: lettura (GET) degli eventi dei pagamenti con una data azione. */
+export interface GcElenco {
+  eventiPagamenti(azione: string, dal: Date, al: Date): Promise<Obj[]>;
+}
+
 /** Webhook-Signature = HMAC-SHA256 esadecimale del body grezzo. */
 export function firmaGcValida(body: Buffer, firma: string | undefined, segreto: string): boolean {
   if (!firma || !/^[0-9a-f]{64}$/i.test(firma)) return false;
@@ -29,13 +47,13 @@ export function firmaGcValida(body: Buffer, firma: string | undefined, segreto: 
   return hmacUguale(Buffer.from(firma, 'hex'), atteso);
 }
 
-export function creaGc(apiUrl: string, token: string, fetchFn: typeof fetch = fetch): GcApi {
+export function creaGc(apiUrl: string, token: string, fetchFn: typeof fetch = fetch): GcApi & GcElenco {
   async function get(path: string): Promise<Obj> {
     const res = await fetchFn(`${apiUrl}${path}`, {
       headers: { Authorization: `Bearer ${token}`, 'GoCardless-Version': '2015-07-06', Accept: 'application/json' },
       signal: AbortSignal.timeout(15_000),
     });
-    if (!res.ok) throw new Error(`GoCardless GET ${path.split('?')[0]} -> ${res.status}`);
+    if (!res.ok) throw new ErroreGc(`GoCardless GET ${path.split('?')[0]} -> ${res.status}`, res.status);
     return (await res.json()) as Obj;
   }
   return {
@@ -43,6 +61,19 @@ export function creaGc(apiUrl: string, token: string, fetchFn: typeof fetch = fe
     mandato: async (id) => (await get(`/mandates/${encodeURIComponent(id)}`)).mandates,
     cliente: async (id) => (await get(`/customers/${encodeURIComponent(id)}`)).customers,
     abbonamento: async (id) => (await get(`/subscriptions/${encodeURIComponent(id)}`)).subscriptions,
+    async eventiPagamenti(azione, dal, al) {
+      const out: Obj[] = [];
+      let after: string | undefined;
+      for (let i = 0; i < MAX_PAGINE_EVENTI_GC; i++) {
+        const q = new URLSearchParams({ resource_type: 'payments', action: azione, 'created_at[gte]': dal.toISOString(), 'created_at[lte]': al.toISOString(), limit: '500' });
+        if (after) q.set('after', after);
+        const r = await get(`/events?${q}`);
+        out.push(...(r.events as Obj[]));
+        after = r.meta?.cursors?.after ?? undefined;
+        if (!after) return out;
+      }
+      throw new Error('troppi eventi: tetto di pagine superato');
+    },
     async pagamentiPerStato(stato, dal) {
       const out: Obj[] = [];
       let after: string | undefined;
@@ -60,7 +91,7 @@ export function creaGc(apiUrl: string, token: string, fetchFn: typeof fetch = fe
 }
 
 /** Stati del pagamento compatibili con l'azione scelta come trigger. */
-const STATI_OK: Record<GcTrigger, string[]> = { confirmed: ['confirmed', 'paid_out'], paid_out: ['paid_out'] };
+export const STATI_OK: Record<GcTrigger, string[]> = { confirmed: ['confirmed', 'paid_out'], paid_out: ['paid_out'] };
 
 /** Pagamento tornato indietro o rimborsato: serve una nota di credito se la fattura era già stata emessa. */
 const CORREZIONI: Record<string, string[]> = {

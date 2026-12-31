@@ -6,7 +6,7 @@
 
 - **Una prova sicura esiste** per tutti e due, secondo il codice: un evento vero e firmato, di un tipo che il portale ignora. Non crea fatture e non usa numeri.
 - **L'elenco vuoto non vuol dire per forza guasto.** Compare qualcosa solo se, dopo la creazione della destinazione, succede uno degli eventi scelti.
-- **Se il webhook Stripe non arriva, il portale non se ne accorge e non recupera il pagamento.** Per GoCardless c'è un recupero automatico, ma parziale.
+- **Se il webhook Stripe non arriva, il portale non recupera il pagamento: il controllo giornaliero lo segnala soltanto.** Per GoCardless c'è anche un recupero automatico, ma parziale.
 - **Adesso:** solo il passo 1 e i controlli delle impostazioni. Le prove dei passi 2 e 3 dopo aver tolto i documenti di prova. Mai `invoice.paid`, `payment_intent.succeeded` o `payments / paid_out`.
 
 ## Passo 1. Il portale risponde? (nessun rischio)
@@ -124,7 +124,7 @@ In ordine di probabilità [supposto]:
 
 ## Se il webhook non arriva
 
-**Stripe: nessun recupero nel portale.** La riconciliazione guarda solo GoCardless, e nessun punto del codice chiede a Stripe i pagamenti mancanti [codice, `src/riconciliazione.ts`]. Stripe riprova per 3 giorni in live; dal pannello si può reinviare a mano entro 15 giorni [doc]. Dopo, la fattura non nasce e **nessuno avvisa**.
+**Stripe: nessun recupero nel portale, solo l'avviso** (vedi sotto). La riconciliazione che recupera guarda solo GoCardless [codice, `src/riconciliazione.ts`]. Stripe riprova per 3 giorni in live; dal pannello si può reinviare a mano entro 15 giorni [doc]. Dopo, la fattura non nasce da sola.
 
 **GoCardless: recupero ogni giorno alle 6.** Il portale cerca i pagamenti `paid_out` **creati** negli ultimi 7 giorni e senza fattura, e la crea [codice]. Due punti deboli:
 
@@ -134,6 +134,18 @@ In ordine di probabilità [supposto]:
 GoCardless riprova anche da solo, 9 tentativi in tutto, ma non dopo un 498 [doc].
 
 **Evento ricevuto ma non elaborato** (per esempio ClickUp fermo): resta in coda e si ritenta ogni 5 minuti per 30 giorni. Appena passa, crea la fattura.
+
+## Controllo giornaliero dei pagamenti senza fattura
+
+Solo avviso, solo lettura [codice, `src/controllo-pagamenti.ts`]. Gira una volta al giorno, dopo la riconciliazione delle 6. Mai provato con i servizi veri [DA VERIFICARE].
+
+- **Cosa legge:** gli eventi che il webhook riceverebbe (Stripe `GET /v1/events`, per ogni account; GoCardless `GET /events` dei pagamenti `paid_out`), tra 14 giorni e 2 ore fa, e li confronta con i documenti e con gli eventi ricevuti.
+- **Da quando:** mai prima del primo dato del servizio (primo documento non storico o primo webhook ricevuto); senza dati, dal primo controllo.
+- **Avviso** (solo portale, mai Telegram): per servizio e attività, con id del pagamento, id dell'evento e data. Lo stesso pagamento non si ripete (finché l'avviso resta, 90 giorni). «già ricevuto» = l'evento è arrivato ma la fattura non c'è: rimandarlo non serve.
+- **Permesso Stripe:** la chiave deve leggere anche **Events**. Senza, c'è l'avviso «non ha il permesso» [DA VERIFICARE: nome del permesso per la chiave di organizzazione].
+- **Se non riesce** (rete, troppe pagine: più di 2000 eventi Stripe per account o 10000 GoCardless) per due giorni di fila, c'è un avviso. Il 403 avvisa subito.
+- **Cosa non vede:** i pagamenti fatturati a mano risultano «senza fattura» (controlla prima di rimandare); un incasso segnato senza evento non compare.
+- **Rimandare l'evento è sicuro rispetto ai doppioni del portale** (stesso id evento e stesso riferimento del documento), **non** rispetto a una fattura fatta a mano.
 
 ## Attenzione al 31 dicembre
 
@@ -147,7 +159,7 @@ Se succede prima di togliere i documenti di prova, la fattura finta non è più 
 
 ## Miglioramenti proposti (da decidere, non fatti)
 
-1. **Recupero Stripe** ogni giorno, come per GoCardless, che all'inizio **avvisa soltanto** e non emette.
+1. **Recupero Stripe** che emette da solo (oggi c'è solo l'avviso del controllo giornaliero).
 2. **GoCardless:** finestra più ampia di 7 giorni, per esempio 30. Prima va contato cosa troverebbe: potrebbe fatturare pagamenti già gestiti a mano.
 3. **Nel portale:** «ultimo webhook ricevuto il…» per ciascun servizio.
 
@@ -155,7 +167,7 @@ Se succede prima di togliere i documenti di prova, la fattura finta non è più 
 
 1. Nella destinazione Stripe leggi «organizzazione» o il nome di un account?
 2. Da quando esistono le due destinazioni, hai incassato qualcosa in live? Se sì, la fattura c'è in Fatturazione?
-3. Vuoi il recupero Stripe? *Consigliato: sì, prima solo come avviso.*
+3. Vuoi che, oltre ad avvisare, il portale crei da solo la fattura mancante di Stripe? *Consigliato: no, per ora solo avviso (già fatto).*
 
 ## Fonti
 

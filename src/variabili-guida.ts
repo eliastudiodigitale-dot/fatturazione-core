@@ -105,7 +105,7 @@ export const IN_VISTA: readonly VoceInVista[] = [
       esempio: 'sk_org_live_…',
       vuota: `Vale la chiave del server. ${SENZA_CHIAVE} Stripe è spento: i pagamenti non creano documenti.`,
       tipo: 'Chiave privata dell’organizzazione.',
-      permessi: 'Sola lettura per Invoices, PaymentIntents, Charges, Customers, Products.',
+      permessi: 'Sola lettura per Invoices, PaymentIntents, Charges, Customers, Products, Events (serve al controllo giornaliero dei pagamenti senza fattura).',
       inizia: 'sk_org_live_',
       note: ['Si vede una volta sola.', 'Non usare pk_ (chiave pubblica) né whsec_ (è la chiave webhook).'],
       pagina: 'https://docs.stripe.com/keys/organization-api-keys',
