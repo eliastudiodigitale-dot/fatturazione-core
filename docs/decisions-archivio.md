@@ -99,3 +99,5 @@ Formato: #N | sostituita il AAAA-MM-GG da #M | decisione originale (breve) | mot
 #60 | sostituita il 2026-12-25 da #200 | etichette di Fatturazione "Da incassare", "Scadute", "Pagate", "Non pagate"; "Imposta scadenza" anche sulle pagate | Elia: non mette mai la data di scadenza; bastano "da incassare" e "pagato"
 #188 | sostituita in parte il 2026-12-28 da #213 | OTP in un riquadro (iframe) con la pagina di Keycloak sopra il portale; il codice lo raccoglie Keycloak, mai il portale | Elia rifiuta il riquadro: vuole un popup nativo del portale che lavora con le API
 #110 | sostituita in parte il 2026-12-30 da #218 | punto 1: approvazione in due passi, Approva (numero, PDF, task) e poi riquadro note facoltative e "Invia email" | Elia: l'invio dell'email "dovrebbe essere automatica quando clicco su approva"
+#222 | sostituita in parte il 2026-12-31 da #225 | proposta tecnica per le email dei ticket non confermata; niente codice prima dell'ok di Elia | Elia approva il piano
+#126 | sostituita in parte il 2026-12-31 da #225 e #228 | prima versione: ticket solo da portale e ClickUp, risposte come commenti interni | email dei ticket confermata
