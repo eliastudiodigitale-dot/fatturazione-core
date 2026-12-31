@@ -1,6 +1,7 @@
 // Valori di PROVA (DB locale usa e getta): non sono segreti.
-export const CONTAINER = 'fatturazione-test-pg';
-export const PORTA = 55432;
+// TEST_PG_CONTAINER e TEST_PG_PORTA li imposta solo il gruppo con il Postgres isolato (usaPgIsolato.ts).
+export const CONTAINER = process.env.TEST_PG_CONTAINER ?? 'fatturazione-test-pg';
+export const PORTA = Number(process.env.TEST_PG_PORTA ?? 55432);
 
 export const ENV_TEST: Record<string, string> = {
   PG_HOST: '127.0.0.1',

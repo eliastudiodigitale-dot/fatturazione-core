@@ -1,6 +1,6 @@
 {
   "name": "fatturazione-core",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "private": true,
   "type": "module",
   "engines": {
@@ -11,7 +11,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
-    "test": "vitest run",
+    "test": "node scripts/test/tutti.mjs",
     "typecheck:test": "tsc --noEmit --module nodenext --moduleResolution nodenext --strict --skipLibCheck --target es2023 tests/*.ts tests/setup/*.ts",
     "locale:db": "bash scripts/locale/avvia-db.sh",
     "locale": "bash scripts/locale/avvia-db.sh && tsx scripts/locale/portale-locale.ts",

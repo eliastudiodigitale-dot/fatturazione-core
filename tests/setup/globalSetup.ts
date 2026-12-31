@@ -4,20 +4,26 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { CONTAINER, PORTA } from './env.js';
 
-function sh(args: string[], input?: string) {
+export function sh(args: string[], input?: string) {
   return execFileSync('docker', args, { input, stdio: ['pipe', 'pipe', 'pipe'] }).toString();
 }
-function psql(utente: string, db: string, sql: string, vars: string[] = [], unaTransazione = false) {
-  return sh(['exec', '-i', CONTAINER, 'psql', '-q', '-U', utente, '-d', db, '-v', 'ON_ERROR_STOP=1', ...(unaTransazione ? ['-1'] : []), ...vars.flatMap((v) => ['-v', v])], sql);
+function psqlIn(container: string, utente: string, db: string, sql: string, vars: string[] = [], unaTransazione = false) {
+  return sh(['exec', '-i', container, 'psql', '-q', '-U', utente, '-d', db, '-v', 'ON_ERROR_STOP=1', ...(unaTransazione ? ['-1'] : []), ...vars.flatMap((v) => ['-v', v])], sql);
 }
 
 export default function setup() {
   const esiste = sh(['ps', '-a', '--filter', `name=^${CONTAINER}$`, '--format', '{{.Status}}']).trim();
   if (!esiste) sh(['run', '-d', '--name', CONTAINER, '-e', 'POSTGRES_PASSWORD=test', '-p', `127.0.0.1:${PORTA}:5432`, 'postgres:16']);
   else if (!esiste.startsWith('Up')) sh(['start', CONTAINER]);
+  prepara(CONTAINER);
+}
+
+/** Aspetta il Postgres del contenitore, poi ricrea da zero DB e ruoli e applica le migrazioni. */
+export function prepara(container: string) {
+  const psql = (utente: string, db: string, sql: string, vars: string[] = [], unaTransazione = false) => psqlIn(container, utente, db, sql, vars, unaTransazione);
   for (let i = 0; ; i++) {
     try {
-      sh(['exec', CONTAINER, 'pg_isready', '-U', 'postgres', '-h', '127.0.0.1']);
+      sh(['exec', container, 'pg_isready', '-U', 'postgres', '-h', '127.0.0.1']);
       psql('postgres', 'postgres', 'SELECT 1;');
       break;
     } catch {
