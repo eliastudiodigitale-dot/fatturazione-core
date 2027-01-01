@@ -102,3 +102,5 @@ Formato: #N | sostituita il AAAA-MM-GG da #M | decisione originale (breve) | mot
 #222 | sostituita in parte il 2026-12-31 da #225 | proposta tecnica per le email dei ticket non confermata; niente codice prima dell'ok di Elia | Elia approva il piano
 #126 | sostituita in parte il 2026-12-31 da #225 e #228 | prima versione: ticket solo da portale e ClickUp, risposte come commenti interni | email dei ticket confermata
 #225 | precisata in parte il 2026-12-31 da #236 | server SMTP tra le impostazioni; invio dalla casella (SMTP) o da Brevo non deciso | invio con le API di Brevo, niente SMTP
+#29 | sostituita in parte il 2027-01-01 da #240 | il servizio usa 40 richieste al minuto del limite di 100 condiviso | archportal non esiste più; Elia: il limite può essere più alto
+#235 | sostituita in parte il 2027-01-01 da #240 | il tetto di 40 al minuto resta (raffica 20, riserva 10 e 3 richieste insieme restano) | tetto alzato con #240
