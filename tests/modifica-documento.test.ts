@@ -1,6 +1,6 @@
 // "Modifica" dal portale (#207, #195, #205) e azioni sui documenti presi da ClickUp. Postgres reale, ClickUp finto, dati FINTI.
 // Ogni modifica va prima in ClickUp e poi nel DB; si scrivono solo i campi toccati; niente sovrascritture silenziose; fatture inviate intoccabili (#9).
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { creaAllineamento, osservaScritture } from '../src/allineamento-clickup.js';
 import { mezzanotteRoma } from '../src/api-crm.js';
 import { ErroreClickUp, type CampoLista, type TaskCrm } from '../src/clickup.js';
@@ -52,6 +52,9 @@ const ASS = cookie(['assistenza'], [VISUAL], 'ass');
 const Y = Number(oggiRoma().slice(0, 4));
 const P = Y - 1;
 const FERMA = new Date(Date.now() - 3_600_000);
+/** Due giorni fissi dell'anno scorso, sempre passati e nello stesso anno: per le prove che cambiano la data (vedi `annoScorso`). */
+const G_PRIMA = `${P}-03-09`;
+const G_DOC = `${P}-03-10`;
 
 const campo = (id: string, name: string, type: string, options: { id: string; name: string }[] = []): CampoLista => ({ id, name, type, options });
 const CAMPI: CampoLista[] = [
@@ -187,6 +190,18 @@ const pagamenti = async () => (await admin.query('SELECT importo::text AS import
 
 const PF = 'dashboard|pf';
 const FT = 'dashboard|ft';
+/**
+ * Porta documenti e task all'anno scorso, con la data in G_DOC. Il 1° gennaio "ieri" è di un altro anno rispetto a un documento appena numerato
+ * (`data_altro_anno`, giusto così): con un documento dell'anno prima il cambio di data si prova in qualunque giorno.
+ */
+async function annoScorso(m: M) {
+  await admin.query('UPDATE documenti SET anno = $1', [P]);
+  for (const t of m.finto.crm.get(DOC)!) {
+    t.campi['campo-anno'] = String(P);
+    t.campi['campo-data'] = ms(G_DOC);
+    if (t.campi['d-fatt']) t.campi['d-fatt'] = ms(G_DOC);
+  }
+}
 /** Proforma e sua task in "pf inviata". */
 async function proforma(o: T = {}, opz: Parameters<typeof monta>[1] = {}) {
   const m = await monta(undefined, opz);
@@ -214,14 +229,15 @@ describe('Modifica di una proforma', () => {
 
   it('totale e data: si scrive solo il campo toccato, ClickUp e DB; il registro ha solo i nomi dei campi', async () => {
     const m = await proforma();
+    await annoScorso(m);
     const prima = await valori(m, PF);
     expect((await salva(m, PF, prima, { totale: 321.5 })).json()).toEqual({ campi: ['totale'] });
     expect(campiScritti(m)).toEqual(['campo-tot-p']);
     expect((await doc('proforma', 1)).totale).toBe('321.50');
-    expect((await salva(m, PF, await valori(m, PF), { data: ieri() })).statusCode).toBe(200);
+    expect((await salva(m, PF, await valori(m, PF), { data: G_PRIMA })).statusCode).toBe(200);
     expect(campiScritti(m)).toEqual(['campo-tot-p', 'campo-data']);
     expect(statiScritti(m)).toEqual([]);
-    expect(await valori(m, PF)).toEqual({ data: ieri(), totale: 321.5, stato: 'da_pagare', incasso: null });
+    expect(await valori(m, PF)).toEqual({ data: G_PRIMA, totale: 321.5, stato: 'da_pagare', incasso: null });
     expect((await audit()).map((a) => [a.oggetto, a.dettagli.campi])).toEqual([[PF, ['totale']], [PF, ['data']]]);
     expect(JSON.stringify(await audit())).not.toContain('321');
     await m.app.close();
@@ -252,6 +268,7 @@ describe('Modifica di una proforma', () => {
 
   it('valore cambiato in ClickUp dopo l’apertura: 409 con il valore nuovo, niente sovrascritto; gli altri campi non toccati restano', async () => {
     const m = await proforma();
+    await annoScorso(m);
     const prima = await valori(m, PF);
     await m.finto.impostaCampo('k', 'campo-tot-p', 180);
     const r = await salva(m, PF, prima, { totale: 200 });
@@ -260,7 +277,7 @@ describe('Modifica di una proforma', () => {
     expect(campiScritti(m)).toEqual(['campo-tot-p']);
     expect((await doc('proforma', 1)).totale).toBe('100.00');
     // Un altro campo si salva: il totale cambiato in ClickUp non viene toccato.
-    expect((await salva(m, PF, prima, { data: ieri() })).statusCode).toBe(200);
+    expect((await salva(m, PF, prima, { data: G_PRIMA })).statusCode).toBe(200);
     expect(campiScritti(m)).toEqual(['campo-tot-p', 'campo-data']);
     // Secondo salvataggio con la base nuova.
     expect((await salva(m, PF, r.json().valori, { totale: 200 })).statusCode).toBe(200);
@@ -301,7 +318,8 @@ describe('Modifica di una proforma', () => {
 describe('Modifica di una fattura non inviata', () => {
   it('totale in t-fattura, data in d-fattura, incasso in d-incasso e nel DB', async () => {
     const m = await fattura();
-    expect((await salva(m, FT, await valori(m, FT), { totale: 150, data: ieri(), stato: 'pagato', incasso: ieri() })).statusCode).toBe(200);
+    await annoScorso(m);
+    expect((await salva(m, FT, await valori(m, FT), { totale: 150, data: G_PRIMA, stato: 'pagato', incasso: ieri() })).statusCode).toBe(200);
     expect(campiScritti(m)).toEqual(['campo-tot-f', 'campo-tot-p', 'd-fatt', 'campo-incasso', 'campo-pagata']);
     expect(await doc('fattura', 1)).toMatchObject({ totale: '150.00', pagata: ieri() });
     expect(await pagamenti()).toEqual([{ importo: '150.00', data: ieri() }]);
@@ -334,22 +352,28 @@ describe('Modifica di una fattura non inviata', () => {
 });
 
 describe('data dei documenti numerati (#5, #113) e importo sulle due metà (#111.2)', () => {
-  const giorni = (n: number) => oggiRoma(new Date(Date.now() - n * 86_400_000));
   const msDi = (g: string) => String(mezzanotteRoma(g).getTime());
 
   it('fattura: non prima della precedente, non di un altro anno, non futura; proforma: non di un altro anno. Nulla scritto', async () => {
-    const m = await fattura({ dataFt: giorni(1), data: giorni(1) });
+    const m = await fattura();
     const due = await delServizio('dashboard|ft2', 'fattura', 'g');
     task(m.finto, 'g', { ft: due.numero, anno: Y, data: oggi(), dataFt: oggi(), totaleFt: 100 });
-    const prima = await valori(m, 'dashboard|ft2');
+    // Documenti di quest'anno: un altro anno e una data futura (il 31 dicembre "domani" è già un altro anno).
     const domani = oggiRoma(new Date(Date.now() + 36 * 3_600_000));
-    for (const [data, stato, codice] of [[giorni(2), 409, 'data_fuori_ordine'], [`${P}-12-30`, 400, 'data_altro_anno'], [domani, 400, domani.startsWith(String(Y)) ? 'data_documento_futura' : 'data_altro_anno']] as const) {
-      const r = await salva(m, 'dashboard|ft2', prima, { data });
-      expect([r.statusCode, r.json().codice], data).toEqual([stato, codice]);
+    const diOggi = await valori(m, 'dashboard|ft2');
+    for (const [data, codice] of [[`${P}-12-30`, 'data_altro_anno'], [domani, domani.startsWith(String(Y)) ? 'data_documento_futura' : 'data_altro_anno']] as const) {
+      const r = await salva(m, 'dashboard|ft2', diOggi, { data });
+      expect([r.statusCode, r.json().codice], data).toEqual([400, codice]);
     }
+    // Ordine rispetto alla fattura precedente: sui documenti dell'anno scorso, dove i giorni prima esistono sempre.
+    await annoScorso(m);
+    const prima = await valori(m, 'dashboard|ft2');
+    const r0 = await salva(m, 'dashboard|ft2', prima, { data: G_PRIMA });
+    expect([r0.statusCode, r0.json().codice]).toEqual([409, 'data_fuori_ordine']);
     nulla(m);
     // Stesso giorno della precedente: ammesso.
-    expect((await salva(m, 'dashboard|ft2', prima, { data: giorni(1) })).statusCode).toBe(200);
+    m.finto.crm.get(DOC)!.find((t) => t.id === 'g')!.campi['d-fatt'] = ms(`${P}-03-20`);
+    expect((await salva(m, 'dashboard|ft2', await valori(m, 'dashboard|ft2'), { data: G_DOC })).statusCode).toBe(200);
     await m.app.close();
 
     await svuota();
@@ -439,9 +463,10 @@ describe('guasti e guardie', () => {
 
   it('scrittura parziale: lo dice, il DB non cambia e l’allineamento lo riporta a ClickUp', async () => {
     const m = await proforma();
+    await annoScorso(m);
     const prima = await valori(m, PF);
     m.finto.faiFallire = (_op, a) => (a.campoId === 'campo-data' ? new ErroreClickUp(500, 'guasto') : undefined);
-    const r = await salva(m, PF, prima, { totale: 200, data: ieri() });
+    const r = await salva(m, PF, prima, { totale: 200, data: G_PRIMA });
     expect([r.statusCode, r.json().codice]).toEqual([502, 'salvataggio_parziale']);
     expect(r.json()).toMatchObject({ salvati: ['totale'], non_salvati: ['data'] });
     expect((await doc('proforma', 1)).totale).toBe('100.00');
@@ -473,10 +498,11 @@ describe('guasti e guardie', () => {
 
   it('senza la migrazione 013: data e totale rifiutati senza scrivere nulla; lo stato si salva', async () => {
     const m = await proforma();
+    await annoScorso(m);
     const prima = await valori(m, PF);
     await admin.query('REVOKE UPDATE (totale, data_riserva) ON documenti FROM fatturazione_app');
     try {
-      for (const nuovi of [{ totale: 200 }, { data: ieri() }]) {
+      for (const nuovi of [{ totale: 200 }, { data: G_PRIMA }]) {
         const r = await salva(m, PF, prima, nuovi);
         expect([r.statusCode, r.json().codice]).toEqual([409, 'migrazione_013_mancante']);
       }
@@ -674,6 +700,14 @@ describe('scanner delle fatture: proforme prese da ClickUp (#111.1, #205)', () =
   });
 
   describe('ordine tra più task', () => {
+    // Serve qualche giorno passato dentro l'anno: nei primi giorni di gennaio l'orologio del processo va al 5 (il DB resta sullo stesso anno).
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Math.max(Date.now(), Date.parse(`${Y}-01-05T12:00:00Z`)));
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
     const giorni = (n: number) => oggiRoma(new Date(Date.now() - n * 86_400_000));
     /** Due proforme prese da ClickUp e cliccate: `a` e `b` con i giorni di d-fattura indicati. */
     async function due(a: number, b: number) {
@@ -688,6 +722,7 @@ describe('scanner delle fatture: proforme prese da ClickUp (#111.1, #205)', () =
         t.stato = { nome: 'complete', tipo: 'closed' };
         t.campi['campo-flag-f'] = 'true';
         t.campi['d-fatt'] = String(mezzanotteRoma(giorni(n)).getTime());
+        t.modificata = new Date(Date.now() - 3_600_000);
       }
       return m;
     }
@@ -697,6 +732,16 @@ describe('scanner delle fatture: proforme prese da ClickUp (#111.1, #205)', () =
       const m = await due(0, 2);
       expect((await scanner(m).s.giro()).assegnate).toBe(2);
       expect(await numeri()).toEqual({ b: 9, a: 10 });
+      await m.app.close();
+    });
+
+    it('d-fattura dell’anno scorso: bloccata (il numero sarebbe di quest’anno), senza fermare quelle di quest’anno', async () => {
+      const m = await due(0, 0);
+      taskDi(m, 'a').campi['d-fatt'] = String(mezzanotteRoma(`${P}-12-30`).getTime());
+      const s = scanner(m);
+      expect(await s.s.giro()).toMatchObject({ assegnate: 1, bloccate: 1, rimandate: 0 });
+      expect(s.notif.lista.map((a) => (a.dettagli as { codice?: string } | undefined)?.codice)).toContain('data_altro_anno');
+      expect(await numeri()).toEqual({ b: 9 });
       await m.app.close();
     });
 

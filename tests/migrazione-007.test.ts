@@ -288,6 +288,10 @@ describe('migrazione 007: DB storico con le etichette vecchie', () => {
     const c = await storico.connect();
     try {
       await c.query('BEGIN');
+      // Il numero è dell'anno di oggi, i dati storici sono del 2026: il contatore dell'anno in corso riparte da 6 (il ROLLBACK lo toglie).
+      await c.query(
+        `INSERT INTO contatori (anno, tipo, ultimo) VALUES (extract(year FROM now() AT TIME ZONE 'Europe/Rome')::int, 'fattura', 6) ON CONFLICT (anno, tipo) DO UPDATE SET ultimo = 6`,
+      );
       await c.query('SET LOCAL ROLE fatturazione_app');
       const d = await c.query(`SELECT * FROM riserva_numero('nuovo', 'fattura', 'dashboard', $1, '{}'::jsonb, 49.9)`, [RETI]);
       expect(d.rows[0]).toMatchObject({ numero: 7, business: RETI, totale: '49.90' });

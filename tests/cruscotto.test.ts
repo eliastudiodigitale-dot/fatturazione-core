@@ -247,6 +247,8 @@ describe('cruscotto: in lettura', () => {
 
   it('clienti, ticket e torta per stato: a zero finché non sono su ClickUp; ripartizione per attività solo senza filtro', async () => {
     await scenario();
+    // La ripartizione parte dal 1° gennaio: a inizio anno i documenti di "giorni fa" si riportano dentro l'anno in corso.
+    await admin.query(`UPDATE documenti SET data_riserva = greatest(data_riserva, date_trunc('year', now() AT TIME ZONE 'Europe/Rome') AT TIME ZONE 'Europe/Rome')`);
     const c = await cruscotto(pool, AMBITO_TOTALE, opz());
     expect(c.clienti).toMatchObject({ totali: 0, nuovi_30g: 0, nuovi_30g_precedenti: 0, con_ticket_aperti: 0 });
     expect(c.clienti.attivi_12m).toBeNull(); // il cliente non è nel DB (#84): torna con S3, la UI mostra "—"
