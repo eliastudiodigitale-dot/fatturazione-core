@@ -12,7 +12,7 @@ import { ID_REALI, envClickUpVero } from '../scripts/locale/sola-lettura.js';
 import { clickUpHttpFinto, progettoGrande, type OpzioniFinto } from './clickup-http-finto.js';
 import { ENV_TEST } from './setup/env.js';
 
-const TOKEN = 'pk_TOKEN-SEGRETO-DI-PROVA';
+const TOKEN = 'pk_TOKEN_SEGRETO_DI_PROVA';
 const cfg = caricaConfig(envClickUpVero(ENV_TEST, TOKEN));
 const LISTA = ID_REALI.proformeLista;
 
@@ -263,6 +263,27 @@ describe('misura:proforme', () => {
     for (const valore of ['', '0', 'boh']) {
       const r = await esegui({ task: progettoGrande(6).map((t) => (t.parent ? { ...t, campi: { 'Firmato per': valore } } : t)) });
       expect(r.righe.at(-1), valore).toBe('ESITO: ERRORE nessun_progetto_adatto misura-proforme');
+    }
+  });
+
+  it('testo che non è una chiave: nessuna richiesta, niente del testo in uscita', async () => {
+    for (const token of ['[200~pk_123[201~', 'pk_12 34', 'segreto']) {
+      const righe: string[] = [];
+      const finto = clickUpHttpFinto({ task: progettoGrande(6) });
+      expect(await misura({ token, scrivi: (r) => righe.push(r), fetchFn: finto.fetchFn }), token).toBe(1);
+      expect(finto.chiamate).toHaveLength(0);
+      expect(righe).toEqual([
+        'Il testo incollato non è una chiave ClickUp: deve iniziare con pk_ e non avere spazi.',
+        'ESITO: ERRORE chiave_formato_errato misura-proforme',
+      ]);
+    }
+  });
+
+  it('401 per il workspace: codice diverso dalla chiave non valida, senza messaggio', async () => {
+    for (const ECODE of ['OAUTH_023', 'OAUTH_026', 'OAUTH_027']) {
+      const r = await esegui({ intercetta: () => new Response(JSON.stringify({ err: 'Team segreto', ECODE }), { status: 401 }) });
+      expect(r.righe.at(-1), ECODE).toBe('ESITO: ERRORE workspace_non_autorizzato misura-proforme');
+      expect(r.uscita).not.toContain('segreto');
     }
   });
 

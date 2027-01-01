@@ -266,6 +266,21 @@ describe('token ClickUp con prompt nascosto', () => {
     await expect(p).resolves.toBe('pk_incollato');
   });
 
+  const E = '\u001b';
+  it.each([
+    ['incolla racchiuso dal terminale', [`${E}[200~pk_ab${E}[201~`, '\r']],
+    ['sequenze spezzate tra due blocchi', [E, '[20', '0~pk_ab', `${E}[2`, '01~\r']],
+    ['a capo prima del testo dentro l’incolla', [`${E}[200~\r\n`, `pk_ab${E}[201~`, '\r']],
+    ['a capo dopo il testo dentro l’incolla', [`${E}[200~pk_ab\n${E}[201~`]],
+    ['frecce e tasti funzione', [`pk_${E}[A${E}[1;5D${E}OPab${E}[3~\r`]],
+    ['ESC isolato', ['pk_', E, 'ab\r']],
+  ])('escape: %s', async (_nome, blocchi) => {
+    const t = terminale();
+    const p = leggiNascosto('T: ', t.input, t.output);
+    for (const b of blocchi) t.digita(b);
+    await expect(p).resolves.toBe('pk_ab');
+  });
+
   it('Ctrl+C annulla e ripristina il terminale', async () => {
     const t = terminale();
     const p = leggiNascosto('T: ', t.input, t.output);

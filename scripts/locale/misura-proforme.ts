@@ -146,7 +146,7 @@ function confrontate(progetto: TaskDettaglio, lette: Map<string, TaskDettaglio>,
   return { righe: secondo + terzo, terzo };
 }
 
-async function passi(o: OpzioniMisura, fermato: () => boolean): Promise<number> {
+async function passi(o: OpzioniMisura, fermato: () => boolean, rifiuto: { workspace: boolean }): Promise<number> {
   const { scrivi } = o;
   const attendi = o.attendi ?? ((ms: number) => new Promise((ok) => setTimeout(ok, ms)));
   const cfg = caricaConfig(envClickUpVero(ENV_TEST, o.token));
@@ -155,13 +155,19 @@ async function passi(o: OpzioniMisura, fermato: () => boolean): Promise<number> 
   /** Id delle task chieste una per una, per sapere quali sottotask l'anteprima ha riletto. */
   const chieste: string[] = [];
   const vero = o.fetchFn ?? fetch;
-  const soloGet: typeof fetch = (url, init) => {
+  const soloGet: typeof fetch = async (url, init) => {
     if (fermato()) return Promise.reject(new Error('fermato'));
     if ((init?.method ?? 'GET').toUpperCase() !== 'GET') return Promise.reject(new Error('solo lettura'));
     istanti.push(performance.now());
     const percorso = new URL(String(url)).pathname.split('/');
     if (percorso.at(-2) === 'task') chieste.push(decodeURIComponent(percorso.at(-1)!));
-    return vero(url, init);
+    const risposta = await vero(url, init);
+    // ClickUp usa 401 anche per il workspace non autorizzato: si guarda il corpo, mai stampato.
+    if (risposta.status === 401) {
+      const corpo = (await risposta.clone().json().catch(() => ({}))) as { ECODE?: unknown; err?: unknown };
+      if (/^OAUTH_02[367]$/.test(String(corpo.ECODE)) || /team not authorized/i.test(String(corpo.err))) rifiuto.workspace = true;
+    }
+    return risposta;
   };
   const c = cfg.clickup;
   const api = creaClickUp({ token: c.token, apiUrl: c.apiUrl, rpm: o.rpm ?? RICHIESTE_MISURA, raffica: c.raffica, campi: c.campi, fetchFn: soloGet, soloLettura: true });
@@ -281,6 +287,14 @@ async function passi(o: OpzioniMisura, fermato: () => boolean): Promise<number> 
 
 /** Codice di uscita: 0 OK, 2 DIVERSO, 3 NON_CONFRONTATO (nessuna riga venuta dalla lista è stata confrontata), 1 ERRORE. L'ultima riga è sempre l'esito. */
 export async function misura(o: OpzioniMisura): Promise<number> {
+  // Controllo prima di qualsiasi richiesta: un incolla sbagliato non deve arrivare a ClickUp. Del testo non si stampa nulla.
+  const token = o.token.trim();
+  if (!/^pk_[A-Za-z0-9_]+$/.test(token)) {
+    o.scrivi('Il testo incollato non è una chiave ClickUp: deve iniziare con pk_ e non avere spazi.');
+    o.scrivi('ESITO: ERRORE chiave_formato_errato misura-proforme');
+    return 1;
+  }
+  const rifiuto = { workspace: false };
   let scaduto = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limite = new Promise<never>((_ok, ko) => {
@@ -290,9 +304,10 @@ export async function misura(o: OpzioniMisura): Promise<number> {
     }, o.limiteMs ?? DURATA_MAX_MS);
   });
   try {
-    return await Promise.race([passi({ ...o, scrivi: (r) => void (scaduto || o.scrivi(r)) }, () => scaduto), limite]);
+    return await Promise.race([passi({ ...o, token, scrivi: (r) => void (scaduto || o.scrivi(r)) }, () => scaduto, rifiuto), limite]);
   } catch (e) {
-    o.scrivi(`ESITO: ERRORE ${codiceErrore(e)} misura-proforme`);
+    const codice = codiceErrore(e);
+    o.scrivi(`ESITO: ERRORE ${codice === 'chiave_rifiutata' && rifiuto.workspace ? 'workspace_non_autorizzato' : codice} misura-proforme`);
     return 1;
   } finally {
     clearTimeout(timer);
