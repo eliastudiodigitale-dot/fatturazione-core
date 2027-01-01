@@ -80,7 +80,8 @@ const fetchFinto = (async (indirizzo: string, init: { method?: string; body?: st
     if (p[0] === 'list' && p[2] === 'task') {
       await dormi(LATENZA.elenco);
       const soloPadri = u.searchParams.get('subtasks') === 'false';
-      return json({ tasks: [...tasks.values()].filter((t) => t.lista === p[1] && (!soloPadri || !t.parent)).map(grezza), last_page: true });
+      const stati = u.searchParams.getAll('statuses[]');
+      return json({ tasks: [...tasks.values()].filter((t) => t.lista === p[1] && (!soloPadri || !t.parent) && (!stati.length || stati.includes(t.stato.status))).map(grezza), last_page: true });
     }
     if (p[0] === 'task') {
       await dormi(LATENZA.task);
@@ -89,7 +90,7 @@ const fetchFinto = (async (indirizzo: string, init: { method?: string; body?: st
     }
     await dormi(LATENZA.lettura);
     if (p[0] === 'list' && p[2] === 'field') return json({ fields: CAMPI[p[1]!] ?? [] });
-    if (p[0] === 'list') return json({ statuses: [{ status: 'to do', type: 'open', orderindex: 0 }, { status: 'pf inviata', type: 'custom', orderindex: 1 }] });
+    if (p[0] === 'list') return json({ statuses: [{ status: 'to do', type: 'open', orderindex: 0 }, { status: 'pf inviata', type: 'custom', orderindex: 1 }, { status: 'done', type: 'done', orderindex: 2 }] });
     if (p[0] === 'space') return json({ name: 'visual' });
     return json({ teams: [{ id: 'w1' }], tasks: [] });
   }
@@ -110,7 +111,9 @@ it('simulazione: apertura pagina, anteprima, anteprima da Approva, Approva con e
   await admin.query(`INSERT INTO impostazioni (chiave, valore) VALUES ('studio.dati', $1::jsonb)`, [JSON.stringify(studio)]);
   const rel = (id: string) => [{ id, name: 'Cliente finto' }];
   metti('p1', LISTA, 'Progetto finto', { 'f-pf': true, 'f-pub': 'a', 'f-firm': '1000', 'f-vpf': '1000', 'f-cli': rel('cli') });
-  for (let i = 1; i <= 6; i++) metti(`s${i}`, LISTA, `Fase ${i}`, { 'f-firm': '100' }, 'p1', 'done');
+  // Come il progetto misurato in produzione: 18 sottotask; in più due di 3° livello. La GET di una task dà solo i figli diretti.
+  for (let i = 1; i <= 18; i++) metti(`s${i}`, LISTA, `Fase ${i}`, { 'f-firm': '100' }, 'p1', 'done');
+  for (let i = 1; i <= 2; i++) metti(`n${i}`, LISTA, `Dettaglio ${i}`, { 'f-firm': '10' }, 's1', 'done');
   metti('cli', CLIENTI, 'Cliente finto', { 'c-az': 'Cliente finto Srl', 'cc-piva': '09876543217', 'c-ind': 'Via 1', 'cc-email': 'c@example.org' });
 
   const cfg = cfgConListe(
@@ -129,8 +132,8 @@ it('simulazione: apertura pagina, anteprima, anteprima da Approva, Approva con e
     },
     [{ attivita: VISUAL, lista: LISTA }],
   );
-  // Stessa configurazione di produzione: 40 al minuto, raffica predefinita del codice (nessun `raffica` passato).
-  const api = creaClickUp({ token: 't', apiUrl: 'https://cu.test/api/v2', rpm: 40, campi: cfg.clickup!.campi, fetchFn: fetchFinto });
+  // Stessa configurazione di produzione: 90 al minuto, raffica predefinita del codice (nessun `raffica` passato).
+  const api = creaClickUp({ token: 't', apiUrl: 'https://cu.test/api/v2', rpm: 90, campi: cfg.clickup!.campi, fetchFn: fetchFinto });
   const gotenberg = (async (url: string) => {
     if (url.endsWith('/health')) return Response.json({ details: { chromium: { status: 'up' } } });
     await dormi(LATENZA.gotenberg);

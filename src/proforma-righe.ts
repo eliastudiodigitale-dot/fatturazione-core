@@ -30,7 +30,7 @@ export class ProblemaProforma extends Error {
   }
 }
 
-/** Quante sottotask di 2° livello si leggono al massimo (una richiesta ciascuna, quota di 40 al minuto): oltre, non si genera (fail closed). */
+/** Quante sottotask di 2° livello si leggono al massimo (una richiesta ciascuna, quota al minuto condivisa): oltre, non si genera (fail closed). */
 export const MAX_SOTTOTASK_LIVELLO2 = 30;
 
 /** Lo stato si chiama "done" (senza badare a maiuscole e spazi): il tipo non conta, "complete" o "archiviato" non valgono. */

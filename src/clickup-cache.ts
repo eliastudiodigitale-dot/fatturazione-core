@@ -232,7 +232,7 @@ export class CacheClickUp {
 const kTask = (id: string) => `task:${id}`;
 const kCommenti = (id: string) => `commenti:${id}`;
 const kLista = (lista: string) => `lista:${lista}:`;
-/** Tra due riletture forzate della stessa lista: protegge le 40 richieste al minuto. */
+/** Tra due riletture forzate della stessa lista: protegge la quota di richieste al minuto. */
 const MIN_RINFRESCO_MS = 10_000;
 
 /**
@@ -259,45 +259,7 @@ export function creaPortaleClickUp(api: ClickUpApi, cache: CacheClickUp) {
     const p = padre ?? cache.sbircia<TaskDettaglio>(kTask(id))?.parent ?? null;
     return { esatte: [kTask(id), ...extra, ...(p ? [kTask(p)] : [])], prefissi: lista ? [kLista(lista)] : [] };
   };
-  // Livelli di GET /task: provati = in questo processo si è visto che la risposta porta anche i nipoti (vale per tutte le letture dopo).
-  let livelli = false;
-  let provaInCorso = false;
-  let prossimaProva = 0;
-  /** Cerca nella lista un nipote e lo ritrova con la GET del nonno. Corsia di sfondo; al primo candidato si decide. */
-  const provaNipote = async (liste: string[]): Promise<'provati' | 'senza_nipoti' | 'non_contenuto'> => {
-    for (const lista of liste) {
-      const perId = new Map((await api.campioneLista(lista)).map((t) => [t.id, t]));
-      for (const a of perId.values()) {
-        const b = a.parent ? perId.get(a.parent) : undefined;
-        const c = b?.parent ? perId.get(b.parent) : undefined;
-        if (!b || !c) continue;
-        return (await api.leggiTask(c.id)).sottotask.some((t) => t.id === a.id && t.parent === b.id) ? 'provati' : 'non_contenuto';
-      }
-    }
-    return 'senza_nipoti';
-  };
   return {
-    livelliProvati: (): boolean => livelli,
-    segnaLivelliProvati: (): void => void (livelli = true),
-    /**
-     * Prova attiva dei livelli, una volta per processo: chi la chiama non aspetta. Se non riesce (nessun nipote, risposta che non lo contiene, errore) si
-     * riprova non prima di un'ora e intanto vale il ripiego delle letture singole. Nel log solo il codice dell'esito.
-     */
-    provaLivelli: async (liste: string[], log?: { info?(o: object, msg: string): void }): Promise<void> => {
-      if (livelli || provaInCorso || liste.length === 0 || Date.now() < prossimaProva) return;
-      provaInCorso = true;
-      let esito: string;
-      try {
-        esito = await provaNipote(liste);
-      } catch {
-        esito = 'errore';
-      } finally {
-        provaInCorso = false;
-      }
-      if (esito === 'provati') livelli = true;
-      else prossimaProva = Date.now() + 3_600_000;
-      log?.info?.({ evento: 'proforma_livelli', esito }, 'proforme: prova dei livelli delle sottotask');
-    },
     task: (id: string): Promise<Letto<TaskDettaglio>> => cache.leggi(kTask(id), () => ia.leggiTask(id)),
     /** Task riletta da ClickUp senza passare dal dato in cache (che si butta): serve prima di scrivere, per decidere su valori attuali (ambito, attività). */
     /**
@@ -309,8 +271,8 @@ export function creaPortaleClickUp(api: ClickUpApi, cache: CacheClickUp) {
       cache.invalida(kTask(id));
       return cache.leggi(kTask(id), () => ia.leggiTask(id));
     },
-    /** Lettura d'insieme delle sottotask di un progetto (proforme): mai in cache, solo l'errore 502 chiaro. */
-    sottotaskDi: (progettoId: string): Promise<SottotaskLetta[]> => chiaro(() => ia.sottotaskDi(progettoId)),
+    /** Le task di una lista in uno stato, di tutti i livelli (righe delle proforme): mai in cache, solo l'errore 502 chiaro. */
+    sottotaskLista: (lista: string, stato: string): Promise<SottotaskLetta[]> => chiaro(() => ia.sottotaskLista(lista, stato)),
     commenti: (id: string): Promise<Letto<Commento[]>> => cache.leggi(kCommenti(id), () => ia.commenti(id)),
     /**
      * Elenco di una lista (task non archiviate), incrementale. Una task tolta o archiviata direttamente in ClickUp sparisce

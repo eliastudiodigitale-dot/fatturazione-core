@@ -2,7 +2,7 @@
 // Nessuna chiamata a ClickUp vero: fetch finto; nessun dato personale nei log.
 import Fastify from 'fastify';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { attesaDaIntestazioni, capacitaRaffica, creaClickUp, elencaTaskListe, ErroreClickUp, ErroreCodaClickUpPiena, massimoInFinestra, RISERVA_BACKGROUND, type LogClickUp } from '../src/clickup.js';
+import { attesaDaIntestazioni, capacitaRaffica, creaClickUp, elencaTaskListe, ErroreClickUp, ErroreCodaClickUpPiena, massimoInFinestra, limitiFondo, ErroreListaInaffidabile, PAGINE_RIGHE_MAX, type LogClickUp } from '../src/clickup.js';
 import { conTempi, nuoviTempi } from '../src/tempi.js';
 import { CacheClickUp, clickUpNonDisponibile, creaPortaleClickUp, ErroreClickUpNonDisponibile } from '../src/clickup-cache.js';
 import { ClickUpFinto, cfgTest, costruisci, logCatturato, poolApp } from './helpers.js';
@@ -51,15 +51,15 @@ describe('coda ClickUp: corsie e tetto', () => {
     expect(chiamate.map((c) => c.url.split('/task/')[1]!.split('?')[0])).toEqual(['bg1', 'i1', 'i2', 'i3', 'bg2']);
   });
 
-  it('il tetto rpm vale per tutte e due le corsie: mai due richieste più vicine dell\'intervallo', async () => {
+  it('il background va al ritmo del secchiello; il portale non ha ritmo, solo la finestra', async () => {
     const { chiamate, fetchFn } = fetchFinto();
-    const cu = client(fetchFn, { rpm: 1200 }); // intervallo 50 ms
+    const cu = client(fetchFn, { rpm: 1200 }); // background: un gettone ogni 50 ms
     const ia = cu.interattivo();
-    await Promise.all([cu.leggiTask('a'), ia.leggiTask('b'), cu.leggiTask('c'), ia.leggiTask('d'), cu.leggiTask('e'), cu.leggiTask('f')]);
-    expect(chiamate).toHaveLength(6);
-    for (let i = 1; i < chiamate.length; i++) expect(chiamate[i]!.t - chiamate[i - 1]!.t).toBeGreaterThanOrEqual(45);
-    // Sei richieste a 1200 al minuto: almeno 5 intervalli.
-    expect(chiamate[5]!.t - chiamate[0]!.t).toBeGreaterThanOrEqual(240);
+    await Promise.all([cu.leggiTask('a'), cu.leggiTask('c'), cu.leggiTask('e'), ia.leggiTask('b'), ia.leggiTask('d'), ia.leggiTask('f')]);
+    const t = (id: string) => chiamate.find((c) => c.url.includes(`/task/${id}?`))!.t;
+    expect(t('c') - t('a')).toBeGreaterThanOrEqual(45);
+    expect(t('e') - t('c')).toBeGreaterThanOrEqual(45);
+    expect(t('f') - t('a')).toBeLessThan(45);
   });
 
   it('la corsia interattiva rinuncia presto (3 tentativi) e dà ErroreClickUp 500; il background resta a 5 tentativi', async () => {
@@ -85,24 +85,12 @@ describe('coda ClickUp: equità, tetto di profondità e backoff', () => {
     vi.useRealTimers();
   });
 
-  it('starvation: una richiesta in background dietro un paginatore interattivo parte entro 3 richieste', async () => {
-    vi.useFakeTimers();
+  it('il background non parte finché c’è una interattiva in coda: nessuna quota che lo faccia passare avanti', async () => {
     const { chiamate, fetchFn } = fetchFinto();
     const cu = client(fetchFn, { rpm: 1200 });
     const ia = cu.interattivo();
-    const p = [cu.leggiTask('bg1'), cu.leggiTask('bg2'), ...Array.from({ length: 8 }, (_, i) => ia.leggiTask(`i${i + 1}`))];
-    await avantiFinche(() => chiamate.length >= 10, 50);
-    await Promise.all(p);
-    // bg1 era già partita; poi 3 interattive, quindi la quota minima serve bg2; le altre interattive proseguono.
-    expect(chiamate.map(idDi)).toEqual(['bg1', 'i1', 'i2', 'i3', 'bg2', 'i4', 'i5', 'i6', 'i7', 'i8']);
-  });
-
-  it('la quota minima riparte da zero a ogni background servita', async () => {
-    const { chiamate, fetchFn } = fetchFinto();
-    const cu = client(fetchFn, { rpm: 1200 });
-    const ia = cu.interattivo();
-    await Promise.all([cu.leggiTask('bg1'), cu.leggiTask('bg2'), cu.leggiTask('bg3'), ...Array.from({ length: 7 }, (_, i) => ia.leggiTask(`i${i + 1}`))]);
-    expect(chiamate.map(idDi)).toEqual(['bg1', 'i1', 'i2', 'i3', 'bg2', 'i4', 'i5', 'i6', 'bg3', 'i7']);
+    await Promise.all([cu.leggiTask('bg1'), cu.leggiTask('bg2'), ...Array.from({ length: 8 }, (_, i) => ia.leggiTask(`i${i + 1}`))]);
+    expect(chiamate.map(idDi)).toEqual(['bg1', 'i1', 'i2', 'i3', 'i4', 'i5', 'i6', 'i7', 'i8', 'bg2']);
   });
 
   it('tetto alla profondità della coda interattiva: oltre 50 in attesa errore chiaro (conta come ClickUp non disponibile), le altre passano', async () => {
@@ -113,14 +101,14 @@ describe('coda ClickUp: equità, tetto di profondità e backoff', () => {
       await cancello;
       return fetchFn(url, init);
     }) as unknown as typeof fetch;
-    // rpm 40 e un minuto di riposo: 20 gettoni, così i 3 posti in volo si riempiono subito (orologio finto).
+    // Con rpm 40 le prime 40 partono nel primo minuto e le altre nel secondo (orologio finto).
     vi.useFakeTimers();
     const cu = client(lento, { rpm: 40 });
     vi.advanceTimersByTime(60_000);
     const ia = cu.interattivo();
-    const p = Array.from({ length: 54 }, (_, i) => ia.leggiTask(`t${i}`).then(() => null, (e: unknown) => e));
-    // Tre sono già in volo, 50 in coda, la 54ª viene rifiutata subito.
-    const rifiutata = await p[53]!;
+    const p = Array.from({ length: 57 }, (_, i) => ia.leggiTask(`t${i}`).then(() => null, (e: unknown) => e));
+    // Sei sono già in volo, 50 in coda, la 57ª viene rifiutata subito.
+    const rifiutata = await p[56]!;
     expect(rifiutata).toBeInstanceOf(ErroreCodaClickUpPiena);
     expect(rifiutata).toBeInstanceOf(ErroreClickUp);
     expect((rifiutata as Error).message).toContain('coda ClickUp piena');
@@ -133,7 +121,7 @@ describe('coda ClickUp: equità, tetto di profondità e backoff', () => {
     await bg;
     vi.useRealTimers();
     expect(esiti.filter((e) => e !== null)).toHaveLength(1);
-    expect(chiamate).toHaveLength(54); // 53 interattive + 1 background
+    expect(chiamate).toHaveLength(57); // 56 interattive + 1 background
   });
 
   describe('backoff su 429', () => {
@@ -151,14 +139,15 @@ describe('coda ClickUp: equità, tetto di profondità e backoff', () => {
       let n = 0;
       const { chiamate, fetchFn } = fetchFinto(() => (n++ === 0 ? new Response('{}', { status: 429, headers: intestazioni }) : json({ id: 'ok' })));
       const cu = creaClickUp({ token: 't', apiUrl: 'https://cu.test/api/v2', rpm: 600, campi: cfgTest().clickup!.campi, fetchFn, backoffBaseMs: 150 });
-      const p = cu.leggiTask('x');
+      // Corsia del portale: senza il ritmo del fondo si misura solo il backoff.
+      const p = cu.interattivo().leggiTask('x');
       await avantiFinche(() => chiamate.length >= 2, 10);
       await p;
       expect(chiamate).toHaveLength(2);
       return chiamate[1]!.t - chiamate[0]!.t;
     }
 
-    it('senza intestazione: backoff normale (150 ms) e rispetto dell\'intervallo di 100 ms', async () => {
+    it('senza intestazione: backoff normale (150 ms)', async () => {
       const d = await distanza({});
       expect(d).toBeGreaterThanOrEqual(145);
       expect(d).toBeLessThan(700);
@@ -232,7 +221,11 @@ describe('secchiello di gettoni (token bucket)', () => {
     expect(capacitaRaffica(10, 1000)).toBe(10); // la raffica non supera mai rpm
     expect(capacitaRaffica(3, 8)).toBe(3);
     for (const rpm of [1, 5, 40, 60, 95, 100, 6000]) expect(massimoInFinestra(rpm)).toBeLessThanOrEqual(rpm);
-    expect(RISERVA_BACKGROUND).toBe(10);
+    expect(limitiFondo(40)).toEqual({ proprie: 15, totale: 25 });
+    expect(limitiFondo(80)).toEqual({ proprie: 30, totale: 50 });
+    expect(limitiFondo(90)).toEqual({ proprie: 30, totale: 50 });
+    expect(limitiFondo(6000)).toEqual({ proprie: 30, totale: 50 });
+    expect(limitiFondo(1)).toEqual({ proprie: 1, totale: 1 });
   });
 
   it('la configurazione ha CLICKUP_RAFFICA, default 20', () => {
@@ -241,37 +234,30 @@ describe('secchiello di gettoni (token bucket)', () => {
     expect(() => cfgTest({ CLICKUP_RAFFICA: '0' })).toThrow();
   });
 
-  it('raffica da 20 immediata (corsia interattiva), poi al ritmo rpm: un gettone al secondo con rpm 60', async () => {
-    const { cu, istanti } = bucket();
+  it('il portale non ha raffica né ritmo: parte finché nella finestra dei 60 s c’è posto, poi aspetta che si liberi', async () => {
+    const { cu, istanti } = bucket({ rpm: 40 });
     const ia = cu.interattivo();
-    const p = Array.from({ length: 26 }, (_, i) => ia.leggiTask(`t${i}`));
+    const p = Array.from({ length: 45 }, (_, i) => ia.leggiTask(`t${i}`));
     await avanza(0);
-    expect(istanti()).toEqual(Array(20).fill(0)); // venti richieste senza attesa
-    await avanza(10_000);
+    expect(istanti()).toEqual(Array(40).fill(0));
+    await avanza(59_900);
+    expect(istanti()).toHaveLength(40);
+    await avanza(200);
     await Promise.all(p);
-    const t = istanti();
-    for (let k = 0; k < 6; k++) expect(Math.abs(t[20 + k]! - 1000 * (k + 1))).toBeLessThanOrEqual(2);
+    expect(istanti().slice(40)).toEqual(Array(5).fill(60_000));
   });
 
-  it('una pagina da 4 richieste interattive a bucket pieno parte tutta subito; con il background in corso restano comunque 10 gettoni pronti', async () => {
-    const { cu, istanti } = bucket();
-    const ia = cu.interattivo();
-    const pagina = [1, 2, 3, 4].map((i) => ia.leggiTask(`ui${i}`));
+  it('il background saturo si ferma a 15 richieste sue nella finestra: al portale ne restano 25, subito', async () => {
+    const { cu, istanti } = bucket({ rpm: 40 });
+    for (let i = 0; i < 30; i++) void cu.leggiTask(`bg${i}`);
+    await avanza(40_000);
+    expect(istanti()).toHaveLength(15);
+    const prima = Date.now();
+    const p = Array.from({ length: 25 }, (_, i) => cu.interattivo().leggiTask(`ui${i}`));
     await avanza(0);
-    await Promise.all(pagina);
-    expect(istanti()).toEqual([0, 0, 0, 0]);
-
-    // Ora il background svuota il secchiello fino alla riserva: la raffica per l'utente è di 10, poi un gettone al secondo.
-    const { cu: cu2, istanti: ist2 } = bucket();
-    for (let i = 0; i < 30; i++) void cu2.leggiTask(`bg${i}`);
-    await avanza(0);
-    expect(ist2()).toHaveLength(20 - RISERVA_BACKGROUND);
-    const p2 = Array.from({ length: 12 }, (_, i) => cu2.interattivo().leggiTask(`ui${i}`));
-    await avanza(5000);
-    await Promise.all(p2);
-    const t = ist2().slice(10, 21); // le interattive passano davanti al background rimasto in coda
-    expect(t.slice(0, 10)).toEqual(Array(10).fill(0));
-    expect(t[10]!).toBeGreaterThanOrEqual(900); // l'undicesima aspetta il gettone successivo
+    await Promise.all(p);
+    expect(Date.now()).toBe(prima);
+    expect(istanti()).toHaveLength(40);
   });
 
   it('in nessuna finestra di 60 secondi ci sono più di rpm richieste (finestra mobile, due corsie sature)', async () => {
@@ -319,70 +305,49 @@ describe('secchiello di gettoni (token bucket)', () => {
     expect(t.filter((x) => x < 60_000).length).toBeLessThanOrEqual(40);
   });
 
-  it('dopo un riavvio niente raffica regalata: parte 1 richiesta, la seconda dopo un intervallo, e il tetto vale anche dopo', async () => {
-    const { cu, istanti } = bucket({ rpm: 40, appenaAvviato: true });
-    const ia = cu.interattivo();
-    const p = Array.from({ length: 12 }, (_, i) => ia.leggiTask(`r${i}`));
+  it('dopo un riavvio il background non ha raffica (1 subito, poi al ritmo); il portale non aspetta', async () => {
+    const { cu, chiamate, istanti } = bucket({ rpm: 40, appenaAvviato: true });
+    const bg = Array.from({ length: 3 }, (_, i) => cu.leggiTask(`bg${i}`));
     await avanza(0);
-    expect(istanti()).toEqual([0]); // un solo gettone di partenza
-    await avanza(1400);
-    expect(istanti()).toHaveLength(1); // 40 al minuto = un gettone ogni 1,5 secondi
+    expect(istanti()).toEqual([0]);
+    await avanza(1900);
+    expect(istanti()).toHaveLength(1); // ricarica di fondo: 30 al minuto, un gettone ogni 2 secondi
     await avanza(200);
     expect(istanti()).toHaveLength(2);
-    await avanza(120_000);
-    await Promise.all(p);
-    const t = istanti();
-    expect(t).toHaveLength(12);
-    for (let i = 0; i < t.length; i++) expect(t.filter((x) => x >= t[i]! && x < t[i]! + 60_000).length).toBeLessThanOrEqual(40);
-    // Nei primi 4 secondi non più di quanto il ritmo permette partendo da 1 gettone: 1 + 4/1,5 = 3 richieste.
-    expect(t.filter((x) => x <= 4000).length).toBeLessThanOrEqual(3);
+    await Promise.all([cu.interattivo().leggiTask('ui'), avanza(0)]);
+    expect(chiamate).toHaveLength(3);
+    await avanza(5000);
+    await Promise.all(bg);
   });
 
-  it('il background non scende mai sotto la riserva di 10 gettoni: 10 subito, poi uno al secondo, e l\'utente trova sempre la raffica pronta', async () => {
-    const { cu, istanti, t0 } = bucket();
-    for (let i = 0; i < 20; i++) void cu.leggiTask(`bg${i}`);
-    await avanza(0);
-    expect(istanti()).toEqual(Array(10).fill(0));
-    await avanza(900);
-    expect(istanti()).toHaveLength(10); // con 10 gettoni il background aspetta
-    await avanza(200); // t = 1100 ms: è arrivato l'undicesimo gettone
-    expect(istanti()).toHaveLength(11);
-    // Con altro background ancora in coda il secchiello resta a 10-11 gettoni: due interattive passano comunque subito.
-    for (let i = 20; i < 40; i++) void cu.leggiTask(`bg${i}`);
-    await avanza(20_000);
-    const prima = istanti().length;
-    const adesso = Date.now() - t0;
-    const ia = cu.interattivo();
-    const u = [ia.leggiTask('u1'), ia.leggiTask('u2')];
-    await avanza(0);
-    await Promise.all(u);
-    expect(istanti().slice(prima, prima + 2)).toEqual([adesso, adesso]); // nessuna attesa
-  });
-
-  it('con una capacità piccola la riserva si riduce a metà: con raffica 4 il background ne lascia 2', async () => {
+  it('CLICKUP_RAFFICA vale solo per il background: con raffica 4 ne partono 4, il portale non ne risente', async () => {
     const { cu, istanti } = bucket({ raffica: 4 });
     for (let i = 0; i < 6; i++) void cu.leggiTask(`bg${i}`);
     await avanza(0);
-    expect(istanti()).toEqual([0, 0]);
+    expect(istanti()).toEqual([0, 0, 0, 0]);
+    const ui = Array.from({ length: 12 }, (_, i) => cu.interattivo().leggiTask(`ui${i}`));
+    await avanza(0);
+    await Promise.all(ui);
+    expect(istanti()).toEqual(Array(16).fill(0));
   });
 
-  it('la quota anti-starvation resta: dietro un paginatore interattivo il background parte entro 3 richieste, anche con la raffica già consumata', async () => {
-    const { cu, chiamate } = bucket();
-    const ia = cu.interattivo();
-    for (let i = 0; i < 20; i++) void ia.leggiTask(`ui${i}`).catch(() => undefined);
-    void cu.leggiTask('bg');
-    // Si avanza finché sono partite tutte e 21 le richieste (non per un tempo fisso: se una risposta tarda a risolversi,
-    // l'orologio finto non deve correre più della coda). A un gettone al secondo bastano ~21 s simulati.
-    await avantiFinche(() => chiamate.length >= 21, 500);
-    const id = (c: Chiamata) => c.url.split('/task/')[1]!.split('?')[0]!;
-    const ordine = chiamate.map(id);
-    expect(ordine.indexOf('bg')).toBe(3); // dopo ui0, ui1, ui2
+  it('il background non parte se in tutto nella finestra ci sono già 25 richieste: aspetta che si liberi', async () => {
+    const { cu, istanti } = bucket({ rpm: 40 });
+    const p = Array.from({ length: 25 }, (_, i) => cu.interattivo().leggiTask(`ui${i}`));
+    await avanza(0);
+    await Promise.all(p);
+    const bg = cu.leggiTask('bg');
+    await avanza(59_900);
+    expect(istanti()).toHaveLength(25);
+    await avanza(200);
+    await bg;
+    expect(istanti()[25]).toBe(60_000);
   });
 
   it('un 429 svuota il secchiello: il ritentativo non parte subito anche se c\'era la raffica', async () => {
     let n = 0;
     const { cu, istanti } = bucket({ backoffBaseMs: 10, risposta: () => (n++ === 0 ? new Response('{}', { status: 429 }) : new Response(JSON.stringify({ id: 'x' }), { status: 200 })) });
-    const p = cu.interattivo().leggiTask('x');
+    const p = cu.leggiTask('x');
     await avanza(5000);
     await p;
     const t = istanti();
@@ -402,7 +367,7 @@ describe('secchiello di gettoni (token bucket)', () => {
       return n++ === 0 ? new Response('{}', { status: 429 }) : new Response(JSON.stringify({ id: 'x' }), { status: 200 });
     }) as unknown as typeof fetch;
     const cu = creaClickUp({ token: 't', apiUrl: 'https://cu.test/api/v2', rpm: 60, campi: cfgTest().clickup!.campi, fetchFn, backoffBaseMs: 10 });
-    const p = cu.interattivo().leggiTask('x');
+    const p = cu.leggiTask('x');
     await avanza(5000);
     await p;
     expect(istanti).toHaveLength(2);
@@ -551,7 +516,7 @@ describe('primitive API v2', () => {
     const ui = cu.interattivo().leggiTask('ui');
     await Promise.all([controllo, ui]);
     expect(chiamate.map((c) => new URL(c.url).pathname.split('/').slice(3).join('/'))).toEqual(['list/L1/task', 'task/ui', 'list/L2/task', 'list/L3/task']);
-    for (let i = 1; i < chiamate.length; i++) expect(chiamate[i]!.t - chiamate[i - 1]!.t).toBeGreaterThanOrEqual(45);
+    expect(chiamate[3]!.t - chiamate[2]!.t).toBeGreaterThanOrEqual(45); // il background resta al ritmo del secchiello
   });
 
   it('archiviaTask: PUT archived=true; nessuna DELETE sulla task', async () => {
@@ -1105,39 +1070,46 @@ describe('error handler: ClickUp non disponibile e coda piena', () => {
 describe('lettura d’insieme e creazione letta (#219)', () => {
   const squadre = (n: number) => json({ teams: Array.from({ length: n }, (_, i) => ({ id: `w${i + 1}` })) });
 
-  it('sottotaskDi: una sola ricerca per madre, comprese le chiuse e le descrizioni; il workspace si chiede una volta', async () => {
-    const { chiamate, fetchFn } = fetchFinto((c) => (c.url.endsWith('/team') ? squadre(1) : json({ tasks: [{ id: 's1', name: 'a', parent: 'p', markdown_description: '' }, { id: 's2', name: 'b', parent: 's1' }], last_page: true })));
-    const cu = client(fetchFn);
-    const r = await cu.sottotaskDi('p');
-    await cu.sottotaskDi('p');
-    expect(r.map((t) => [t.id, t.parent, t.conDescrizione])).toEqual([['s1', 'p', true], ['s2', 's1', false]]);
-    expect(chiamate.map((c) => new URL(c.url).pathname)).toEqual(['/api/v2/team', '/api/v2/team/w1/task', '/api/v2/team/w1/task']);
-    const q = query(chiamate[1]!.url);
-    expect([q.get('parent'), q.get('subtasks'), q.get('include_closed'), q.get('include_markdown_description')]).toEqual(['p', 'true', 'true', 'true']);
+  const paginaDi = (da: number, n: number, extra: object = {}) => ({ tasks: Array.from({ length: n }, (_, i) => ({ id: `s${da + i}`, name: 'a', parent: 'p', markdown_description: '' })), ...extra });
+  const NUMERO = (c: Chiamata) => Number(query(c.url).get('page'));
+
+  it('sottotaskLista: tutti i livelli, chiuse e descrizioni comprese, solo lo stato chiesto; niente ricerca del workspace', async () => {
+    const { chiamate, fetchFn } = fetchFinto(() => json({ tasks: [{ id: 's1', name: 'a', parent: 'p', markdown_description: '', list: { id: 'L' }, orderindex: '2.5' }, { id: 's2', name: 'b', parent: 's1' }], last_page: true }));
+    const r = await client(fetchFn).sottotaskLista('L', 'done');
+    expect(r.map((t) => [t.id, t.parent, t.conDescrizione, t.lista, t.posizione])).toEqual([['s1', 'p', true, 'L', 2.5], ['s2', 's1', false, undefined, undefined]]);
+    expect(chiamate.map((c) => new URL(c.url).pathname)).toEqual(['/api/v2/list/L/task']);
+    const q = query(chiamate[0]!.url);
+    expect([q.get('subtasks'), q.get('include_closed'), q.get('archived'), q.get('include_markdown_description'), q.getAll('statuses[]'), q.get('page')]).toEqual(['true', 'true', 'false', 'true', ['done'], '0']);
   });
 
-  it('sottotaskDi: con due workspace o con una task senza madre (filtro ignorato) non ci si fida', async () => {
-    const due = fetchFinto(() => squadre(2));
-    await expect(client(due.fetchFn).sottotaskDi('p')).rejects.toMatchObject({ status: 422 });
-    expect(due.chiamate).toHaveLength(1);
-    const senza = fetchFinto((c) => (c.url.endsWith('/team') ? squadre(1) : json({ tasks: [{ id: 'x', name: 'x' }] })));
-    await expect(client(senza.fetchFn).sottotaskDi('p')).rejects.toMatchObject({ status: 422 });
+  it('sottotaskLista: la fine è last_page vero, la pagina vuota, o last_page assente con meno di 100; i doppioni contano una volta', async () => {
+    const pieno = fetchFinto((c) => json(NUMERO(c) === 0 ? paginaDi(0, 100) : paginaDi(99, 5)));
+    expect(await client(pieno.fetchFn).sottotaskLista('L', 'done')).toHaveLength(104);
+    expect(pieno.chiamate.map(NUMERO)).toEqual([0, 1]);
+    const corta = fetchFinto((c) => json(NUMERO(c) === 0 ? paginaDi(0, 3, { last_page: false }) : { tasks: [] }));
+    expect(await client(corta.fetchFn).sottotaskLista('L', 'done')).toHaveLength(3);
+    expect(corta.chiamate).toHaveLength(2);
+    const ultima = fetchFinto(() => json(paginaDi(0, 100, { last_page: true })));
+    await client(ultima.fetchFn).sottotaskLista('L', 'done');
+    expect(ultima.chiamate).toHaveLength(1);
+  });
+
+  it('sottotaskLista: oltre il tetto di pagine o con una risposta di forma inattesa non ci si fida', async () => {
+    const infinita = fetchFinto((c) => json(paginaDi(NUMERO(c) * 100, 100, { last_page: false })));
+    await expect(client(infinita.fetchFn).sottotaskLista('L', 'done')).rejects.toMatchObject({ status: 422, codice: 'troppe_pagine' });
+    expect(infinita.chiamate).toHaveLength(PAGINE_RIGHE_MAX);
+    for (const corpo of [{}, { tasks: 'no' }, { tasks: [{ name: 'senza id' }] }]) {
+      const rotta = fetchFinto(() => json(corpo));
+      const e = await client(rotta.fetchFn).sottotaskLista('L', 'done').catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(ErroreListaInaffidabile);
+      expect(e).toMatchObject({ codice: 'forma_inattesa' });
+    }
   });
 
   it('creaTaskLetta: un errore del server non si riprova (la task potrebbe esserci già)', async () => {
     const { chiamate, fetchFn } = fetchFinto(() => new Response('{}', { status: 500 }));
     await expect(client(fetchFn).creaTaskLetta('L', { nome: 'n', descrizione: '', campi: [] })).rejects.toMatchObject({ status: 500 });
     expect(chiamate).toHaveLength(1);
-  });
-
-  it('campioneLista: al massimo 3 pagine, sottotask e chiuse comprese, e un errore del server non si riprova', async () => {
-    const tante = fetchFinto(() => json({ tasks: [{ id: 'x', name: 'x' }], last_page: false }));
-    expect(await client(tante.fetchFn).campioneLista('L')).toHaveLength(3);
-    const q = query(tante.chiamate[0]!.url);
-    expect([tante.chiamate.length, q.get('subtasks'), q.get('include_closed'), q.get('archived')]).toEqual([3, 'true', 'true', 'false']);
-    const guasto = fetchFinto(() => new Response('{}', { status: 500 }));
-    await expect(client(guasto.fetchFn).campioneLista('L')).rejects.toMatchObject({ status: 500 });
-    expect(guasto.chiamate).toHaveLength(1);
   });
 });
 
@@ -1159,27 +1131,27 @@ describe('richieste in parallelo', () => {
     return { cu, partite, ids: () => partite.map((p) => p.id), avanza: (ms: number) => vi.advanceTimersByTimeAsync(ms) };
   }
 
-  it('fino a 3 interattive insieme e 1 di background: il background lento non ferma il portale', async () => {
+  it('fino a 6 interattive insieme e 1 di background, che parte solo quando il portale non ha coda', async () => {
     const { cu, partite, ids, avanza } = lento();
     const ia = cu.interattivo();
-    const p = [cu.leggiTask('bg1'), cu.leggiTask('bg2'), ...[1, 2, 3, 4, 5].map((i) => ia.leggiTask(`i${i}`))];
+    const p = [cu.leggiTask('bg1'), cu.leggiTask('bg2'), ...[1, 2, 3, 4, 5, 6, 7, 8].map((i) => ia.leggiTask(`i${i}`))];
     await avanza(10);
-    expect(ids()).toEqual(['bg1', 'i1', 'i2', 'i3']);
-    partite[2]!.chiudi(); // i2 torna: il suo posto va alla prossima interattiva, non al background
+    const prime = ['bg1', 'i1', 'i2', 'i3', 'i4', 'i5', 'i6'];
+    expect(ids()).toEqual(prime);
+    partite[2]!.chiudi(); // un posto interattivo libero
     await avanza(10);
-    expect(ids()).toEqual(['bg1', 'i1', 'i2', 'i3', 'i4']);
-    partite[0]!.chiudi(); // bg1 torna: la quota anti-starvation dà il posto di sfondo a bg2
+    expect(ids()).toEqual([...prime, 'i7']);
+    partite[0]!.chiudi(); // bg1 torna, ma il portale ha ancora coda
+    await avanza(2000);
+    expect(ids()).toEqual([...prime, 'i7']);
+    partite[3]!.chiudi();
     await avanza(10);
-    expect(ids()).toEqual(['bg1', 'i1', 'i2', 'i3', 'i4', 'bg2']);
-    for (let k = 0; k < 5; k++) {
-      for (const x of partite) x.chiudi();
-      await avanza(10);
-    }
+    expect(ids()).toEqual([...prime, 'i7', 'i8', 'bg2']);
+    for (const x of partite) x.chiudi();
     await Promise.all(p);
-    expect(ids()).toHaveLength(7);
   });
 
-  it('con 3 in volo il tetto resta: mai più di rpm avvii in 60 secondi', async () => {
+  it('con richieste in volo il tetto resta: mai più di rpm avvii in 60 secondi', async () => {
     const { cu, partite, avanza } = lento(40);
     const ia = cu.interattivo();
     const tutte: Promise<unknown>[] = [];
@@ -1196,7 +1168,7 @@ describe('richieste in parallelo', () => {
   it('dentro una richiesta cronometrata conta le chiamate, l’attesa in coda e il tempo di ClickUp', async () => {
     const { cu, partite, avanza } = lento();
     const t = nuoviTempi('letture');
-    const p = conTempi(t, () => Promise.all([1, 2, 3, 4].map((i) => cu.interattivo().leggiTask(`i${i}`))));
+    const p = conTempi(t, () => Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map((i) => cu.interattivo().leggiTask(`i${i}`))));
     const fuori = cu.interattivo().leggiTask('fuori');
     await avanza(1000);
     for (let k = 0; k < 3; k++) {
@@ -1204,58 +1176,48 @@ describe('richieste in parallelo', () => {
       await avanza(1000);
     }
     await Promise.all([p, fuori]);
-    expect(t.richieste).toBe(4);
+    expect(t.richieste).toBe(8);
     expect(t.attesaMs).toBeGreaterThan(0);
     expect(t.clickupMs).toBeGreaterThan(0);
   });
 
-  it('anche il ritentativo di background ha la quota anti-starvation: con il portale sempre attivo non aspetta la riserva', async () => {
+  it('il ritentativo di background aspetta come i primi tentativi: con 25 richieste in finestra non parte', async () => {
     const { cu, partite, ids, avanza } = lento(40);
     const bg = cu.leggiTask('bg');
     await avanza(0);
     const ia = cu.interattivo();
-    let n = 0;
-    const altre: Promise<unknown>[] = [];
-    const nuova = () => altre.push(ia.leggiTask(`i${n++}`).catch(() => null));
-    // Portale sempre attivo: c'è sempre qualche interattiva in coda e il secchiello non torna mai alla riserva.
-    for (let i = 0; i < 30; i++) nuova();
+    const altre = Array.from({ length: 24 }, (_, i) => ia.leggiTask(`i${i}`));
     await avanza(0);
-    partite[0]!.chiudi(503); // bg fallisce: deve ritentare
-    const chiuse = new Set([0]);
-    for (let s = 0; s < 30 && ids().filter((x) => x === 'bg').length < 2; s++) {
-      partite.forEach((p, i) => {
-        if (p.id !== 'bg' && !chiuse.has(i)) {
-          chiuse.add(i);
-          p.chiudi();
-          nuova();
-        }
-      });
-      await avanza(1000);
+    for (let k = 0; k < 24 && partite.length < 25; k++) {
+      partite.slice(1).forEach((p) => p.chiudi());
+      await avanza(0);
     }
+    partite.slice(1).forEach((p) => p.chiudi());
+    await Promise.all(altre);
+    partite[0]!.chiudi(503); // bg fallisce: deve ritentare
+    await avanza(30_000);
+    expect(ids().filter((x) => x === 'bg')).toHaveLength(1);
+    await avanza(31_000);
     expect(ids().filter((x) => x === 'bg')).toHaveLength(2);
-    // Il tetto resta: mai più di rpm avvii in 60 secondi.
-    for (const p of partite) expect(partite.filter((q) => q.t >= p.t && q.t < p.t + 60_000).length).toBeLessThanOrEqual(40);
-    partite.forEach((p, i) => {
-      if (!chiuse.has(i)) p.chiudi();
-    });
+    partite.at(-1)!.chiudi();
     await bg;
   });
 
-  it('un 429 con 3 in volo ferma tutte le partenze per il tempo chiesto, anche le altre corsie', async () => {
+  it('un 429 con richieste in volo ferma tutte le partenze per il tempo chiesto, anche le altre corsie', async () => {
     const { cu, partite, ids, avanza } = lento();
     const ia = cu.interattivo();
-    const p = [1, 2, 3, 4].map((i) => ia.leggiTask(`i${i}`));
+    const p = [1, 2, 3, 4, 5, 6, 7].map((i) => ia.leggiTask(`i${i}`));
     await avanza(10);
-    expect(ids()).toEqual(['i1', 'i2', 'i3']);
+    expect(ids()).toEqual(['i1', 'i2', 'i3', 'i4', 'i5', 'i6']);
     partite[0]!.chiudi(429, { 'retry-after': '5' });
     await avanza(10);
     partite[1]!.chiudi();
     partite[2]!.chiudi(); // due posti liberi, ma nessuna partenza
     const bg = cu.leggiTask('bg');
     await avanza(4900);
-    expect(ids()).toHaveLength(3);
+    expect(ids()).toHaveLength(6);
     await avanza(2000);
-    expect(ids().slice(3).sort()).toEqual(['bg', 'i1', 'i4']);
+    expect(ids().slice(6).sort()).toEqual(['bg', 'i1', 'i7']);
     for (const x of partite) x.chiudi();
     await Promise.all([...p, bg]);
   });

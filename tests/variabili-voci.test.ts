@@ -98,7 +98,7 @@ describe('le voci mostrate', () => {
     expect(TOLTE).toHaveLength(21);
     await admin.query(`INSERT INTO impostazioni (chiave, valore, aggiornato_da) VALUES ('CLICKUP_RPM', '7', 'u:a')`);
     const t = await apri();
-    expect(t.cfg.clickup!.rpm).toBe(40);
+    expect(t.cfg.clickup!.rpm).toBe(90);
     for (const k of TOLTE) {
       expect(t.v(k), k).toBeUndefined();
       const put = await t.app.inject({ method: 'PUT', url: `${P}/${k}`, headers: intestazioni(), payload: { valore: '10' } });

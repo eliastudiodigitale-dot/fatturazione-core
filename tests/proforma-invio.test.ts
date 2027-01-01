@@ -3,9 +3,8 @@
 // con esito incerto non si rimanda senza conferma, neanche dopo un riavvio; niente dati dei clienti nel DB, nei log, negli avvisi, nel registro e nell'avanzamento.
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type pg from 'pg';
-import { ErroreClickUp, type CampoLista, type SottotaskLetta } from '../src/clickup.js';
+import { ErroreClickUp, ErroreListaInaffidabile, type CampoLista, type SottotaskLetta } from '../src/clickup.js';
 import { firma } from '../src/dashboard-auth.js';
-import { creaStratoPortale } from '../src/clickup-cache.js';
 import { creaClienteEmailFinto } from '../src/email-brevo.js';
 import { provaLockDocumento } from '../src/lock-documento.js';
 import { scriviInvio } from '../src/proforma-email-stato.js';
@@ -85,6 +84,7 @@ const CAMPI_DOC = (): CampoLista[] => [
   campo('d-prog', 'progetto-rif', 'tasks'), campo('d-cli', 'cliente-rif', 'tasks'), campo('d-pub', 'pubtrackid-rif', 'short_text'),
 ];
 const CHIUSA = { nome: 'done', tipo: 'done' };
+const DA_FARE = { nome: 'to do', tipo: 'open', ordine: 0, colore: null };
 
 // Dati del cliente e del lavoro: non devono finire in DB, log, avvisi, registro.
 const NOTA = 'NOTA-RISERVATA-AL-CLIENTE';
@@ -109,6 +109,7 @@ function scenario() {
   const finto = new ClickUpFinto();
   finto.statiPerLista.set(DOC, STATI_DOCUMENTI);
   finto.campiPerLista.set(LISTA, CAMPI());
+  finto.statiPerLista.set(LISTA, [DA_FARE, { ...CHIUSA, ordine: 1, colore: null }]);
   finto.campiPerLista.set(CLIENTI, CAMPI_CLIENTI());
   finto.campiPerLista.set(DOC, CAMPI_DOC());
   const t = (n: string) => String(new Date(n).getTime());
@@ -709,20 +710,19 @@ describe('nessun dato dei clienti fuori da ClickUp e dall’email', () => {
   });
 });
 
-describe('lettura d’insieme delle sottotask: chiamate a ClickUp e ripiego', () => {
-  /** Il progetto p1 con `n` sottotask di secondo livello (e la nipote c1), come le manda il ClickUp vero: la GET del progetto porta anche le nipoti. */
+describe('lettura della lista per le righe: chiamate a ClickUp e ripiego', () => {
+  /** Il progetto p1 con `n` sottotask di secondo livello (e la nipote c1). Come il ClickUp vero, la GET del progetto dà solo i figli diretti. */
   function conSottotask(n: number) {
     const finto = scenario();
-    finto.discendentiNelGet = true;
     for (let i = 4; i <= n; i++) finto.aggiungiCrm(LISTA, { id: `s${i}`, nome: `Fase ${i}`, descrizione: `descrizione ${i}`, parent: 'p1', stato: CHIUSA, campi: { 'f-firm': '10' } });
     return finto;
   }
-  const METODI = ['leggiTask', 'sottotaskDi', 'creaTaskLetta', 'cercaPerChiave', 'collegaProgetto', 'modificaRelazione', 'impostaCampo', 'aggiornaTask', 'elencaTaskCrm', 'cercaPerCampo'] as const;
+  const METODI = ['leggiTask', 'statiLista', 'sottotaskLista', 'creaTaskLetta', 'cercaPerChiave', 'collegaProgetto', 'modificaRelazione', 'impostaCampo', 'aggiornaTask', 'elencaTaskCrm', 'cercaPerCampo'] as const;
   function conta(finto: ClickUpFinto) {
     const viste: string[] = [];
     for (const nome of METODI) {
       const vero = (finto[nome] as (...a: unknown[]) => unknown).bind(finto);
-      (finto as unknown as Record<string, unknown>)[nome] = (...a: unknown[]) => (viste.push(nome), vero(...a));
+      (finto as unknown as Record<string, unknown>)[nome] = (...a: unknown[]) => (viste.push(nome === 'leggiTask' ? `leggiTask ${String(a[0])}` : nome), vero(...a));
     }
     return viste;
   }
@@ -731,114 +731,174 @@ describe('lettura d’insieme delle sottotask: chiamate a ClickUp e ripiego', ()
   /** Come nella pagina: l'elenco da approvare è già in cache quando si apre l'anteprima. */
   const elenco = async (m: Montato) => {
     expect((await m.app.inject({ method: 'GET', url: `${P}/da-approvare`, headers: OWNER })).statusCode).toBe(200);
-    // La prova dei livelli parte di lato: le si dà il tempo di finire prima di contare le chiamate.
-    await new Promise((r) => setTimeout(r, 30));
   };
   const anteprima = async (m: Montato) => (await m.app.inject({ method: 'GET', url: `${P}/p1/anteprima`, headers: OWNER })).body.replace(/nonce[="'-]+[A-Za-z0-9+/_=-]+/g, '');
+  const letture = (v: string[]) => v.filter((x) => x.startsWith('leggiTask ') || x === 'sottotaskLista').sort();
+  const DALLA_LISTA = ['leggiTask cli-rossi', 'leggiTask p1', 'sottotaskLista'];
 
-  it('3 chiamate per l’anteprima e 7 per Approva ed email, uguali con 5 e con 10 sottotask', async () => {
-    for (const n of [5, 10]) {
+  /** Riferimento: lo stato "done" non si trova nella lista, quindi tutte le letture singole come prima. */
+  async function riferimento(finto: ClickUpFinto) {
+    finto.statiPerLista.set(LISTA, [DA_FARE]);
+    const lette = conta(finto);
+    const m = await monta({ clickup: finto });
+    await elenco(m);
+    lette.length = 0;
+    const html = await anteprima(m);
+    expect(letture(lette)).toEqual(['leggiTask cli-rossi', 'leggiTask p1', 'leggiTask s1', 'leggiTask s2', 'leggiTask s3']);
+    await m.app.close();
+    await svuota();
+    return html;
+  }
+
+  it('l’anteprima fa le stesse letture con 5 e con 18 sottotask; Approva le legge una per una, senza la lista', async () => {
+    for (const n of [5, 18]) {
       await svuota();
       const finto = conSottotask(n);
       const viste = conta(finto);
       const m = await monta({ clickup: finto });
       await elenco(m);
+      expect(finto.sottotaskListaChiamate).toBe(0); // aprire la pagina non legge la lista
       viste.length = 0;
       expect(await anteprima(m)).toContain('Fase tre');
-      expect(viste, `anteprima, ${n}`).toEqual(['leggiTask', 'sottotaskDi', 'leggiTask']);
+      expect(letture(viste), `anteprima, ${n}`).toEqual(DALLA_LISTA);
       viste.length = 0;
       expect((await approva(m)).json().email.esito).toBe('inviata');
-      expect(viste, `approva, ${n}`).toEqual(['leggiTask', 'sottotaskDi', 'leggiTask', 'creaTaskLetta', 'collegaProgetto', 'impostaCampo', 'impostaCampo']);
+      // Approva non usa la lista: legge ogni sottotask di 2° livello da sola.
+      const singole = Array.from({ length: n }, (_, i) => `leggiTask s${i + 1}`);
+      expect(letture(viste), `approva, ${n}`).toEqual(['leggiTask cli-rossi', 'leggiTask p1', ...singole].sort());
+      expect(viste.filter((x) => !x.startsWith('leggiTask') && x !== 'statiLista' && x !== 'sottotaskLista')).toEqual(['creaTaskLetta', 'collegaProgetto', 'impostaCampo', 'impostaCampo']);
       await m.app.close();
     }
   });
 
-  it('in ogni dubbio quella sottotask si rilegge da sola, con le stesse righe e gli stessi totali', async () => {
-    // Riferimento: la GET del progetto senza nipoti, cioè tutte le letture singole come prima.
-    const riferimento = conNipoteFinita(scenario());
-    const letteRif = conta(riferimento);
-    const r = await monta({ clickup: riferimento });
-    await elenco(r);
-    letteRif.length = 0;
-    const atteso = await anteprima(r);
-    expect(letteRif).not.toContain('sottotaskDi'); // livelli non provati
-    expect(letteRif.filter((x) => x === 'leggiTask')).toHaveLength(5); // progetto, s1, s2, s3, cliente
+  it('in ogni dubbio su una sottotask la si rilegge da sola; le righe restano quelle delle letture singole, anche la nipote di una madre non finita', async () => {
+    const conNipoteSottoAperta = () => {
+      const finto = conNipoteFinita(conSottotask(3));
+      finto.aggiungiCrm(LISTA, { id: 'c2', nome: 'Dettaglio B', descrizione: 'riga sotto una fase aperta', parent: 's2', stato: CHIUSA, campi: { 'f-firm': '7' } });
+      return finto;
+    };
+    const atteso = await riferimento(conNipoteSottoAperta());
     expect(atteso).toContain('Dettaglio A');
-    await r.app.close();
+    expect(atteso).toContain('Dettaglio B');
 
-    const casi: [string, (t: SottotaskLetta) => SottotaskLetta | undefined][] = [
-      ['assente', (t) => (t.id === 's1' ? undefined : t)],
+    const casi: [string, ((t: SottotaskLetta) => SottotaskLetta | undefined) | undefined][] = [
+      ['tutto torna', undefined],
       ['campi vuoti', (t) => (t.id === 's1' ? { ...t, campi: {} } : t)],
       ['importo diverso', (t) => (t.id === 's1' ? { ...t, campi: { 'f-firm': '301' } } : t)],
-      ['stato diverso', (t) => (t.id === 's1' ? { ...t, stato: { nome: 'to do', tipo: 'open' } } : t)],
       ['senza descrizione', (t) => (t.id === 's1' ? { ...t, conDescrizione: false } : t)],
-      ['nipote in una sola fonte', (t) => (t.id === 'c1' ? undefined : t)],
     ];
     for (const [nome, altera] of casi) {
       await svuota();
-      const finto = conNipoteFinita(conSottotask(3));
-      finto.alteraInsieme = altera;
+      const finto = conNipoteSottoAperta();
+      finto.alteraLista = altera;
       const viste = conta(finto);
       const m = await monta({ clickup: finto });
       await elenco(m);
       viste.length = 0;
       expect(await anteprima(m), nome).toBe(atteso);
-      expect(viste, nome).toEqual(['leggiTask', 'sottotaskDi', 'leggiTask', 'leggiTask']); // progetto, insieme, s1 da sola, cliente
+      expect(letture(viste), nome).toEqual(altera ? ['leggiTask cli-rossi', 'leggiTask p1', 'leggiTask s1', 'sottotaskLista'] : DALLA_LISTA);
+      await m.app.close();
+    }
+    // La GET del progetto che porta anche le nipoti: una che manca dalla lista si vede, e la madre si rilegge.
+    await svuota();
+    const finto = conNipoteSottoAperta();
+    finto.discendentiNelGet = true;
+    finto.alteraLista = (t) => (t.id === 'c1' ? undefined : t);
+    const viste = conta(finto);
+    const m = await monta({ clickup: finto });
+    await elenco(m);
+    viste.length = 0;
+    expect(await anteprima(m)).toBe(atteso);
+    expect(letture(viste)).toEqual(['leggiTask cli-rossi', 'leggiTask p1', 'leggiTask s1', 'sottotaskLista']);
+    await m.app.close();
+  });
+
+  it('lista non affidabile: si rileggono tutte, con le stesse righe', async () => {
+    const atteso = await riferimento(conNipoteFinita(conSottotask(3)));
+    const casi: [string, (f: ClickUpFinto) => void][] = [
+      ['una finita manca (lista tronca o in ritardo)', (f) => (f.alteraLista = (t) => (t.id === 's3' ? undefined : t))],
+      ['stato diverso per una finita', (f) => (f.alteraLista = (t) => (t.id === 's1' ? undefined : t))],
+      ['troppe pagine', (f) => (f.sottotaskLista = async () => { throw new ErroreListaInaffidabile('troppe_pagine'); })],
+      ['forma inattesa', (f) => (f.sottotaskLista = async () => { throw new ErroreListaInaffidabile('forma_inattesa'); })],
+      ['rifiuto di ClickUp', (f) => (f.sottotaskLista = async () => { throw new ErroreClickUp(400, 'filtro non valido'); })],
+    ];
+    for (const [nome, prepara] of casi) {
+      await svuota();
+      const finto = conNipoteFinita(conSottotask(3));
+      prepara(finto);
+      const viste = conta(finto);
+      const m = await monta({ clickup: finto });
+      await elenco(m);
+      viste.length = 0;
+      expect(await anteprima(m), nome).toBe(atteso);
+      expect(viste.filter((x) => /^leggiTask s[123]$/.test(x)).sort(), nome).toEqual(['leggiTask s1', 'leggiTask s2', 'leggiTask s3']);
       await m.app.close();
     }
   });
 
-  const portaleDi = (finto: ClickUpFinto) => creaStratoPortale(finto, { ttlMs: 1000, maxVecchioMs: 1000, maxElementi: 10, ricaricaCompletaMs: 1000 }).portale;
-
-  it('prova attiva riuscita: una volta per processo, due letture, nel log solo il codice', async () => {
-    const finto = conSottotask(3);
-    const portale = portaleDi(finto);
-    const viste = conta(finto);
-    const righe: object[] = [];
-    await portale.provaLivelli([LISTA], { info: (o) => righe.push(o) });
-    expect(portale.livelliProvati()).toBe(true);
-    await portale.provaLivelli([LISTA]);
-    expect(finto.campioneListaChiamate).toBe(1);
-    expect(viste.filter((x) => x === 'leggiTask')).toHaveLength(1);
-    expect(righe).toEqual([{ evento: 'proforma_livelli', esito: 'provati' }]);
-  });
-
-  it('prova attiva senza nipoti, senza il nipote nella risposta o in errore: resta il ripiego, si riprova dopo un’ora', async () => {
-    const senzaNipoti = scenario();
-    senzaNipoti.crm.set(LISTA, senzaNipoti.crm.get(LISTA)!.filter((t) => t.id !== 'c1'));
-    const nonContiene = scenario(); // la GET del nonno porta solo i figli
-    const inErrore = conSottotask(3);
-    inErrore.giu = true;
-    for (const [finto, esito] of [[senzaNipoti, 'senza_nipoti'], [nonContiene, 'non_contenuto'], [inErrore, 'errore']] as const) {
-      const portale = portaleDi(finto);
-      const righe: object[] = [];
-      const log = { info: (o: object) => righe.push(o) };
-      await portale.provaLivelli([LISTA], log);
-      await portale.provaLivelli([LISTA], log);
-      expect(portale.livelliProvati(), esito).toBe(false);
-      expect(righe, esito).toEqual([{ evento: 'proforma_livelli', esito }]);
-      const dopo = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3_600_001);
-      await portale.provaLivelli([LISTA], log);
-      dopo.mockRestore();
-      expect(righe, esito).toHaveLength(2);
-    }
-  });
-
-  it('dopo la prova riuscita, anteprima a 3 chiamate anche per un progetto senza nipoti', async () => {
-    const finto = scenario();
-    finto.discendentiNelGet = true;
-    finto.crm.set(LISTA, finto.crm.get(LISTA)!.filter((t) => t.id !== 'c1'));
-    // Il nipote sta in un altro progetto della stessa lista.
-    finto.aggiungiCrm(LISTA, { id: 'p9', nome: 'Altro', stato: CHIUSA, campi: {} });
-    finto.aggiungiCrm(LISTA, { id: 'f9', nome: 'Figlio', parent: 'p9', stato: CHIUSA, campi: {} });
-    finto.aggiungiCrm(LISTA, { id: 'n9', nome: 'Nipote', parent: 'f9', stato: CHIUSA, campi: {} });
+  it('ClickUp giù sulla lettura della lista: errore, niente righe parziali e niente letture singole', async () => {
+    const finto = conNipoteFinita(conSottotask(3));
+    finto.sottotaskLista = async () => {
+      throw new ErroreClickUp(503, 'giù');
+    };
     const viste = conta(finto);
     const m = await monta({ clickup: finto });
     await elenco(m);
-    expect(finto.campioneListaChiamate).toBe(1);
     viste.length = 0;
-    expect(await anteprima(m)).toContain('Fase tre');
-    expect(viste).toEqual(['leggiTask', 'sottotaskDi', 'leggiTask']);
+    const r = await m.app.inject({ method: 'GET', url: `${P}/p1/anteprima`, headers: OWNER });
+    expect(r.statusCode).toBe(502);
+    expect(r.body).not.toContain('Fase tre');
+    expect(viste.filter((x) => /^leggiTask s[123]$/.test(x))).toEqual([]);
     await m.app.close();
   });
+
+  it('una sottotask di 3° livello cambiata tra anteprima e Approva: 409 e nessun numero consumato', async () => {
+    const m = await monta({ clickup: conNipoteFinita(conSottotask(3)) });
+    await elenco(m);
+    await anteprima(m);
+    const impronta = (await m.app.inject({ method: 'GET', url: `${P}/p1/anteprima/avviso`, headers: OWNER })).json().impronta as string;
+    expect(impronta).toMatch(/^[A-Za-z0-9_-]{20,64}$/);
+    await m.finto.impostaCampo('c1', 'f-firm', '121');
+    const r = await approva(m, { impronta });
+    expect(r.statusCode).toBe(409);
+    expect((await admin.query('SELECT count(*)::int AS n FROM documenti')).rows[0].n).toBe(0);
+    await m.finto.impostaCampo('c1', 'f-firm', '120');
+    expect((await approva(m, { impronta })).statusCode).toBe(200);
+    await m.app.close();
+  });
+
+  const righeDi = async (m: Montato) => (await m.app.inject({ method: 'GET', url: `${P}/p1/anteprima`, headers: OWNER })).body;
+  const avviso = async (m: Montato) => (await m.app.inject({ method: 'GET', url: `${P}/p1/anteprima/avviso`, headers: OWNER })).json().impronta as string;
+  const quanti = async () => (await admin.query('SELECT count(*)::int AS n FROM documenti')).rows[0].n as number;
+
+  for (const [madre, id] of [['finita', 's1'], ['non finita', 's2']] as const) {
+    it(`nipote che la lista non manda ma la GET della madre sì (madre ${madre}): 409 senza numero, poi l’anteprima la vede e si approva`, async () => {
+      const finto = conSottotask(3);
+      finto.aggiungiCrm(LISTA, { id: 'c9', nome: 'Dettaglio NASCOSTO', descrizione: 'riga', parent: id, stato: CHIUSA, campi: { 'f-firm': '7' } });
+      finto.alteraLista = (t) => (t.id === 'c9' ? undefined : t);
+      const m = await monta({ clickup: finto });
+      await elenco(m);
+      expect(await righeDi(m)).not.toContain('Dettaglio NASCOSTO');
+      const prima = await avviso(m);
+      const r = await approva(m, { impronta: prima });
+      expect([r.statusCode, r.json().codice]).toEqual([409, 'cambiata_dopo_anteprima']);
+      expect(await quanti()).toBe(0);
+      const nuova = await righeDi(m);
+      expect(nuova).toContain('Dettaglio NASCOSTO');
+      const impronta = await avviso(m);
+      expect(impronta).not.toBe(prima);
+      expect((await approva(m, { impronta })).statusCode).toBe(200);
+      await m.app.close();
+    });
+
+    it(`stessa nipote, Approva senza anteprima (madre ${madre}): la riga è nel PDF`, async () => {
+      const finto = conSottotask(3);
+      finto.aggiungiCrm(LISTA, { id: 'c9', nome: 'Dettaglio NASCOSTO', descrizione: 'riga', parent: id, stato: CHIUSA, campi: { 'f-firm': '7' } });
+      finto.alteraLista = (t) => (t.id === 'c9' ? undefined : t);
+      const m = await monta({ clickup: finto });
+      expect((await approva(m)).statusCode).toBe(200);
+      expect(m.g.st.html.at(-1)).toContain('Dettaglio NASCOSTO');
+      await m.app.close();
+    });
+  }
 });

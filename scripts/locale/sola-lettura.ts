@@ -37,7 +37,7 @@ export const CAMPI_REALI: Record<string, string> = {
 
 /**
  * Variabili d'ambiente per `caricaConfig` in modalità ClickUp vero. Parte da `base` (i valori di prova del DB locale) TOGLIENDO ogni variabile
- * CLICKUP_* di prova, poi mette quelle reali. Quota come in produzione (#29): 40 richieste al minuto, raffica 20. Interruttori:
+ * CLICKUP_* di prova, poi mette quelle reali. Quota: 40 richieste al minuto (#148), raffica 20, per lasciare margine alla produzione. Interruttori:
  *  - FATTURE_SCANNER_ATTIVO=false: nessuno scanner delle fatture;
  *  - PROFORME_FLUSSO_ATTIVO=true: SOLO perché le pagine Proforme (da approvare, bozze) leggano ClickUp; il lavoro periodico del flusso non parte mai nel
  *    lanciatore locale (nessun pianificatore) e ogni scrittura è bloccata (proxy e client).

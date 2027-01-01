@@ -1,5 +1,5 @@
 import type { CampiClickUp, Tipo, TipoLista } from './config.js';
-import { tempiCorrenti } from './tempi.js';
+import { sommaAttesa, tempiCorrenti, type Tempi } from './tempi.js';
 
 export interface NumeroDoc {
   tipo: Tipo;
@@ -75,6 +75,9 @@ export interface TaskCrm {
   archiviata?: boolean;
   /** Descrizione, solo per le sottotask di una task letta per intero (`TaskDettaglio.sottotask`): serve alle righe della proforma (#103). */
   descrizione?: string;
+  /** Solo per le sottotask: id della lista in cui stanno e posizione (orderindex), se ClickUp li manda. */
+  lista?: string | null;
+  posizione?: number;
 }
 
 /** Task collegata da un campo relazione: `nome` assente se ClickUp non l'ha mandato nel valore. */
@@ -157,7 +160,7 @@ export interface CampoLista {
   options: { id: string; name: string }[];
 }
 
-/** Sottotask della lettura d'insieme. `conDescrizione`: la risposta porta la proprietà `markdown_description` (anche vuota). */
+/** Task letta dalla lista intera (righe della proforma). `conDescrizione`: la risposta porta la proprietà `markdown_description` (anche vuota). */
 export interface SottotaskLetta extends TaskCrm {
   descrizione: string;
   conDescrizione: boolean;
@@ -177,12 +180,10 @@ export interface ClickUpApi {
    */
   creaTaskLetta(listId: string, t: NuovaTask): Promise<TaskCrm>;
   /**
-   * Tutte le sottotask di un progetto in una lettura d'insieme (GET /team/{id}/task?parent=…), per le descrizioni della proforma. Mai in cache.
-   * Una risposta di forma inattesa è un errore 4xx (chi chiama ripiega sulle letture singole).
+   * Le task della lista nello stato dato, di tutti i livelli (GET /list/{id}/task?subtasks=true), con le descrizioni: per le righe della proforma. Mai in cache.
+   * Risposta di forma inattesa o troppe pagine = `ErroreListaInaffidabile` (chi chiama ripiega sulle letture singole).
    */
-  sottotaskDi(progettoId: string): Promise<SottotaskLetta[]>;
-  /** Le prime task di una lista (al massimo 3 pagine, sottotask e chiuse comprese), per la prova dei livelli. Si ritenta solo su un 429. */
-  campioneLista(listId: string): Promise<TaskCrm[]>;
+  sottotaskLista(listId: string, stato: string): Promise<SottotaskLetta[]>;
   collegaProgetto(taskId: string, campoRelationshipId: string, taskProgettoId: string): Promise<void>;
   elencaTask(listId: string, filtri?: FiltriTask): Promise<TaskInfo[]>;
   /** Campi della lista con le opzioni dei menu a tendina (per scrivere AREA e metodo di pagamento per nome). */
@@ -255,6 +256,16 @@ export class ErroreCodaClickUpPiena extends ErroreClickUp {
     super(0, 'coda ClickUp piena: troppe richieste interattive in attesa');
   }
 }
+
+/** La lettura di una lista intera non è utilizzabile. Status 422: non è un guasto di ClickUp. */
+export class ErroreListaInaffidabile extends ErroreClickUp {
+  constructor(readonly codice: 'forma_inattesa' | 'troppe_pagine') {
+    super(422, `ClickUp: lettura della lista non affidabile (${codice})`);
+  }
+}
+
+/** Pagine da 100 che si leggono al massimo per le righe di una proforma. */
+export const PAGINE_RIGHE_MAX = 10;
 
 /** Chiave univoca del documento scritta in un campo custom della task: `<tipo>|<anno>|<numero>`. */
 export function chiaveDocumento(tipo: Tipo, anno: number, numero: number): string {
@@ -334,6 +345,8 @@ type RawTaskCrm = {
   custom_fields?: RawCampoCompleto[];
   parent?: string | null;
   archived?: boolean;
+  list?: { id?: string | number } | null;
+  orderindex?: string | number | null;
   description?: string | null;
   markdown_description?: string | null;
   text_content?: string | null;
@@ -417,11 +430,20 @@ export function taskCrm(t: RawTaskCrm): TaskCrm {
 }
 
 type RawTaskDettaglio = RawTaskCrm & {
-  list?: { id?: string } | null;
-  archived?: boolean;
   subtasks?: RawTaskCrm[];
 };
 type RawCommento = { id?: string | number; comment_text?: string; user?: { username?: string; email?: string }; date?: string | number };
+
+/** Una sottotask: come una task CRM più descrizione, lista e posizione (se ci sono). */
+function sottoCrm(x: RawTaskCrm): TaskCrm & { descrizione: string } {
+  const posizione = x.orderindex === undefined || x.orderindex === null || x.orderindex === '' ? NaN : Number(x.orderindex);
+  return {
+    ...taskCrm(x),
+    descrizione: x.markdown_description || x.description || x.text_content || '',
+    ...(x.list?.id ? { lista: String(x.list.id) } : {}),
+    ...(Number.isFinite(posizione) ? { posizione } : {}),
+  };
+}
 
 export function taskDettaglio(t: RawTaskDettaglio): TaskDettaglio {
   return {
@@ -429,7 +451,7 @@ export function taskDettaglio(t: RawTaskDettaglio): TaskDettaglio {
     descrizione: t.markdown_description || t.description || t.text_content || '',
     lista: t.list?.id ? String(t.list.id) : null,
     archiviata: t.archived === true,
-    sottotask: (t.subtasks ?? []).map((x) => ({ ...taskCrm(x), descrizione: x.markdown_description || x.description || x.text_content || '' })),
+    sottotask: (t.subtasks ?? []).map(sottoCrm),
   };
 }
 
@@ -474,6 +496,9 @@ export interface LogClickUp {
   warn(o: object, msg?: string): void;
 }
 
+/** I tempi dell'operazione a cui appartiene una richiesta e la fase in cui è stata chiesta. */
+type Conteggio = { t: Tempi; fase: string };
+
 const attendi = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -499,10 +524,8 @@ export function attesaDaIntestazioni(h: Headers, adesso: number): number {
   return Number.isFinite(ms) ? Math.max(0, ms) : 0;
 }
 
-/** Dopo quante richieste interattive consecutive si serve una richiesta in background, se ce n'è in attesa. */
-const INTERATTIVE_CONSECUTIVE_MAX = 3;
 /** Richieste interattive contemporanee; il background resta una alla volta e non occupa questi posti. */
-export const PARALLELE: Record<Priorita, number> = { interattiva: 3, background: 1 };
+export const PARALLELE: Record<Priorita, number> = { interattiva: 6, background: 1 };
 /** Richieste interattive in attesa oltre le quali se ne rifiutano di nuove. */
 const CODA_INTERATTIVA_MAX = 50;
 
@@ -511,9 +534,20 @@ const RITENTATIVI: Record<Priorita, number> = { background: 4, interattiva: 2 };
 
 /** Richieste al minuto che il token ClickUp può fare in tutto (#29: quota condivisa con n8n e le altre app). */
 export const LIMITE_RICHIESTE_CONDIVISO = 100;
-/** Gettoni che il background non tocca mai: restano per una raffica dell'utente (ridotti se la capacità è piccola). */
-export const RISERVA_BACKGROUND = 10;
-/** Raffica di partenza (CLICKUP_RAFFICA). */
+/** Tetti del background nella finestra di 60 s: non crescono con `rpm`, così con 90 al minuto al portale restano sempre almeno 40 posti. */
+const FONDO_PROPRIE_MAX = 30;
+const FONDO_TOTALE_MAX = 50;
+/** Il background non parte se ne ha già `proprie` di sue o se in tutto sono già `totale`. Con un `rpm` basso si riducono (3/8 e 5/8). */
+export function limitiFondo(rpm: number): { proprie: number; totale: number } {
+  const tetto = massimoInFinestra(rpm);
+  return { proprie: Math.max(1, Math.min(FONDO_PROPRIE_MAX, Math.floor((tetto * 3) / 8))), totale: Math.max(1, Math.min(FONDO_TOTALE_MAX, Math.floor((tetto * 5) / 8))) };
+}
+/**
+ * Fermo dopo un 429 senza intestazioni quando nella finestra ci sono già tante richieste (`limitiFondo().totale`): la causa probabile è la quota al minuto
+ * (condivisa), e ritentare dopo 1 o 2 secondi la consumerebbe soltanto. Con poche richieste resta il backoff normale.
+ */
+export const FERMO_429_SENZA_INTESTAZIONI_MS = 15_000;
+/** Raffica del background (CLICKUP_RAFFICA). */
 export const RAFFICA_DEFAULT = 20;
 
 /** Durata della finestra mobile su cui si conta il tetto di richieste. */
@@ -538,20 +572,14 @@ export function massimoInFinestra(rpm: number): number {
 }
 
 /**
- * Client HTTP: due corsie con fino a 3 richieste interattive e 1 di background in volo (`PARALLELE`), e due controlli che valgono insieme:
- * 1) un secchiello di gettoni (token bucket): capacità = raffica (default 20, CLICKUP_RAFFICA), ricarica a `rpm` al minuto;
- * 2) una finestra mobile: al massimo `rpm` richieste avviate in qualunque finestra di 60 s (registro dei tempi di avvio).
- * Il secchiello dà la raffica subito e il ritmo a regime; la finestra è il tetto assoluto (`massimoInFinestra(rpm) <= rpm`),
- * quindi raffica + ricarica non possono mai fare più di `rpm` (#29: quota condivisa col token di altre app, il servizio ne usa 40).
- * All'avvio il secchiello parte con 1 gettone e il registro vuoto: dopo un riavvio del pod non c'è nessuna raffica regalata.
- * (Il registro non ricorda le richieste del pod precedente: con due pod vivi insieme per un attimo, durante un rinnovo, la
- * quota si può sommare; con 1 gettone di partenza il rischio è di una richiesta in più, non di una raffica.)
- * Retry con backoff su 429, 5xx ed errori di rete; ogni tentativo consuma un gettone e un posto nella finestra; un 429 azzera il
- * secchiello, riparte da quell'istante (niente accredito del tempo trascorso) e ferma TUTTE le partenze per il tempo chiesto.
- * Due corsie nella stessa coda: le interattive (portale, `interattivo()`) passano davanti e possono usare tutta la raffica;
- * il background non porta mai il secchiello sotto la riserva (10 gettoni, metà capacità se è piccola), così l'utente trova
- * sempre una raffica pronta. La quota anti-starvation (una background ogni 3 interattive di fila) può usare l'ultimo gettone.
- * L'API restituita è la corsia background.
+ * Client HTTP: due corsie nella stessa coda, con fino a 6 richieste interattive e 1 di background in volo (`PARALLELE`).
+ * Vale per tutti una finestra mobile: al massimo `rpm` richieste avviate in qualunque finestra di 60 s (`massimoInFinestra(rpm) <= rpm`, #29: quota condivisa col
+ * token di altre app, il servizio ne usa 90, limite vero 100). Le interattive (portale, `interattivo()`) hanno solo quel limite e passano sempre davanti.
+ * Il background in più ha un secchiello di gettoni (capacità = raffica, CLICKUP_RAFFICA; ricarica a `rpm` al minuto, al massimo 30; parte con 1), non parte finché c'è una
+ * interattiva in coda e rispetta `limitiFondo`. Nessuna eccezione per non lasciarlo indietro: aspetta che la finestra si liberi.
+ * Il registro non ricorda le richieste del processo precedente: dopo un riavvio le due finestre possono sommarsi, e decide il 429 di ClickUp.
+ * Retry con backoff su 429, 5xx ed errori di rete; ogni tentativo occupa un posto nella finestra; un 429 svuota il secchiello e ferma TUTTE le partenze per il
+ * tempo chiesto. L'API restituita è la corsia background.
  */
 export function creaClickUp(o: {
   token: string;
@@ -572,44 +600,59 @@ export function creaClickUp(o: {
   const f = o.fetchFn ?? fetch;
   const backoffBaseMs = o.backoffBaseMs ?? 1000;
   const capacita = capacitaRaffica(o.rpm, o.raffica);
-  const riserva = Math.min(RISERVA_BACKGROUND, Math.floor(capacita / 2));
   const tetto = massimoInFinestra(o.rpm);
-  const perMs = o.rpm / FINESTRA_MS;
+  const fondo = limitiFondo(o.rpm);
+  /** Ricarica del secchiello di fondo: mai più veloce del suo tetto di 30 al minuto. */
+  const perMs = Math.min(o.rpm, FONDO_PROPRIE_MAX) / FINESTRA_MS;
   // Tempi del limitatore: orologio monotono (performance.now), che non salta con le correzioni dell'ora di sistema.
   const adesso = () => performance.now();
+  /** Secchiello del solo background. */
   let gettoni = Math.min(capacita, GETTONI_INIZIALI);
   let ultimoRifornimento = adesso();
-  /** Istanti di avvio delle richieste nell'ultimo minuto (crescenti, al massimo `tetto` voci). */
-  const avvii: number[] = [];
-  let interattiveDiFila = 0;
+  /** Richieste avviate nell'ultimo minuto (in ordine di tempo, al massimo `tetto` voci). */
+  const avvii: { t: number; fondo: boolean }[] = [];
   const code: Record<Priorita, (() => Promise<void>)[]> = { interattiva: [], background: [] };
   const inVolo: Record<Priorita, number> = { interattiva: 0, background: 0 };
   /** Dopo un 429 nessuna richiesta parte prima di questo istante. */
   let fermoFino = 0;
   let sveglia: ReturnType<typeof setTimeout> | undefined;
+  // Solo per i tempi (diagnosi): gli intervalli in cui la finestra era piena e quelli di fermo per un 429.
+  type Intervalli = [number, number][];
+  const piena: Intervalli = [];
+  const fermi: Intervalli = [];
+  function segnaIntervallo(v: Intervalli, da: number, a: number): void {
+    const ultimo = v[v.length - 1];
+    if (ultimo && da <= ultimo[1]) ultimo[1] = Math.max(ultimo[1], a);
+    else v.push([da, a]);
+    while (v.length > 0 && v[0]![1] < da - 10 * FINESTRA_MS) v.shift();
+  }
+  const dentro = (v: Intervalli, da: number, a: number): number => v.reduce((s, [x, y]) => s + Math.max(0, Math.min(a, y) - Math.max(da, x)), 0);
+  const pota = (ora: number) => {
+    while (avvii.length > 0 && avvii[0]!.t <= ora - FINESTRA_MS) avvii.shift();
+  };
+  /** Ms prima che tra le voci date ne restino meno di `massimo`: una richiesta avviata a `s` fa posto solo da `s + 60 s` in poi. */
+  const liberaSotto = (voci: { t: number }[], massimo: number, ora: number): number => (voci.length < massimo ? 0 : Math.ceil(voci[voci.length - massimo]!.t + FINESTRA_MS - ora));
 
-  /**
-   * Ms da aspettare prima di poter prendere un gettone (0 = subito). L'interattiva ne vuole 1; il background ne vuole
-   * `riserva + 1` (così ne restano `riserva`), salvo con la quota anti-starvation che si accontenta di 1.
-   */
-  function attesaGettone(pri: Priorita, ora: number, quota = false): number {
+  /** Ms da aspettare prima di poter partire (0 = subito). L'interattiva ha solo la finestra (e l'eventuale fermo del 429); il background anche il resto. */
+  function attesaGettone(pri: Priorita, ora: number): number {
+    pota(ora);
+    const comune = Math.max(liberaSotto(avvii, tetto, ora), Math.ceil(fermoFino - ora), 0);
+    if (pri === 'interattiva') return comune;
     gettoni = Math.min(capacita, gettoni + Math.max(0, ora - ultimoRifornimento) * perMs);
     ultimoRifornimento = Math.max(ultimoRifornimento, ora);
-    const servono = pri === 'interattiva' || quota ? 1 : riserva + 1;
-    const mancano = servono - gettoni;
-    const attesaSecchiello = mancano <= 1e-9 ? 0 : Math.ceil(mancano / perMs);
-    // Finestra mobile: una richiesta avviata a `s` fa posto a una nuova solo da `s + 60 s` in poi.
-    while (avvii.length > 0 && avvii[0]! <= ora - FINESTRA_MS) avvii.shift();
-    const attesaFinestra = avvii.length < tetto ? 0 : Math.ceil(avvii[avvii.length - tetto]! + FINESTRA_MS - ora);
-    return Math.max(attesaSecchiello, attesaFinestra, Math.ceil(fermoFino - ora));
+    const mancano = 1 - gettoni;
+    const secchiello = mancano <= 1e-9 ? 0 : Math.ceil(mancano / perMs);
+    return Math.max(comune, secchiello, liberaSotto(avvii.filter((x) => x.fondo), fondo.proprie, ora), liberaSotto(avvii, fondo.totale, ora));
   }
-  const prendiGettone = () => {
-    gettoni = Math.max(0, gettoni - 1);
-    avvii.push(adesso());
+  const prendiGettone = (pri: Priorita) => {
+    const ora = adesso();
+    if (pri === 'background') gettoni = Math.max(0, gettoni - 1);
+    avvii.push({ t: ora, fondo: pri === 'background' });
+    if (avvii.length >= tetto) segnaIntervallo(piena, ora, avvii[avvii.length - tetto]!.t + FINESTRA_MS);
   };
-  /** Ritentativi di background in attesa del gettone: li serve `pompa`, con riserva e quota anti-starvation come i primi tentativi. */
+  /** Ritentativi di background in attesa: li serve `pompa`, con gli stessi limiti dei primi tentativi. */
   const ritentiBackground: Array<() => void> = [];
-  /** Per i tentativi successivi al primo (dentro il lavoro in corso): si aspetta il proprio gettone. */
+  /** Per i tentativi successivi al primo (dentro il lavoro in corso): si aspetta il proprio turno. */
   async function aspettaGettone(pri: Priorita): Promise<void> {
     if (pri === 'background') {
       return new Promise((ok) => {
@@ -619,18 +662,28 @@ export function creaClickUp(o: {
     }
     for (;;) {
       const att = attesaGettone(pri, adesso());
-      if (att <= 0) return prendiGettone();
+      if (att <= 0) return prendiGettone(pri);
       await attendi(att);
     }
   }
 
-  async function una(pri: Priorita, metodo: string, path: string, body?: unknown, solo429 = false): Promise<unknown> {
+  /** Nei tempi dell'operazione: l'attesa tra `da` e `a` dovuta alla finestra piena e al fermo di un 429. */
+  function annotaAttese(c: Conteggio | undefined, da: number, a: number, proprio429 = false): void {
+    if (!c) return;
+    const finestra = dentro(piena, da, a);
+    sommaAttesa(c.t, c.fase, { finestraMs: finestra, attesa429Ms: proprio429 ? Math.max(0, a - da - finestra) : dentro(fermi, da, a) });
+  }
+
+  async function una(pri: Priorita, metodo: string, path: string, body?: unknown, solo429 = false, conteggio?: Conteggio): Promise<unknown> {
     // Nel log e negli errori solo il percorso senza query: la query può contenere il valore cercato (email, P.IVA).
     const percorso = path.split('?')[0]!;
     const inizio = Date.now();
+    // Dall'ultimo fallimento al tentativo successivo: attesa da annotare nei tempi.
+    let fallito: { da: number; per429: boolean } | undefined;
     for (let tentativo = 0; ; tentativo++) {
       // Il gettone del primo tentativo l'ha già preso `pompa`; i ritentativi ne prendono uno ciascuno.
       if (tentativo > 0) await aspettaGettone(pri);
+      if (fallito) annotaAttese(conteggio, fallito.da, adesso(), fallito.per429);
       let res: Response | undefined;
       try {
         res = await f(`${o.apiUrl}${path}`, {
@@ -652,20 +705,26 @@ export function creaClickUp(o: {
       if (res?.status === 429) {
         gettoni = 0; // ClickUp dice che abbiamo esagerato: si riparte da zero, senza raffica...
         ultimoRifornimento = adesso(); // ...e senza accreditare il tempo già trascorso
-        ms = Math.max(ms, attesaDaIntestazioni(res.headers, Date.now()));
-        fermoFino = Math.max(fermoFino, adesso() + Math.min(ms, 60_000));
+        const chiesta = attesaDaIntestazioni(res.headers, Date.now());
+        pota(adesso());
+        ms = Math.max(ms, chiesta || (avvii.length >= fondo.totale ? FERMO_429_SENZA_INTESTAZIONI_MS : 0));
+        const ora = adesso();
+        fermoFino = Math.max(fermoFino, ora + Math.min(ms, 60_000));
+        segnaIntervallo(fermi, ora, fermoFino);
+        if (conteggio) sommaAttesa(conteggio.t, conteggio.fase, { n429: 1 });
       }
       if (!ritentabile || tentativo >= RITENTATIVI[pri]) {
         o.log?.warn({ evento: 'clickup', corsia: pri, metodo, percorso, status: res?.status ?? 0, tentativi: tentativo + 1, ms: Date.now() - inizio }, 'richiesta ClickUp fallita');
         throw new ErroreClickUp(res?.status ?? 0, `ClickUp ${metodo} ${percorso} -> ${res?.status ?? 'rete'}`);
       }
+      fallito = { da: adesso(), per429: res?.status === 429 };
       await attendi(Math.min(ms, 60_000));
     }
   }
   /**
-   * Fa partire tutto ciò che ha un posto libero e un gettone. Prima la corsia interattiva, ma dopo 3 interattive di fila, se c'è del background in attesa
-   * e il suo posto è libero, ne parte una di background (anche con l'ultimo gettone). Se nessuna può partire si programma una sveglia per quando arriva il
-   * gettone; una richiesta nuova o una finita la rimettono in gioco.
+   * Fa partire tutto ciò che ha un posto libero e può partire. Il background parte solo se nessuna interattiva è in coda. Se non si può ancora si programma una
+   * sveglia; una richiesta nuova o una finita rimettono tutto in gioco. La sveglia tiene vivo il processo: c'è solo con una richiesta in attesa, e l'attesa può
+   * durare quasi un minuto anche prima che il servizio si metta in ascolto.
    */
   function pompa(): void {
     if (sveglia) {
@@ -673,28 +732,23 @@ export function creaClickUp(o: {
       sveglia = undefined;
     }
     for (;;) {
-      const haI = code.interattiva.length > 0 && inVolo.interattiva < PARALLELE.interattiva;
-      // Un ritentativo in attesa ha già il suo posto in volo.
-      const haB = ritentiBackground.length > 0 || (code.background.length > 0 && inVolo.background < PARALLELE.background);
-      if (!haI && !haB) return;
-      const ora = adesso();
-      const quota = haB && interattiveDiFila >= INTERATTIVE_CONSECUTIVE_MAX;
-      const attI = haI ? attesaGettone('interattiva', ora) : Infinity;
-      const attB = haB ? attesaGettone('background', ora, quota) : Infinity;
-      let pri: Priorita | undefined;
-      if (quota && attB === 0) pri = 'background';
-      else if (attI === 0) pri = 'interattiva';
-      else if (attB === 0) pri = 'background';
-      if (!pri) {
+      let pri: Priorita;
+      if (code.interattiva.length > 0) {
+        if (inVolo.interattiva >= PARALLELE.interattiva) return;
+        pri = 'interattiva';
+      } else if (ritentiBackground.length > 0 || (code.background.length > 0 && inVolo.background < PARALLELE.background)) {
+        // Un ritentativo in attesa ha già il suo posto in volo.
+        pri = 'background';
+      } else return;
+      const attesa = attesaGettone(pri, adesso());
+      if (attesa > 0) {
         sveglia = setTimeout(() => {
           sveglia = undefined;
           pompa();
-        }, Math.max(1, Math.min(attI, attB)));
-        sveglia.unref?.(); // la sveglia da sola non tiene vivo il processo
+        }, attesa);
         return;
       }
-      prendiGettone();
-      interattiveDiFila = pri === 'interattiva' ? interattiveDiFila + 1 : 0;
+      prendiGettone(pri);
       const corsia = pri;
       const ritento = corsia === 'background' ? ritentiBackground.shift() : undefined;
       if (ritento) {
@@ -720,13 +774,22 @@ export function creaClickUp(o: {
       }
       // I tempi si prendono qui: il lavoro può partire da un contesto diverso da quello di chi l'ha chiesto.
       const tempi = tempiCorrenti();
-      if (tempi) tempi.richieste++;
+      const conteggio: Conteggio | undefined = tempi ? { t: tempi, fase: tempi.fase } : undefined;
+      if (tempi) {
+        tempi.richieste++;
+        if (tempi.inFinestra === undefined) {
+          pota(adesso());
+          tempi.inFinestra = avvii.length;
+          tempi.inFinestraFondo = avvii.filter((x) => x.fondo).length;
+        }
+      }
       const chiesta = adesso();
       code[pri].push(async () => {
         const partita = adesso();
         if (tempi) tempi.attesaMs += partita - chiesta;
+        annotaAttese(conteggio, chiesta, partita);
         try {
-          ok(await una(pri, metodo, path, body, solo429));
+          ok(await una(pri, metodo, path, body, solo429, conteggio));
         } catch (e) {
           ko(e);
         } finally {
@@ -745,8 +808,6 @@ export function creaClickUp(o: {
   const cacheListeSpazio = new Map<string, { v: ListaSpazio[]; fino: number }>();
   let cacheMembri: { v: MembroClickUp[]; fino: number } | undefined;
   let cacheElencoSpazi: { v: SpazioClickUp[]; fino: number } | undefined;
-  /** Id del workspace per la lettura d'insieme delle sottotask: non cambia, vale per tutto il processo. */
-  let idWorkspace: string | undefined;
   const corsie = {} as Record<Priorita, ClickUpApi>;
 
   function costruisci(pri: Priorita): ClickUpApi {
@@ -760,8 +821,6 @@ export function creaClickUp(o: {
       ...(t.priorita !== undefined ? { priority: t.priorita } : {}),
       ...(t.assegnatari?.length ? { assignees: t.assegnatari.map(Number) } : {}),
     });
-    const formaInattesa = () => new ErroreClickUp(422, 'ClickUp: risposta di forma inattesa sulle sottotask');
-
     async function pagine(listId: string, extra: string, archiviate = true, campi?: FiltroCampo[], soloPadri = false): Promise<RawTask[]> {
       const out: RawTask[] = [];
       for (const archived of archiviate ? ['false', 'true'] : ['false']) {
@@ -795,37 +854,16 @@ export function creaClickUp(o: {
         const r = (await richiesta(pri, 'POST', `/list/${encodeURIComponent(listId)}/task`, corpoTask(t), true)) as RawTaskCrm;
         return taskCrm(r);
       },
-      async campioneLista(listId) {
-        const out: TaskCrm[] = [];
-        for (let page = 0; page < 3; page++) {
-          const r = (await richiesta(pri, 'GET', `/list/${encodeURIComponent(listId)}/task?include_closed=true&subtasks=true&archived=false&page=${page}`, undefined, true)) as { tasks: RawTaskCrm[]; last_page?: boolean };
-          out.push(...r.tasks.map(taskCrm));
-          if (r.last_page !== false || r.tasks.length === 0) break;
+      async sottotaskLista(listId, stato) {
+        const perId = new Map<string, SottotaskLetta>();
+        const base = `/list/${encodeURIComponent(listId)}/task?subtasks=true&include_closed=true&archived=false&include_markdown_description=true&statuses[]=${encodeURIComponent(stato)}`;
+        for (let page = 0; page < PAGINE_RIGHE_MAX; page++) {
+          const r = (await rich('GET', `${base}&page=${page}`)) as { tasks?: RawTaskCrm[]; last_page?: boolean };
+          if (!Array.isArray(r?.tasks) || r.tasks.some((x) => typeof x?.id !== 'string' || x.id === '')) throw new ErroreListaInaffidabile('forma_inattesa');
+          for (const x of r.tasks) perId.set(x.id, { ...sottoCrm(x), conDescrizione: 'markdown_description' in x });
+          if (r.last_page === true || r.tasks.length === 0 || (r.last_page === undefined && r.tasks.length < 100)) return [...perId.values()];
         }
-        return out;
-      },
-      async sottotaskDi(progettoId) {
-        if (idWorkspace === undefined) {
-          const r = (await rich('GET', '/team')) as { teams?: { id?: string | number }[] };
-          // Con più workspace non si sa quale sia: niente lettura d'insieme.
-          const id = r.teams?.length === 1 ? r.teams[0]!.id : undefined;
-          if (id === undefined || id === null || String(id) === '') throw formaInattesa();
-          idWorkspace = String(id);
-        }
-        const out: SottotaskLetta[] = [];
-        // Tre pagine bastano (le sottotask di 2° livello sono al massimo 30); ciò che resta fuori si legge una per una.
-        for (let page = 0; page < 3; page++) {
-          const r = (await rich(
-            'GET',
-            `/team/${encodeURIComponent(idWorkspace)}/task?parent=${encodeURIComponent(progettoId)}&subtasks=true&include_closed=true&include_markdown_description=true&page=${page}`,
-          )) as { tasks?: RawTaskDettaglio[]; last_page?: boolean };
-          if (!Array.isArray(r?.tasks)) throw formaInattesa();
-          // Una task senza madre tra i risultati vuol dire che il filtro `parent` è stato ignorato: non ci si fida di niente.
-          if (r.tasks.some((x) => !x?.parent)) throw formaInattesa();
-          for (const x of r.tasks) out.push({ ...taskCrm(x), descrizione: x.markdown_description || x.description || x.text_content || '', conDescrizione: 'markdown_description' in x });
-          if (r.last_page === true || r.tasks.length === 0 || (r.last_page === undefined && r.tasks.length < 100)) break;
-        }
-        return out;
+        throw new ErroreListaInaffidabile('troppe_pagine');
       },
       async elencaTaskCrm(listId, opz = {}) {
         return ((await pagine(listId, parametriFiltri(opz), opz.archiviate !== false, opz.campi, opz.soloPadri === true)) as RawTaskCrm[]).map(taskCrm);

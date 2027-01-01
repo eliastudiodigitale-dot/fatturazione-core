@@ -67,7 +67,7 @@ case "$C" in
   create) case "$A" in
       *--from-cronjob*|*--from=cronjob*) rotto backup_avvio && exit 1; echo creato ;;
       configmap*) f=\${A#*--from-file=}; f=\${f%% *}; cp "$f" "$F/job.sql"; basename "$f" >> "$F/job-nomi"; echo "kind: ConfigMap" ;;
-      --dry-run=client*) cat "$F/cm" ;;
+      --dry-run=client*) cat "$F/cm-repo" 2>/dev/null || cat "$F/cm" ;;
     esac ;;
   wait) : ;;
   logs) case "$A" in
@@ -341,6 +341,34 @@ describe('rilascio.sh', () => {
     const s = spawnSync('bash', ['-c', comando], { encoding: 'utf8', input: 'SI\n', env: altro.env });
     expect(s.status).not.toBe(0);
     expect(file(altro, 'argv')).toBe('');
+  });
+
+  const quota = (v: Vps, cluster: string, repo: string) => {
+    writeFileSync(join(v.f, 'cm'), `PG_HOST\t"services-postgres"\nCLICKUP_RPM\t"${cluster}"\n`);
+    writeFileSync(join(v.f, 'cm-repo'), `PG_HOST\t"services-postgres"\nCLICKUP_RPM\t"${repo}"\n`);
+  };
+
+  it('CLICKUP_RPM da 40 a 90 è atteso: lo dice, non ferma il rilascio e applica i manifest', () => {
+    const v = vps();
+    quota(v, '40', '90');
+    const r = rilascia(v);
+    expect(r.status, r.tutto).toBe(0);
+    expect(r.tutto).toContain('Atteso in questo rilascio: CLICKUP_RPM passa da 40 a 90');
+    expect(r.tutto).not.toContain('Differenze accettate');
+    expect(file(v, 'fatti')).not.toBe('');
+  });
+
+  it.each([
+    ['un altro valore nel cluster', '50', '90', {}],
+    ['un altro valore nel repo', '40', '100', {}],
+    ['insieme a un’altra differenza', '40', '90', { rotto: 'differenze' }],
+  ] as [string, string, string, Parameters<typeof lancia>[2]][])('CLICKUP_RPM, %s: FERMO come ogni differenza', (_, cluster, repo, o) => {
+    const v = vps();
+    quota(v, cluster, repo);
+    const r = rilascia(v, o);
+    expect(r.status, r.tutto).toBe(1);
+    expect(r.tutto).toContain('la configurazione del cluster è diversa');
+    expect(file(v, 'fatti')).toBe('');
   });
 
   it.each([
@@ -1283,6 +1311,18 @@ describe('tempi-proforme.sh: sola lettura', () => {
     for (const s of ['86c0abc123', 'segreto-42', 'mario', 'Mario', '970', 'req-1', '999 ms']) expect(r.tutto, s).not.toContain(s);
     expect(file(v, 'argv').trim().split('\n')).toEqual(['kubectl -n platform logs deployment/fatturazione-core --since=1440m']);
     expect(file(v, 'fatti')).toBe('');
+  });
+
+  it('le righe nuove dicono attese della finestra dei 40 e del 429, totali e per fase; quelle vecchie restano come prima', () => {
+    const v = vps();
+    const nuova = { time: 1798700040000, evento: 'proforma_tempi', tipo: 'approva', esito: 'ok', memoria: false, ms: 9000, fasi: { task: 5000 }, richieste: 12, attesa_ms: 4100, clickup_ms: 3000, finestra_ms: 4000, attesa_429_ms: 100, n_429: 1, in_finestra: 40, in_finestra_fondo: 3, attese_fasi: { task: { finestra_ms: 4000, attesa_429_ms: 100, n_429: 1 }, 'mario@rossi.example': { finestra_ms: 1 } }, cliente: 'Mario Rossi' };
+    writeFileSync(join(v.f, 'servizio'), `${JSON.stringify(log[4])}\n${JSON.stringify(nuova)}\n`);
+    const r = lancia(v, 'tempi-proforme.sh');
+    expect(r.status, r.tutto).toBe(0);
+    expect(r.stdout).toContain('attese: finestra al minuto 4000 ms, 429 100 ms (1 risposte 429); già in finestra all\'inizio: 40 (di fondo 3)');
+    expect(r.stdout).toContain('fase task: finestra 4000 ms, 429 100 ms (1)');
+    expect(r.stdout.match(/attese:/g)).toHaveLength(1);
+    for (const x of ['mario', 'Mario']) expect(r.tutto).not.toContain(x);
   });
 
   it('senza eventi lo dice; non root o ore non valide: non legge nulla', () => {

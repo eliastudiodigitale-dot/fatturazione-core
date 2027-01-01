@@ -34,8 +34,9 @@ describe('CRM con ClickUp', () => {
 });
 
 describe('ClickUp: limiti', () => {
-  it('default 40 richieste al minuto (#29) e raffica 8; valori fuori misura: errore', () => {
-    expect(cfg().clickup).toMatchObject({ rpm: 40, raffica: 20 });
+  it('default 90 richieste al minuto, mai di più, e raffica 8; valori fuori misura: errore', () => {
+    expect(cfg().clickup).toMatchObject({ rpm: 90, raffica: 20 });
+    expect(() => cfg({ CLICKUP_RPM: '91' })).toThrow('CLICKUP_RPM');
     expect(cfg({ CLICKUP_RPM: '25' }).clickup!.rpm).toBe(25);
     expect(() => cfg({ CLICKUP_RPM: '0' })).toThrow('CLICKUP_RPM');
     expect(() => cfg({ CLICKUP_RAFFICA: '101' })).toThrow('CLICKUP_RAFFICA');

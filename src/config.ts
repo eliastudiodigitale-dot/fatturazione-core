@@ -374,7 +374,7 @@ export function caricaConfig(env: Env = process.env): Config {
     cfg.clickup = {
       token: ct,
       apiUrl: opt(env, 'CLICKUP_API_URL') ?? 'https://api.clickup.com/api/v2',
-      rpm: int(env, 'CLICKUP_RPM', 40, 1, 10000),
+      rpm: int(env, 'CLICKUP_RPM', 90, 1, 90),
       raffica: int(env, 'CLICKUP_RAFFICA', 20, 1, 100),
       cache: {
         ttlMs: int(env, 'CLICKUP_CACHE_TTL_SEC', 180, 1, 3600) * 1000,

@@ -255,21 +255,17 @@ export class ClickUpFinto implements ClickUpApi {
     }
     return out;
   }
-  campioneListaChiamate = 0;
-  async campioneLista(listId: string): Promise<TaskCrm[]> {
+  sottotaskListaChiamate = 0;
+  /** Ciò che la lettura della lista rende diverso dalla GET singola (per i ripieghi). */
+  alteraLista: ((t: SottotaskLetta) => SottotaskLetta | undefined) | undefined;
+  /** Come il ClickUp vero: tutte le task della lista nello stato chiesto, di ogni livello. */
+  async sottotaskLista(listId: string, stato: string): Promise<SottotaskLetta[]> {
     this.check();
-    this.campioneListaChiamate++;
-    return this.tutteCrm(listId);
-  }
-  sottotaskDiChiamate = 0;
-  /** Ciò che la lettura d'insieme rende diverso dalla GET singola (per i ripieghi). */
-  alteraInsieme: ((t: SottotaskLetta) => SottotaskLetta | undefined) | undefined;
-  async sottotaskDi(progettoId: string): Promise<SottotaskLetta[]> {
-    this.check();
-    this.sottotaskDiChiamate++;
-    return this.discendenti(progettoId).flatMap((t) => {
-      const x: SottotaskLetta = { ...t, descrizione: t.descrizione ?? '', conDescrizione: true };
-      const y = this.alteraInsieme ? this.alteraInsieme(x) : x;
+    this.sottotaskListaChiamate++;
+    return this.tutteCrm(listId).flatMap((t) => {
+      if (t.stato.nome !== stato) return [];
+      const x: SottotaskLetta = { ...t, parent: t.parent ?? this.parentDi.get(t.id) ?? null, descrizione: t.descrizione ?? '', conDescrizione: true };
+      const y = this.alteraLista ? this.alteraLista(x) : x;
       return y ? [y] : [];
     });
   }

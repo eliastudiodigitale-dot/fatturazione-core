@@ -39,6 +39,22 @@ def coppie(v):
     return ' '.join(f'{nome(k)}={numero(n)}' for k, n in v.items()) if isinstance(v, dict) else ''
 
 
+def attese(r):
+    # Le versioni fino alla 0.2.8 non le scrivono: la riga resta com'era.
+    if 'finestra_ms' not in r:
+        return ''
+    testo = (
+        f"\n      attese: finestra al minuto {numero(r.get('finestra_ms'))} ms, 429 {numero(r.get('attesa_429_ms'))} ms ({numero(r.get('n_429'))} risposte 429);"
+        f" già in finestra all'inizio: {numero(r.get('in_finestra'))} (di fondo {numero(r.get('in_finestra_fondo'))})"
+    )
+    fasi = r.get('attese_fasi')
+    if isinstance(fasi, dict):
+        for k, v in fasi.items():
+            if isinstance(v, dict):
+                testo += f"\n        fase {nome(k)}: finestra {numero(v.get('finestra_ms'))} ms, 429 {numero(v.get('attesa_429_ms'))} ms ({numero(v.get('n_429'))})"
+    return testo
+
+
 rotte, righe = {}, []
 for linea in open(sys.argv[1], encoding='utf-8', errors='replace'):
     try:
@@ -52,10 +68,11 @@ for linea in open(sys.argv[1], encoding='utf-8', errors='replace'):
         righe.append(
             f"{quando(r)}  {nome(r.get('tipo'))} {nome(r.get('esito'))}  totale {numero(r.get('ms'))} ms, {numero(r.get('richieste'))} richieste ClickUp"
             f" (coda {numero(r.get('attesa_ms'))} ms, ClickUp {numero(r.get('clickup_ms'))} ms), PDF {numero(r.get('gotenberg_ms'))} ms,"
-            f" email {numero(r.get('brevo_ms'))} ms, dalla memoria: {'sì' if r.get('memoria') is True else 'no'}\n      fasi ms: {coppie(r.get('fasi'))}"
+            f" email {numero(r.get('brevo_ms'))} ms, dalla memoria: {'sì' if r.get('memoria') is True else 'no'}\n      fasi ms: {coppie(r.get('fasi'))}{attese(r)}"
         )
     elif evento == 'proforma_sottotask_singole':
         righe.append(f"{quando(r)}  sottotask rilette una per una: {coppie(r.get('singole'))}")
+    # Solo nei log delle versioni fino alla 0.2.8.
     elif evento == 'proforma_livelli':
         righe.append(f"{quando(r)}  prova dei livelli delle sottotask: {nome(r.get('esito'))}")
     elif r.get('msg') == 'incoming request' and isinstance(r.get('req'), dict):

@@ -26,6 +26,7 @@ const SENZA_DB = [
   'keycloak-otp',
   'keycloak-tema',
   'proforma-html',
+  'proforma-lettura-lista',
   'proforme-ui',
   'rbac-elia',
   'script-rilascio',

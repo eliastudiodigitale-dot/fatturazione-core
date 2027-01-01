@@ -69,11 +69,11 @@ describe('SLA a piani (#46)', () => {
     expect(() => scadenze(c, '1201170000006998', 'normale', t0, '9g')).toThrow('9g');
     expect(() => scadenze(c, '901510121735', 'normale', t0, '48h')).toThrow('48h');
   });
-  it('configurazione: niente più backend ticket né fonti (#72); le regole SLA non sono nelle variabili; ClickUp a 40 richieste al minuto di default (#29)', () => {
+  it('configurazione: niente più backend ticket né fonti (#72); le regole SLA non sono nelle variabili; ClickUp a 90 richieste al minuto di default', () => {
     const c = cfgTest({ ...ENV_DASH, TICKET_FONTI: 'heyciar:1201170000006998', TICKET_TOKEN_HEYCIAR: 'x'.repeat(40), TICKET_SYNC_MIN: '2', CRM_BUSINESS_ALIAS: 'reti=901510121735' });
     expect(c).not.toHaveProperty('ticket');
     expect(c.crm).not.toHaveProperty('alias');
-    expect(c.clickup!.rpm).toBe(40);
+    expect(c.clickup!.rpm).toBe(90);
   });
 });
 

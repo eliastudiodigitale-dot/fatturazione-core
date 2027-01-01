@@ -215,11 +215,7 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
   app.get(`${P}/da-approvare`, { preHandler: lettura }, async (req, reply) => {
     accesso(req);
     reply.header('Cache-Control', 'no-store');
-    if (cfg.attivo) {
-      rinfresca(req, listeProgetti());
-      // In corsia di sfondo e senza aspettarla: serve ad anteprima e Approva delle prossime volte.
-      void deps.clickup?.provaLivelli(listeProgetti().filter((l): l is string => Boolean(l)), req.log);
-    }
+    if (cfg.attivo) rinfresca(req, listeProgetti());
     return leggi(true);
   });
 
@@ -285,11 +281,16 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
       } catch (e) {
         logTempi(req, 'approva', tempi, false, false);
         // Il progetto non è più quello visto: la copia dell'anteprima non vale più.
-        if (e instanceof ErroreCrm && e.extra?.codice === 'cambiata_dopo_anteprima') memoria.togli(id);
+        // La prossima anteprima legge come Approva: altrimenti mostrerebbe di nuovo la stessa versione incompleta.
+        if (e instanceof ErroreCrm && e.extra?.codice === 'cambiata_dopo_anteprima') {
+          memoria.togli(id);
+          memoria.segnaAutorevole(id);
+        }
         if (cominciato) avanzamento.fine(id, 'approva', { ok: false, ...(numeroVisto ? { numero: numeroVisto } : {}), codice: e instanceof ErroreCrm ? String(e.extra?.codice ?? 'errore') : 'errore' });
         throw e;
       }
       memoria.togli(id);
+      memoria.dimenticaAutorevole(id);
       viste.delete(chiaveVista(ctx(req).s.sub, id));
       logTempi(req, 'approva', tempi, true, false);
       avanzamento.fine(id, 'approva', { ok: true, numero: r.numero, email: r.email.esito });
@@ -319,6 +320,7 @@ export function registraProforme(app: FastifyInstance, deps: DepsOperativo, guar
       if (no) return no;
       const r = await rifiutaProforma(depsApprovazione(req), req.params.taskId, richiedente(req));
       memoria.togli(req.params.taskId);
+      memoria.dimenticaAutorevole(req.params.taskId);
       viste.delete(chiaveVista(ctx(req).s.sub, req.params.taskId));
       req.log.info({ evento: 'proforma_rifiutata' }, 'proforma rifiutata dal portale');
       reply.header('Cache-Control', 'no-store');

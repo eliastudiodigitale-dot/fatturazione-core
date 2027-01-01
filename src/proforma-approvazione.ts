@@ -34,7 +34,7 @@ import { emettiDaPortale, refPortale, type ContestoEmissione } from './emissione
 import { ErroreGotenberg, type ConvertiInPdf } from './gotenberg.js';
 import { conLockDocumento } from './lock-documento.js';
 import type { Notificatore } from './notifiche.js';
-import { DA_AVVISARE, MESSAGGI, ProblemaCliente, controllaProgetto, improntaAnteprima, leggiCliente, leggiRighe } from './proforma-anteprima.js';
+import { DA_AVVISARE, MESSAGGI, ProblemaCliente, controllaProgetto, improntaAnteprima, leggiCliente, leggiRigheSingole } from './proforma-anteprima.js';
 import type { FaseProforma } from './proforma-avanzamento.js';
 import { scriviInvio, ultimoInvio } from './proforma-email-stato.js';
 import { htmlProforma, type ClienteProforma, type RigaProforma, type TotaliProforma } from './proforma-html.js';
@@ -256,13 +256,15 @@ export interface DatiProforma {
   email: string;
 }
 
-/** Righe e totali dal progetto, scheda cliente dalla sua lista. I problemi dei dati sono un 422 con il codice (e un avviso nel centro avvisi), mai numeri consumati. */
+/**
+ * Righe e totali dal progetto, scheda cliente dalla sua lista. Chi emette (Approva, Riprova email, PDF rigenerato) passa da qui: le righe vengono sempre dalle
+ * letture singole delle sottotask, mai dalla lettura della lista, che può essere in ritardo o non vedere una task spostata. I problemi dei dati sono un 422 con il codice (e un avviso nel centro avvisi), mai numeri consumati. */
 export async function leggiDati(deps: DepsApprovazione, p: ProgettoLetto, taskId: string, o: { conEmail: boolean }): Promise<DatiProforma> {
   const clienteId = p.progetto.relazioni[p.campi.ids.cliente!]?.[0]?.id;
   if (!clienteId) throw ko(422, 'cliente_non_leggibile', MESSAGGI.cliente_non_leggibile.testo);
   try {
     controllaProgetto(p.progetto, p.campi);
-    const [{ righe, totali }, { cliente, email }] = await insieme([leggiRighe(deps.portale, p.progetto, p.campi, deps.log), leggiCliente(deps.portale, deps.cfg.crm, clienteId, { conEmail: o.conEmail })]);
+    const [{ righe, totali }, { cliente, email }] = await insieme([leggiRigheSingole(deps.portale, p.progetto, p.campi), leggiCliente(deps.portale, deps.cfg.crm, clienteId, { conEmail: o.conEmail })]);
     if (!cliente.ragioneSociale) throw new ProblemaCliente('cliente_non_leggibile');
     return { righe, totali, cliente, clienteId, email: email.trim() };
   } catch (e) {

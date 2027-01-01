@@ -1,5 +1,6 @@
 // Copia delle anteprime già generate, per riaprirle senza rifare tutte le letture: solo RAM cifrata (src/transito.ts, #75, #65), 4 minuti,
 // per utente e progetto, con un tetto di voci. Mai su disco, DB o log. La usa solo l'anteprima: Approva rilegge tutto e confronta l'impronta (#105).
+// Qui si ricorda anche per quali progetti l'anteprima deve leggere come Approva (dopo un 409 «cambiata»).
 import { createHash, randomBytes } from 'node:crypto';
 import type { TaskDettaglio } from './clickup.js';
 import type { CampiProgetto } from './proforme-da-approvare.js';
@@ -40,6 +41,9 @@ export class MemoriaAnteprime {
   /** Solo le chiavi (sub e id del progetto), in ordine di scrittura: servono al tetto e allo scarto per progetto. */
   private readonly chiavi = new Set<string>();
 
+  /** Progetti (solo id) la cui anteprima usa le letture di Approva: fino ad Approva o Rifiuta riusciti, o al riavvio. */
+  private readonly autorevoli = new Set<string>();
+
   constructor(
     private readonly transito: ArchivioTransito,
     private readonly max = MAX_ANTEPRIME,
@@ -68,6 +72,18 @@ export class MemoriaAnteprime {
   togli(taskId: string, sub?: string): void {
     if (sub !== undefined) return this.scarta(this.chiave(sub, taskId));
     for (const k of this.chiavi) if (k.startsWith(`anteprima|${taskId}|`)) this.scarta(k);
+  }
+
+  segnaAutorevole(taskId: string): void {
+    this.autorevoli.add(taskId);
+  }
+
+  autorevole(taskId: string): boolean {
+    return this.autorevoli.has(taskId);
+  }
+
+  dimenticaAutorevole(taskId: string): void {
+    this.autorevoli.delete(taskId);
   }
 
   private scarta(k: string): void {

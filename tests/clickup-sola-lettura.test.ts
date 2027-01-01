@@ -226,7 +226,7 @@ describe('configurazione ClickUp vero', () => {
     for (const [k, v] of Object.entries(CAMPI_REALI)) expect(dal(k), k).toBe(v);
     expect(dal('CLICKUP_LIST_ID_FATTURA')).toBe(ID_REALI.listaDocumenti);
     expect(dal('CLICKUP_LIST_ID_PROFORMA')).toBe(ID_REALI.listaDocumenti);
-    expect(dal('CLICKUP_RPM')).toBe('40');
+    expect(dal('CLICKUP_RPM')).toBe('90');
   });
 });
 

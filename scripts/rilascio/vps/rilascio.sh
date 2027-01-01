@@ -56,6 +56,11 @@ controlla_configurazione() {
   D="$D" bash -euo pipefail -c 'K="k3s kubectl"; source "$1"' sh "$SRC/confronta.sh" > "$D/confronto" 2>&1 \
     || { cat "$D/confronto"; ferma "non riesco a confrontare la configurazione"; }
   grep -v '^ESITO:' "$D/confronto" || true
+  # Un solo cambio è atteso in questo rilascio e non lo ferma: la quota di ClickUp da 40 a 90 richieste al minuto. Con altri valori la riga resta una differenza.
+  if grep -qx $'CLICKUP_RPM\t"40"' "$D/cluster" 2>/dev/null && grep -qx $'CLICKUP_RPM\t"90"' "$D/repo" 2>/dev/null; then
+    echo "Atteso in questo rilascio: CLICKUP_RPM passa da 40 a 90 (richieste a ClickUp al minuto)."
+    sed -i.bak '/^valore diverso: CLICKUP_RPM$/d' "$D/confronto"
+  fi
   if grep -qE '^(solo nel cluster|solo nel repo|valore diverso):' "$D/confronto"; then
     [ "$DIFFERENZE_OK" = --accetto-differenze ] || ferma "la configurazione del cluster è diversa da quella del rilascio (righe qui sopra).
 Se sono differenze volute da questo rilascio, dopo il quale vale il repo, rilancia:  bash $PKG/rilascio.sh --accetto-differenze"
