@@ -33,7 +33,7 @@ rotto() { case " $(cat "$F/rotto" 2>/dev/null) $ROTTO " in *" $1 "*) return 0 ;;
 echo "$*" >> "$F/argv"
 case "$1" in
   ctr) case "$*" in
-      *"images import"*) cat >/dev/null; rotto import && exit 1; echo "docker.io/library/fatturazione-core:0.2.8" >> "$F/immagini" ;;
+      *"images import"*) cat >/dev/null; rotto import && exit 1; echo "docker.io/library/fatturazione-core:0.2.9" >> "$F/immagini" ;;
       *"images ls"*) cat "$F/immagini" ;;
       *"images label"*) : ;;
     esac; exit 0 ;;
@@ -90,7 +90,7 @@ case "$C" in
       *app.yaml*) echo APPLY >> "$F/fatti"
         if rotto caduta; then kill -HUP 0; fi
         rotto apply && exit 1
-        echo fatturazione-core:0.2.8 > "$F/immagine"
+        echo fatturazione-core:0.2.9 > "$F/immagine"
         if rotto parte_fermo; then : > "$F/non-pronto"; fi ;;
       *) : ;;
     esac ;;
@@ -126,8 +126,17 @@ const scriviFinti = (dir: string, finti: Record<string, string>) => {
   for (const [n, t] of Object.entries(finti)) writeFileSync(join(dir, n), t, { mode: 0o755 });
 };
 
+/** Ciò che "git ls-tree -r HEAD" restituisce: il codice, i quattro percorsi della memoria e un altro documento. */
+const ALBERO = (o: { codice?: string; memoria?: string; altro?: string } = {}) =>
+  [
+    `100644 blob ${o.codice ?? 'c1'}\\tsrc/app.ts`,
+    ...['docs/STATO.md', 'docs/decisions.md', 'docs/decisions-archivio.md', 'docs/diario/2027-01-01.md'].map((p) => `100644 blob ${o.memoria ?? 'm1'}\\t${p}`),
+    `100644 blob ${o.altro ?? 'd1'}\\tdocs/deploy.manifest.md`,
+    '',
+  ].join('\\n');
+
 /** mac.sh (o mac-togli-prova.sh) vero con git, npm, docker e ssh finti: il "VPS" è una cartella. */
-function lanciaMac(o: { script?: 'mac-togli-prova.sh'; fase?: 'invia'; sporco?: string; origine?: string; invioRotto?: boolean; testRotti?: boolean; guasta?: (repo: string) => void } = {}) {
+function lanciaMac(o: { script?: 'mac-togli-prova.sh'; fase?: 'invia' | 'prepara'; immagine?: string; testa?: string; albero?: string; sporco?: string; origine?: string; invioRotto?: boolean; testRotti?: boolean; guasta?: (repo: string) => void } = {}) {
   const radice = mkdtempSync(join(BASE_DIR, 'mac-'));
   const bin = join(radice, 'bin');
   const casa = join(radice, 'casa-vps');
@@ -141,23 +150,29 @@ function lanciaMac(o: { script?: 'mac-togli-prova.sh'; fase?: 'invia'; sporco?: 
   const c = spawnSync('bash', ['-c', `cd '${REPO}' && tar -c package.json package-lock.json k8s scripts migrations | tar -x -C '${sorgente}'`]);
   expect(c.status).toBe(0);
   o.guasta?.(sorgente);
+  const immagine = o.immagine ?? join(radice, 'immagine');
   const chiamate = join(radice, 'chiamate');
   writeFileSync(chiamate, '');
   scriviFinti(bin, {
     caffeinate: FINTI.caffeinate!,
     git: `#!/usr/bin/env bash
 case "$1 $2" in
-  "fetch -q") exit 0 ;;
-  "rev-parse HEAD") echo abc123 ;;
-  "rev-parse origin/main") echo "\${ORIGINE:-abc123}" ;;
+  "fetch -q") echo "git fetch" >> '${chiamate}' ;;
+  "rev-parse HEAD") echo "$TESTA" ;;
+  "rev-parse origin/main") echo "\${ORIGINE:-$TESTA}" ;;
+  "ls-tree -r") printf '%b' "$ALBERO" ;;
   "status --porcelain") printf '%b' "$SPORCO" ;;
-  "archive HEAD") tar -c -C '${sorgente}' . ;;
+  "archive $TESTA" | "archive HEAD") tar -c -C '${sorgente}' . ;;
   *) exit 9 ;;
 esac`,
     npm: `#!/bin/sh\necho "npm $*" >> '${chiamate}'\n[ -z "$TEST_ROTTI" ] || { [ "$1" != test ]; }\n`,
     docker: `#!/usr/bin/env bash
 case "$1" in
-  image) echo "abc123 amd64" ;;
+  image) [ -f "$IMMAGINE" ] && cat "$IMMAGINE" ;;
+  build) echo "docker $*" >> '${chiamate}'
+    A="$*"
+    l() { sed -n "s/.*--label fatturazione\\\\.$1=\\\\([^ ]*\\\\).*/\\\\1/p" <<<"$A"; }
+    echo "$(l impronta) $(l prove) $(l versione) amd64" > "$IMMAGINE" ;;
   save) echo "docker save" >> '${chiamate}'; echo immagine-finta ;;
   *) echo "docker $*" >> '${chiamate}' ;;
 esac`,
@@ -168,12 +183,12 @@ C="\${@: -1}"
 [ -z "$INVIO_ROTTO" ] || { cat >/dev/null; exit 255; }
 cd '${casa}' && HOME='${casa}' bash -c "$C"`,
   });
-  const argomenti = o.script ? [] : ['0.2.8', ...(o.fase ? [o.fase] : [])];
+  const argomenti = o.script ? [] : ['0.2.9', ...(o.fase ? [o.fase] : [])];
   const r = spawnSync('bash', [join(radice, 'repo/scripts/rilascio', script), ...argomenti], {
     encoding: 'utf8',
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: radice, SPORCO: o.sporco ?? ' M .DS_Store\\n?? a7.out\\n?? .claude/worktrees/\\n?? a7-shots.mjs\\n?? n8n/.DS_Store\\n', ORIGINE: o.origine ?? '', INVIO_ROTTO: o.invioRotto ? '1' : '', TEST_ROTTI: o.testRotti ? '1' : '' },
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: radice, SPORCO: o.sporco ?? ' M .DS_Store\\n?? a7.out\\n?? .claude/worktrees/\\n?? a7-shots.mjs\\n?? n8n/.DS_Store\\n', ORIGINE: o.origine ?? '', INVIO_ROTTO: o.invioRotto ? '1' : '', TEST_ROTTI: o.testRotti ? '1' : '', IMMAGINE: immagine, TESTA: o.testa ?? 'abc123', ALBERO: o.albero ?? ALBERO() },
   });
-  return { ...r, casa, chiamate: readFileSync(chiamate, 'utf8'), pacchetto: join(casa, 'pacchetto-fatturazione', o.script ? 'togli-prova' : '0.2.8') };
+  return { ...r, casa, chiamate: readFileSync(chiamate, 'utf8'), pacchetto: join(casa, 'pacchetto-fatturazione', o.script ? 'togli-prova' : '0.2.9') };
 }
 
 /** Un "VPS": pacchetto vero fatto da mac.sh, stato del cluster in file. */
@@ -197,7 +212,7 @@ interface Vps {
 function vps(): Vps {
   const d = mkdtempSync(join(BASE_DIR, 'vps-'));
   const [f, bin, base, chiavi] = ['f', 'bin', 'root', 'chiavi'].map((x) => join(d, x)) as [string, string, string, string];
-  const pkg = join(base, '0.2.8'); // la copia di root: gli script girano solo da lì
+  const pkg = join(base, '0.2.9'); // la copia di root: gli script girano solo da lì
   scriviFinti(bin, FINTI);
   for (const x of [f, base, chiavi]) mkdirSync(x);
   expect(spawnSync('cp', ['-R', PACCHETTO, pkg]).status).toBe(0);
@@ -271,6 +286,8 @@ describe('mac.sh', () => {
     expect(i('npm test')).toBeLessThan(i('docker build'));
     expect(i('docker build')).toBeLessThan(i('docker save'));
     expect(r.chiamate).toContain('--label fatturazione.commit=abc123');
+    expect(r.chiamate).toContain('--label fatturazione.prove=ok');
+    expect(r.chiamate).toMatch(/--label fatturazione\.impronta=[0-9a-f]{64}/);
     expect(r.chiamate).not.toContain('sudo');
   });
 
@@ -282,7 +299,7 @@ describe('mac.sh', () => {
   it.each([
     ['cartella non pulita', { sporco: ' M src/app.ts\\n' }, /la cartella non è pulita/],
     ['HEAD diverso da origin/main', { origine: 'zzz' }, /HEAD non è uguale a origin\/main/],
-    ['versione non coerente', { guasta: (s: string) => writeFileSync(join(s, 'k8s/app.yaml'), leggi('k8s/app.yaml').replace('fatturazione-core:0.2.8', 'fatturazione-core:0.2.5')) }, /app\.yaml non indica/],
+    ['versione non coerente', { guasta: (s: string) => writeFileSync(join(s, 'k8s/app.yaml'), leggi('k8s/app.yaml').replace('fatturazione-core:0.2.9', 'fatturazione-core:0.2.5')) }, /app\.yaml non indica/],
     ['test falliti', { testRotti: true }, /test o build falliti/],
   ])('%s: si ferma e non carica nulla', (_, o, atteso) => {
     const r = lanciaMac(o);
@@ -294,11 +311,69 @@ describe('mac.sh', () => {
   it('caricamento caduto: nessun pacchetto col nome buono e il comando per riprendere; "invia" non rifà i test', () => {
     const r = lanciaMac({ invioRotto: true });
     expect(r.status).toBe(1);
-    expect(r.stdout).toContain('scripts/rilascio/mac.sh 0.2.8 invia');
+    expect(r.stdout).toContain('scripts/rilascio/mac.sh 0.2.9 invia');
     expect(existsSync(r.pacchetto)).toBe(false);
-    const di_nuovo = lanciaMac({ fase: 'invia' });
+    // l'immagine del primo giro è provata: "invia" la riusa; con altro codice si rifiuta
+    const immagine = join(mkdtempSync(join(BASE_DIR, 'img-')), 'immagine');
+    lanciaMac({ immagine, invioRotto: true });
+    const altro = lanciaMac({ fase: 'invia', immagine, albero: ALBERO({ codice: 'c2' }) });
+    expect(altro.status).toBe(1);
+    expect(altro.stdout).toContain("rilancia senza 'invia'");
+    const di_nuovo = lanciaMac({ fase: 'invia', immagine });
     expect(di_nuovo.status, di_nuovo.stdout + di_nuovo.stderr).toBe(0);
     expect(di_nuovo.chiamate).not.toContain('npm ');
+  });
+});
+
+describe('mac.sh prepara e salto di test e build', () => {
+  const nuovaImmagine = () => join(mkdtempSync(join(BASE_DIR, 'img-')), 'immagine');
+  const preparata = () => {
+    const immagine = nuovaImmagine();
+    const r = lanciaMac({ fase: 'prepara', immagine });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    return immagine;
+  };
+  const saltato = (r: ReturnType<typeof lanciaMac>) => !r.chiamate.includes('npm ') && !r.chiamate.includes('docker build');
+
+  it('prepara: prove, build e immagine senza collegarsi né fare fetch, anche prima del push', () => {
+    const r = lanciaMac({ fase: 'prepara', origine: 'zzz' });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    for (const x of ['npm ci', 'npm run -s typecheck:test', 'npm test', 'npm run -s build', 'docker build']) expect(r.chiamate).toContain(x);
+    expect(r.chiamate).not.toMatch(/ssh |git fetch|docker save/);
+    expect(r.stdout).toContain('ESITO: OK prepara 0.2.9');
+    expect(existsSync(r.pacchetto)).toBe(false);
+  });
+
+  it('prepara con cartella sporca: si ferma senza prove', () => {
+    const r = lanciaMac({ fase: 'prepara', sporco: ' M src/app.ts\\n' });
+    expect(r.status).toBe(1);
+    expect(r.chiamate).not.toContain('npm ');
+  });
+
+  it.each([
+    ['stesso commit', {}],
+    ['commit di sola memoria', { testa: 'def456', albero: ALBERO({ memoria: 'm2' }) }],
+  ] as [string, { testa?: string; albero?: string }][])('%s: salta test e build, lo dice e carica col commit di adesso', (_, o) => {
+    const r = lanciaMac({ immagine: preparata(), ...o });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(saltato(r)).toBe(true);
+    expect(r.stdout).toContain('test e build già fatti per questo codice');
+    expect(readFileSync(join(r.pacchetto, 'COMMIT'), 'utf8').trim()).toBe(o.testa ?? 'abc123');
+    expect(spawnSync('sha256sum', ['-c', '--quiet', 'IMPRONTE'], { cwd: r.pacchetto }).status).toBe(0);
+  });
+
+  it.each([
+    ['codice diverso', { albero: ALBERO({ codice: 'c2' }) }, undefined],
+    ['un documento che non è memoria', { albero: ALBERO({ altro: 'd2' }) }, undefined],
+    ['prove non ok', {}, (s: string) => s.replace(' ok ', '  ')],
+    ['altra architettura', {}, (s: string) => s.replace('amd64', 'arm64')],
+  ] as [string, { albero?: string }, ((s: string) => string) | undefined][])('%s: rifà test e build', (_, o, guasta) => {
+    const immagine = preparata();
+    if (guasta) writeFileSync(immagine, guasta(readFileSync(immagine, 'utf8')));
+    const r = lanciaMac({ immagine, ...o });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(saltato(r)).toBe(false);
+    expect(r.chiamate).toContain('npm test');
   });
 });
 
@@ -308,25 +383,25 @@ describe('rilascio.sh', () => {
     const comando = COMANDO_VPS.replaceAll('/root/fatturazione', v.base);
     const r = spawnSync('bash', ['-c', comando], { encoding: 'utf8', input: 'SI\n', env: v.env, timeout: 120_000 });
     expect(r.status, r.stdout + r.stderr).toBe(0);
-    expect(r.stdout).toContain('ESITO: OK rilascio 0.2.8');
+    expect(r.stdout).toContain('ESITO: OK rilascio 0.2.9');
     expect(r.stdout.match(/scrivi SI/g)).toHaveLength(1);
     expect(r.stdout).toContain('nessuna migrazione nuova');
     expect(r.stdout).not.toMatch(/APPROVI/);
     expect(file(v, 'job-nomi').split('\n').filter(Boolean)).toEqual(['fotografia.sql', 'voci_fuori_pagina.sql', 'verifica_013.sql', 'verifica_005.sql', 'verifica_007.sql', 'verifica_008.sql', 'verifica_010.sql', 'verifica_012.sql', 'fotografia.sql']);
     expect(r.stdout).toContain('contatori uguali a prima');
-    const prima = join(v.base, 'stato/0.2.8/prima');
+    const prima = join(v.base, 'stato/0.2.9/prima');
     expect(readFileSync(join(prima, 'deployment.yaml'), 'utf8')).toContain('fatturazione-core:0.2.5');
     expect(readFileSync(join(prima, 'deployment.yaml'), 'utf8')).not.toContain('resourceVersion');
     expect(libero(v)).toBe(true);
     expect(r.stdout).toContain('Ctrl-C non ferma il lavoro');
 
     // rilanciato: ricontrolla e non sovrascrive il salvataggio con la versione nuova
-    const due = spawnSync('bash', [join(v.base, '0.2.8/rilascio.sh')], { encoding: 'utf8', input: 'SI\n', env: v.env, timeout: 120_000 });
+    const due = spawnSync('bash', [join(v.base, '0.2.9/rilascio.sh')], { encoding: 'utf8', input: 'SI\n', env: v.env, timeout: 120_000 });
     expect(due.status, due.stdout + due.stderr).toBe(0);
     expect(due.stdout).toContain('la riuso');
     expect(readFileSync(join(prima, 'deployment.yaml'), 'utf8')).toContain('fatturazione-core:0.2.5');
-    const esito = spawnSync('bash', [join(v.base, '0.2.8/rilascio.sh'), 'esito'], { encoding: 'utf8', env: v.env });
-    expect(esito.stdout).toContain('ESITO: OK rilascio 0.2.8');
+    const esito = spawnSync('bash', [join(v.base, '0.2.9/rilascio.sh'), 'esito'], { encoding: 'utf8', env: v.env });
+    expect(esito.stdout).toContain('ESITO: OK rilascio 0.2.9');
   });
 
   it('impronta sbagliata: si ferma prima di tutto, sia nel comando stampato sia nello script', () => {
@@ -395,7 +470,7 @@ describe('rilascio.sh', () => {
   it('il popup OTP è il primo passo dopo il rilascio, poi chiavi e prove; niente tema', () => {
     const r = rilascia(vps());
     const fine = r.stdout.slice(r.stdout.indexOf('ESITO: OK rilascio'));
-    const posizioni = ['keycloak-otp/installa.sh', 'togli-chiavi-server.sh', 'togli-prova.sh', 'docs/guida-dopo-0.2.8.md'].map((x) => fine.indexOf(x));
+    const posizioni = ['keycloak-otp/installa.sh', 'togli-chiavi-server.sh', 'togli-prova.sh', 'docs/guida-dopo-0.2.9.md'].map((x) => fine.indexOf(x));
     expect(posizioni.every((p) => p >= 0)).toBe(true);
     expect(posizioni).toEqual([...posizioni].sort((a, b) => a - b));
     expect(fine).not.toContain('keycloak-tema');
@@ -408,7 +483,7 @@ describe('rilascio.sh', () => {
     writeFileSync(join(v.f, 'immagini'), 'docker.io/library/fatturazione-core:0.2.6\n');
     const r = rilascia(v);
     const fine = r.stdout.slice(r.stdout.indexOf('ESITO: OK rilascio'));
-    expect(fine).toContain('docs/guida-dopo-0.2.8.md');
+    expect(fine).toContain('docs/guida-dopo-0.2.9.md');
     expect(fine).not.toContain('popup OTP');
     expect(fine).not.toContain('keycloak-otp/installa.sh');
   });
@@ -497,11 +572,11 @@ describe('rilascio.sh', () => {
     figlio.stdin!.end('SI\n');
     const segnale = await new Promise<NodeJS.Signals | null>((ok) => figlio.on('exit', (_, s) => ok(s)));
     expect(segnale).toBe('SIGHUP');
-    const esito = join(v.base, 'stato/0.2.8/rilascio.esito');
+    const esito = join(v.base, 'stato/0.2.9/rilascio.esito');
     for (let i = 0; i < 600 && !(existsSync(esito) && libero(v)); i++) await new Promise((r) => setTimeout(r, 100));
-    expect(readFileSync(esito, 'utf8')).toContain('ESITO: OK rilascio 0.2.8');
+    expect(readFileSync(esito, 'utf8')).toContain('ESITO: OK rilascio 0.2.9');
     const r = lancia(v, 'rilascio.sh', { args: ['esito'] });
-    expect(r.stdout).toContain('ESITO: OK rilascio 0.2.8');
+    expect(r.stdout).toContain('ESITO: OK rilascio 0.2.9');
   });
 
   it('un’altra operazione in corso: non fa nulla; finita quella, si procede', async () => {
@@ -612,8 +687,8 @@ describe('ritorno.sh', () => {
     writeFileSync(join(v.f, 'servizio'), `${JSON.stringify({ level: 40, motivo: 'contatore 2026|proforma = 1 < massimo trovato 4', msg: 'modalità bloccata' })}\n`);
     const r = ritorna(v);
     expect(r.status, r.tutto).toBe(5);
-    expect(r.stdout).toContain('ESITO: FERMO PER LA NUMERAZIONE ritorno 0.2.8: NON torno alla 0.2.5');
-    expect(r.stdout).toContain('resta in funzione la 0.2.8');
+    expect(r.stdout).toContain('ESITO: FERMO PER LA NUMERAZIONE ritorno 0.2.9: NON torno alla 0.2.5');
+    expect(r.stdout).toContain('resta in funzione la 0.2.9');
     expect(r.stdout).toContain('riallinea.sh');
     expect(r.stdout).not.toContain('Il servizio è installato ma non assegna numeri');
     expect(file(v, 'fatti')).toBe('');
@@ -624,7 +699,7 @@ describe('ritorno.sh', () => {
     writeFileSync(join(v.f, 'servizio'), `${JSON.stringify({ level: 40, motivo: 'contatore 2026|proforma = 1 < massimo trovato 4', msg: 'modalità bloccata' })}\n`);
     const r = ritorna(v, { rotto: 'parte_fermo' });
     expect(r.status, r.tutto).toBe(5);
-    expect(r.stdout).toContain('ESITO: FERMO PER LA NUMERAZIONE ritorno 0.2.8: configurazione della 0.2.5 rimessa, in funzione la 0.2.5, ma la numerazione è ferma');
+    expect(r.stdout).toContain('ESITO: FERMO PER LA NUMERAZIONE ritorno 0.2.9: configurazione della 0.2.5 rimessa, in funzione la 0.2.5, ma la numerazione è ferma');
     expect(r.stdout).toContain('riallinea.sh 2026 proforma 4');
     expect(r.stdout).not.toContain('Il servizio è installato');
     expect(r.stdout).not.toContain('NON tornare');
@@ -633,8 +708,8 @@ describe('ritorno.sh', () => {
 
   it.each([
     ['senza salvataggio', () => vps(), /non c'è la configurazione salvata/],
-    ['salvataggio sotto la 0.2.4', () => { const v = rilasciato(); writeFileSync(join(v.base, 'stato/0.2.8/prima/deployment.yaml'), '      - image: fatturazione-core:0.2.3\n'); return v; }, /non si torna mai sotto la 0\.2\.4/],
-    ['immagine di prima sparita', () => { const v = rilasciato(); writeFileSync(join(v.f, 'immagini'), 'docker.io/library/fatturazione-core:0.2.8\n'); return v; }, /non c'è più in k3s/],
+    ['salvataggio sotto la 0.2.4', () => { const v = rilasciato(); writeFileSync(join(v.base, 'stato/0.2.9/prima/deployment.yaml'), '      - image: fatturazione-core:0.2.3\n'); return v; }, /non si torna mai sotto la 0\.2\.4/],
+    ['immagine di prima sparita', () => { const v = rilasciato(); writeFileSync(join(v.f, 'immagini'), 'docker.io/library/fatturazione-core:0.2.9\n'); return v; }, /non c'è più in k3s/],
   ] as [string, () => Vps, RegExp][])('%s: FERMO', (_, prepara, atteso) => {
     const v = prepara();
     const r = ritorna(v);
@@ -819,7 +894,7 @@ describe('togli-prova.sh', () => {
   }
   const CON_NOTA = { args: [String(ANNO), '2', '2', '1'] };
   const togli = (v: Vps, o: Parameters<typeof lancia>[2] = {}) => {
-    writeFileSync(join(v.f, 'immagine'), 'fatturazione-core:0.2.8\n');
+    writeFileSync(join(v.f, 'immagine'), 'fatturazione-core:0.2.9\n');
     if (!existsSync(join(v.f, 'pod'))) writeFileSync(join(v.f, 'pod'), POD);
     return lancia(v, 'togli-prova.sh', { args: [String(ANNO), '2', '2'], input: 'TOGLI\n', ...o });
   };
@@ -1007,8 +1082,8 @@ describe('togli-prova.sh', () => {
     const v = vps();
     const r = togli(v, { rotto });
     expect(r.status, r.tutto).toBe(3);
-    const esito = readFileSync(join(v.base, 'stato/0.2.8/togli-prova.esito'), 'utf8');
-    expect(esito).toMatch(/^ESITO: PARZIALE togli-prova 0\.2\.8: il servizio è FERMO/);
+    const esito = readFileSync(join(v.base, 'stato/0.2.9/togli-prova.esito'), 'utf8');
+    expect(esito).toMatch(/^ESITO: PARZIALE togli-prova 0\.2\.9: il servizio è FERMO/);
     expect(esito).toContain(ACCENDI);
     expect(esito).toMatch(atteso);
     expect(file(v, 'repliche')).toBe('0\n');
@@ -1368,14 +1443,14 @@ describe('mac-togli-prova.sh: consegna senza rilascio', () => {
     const c = esegui(v, comando);
     expect(c.status, c.stdout + c.stderr).toBe(0);
     expect(await righe('SELECT 1 FROM documenti')).toHaveLength(3); // la copia non toglie nulla
-    writeFileSync(join(v.f, 'immagine'), 'fatturazione-core:0.2.8\n');
+    writeFileSync(join(v.f, 'immagine'), 'fatturazione-core:0.2.9\n');
     writeFileSync(join(v.f, 'pod'), 'TASK assente\nNUMERI liberi\nFINE\n');
     const r = lancia({ ...v, pkg: join(v.base, 'togli-prova') }, 'togli-prova.sh', { args: [String(ANNO), '1', '1', '1'], input: 'TOGLI\n' });
     expect(r.status, r.tutto).toBe(0);
     expect(r.stdout).toContain('ESITO: OK togli-prova');
     expect(await righe('SELECT 1 FROM documenti')).toEqual([]);
     expect(readFileSync(join(v.base, 'stato/togli-prova/togli-prova.esito'), 'utf8')).toContain('ESITO: OK');
-    expect(readFileSync(join(v.base, '0.2.8/IMPRONTE'), 'utf8')).toBe(prima);
+    expect(readFileSync(join(v.base, '0.2.9/IMPRONTE'), 'utf8')).toBe(prima);
   });
 
   it('un file alterato viene rifiutato, sia dal comando di copia sia dallo script', () => {

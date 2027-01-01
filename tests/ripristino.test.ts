@@ -62,4 +62,18 @@ describe('ripristino', () => {
       await prova.end();
     }
   });
+
+  it('cambio d’anno: documenti, contatori e numeri in ClickUp solo dell’anno prima: avvio pronto e prima proforma numero 1', async () => {
+    const anno = Number(new Intl.DateTimeFormat('en', { timeZone: 'Europe/Rome', year: 'numeric' }).format(new Date()));
+    await admin.query(`INSERT INTO contatori(anno, tipo, ultimo) VALUES ($1, 'proforma', 17), ($1, 'fattura', 9)`, [anno - 1]);
+    await admin.query(`INSERT INTO documenti(ref, anno, tipo, numero, data_riserva, fonte, payload, totale) VALUES ('vecchia', $1, 'proforma', 17, make_timestamptz($1, 12, 31, 12, 0, 0, 'Europe/Rome'), 'clickup', '{}', 100)`, [anno - 1]);
+    const cu = new ClickUpFinto();
+    await cu.creaTask('lista-proforme', { nome: '', descrizione: '', campi: [{ id: 'campo-chiave', value: `proforma|${anno - 1}|17` }] });
+
+    const blocco = new Blocco(false);
+    blocco.esito(await controlloContatori(pool, { api: cu, listId: { fattura: 'lista-fatture', proforma: 'lista-proforme' } }));
+    expect(blocco.bloccato).toBe(false);
+    const d = await riserva(pool, { ref: 'nuova', tipo: 'proforma', fonte: 'clickup', business: null, payload: { righe: [] } });
+    expect([d.numero, d.anno]).toEqual([1, anno]);
+  });
 });

@@ -880,9 +880,16 @@ describe('lettura della lista per le righe: chiamate a ClickUp e ripiego', () =>
       await elenco(m);
       expect(await righeDi(m)).not.toContain('Dettaglio NASCOSTO');
       const prima = await avviso(m);
+      const scritte: string[] = [];
+      finto.faiFallire = (op) => void scritte.push(op);
+      // È l'unica riga di 3° livello e «valorepf» non cambia: il 409 scatta lo stesso, senza lasciare nulla.
       const r = await approva(m, { impronta: prima });
       expect([r.statusCode, r.json().codice]).toEqual([409, 'cambiata_dopo_anteprima']);
       expect(await quanti()).toBe(0);
+      expect(await contatore()).toBeUndefined();
+      expect(scritte).toEqual([]);
+      expect(m.g.st.html).toEqual([]);
+      expect(m.brevo.inviate).toEqual([]);
       const nuova = await righeDi(m);
       expect(nuova).toContain('Dettaglio NASCOSTO');
       const impronta = await avviso(m);

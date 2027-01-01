@@ -257,7 +257,7 @@ Ritorno alla versione di prima (solo se serve):  $comando_ritorno$popup
 Poi, quando vuoi:
   chiavi dal server:    bash $PKG/togli-chiavi-server.sh
   togliere le prove:    bash $PKG/togli-prova.sh <anno> <proforma> [fattura] [nota]
-I passi dopo, in ordine: docs/guida-dopo-0.2.8.md (nel repo sul Mac)." 0
+I passi dopo, in ordine: docs/guida-dopo-0.2.9.md (nel repo sul Mac)." 0
 }
 fotografa_confronto() {
   local ultima

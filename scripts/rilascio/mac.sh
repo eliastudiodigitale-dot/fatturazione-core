@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Rilascio, parte del Mac (#23, #208). Un comando:
-#   cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/mac.sh 0.2.8
+#   cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/mac.sh 0.2.9
 # Controlla il commit, fa test e build, costruisce l'immagine e carica sul VPS (utente elia, senza sudo) in una sola cartella immagine, script,
 # verifiche e manifest con le impronte SHA-256. NON cambia nulla di ciò che gira. Alla fine stampa il comando da lanciare sul VPS da root.
 # Si usano solo i file del commit HEAD, che deve essere uguale a origin/main.
-#   scripts/rilascio/mac.sh 0.2.8 invia    solo se è caduto il caricamento: ricarica il pacchetto con l'immagine già costruita da HEAD, senza test
+#   scripts/rilascio/mac.sh 0.2.9 prepara  in anticipo: solo prove, build e immagine, tutto in locale (nessun collegamento, nessun fetch, non serve il push)
+#   scripts/rilascio/mac.sh 0.2.9 invia    solo se è caduto il caricamento: ricarica il pacchetto con l'immagine già provata, senza test
+# L'immagine porta versione, esito delle prove e IMPRONTA DEL CODICE (tutti i file del commit tranne i quattro percorsi della memoria): se c'è già con
+# la stessa impronta e prove riuscite, test e build si saltano. Un commit di sola memoria non li fa rifare; qualunque altro file sì.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 TAG="${1:-}"
 FASE="${2:-tutto}"
-[[ "$TAG" =~ ^0\.[0-9]+\.[0-9]+$ ]] && [[ "$FASE" =~ ^(tutto|invia)$ ]] || { echo "uso: mac.sh 0.X.Y [invia]"; exit 1; }
+[[ "$TAG" =~ ^0\.[0-9]+\.[0-9]+$ ]] && [[ "$FASE" =~ ^(tutto|prepara|invia)$ ]] || { echo "uso: mac.sh 0.X.Y [prepara|invia]"; exit 1; }
 ARCH="${ARCH:-amd64}" # VPS x86_64 (ricognizione del 2026-11-07)
 VPS="${VPS:-vps-se}"
 CASA_VPS=/home/elia
@@ -32,9 +35,11 @@ if ! node24 && [ -s "$HOME/.nvm/nvm.sh" ]; then
 fi
 node24 || ferma "serve Node 24 (nvm install 24)"
 
-git fetch -q origin main || ferma "non riesco a leggere origin/main"
 COMMIT=$(git rev-parse HEAD)
-[ "$COMMIT" = "$(git rev-parse origin/main)" ] || ferma "HEAD non è uguale a origin/main (prima il push o l'aggiornamento della cartella)"
+if [ "$FASE" != prepara ]; then
+  git fetch -q origin main || ferma "non riesco a leggere origin/main"
+  [ "$COMMIT" = "$(git rev-parse origin/main)" ] || ferma "HEAD non è uguale a origin/main (prima il push o l'aggiornamento della cartella)"
+fi
 # Cartella pulita: passano solo i file estranei noti, che non entrano nel pacchetto.
 SPORCO=$(git status --porcelain | grep -vE '^(.. )(.*/)?\.DS_Store$|^\?\? (\.claude/worktrees/|\.vscode/|a7-shots\.mjs|a7\.out)$' || true)
 [ -z "$SPORCO" ] || ferma "la cartella non è pulita:
@@ -42,7 +47,7 @@ $SPORCO"
 
 S=$(mktemp -d)
 mkdir "$S/repo" "$S/pacchetto"
-git archive HEAD | tar -x -C "$S/repo"
+git archive "$COMMIT" | tar -x -C "$S/repo"
 R="$S/repo"
 P="$S/pacchetto"
 
@@ -53,17 +58,30 @@ grep -qE "^ +image: fatturazione-core:${TAG//./\\.}( |$)" "$R/k8s/app.yaml" || f
 grep -qE 'port: 8443([^0-9]|$)' "$R/k8s/networkpolicy.yaml" || ferma "k8s/networkpolicy.yaml non ha l'uscita verso Traefik (porta 8443): il login del portale non funzionerebbe"
 
 docker info > /dev/null 2>&1 || ferma "Docker è spento (serve per i test e per l'immagine)"
+IMPRONTA=$(git ls-tree -r "$COMMIT" | awk -F '\t' '$2 != "docs/STATO.md" && $2 != "docs/decisions.md" && $2 != "docs/decisions-archivio.md" && index($2, "docs/diario/") != 1' | shasum -a 256 | cut -d ' ' -f 1) \
+  || ferma "non calcolo l'impronta del codice"
+FATTA=$(docker image inspect --format '{{index .Config.Labels "fatturazione.impronta"}} {{index .Config.Labels "fatturazione.prove"}} {{index .Config.Labels "fatturazione.versione"}} {{.Architecture}}' "fatturazione-core:$TAG" 2>/dev/null) || FATTA=""
+PRONTA=no
+[ "$FATTA" != "$IMPRONTA ok $TAG $ARCH" ] || PRONTA=si
+[ "$FASE" != invia ] || [ "$PRONTA" = si ] || ferma "sul Mac non c'è l'immagine fatturazione-core:$TAG provata per questo codice: rilancia senza 'invia'"
 # Il collegamento si apre prima del lavoro lungo: la password della chiave si chiede subito e la chiave resta nell'agente, al massimo un'ora.
-ssh -o AddKeysToAgent=1h "$VPS" true || ferma "non mi collego al VPS (WireGuard acceso?)"
+[ "$FASE" = prepara ] || ssh -o AddKeysToAgent=1h "$VPS" true || ferma "non mi collego al VPS (WireGuard acceso?)"
 
-if [ "$FASE" = tutto ]; then
+if [ "$FASE" = prepara ] || [ "$PRONTA" = no ]; then
   echo "== test e build del commit $COMMIT"
   (cd "$R" && npm ci --ignore-scripts > /dev/null && npm run -s typecheck && npm run -s typecheck:test && npm test && npm run -s build) || ferma "test o build falliti"
   echo "== immagine fatturazione-core:$TAG (linux/$ARCH)"
-  docker build --platform "linux/$ARCH" --label "fatturazione.commit=$COMMIT" -t "fatturazione-core:$TAG" "$R" || ferma "build dell'immagine fallita"
+  docker build --platform "linux/$ARCH" --label "fatturazione.commit=$COMMIT" --label "fatturazione.versione=$TAG" --label "fatturazione.prove=ok" \
+    --label "fatturazione.impronta=$IMPRONTA" -t "fatturazione-core:$TAG" "$R" || ferma "build dell'immagine fallita"
 else
-  FATTA=$(docker image inspect --format '{{index .Config.Labels "fatturazione.commit"}} {{.Architecture}}' "fatturazione-core:$TAG" 2>/dev/null) || FATTA=""
-  [ "$FATTA" = "$COMMIT $ARCH" ] || ferma "sul Mac non c'è l'immagine fatturazione-core:$TAG di questo commit: rilancia senza 'invia'"
+  echo "== test e build già fatti per questo codice (impronta ${IMPRONTA:0:12}): li salto e uso l'immagine fatturazione-core:$TAG"
+fi
+
+if [ "$FASE" = prepara ]; then
+  echo
+  echo "ESITO: OK prepara $TAG (commit $COMMIT, impronta ${IMPRONTA:0:12}): prove riuscite e immagine pronta. Non mi sono collegato a nulla."
+  echo "Dopo il push, dal Mac:  cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/mac.sh $TAG"
+  exit 0
 fi
 
 echo "== preparo il pacchetto"

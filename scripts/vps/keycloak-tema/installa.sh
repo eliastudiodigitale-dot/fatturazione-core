@@ -4,9 +4,9 @@
 #
 # Arriva sul VPS dentro il pacchetto del rilascio (scripts/rilascio/mac.sh). Se il tema è già installato NON va rilanciato apposta: un tema cambiato
 # fa riavviare Keycloak per tutti. Il popup OTP del portale non lo richiede (keycloak-otp/installa.sh).
-#   bash /root/fatturazione/0.2.8/keycloak-tema/installa.sh
-# Per tornare indietro:  bash /root/fatturazione/0.2.8/keycloak-tema/installa.sh ritorna
-# Solo controllo:        bash /root/fatturazione/0.2.8/keycloak-tema/installa.sh verifica
+#   bash /root/fatturazione/0.2.9/keycloak-tema/installa.sh
+# Per tornare indietro:  bash /root/fatturazione/0.2.9/keycloak-tema/installa.sh ritorna
+# Solo controllo:        bash /root/fatturazione/0.2.9/keycloak-tema/installa.sh verifica
 #
 # Cosa cambia: un ConfigMap col tema, un volume di sola lettura sul Deployment keycloak (riavvio: TUTTI i login fermi per qualche minuto) e, nel solo
 # realm p-gestione, tema di accesso e lingua italiana. Le intestazioni del realm restano come si trovano. Gli altri realm non si toccano (#179).

@@ -1,88 +1,68 @@
-# Rilascio 0.2.8 di fatturazione-core
+# Rilascio 0.2.9 di fatturazione-core
 
-Lo esegue solo Elia: **un comando sul Mac, uno sul VPS** da una sessione già aperta come root (#208). Prima di tutto il push.
-Si parte dalla 0.2.7 in produzione. **Nessuna migrazione nuova.** Contiene: anteprima e Approva più veloci, anteprima riaperta senza rigenerarla, pagina «Gestione proforme», «Bozze da creare» con solo quelle da creare, comando dei tempi, controllo giornaliero dei pagamenti incassati senza fattura.
+Lo esegue solo Elia: **un blocco sul Mac, un comando sul VPS** da root (#208).
+Si parte dalla 0.2.8 in produzione. **Nessuna migrazione nuova, nessun passo su Keycloak.** Contiene: anteprima della proforma con le righe dalla lettura della lista, Approva più veloce, fino a 90 richieste al minuto a ClickUp (#240).
 
-**Questa versione non è mai stata eseguita sul VPS** [DA VERIFICARE]: leggi l'output; se l'esito non è `OK`, incollalo.
+**Questa versione non è mai stata eseguita sul VPS** [DA VERIFICARE]: se l'esito non è `OK`, incolla l'output.
 
-## Aprire la sessione root sul VPS (dal Mac)
-Con WireGuard acceso. Una sola password, all'apertura; i comandi "VPS, root" qui sotto si incollano in questa finestra.
+Prima di cominciare: WireGuard e Docker Desktop accesi; in ClickUp nessuna task deve avere la casella fattura spuntata e `nr-fattura` vuoto; un momento senza emissioni, non verso le 6 di mattina.
+
+## 1. Mac
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && B=$(git branch --show-current); echo "commit da inviare:"; git log --oneline @{u}..HEAD; S=$(git diff --name-only @{u}..HEAD | grep -ciE '\.env|secret|\.key|\.pem|credential|token'); if [ "$S" = 0 ] && git push origin "$B"; then scripts/rilascio/mac.sh 0.2.9; else echo "STOP: file sensibili o push non riuscito, non rilascio"; fi
+```
+
+Invia i commit a GitHub e, solo se il push riesce, carica il pacchetto sul VPS. Se prove e immagine ci sono già per questo codice (`mac.sh 0.2.9 prepara`), non le rifà.
+Rischio: il push pubblica su GitHub tutti i commit elencati. Sul VPS non cambia nulla di ciò che gira.
+
+Atteso: `ESITO: OK pacchetto 0.2.9 ...` e, sotto, il comando per il VPS. Se cade solo il caricamento:
+
+```
+cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/mac.sh 0.2.9 invia
+```
+
+## 2. VPS, da root
+
+Aprire la sessione (dal Mac):
 
 ```
 cd /Users/elia/offline/REPO-locali/fatturazione-core && ssh -t vps-se 'sudo -i'
 ```
 
-## Prima di cominciare
-- **In ClickUp nessuna task deve avere la casella fattura spuntata e `nr-fattura` vuoto.**
-- WireGuard e Docker Desktop accesi. Un momento senza emissioni, non a ridosso delle 6 di mattina.
-- **Stripe, permesso Events** (per il controllo giornaliero dei pagamenti senza fattura; si può fare anche dopo). In Stripe, pagina Chiavi API dell'**organizzazione** > modifica la chiave usata dal portale > **Events: lettura** > salva. Senza, in Avvisi compare «Controllo dei pagamenti senza fattura non eseguito»: tutto il resto funziona. La chiave non cambia; se invece ne crei una nuova, inseriscila in Impostazioni > Variabili.
+Lì incolla **il comando stampato dal Mac** (contiene l'impronta del pacchetto). Fa i controlli, mostra il riepilogo e chiede una sola volta `SI`; poi backup, verifiche, applica, controllo finale. Il servizio si ferma per circa un minuto.
 
-## 1. Push (Mac)
-Invia a GitHub i commit del rilascio (il rilascio parte solo da lì). Se trova file sensibili si ferma.
+Atteso nei controlli: `Atteso in questo rilascio: CLICKUP_RPM passa da 40 a 90`. Nel riepilogo guarda anche le righe `contatore` (servono alla prova).
+
+Ctrl-C non ferma il lavoro. Per rileggere l'esito (VPS, root):
 
 ```
-cd /Users/elia/offline/REPO-locali/fatturazione-core && B=$(git branch --show-current); echo "commit da inviare:"; git log --oneline @{u}..HEAD; S=$(git diff --name-only @{u}..HEAD | grep -ciE '\.env|secret|\.key|\.pem|credential|token'); if [ "$S" = 0 ]; then git push origin "$B"; else echo "STOP: file sensibili, non pusho"; fi
-```
-
-## 2. Preparare e caricare (Mac)
-Controlli, test, build, immagine, caricamento sul VPS. Non cambia nulla di ciò che gira. Ci vogliono parecchi minuti; il Mac resta sveglio.
-
-```
-cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/mac.sh 0.2.8
-```
-
-Atteso: `ESITO: OK pacchetto 0.2.8 ...` e, sotto, **il comando da lanciare sul VPS**.
-Se cade solo il caricamento (i test erano passati):
-
-```
-cd /Users/elia/offline/REPO-locali/fatturazione-core && scripts/rilascio/mac.sh 0.2.8 invia
-```
-
-## 3. Rilasciare (VPS, root)
-Incolla il comando stampato dal Mac (contiene l'impronta del pacchetto: copia proprio quello).
-Fa i controlli, mostra un riepilogo e chiede **una sola volta** `SI`. Poi: backup verificato, verifiche delle migrazioni, copia della configurazione attuale, applica, attesa di `/readyz`, verifica e fotografia dei documenti. Il servizio si ferma per circa un minuto.
-
-**Tempi della 0.2.7, se li vuoi:** i log si azzerano col rilascio. Prima di scrivere `SI`, in una seconda sessione root (sola lettura):
-
-```
-bash /root/fatturazione/0.2.8/tempi-proforme.sh
-```
-
-Dopo `SI` il lavoro va avanti anche se cade il collegamento. **Ctrl-C non ferma il lavoro**: chiude solo quello che vedi. Per rileggere l'esito (VPS, root):
-
-```
-bash /root/fatturazione/0.2.8/rilascio.sh esito
+cd /root && bash /root/fatturazione/0.2.9/rilascio.sh esito
 ```
 
 | Esito | Che cosa fare |
 |---|---|
 | `OK` | il rilascio è finito |
-| `FERMO (prima di cambiare)` | il servizio non è cambiato: sistema il motivo scritto e rilancia `bash /root/fatturazione/0.2.8/rilascio.sh` |
+| `FERMO (prima di cambiare)` | il servizio non è cambiato: sistema il motivo scritto e rilancia `cd /root && bash /root/fatturazione/0.2.9/rilascio.sh` |
 | `FERMO PER LA NUMERAZIONE` | **non** tornare indietro: segui i passi stampati |
-| `PARZIALE` | manifest applicati ma qualcosa non va: segui quello che dice, incolla l'output |
-| `SCONOSCIUTO` | non fare altro, incolla l'output |
+| `PARZIALE` o `SCONOSCIUTO` | incolla l'output |
 
-Se dice che la configurazione del cluster è diversa da quella del rilascio, mostra i nomi delle voci. Solo se le differenze sono volute (VPS, root):
+## Ritorno alla 0.2.8 (VPS, root)
 
-```
-bash /root/fatturazione/0.2.8/rilascio.sh --accetto-differenze
-```
-
-**Il popup OTP è già installato: non rilanciarlo**. Non rilanciare neppure il tema di accesso (`keycloak-tema`): riavvierebbe Keycloak per tutti.
-
-## Ritorno alla 0.2.7 (VPS, root)
-Solo se la 0.2.8 non va. Il comando rimette la configurazione salvata e si rifiuta se il servizio è fermo per la numerazione.
+Solo se la 0.2.9 non va. Rimette la configurazione salvata, compreso `CLICKUP_RPM` 40; si rifiuta se il servizio è fermo per la numerazione.
 
 ```
-bash /root/fatturazione/0.2.8/ritorno.sh
+cd /root && bash /root/fatturazione/0.2.9/ritorno.sh
 ```
 
 ## Dopo il rilascio
-Prove su CAIO, tempi e pulizia: **`docs/guida-dopo-0.2.8.md`**. Gli script stanno nel pacchetto, in `/root/fatturazione/0.2.8/`.
+
+**`docs/guida-dopo-0.2.9.md`**.
 
 ## Riferimenti
 - Immagine costruita sul Mac e importata in k3s, senza registry (#23). Deployment `Recreate` con una replica.
 - Salute: `/healthz` (vivo, ed è anche la prontezza del pod), `/readyz` (503 = database non raggiungibile o numerazione ferma).
-- Il pacchetto sta in `/root/fatturazione/0.2.8`; configurazione salvata, registri ed esiti in `/root/fatturazione/stato/0.2.8`; lo stato del popup in `/root/keycloak-otp-stato`.
+- Il pacchetto sta in `/root/fatturazione/0.2.9`; configurazione salvata, registri ed esiti in `/root/fatturazione/stato/0.2.9`.
+- Non rilanciare il popup OTP né il tema di accesso (`keycloak-tema` riavvierebbe Keycloak per tutti).
 - **Keycloak, ruoli.** Se il portale risponde `forbidden` (`ruolo_mancante` nel log): realm `p-gestione` > Clients > `p-gestione` > Client scopes > `p-gestione-dedicated` > Scope, controlla **Full scope allowed** (oppure un mapper dei ruoli del realm con **Add to ID token**).
 - La guida del rilascio 0.2.0 è in `docs/rilascio-0.2.0.md` (storico, non eseguire).
